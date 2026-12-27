@@ -4131,6 +4131,8 @@ class Sync {
             sessionUserMessageHistory: {},
             sessionMessagesHistoryStartLoaded: {},
             sessionPending: {},
+            accountPetsById: {},
+            accountPetsStatus: 'pending',
             artifacts: {},
             artifactRetainedContentIds: new Set<string>(),
             artifactApprovalArtifactsBySessionId: {},
