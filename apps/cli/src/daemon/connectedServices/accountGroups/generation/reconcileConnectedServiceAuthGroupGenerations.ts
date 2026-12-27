@@ -203,14 +203,12 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     groupScopeKey(target),
     target,
   ] as const));
-  const materializedByScope = new Map(params.target.activeBindings.flatMap((binding) => {
+  const materializationId = readNonEmptyString(params.target.connectedServiceMaterializationIdentityV1?.id);
+  const appliedBindingsByScope = new Map(params.target.activeBindings.flatMap((binding) => {
     const groupId = readNonEmptyString(binding.groupId);
-    const materializationId = readNonEmptyString(params.target.connectedServiceMaterializationIdentityV1?.id);
-    if (
-      !materializationId
-      || !groupId
-      || (!params.target.terminalRunner && binding.generation === null)
-    ) return [];
+    // Foreground launch registers its selected group account without a managed
+    // materialization identity. That selection proves account currentness only.
+    if (!groupId || (!params.target.terminalRunner && (!materializationId || binding.generation === null))) return [];
     return [[groupScopeKey({ serviceId: binding.serviceId, groupId }), binding] as const];
   }));
   const serviceIds = [...new Set([...scopes.values()].map((scope) => scope.serviceId))];
@@ -241,7 +239,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     const credentialRevision = params.resolveCredentialRevision(group.serviceId, activeProfileId);
     const credentialPresence = params.resolveCredentialPresence(group.serviceId, activeProfileId);
     const adopted = adoptedByScope.get(key) ?? null;
-    const materialized = materializedByScope.get(key) ?? null;
+    const appliedBinding = appliedBindingsByScope.get(key) ?? null;
     const exactAdoptedTarget = credentialPresence.status === 'present'
       && credentialRevision !== null
       && adopted
@@ -279,11 +277,11 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
       continue;
     }
-    const terminalPoolAccountKnown = params.target.terminalRunner === true && materialized !== null;
+    const terminalPoolAccountKnown = params.target.terminalRunner === true && appliedBinding !== null;
     // A terminal runner keeps its account until the user resumes it. A generation
     // or credential revision alone cannot require resuming it or hold its input.
     if ((terminalPoolAccountKnown || params.executionAuthority === 'runtime_recovery')
-      && matchesMaterializedPoolGeneration(group, materialized, terminalPoolAccountKnown ? 'account' : 'generation')) continue;
+      && matchesMaterializedPoolGeneration(group, appliedBinding, terminalPoolAccountKnown ? 'account' : 'generation')) continue;
     const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
       decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(decisionCommittedTarget),
       provenance: 'reconciliation',
