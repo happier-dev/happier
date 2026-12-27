@@ -1,4 +1,7 @@
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
+import { MachineReachabilityConfigureResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import { describeMachineNetworkResultWarning } from '@/components/machines/security/network/networkSurface';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readUsageCoachReviewFacts } from '@happier-dev/protocol/usage/coach/coachRemedy';
 import { ReachRulesChangeV1Schema } from '@happier-dev/protocol/reach/reachRulesChangeV1';
@@ -112,6 +115,12 @@ export type IncomingDiscussionApprovalNames = Readonly<{
     providerName: string | null;
     ownerName: string | null;
 }>;
+
+export function readMachineNetworkApprovalWarning(input: Pick<ActionApprovalPresentationInput, 'actionId' | 'execution'>): string | null {
+    if (input.actionId !== MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 || !input.execution?.ok) return null;
+    const parsed = MachineReachabilityConfigureResultV1Schema.safeParse(input.execution.result);
+    return parsed.success ? describeMachineNetworkResultWarning(parsed.data) : null;
+}
 
 /** Readable imported provenance exists before publication; private routing is never a label. */
 export function readIncomingDiscussionApprovalSource(input: Readonly<{ actionId?: string | null; actionArgs?: unknown }>): DiscussionExternalSourceV1 | null {

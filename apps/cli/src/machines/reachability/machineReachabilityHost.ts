@@ -537,6 +537,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       return refuse(result.status === 'conflict' ? 'plan_changed' : 'machine_metadata_unavailable');
     };
     let status: MachineReachabilityConfigureResultV1['status'] = 'applied';
+    let confirmedMembership = false;
     let verifiedPublicSsh: 'closed' | undefined;
     let firewallRecovery: MachineFirewallRecoveryV1 | undefined;
     let failureCode: string | undefined;
@@ -791,7 +792,6 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
                 } catch { /* Unconfirmed cleanup is reported alongside the Join result. */ }
               }
             }
-            if (!cleanupConfirmed) return refuse('recoveryRequired');
           });
           }
         } else {
@@ -814,10 +814,11 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
         await settleTailnetReconnect().catch(() => undefined);
         metadataPort = tailnetReconnect?.port ?? metadataPort;
         const observed = await observeMachineReachability({ state: currentState, providers,
-          additionalSelection: change.selection, isCurrent: current });
+          additionalSelection: change.selection, isCurrent: current, retainUnrelatedFailures: true });
         const network = observed.privateNetworks.find(network => accessProviderRefsEqualV1(network.provider, change.selection.provider));
         const expectedMembership = change.intent === 'join' ? 'ready' : isBuiltinTailscale ? 'needsAuth' : 'stopped';
         if (network?.state !== expectedMembership) return refuse('outcome_unknown');
+        confirmedMembership = true;
         if (change.intent === 'leave' && prepared.removeSavedSelection) await write(change);
       }
     } catch (error) {
@@ -848,7 +849,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       }
     }
     const observed = await observeMachineReachability({ state: currentState, providers,
-      isCurrent: deps.isCurrent }).catch(error => {
+      isCurrent: deps.isCurrent, ...(confirmedMembership ? { retainUnrelatedFailures: true } : {}) }).catch(error => {
         if (isPluginError(error) && error.code === 'plugin_exec_termination_incomplete') {
           machineNativeEffectAdmission.markUnsettled(native);
           if (!knownFailure) {
@@ -893,12 +894,17 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
             remedy: 'Use the independent administrator console to inspect the saved firewall state before restoring access.' } }
             : setupApplied ? { details: { setupOutcome: 'applied' } } : {}) };
       }
+      if (status === 'applied') {
+        status = 'outcome_unknown';
+        failureCode = 'machine_reachability_publication_unavailable';
+      }
     } finally { tailnetReconnect?.dispose(); }
     if (knownFailure) return knownFailure;
     return { status, machineId: deps.target.machineId, ...currentState, observation,
       ...(status === 'saved_not_enforced' ? { nextStep: 'apply_firewall_recipe' as const } : {}),
       ...(firewallRecovery ? { recovery: firewallRecovery } : {}),
-      ...(!cleanupConfirmed ? { credentialCleanup: 'recoveryRequired' as const } : {}),
+      ...(!cleanupConfirmed ? { credentialCleanup: 'recoveryRequired' as const,
+        credentialCleanupPath: plan.basis.credentialFileReview?.path } : {}),
       ...(failureCode ? { errorCode: failureCode } : {}) };
   });
   } catch (error) {

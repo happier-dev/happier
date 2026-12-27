@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { AccessProviderRefV1Schema, AccessProviderRouteV1Schema, AccessProviderSelectionV1Schema } from '../../plugins/contributions/accessProviders.js';
+import { accessProviderRefsEqualV1, AccessProviderRefV1Schema, AccessProviderRouteV1Schema, AccessProviderSelectionV1Schema } from '../../plugins/contributions/accessProviders.js';
 import { RelayAccessTaskSnapshotV1Schema } from '../../system/tasks/relayAccessConfigV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
@@ -92,16 +92,29 @@ export const MachineReachabilityConfigureResultV1Schema = lazyZodSchema(() => z.
   posture: z.nullable(MachineReachabilityPostureV1Schema), selections: z.array(AccessProviderSelectionV1Schema),
   observation: MachineReachabilityObservationV1Schema, errorCode: z.optional(text()),
   credentialCleanup: z.optional(z.literal('recoveryRequired')),
+  credentialCleanupPath: z.optional(text()),
   recovery: z.optional(MachineFirewallRecoveryV1Schema),
   relayAccess: z.optional(RelayAccessTaskSnapshotV1Schema),
   nextStep: z.optional(z.literal('apply_firewall_recipe')),
 }).check(
-  z.refine(result => (result.errorCode === undefined && result.credentialCleanup === undefined) || result.status === 'outcome_unknown',
-    { message: 'Role and credential cleanup failures are supplied only for an unknown reachability outcome.' }),
+  z.refine(result => result.errorCode === undefined || result.status === 'outcome_unknown',
+    { message: 'Role errors are supplied only for an unknown reachability outcome.' }),
+  z.refine(result => result.credentialCleanup === undefined
+    ? result.credentialCleanupPath === undefined
+    : result.status === 'outcome_unknown' || result.status === 'applied' && result.credentialCleanupPath !== undefined,
+    { message: 'An applied change with unfinished credential cleanup supplies the path to the protected file.' }),
   z.refine(result => (result.status === 'saved_not_enforced') === (result.nextStep !== undefined),
     { message: 'A settings-only SSH save supplies the firewall apply step.' }),
 ));
 export type MachineReachabilityConfigureResultV1 = z.infer<typeof MachineReachabilityConfigureResultV1Schema>;
+
+export function readMachineReachabilityResultWarnings(result: MachineReachabilityConfigureResultV1) {
+  const { management, privateNetworks, ingress } = result.observation;
+  const unavailableProviders = (result.status === 'applied' ? [...management.providers, ...privateNetworks, ...ingress] : [])
+    .filter(row => row.state === 'unavailable').map(row => row.provider)
+    .filter((provider, index, providers) => providers.findIndex(candidate => accessProviderRefsEqualV1(candidate, provider)) === index);
+  return { credentialCleanupPath: result.credentialCleanupPath, unavailableProviders };
+}
 /** Configure alone may report an earlier setup effect. */
 export const MachineReachabilityConfigureFailureDetailsV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ setupOutcome: z.literal('applied') }), MachineReachabilityNativeFailureDetailsV1Schema,

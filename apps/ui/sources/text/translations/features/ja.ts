@@ -12492,6 +12492,8 @@ const machineDetailPageTranslations = { ja: translated({
                 applied: ({ machine }) => `${machine} は新しい選択に従っています。`,
                 savedNotEnforced: ({ machine }) => `${machine} の SSH 設定を保存しました。ファイアウォールは変更されていません。`,
                 applyFirewallRecipe: "先にファイアウォールをオンにしてから、ここで SSH を閉じてください。",
+                credentialCleanup: ({ path }: { path: string }) => `管理者に、${path} に残ったセットアップキーのファイルを削除してもらってください。`,
+                providersUnread: ({ providers }: { providers: string }) => `Happier は ${providers} を読み取れませんでした。`,
                 firewallOff: ({ machine }) => `${machine} の Happier ファイアウォールはオフです`,
                 turnOnFirewall: "ファイアウォールをオンにする",
                 unchanged: ({ machine }) => `${machine} はすでにこの設定でした。変更はありません。`,

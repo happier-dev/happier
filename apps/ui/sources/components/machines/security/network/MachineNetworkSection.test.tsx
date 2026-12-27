@@ -827,6 +827,16 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     expect(await manageAction(await render(network, true, { kind: 'review', plan }))).toBeNull();
   });
 
+  it('keeps the successful membership change beside administrator cleanup guidance', async () => {
+    const path = '/var/lib/happier/join.key';
+    const result = { status: 'applied' as const, machineId: 'shop-prod', metadataVersion: 4, posture,
+      selections: [], observation, credentialCleanup: 'recoveryRequired' as const, credentialCleanupPath: path };
+    const screen = await render(model({ kind: 'settled' }, true), true, { kind: 'settled', result });
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-settled' });
+    expect(card?.props.title).toBe(t('machineDetailPage.network.applied', { machine: 'shop-prod' }));
+    expect(card?.props.reason).toBe(t('machineDetailPage.network.credentialCleanup', { path }));
+  });
+
   it('shows a settings-only SSH save as a warning with the firewall apply step', async () => {
     const screen = await render(model({ kind: 'settled' }, true), true, {
       kind: 'settled',

@@ -8,7 +8,7 @@ import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalReques
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { describeMachineReachabilityActionWarning, describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
 import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -384,9 +384,11 @@ export function registerHappierMcpBuiltInTools(
                         });
                         const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
                             ? describeWorkflowApprovalReadText(result.result) : null;
+                        const warning = describeMachineReachabilityActionWarning(requestedActionId, result.result);
                         const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, result.result);
                         return {
                             content: [{ type: 'text' as const, text: reviewText ?? stringifyMcpToolTextPayload(presentedResult) },
+                                ...(warning ? [{ type: 'text' as const, text: warning }] : []),
                                 ...(result.automationNotices?.length ? [{ type: 'text' as const,
                                     text: stringifyMcpToolTextPayload({ automationNotices: result.automationNotices }) }] : []),
                                 ...images],

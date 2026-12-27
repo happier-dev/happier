@@ -12572,6 +12572,8 @@ const machineDetailPageTranslations = { pl: translated({
                 applied: ({ machine }) => `${machine} działa teraz według nowego wyboru.`,
                 savedNotEnforced: ({ machine }) => `Zapisano ustawienia SSH dla ${machine}. Zapora sieciowa pozostała bez zmian.`,
                 applyFirewallRecipe: "Najpierw włącz zaporę, a potem zamknij SSH tutaj.",
+                credentialCleanup: ({ path }: { path: string }) => `Poproś administratora o usunięcie pliku klucza konfiguracji, który pozostał w ${path}.`,
+                providersUnread: ({ providers }: { providers: string }) => `Happier nie mógł odczytać ${providers}.`,
                 firewallOff: ({ machine }) => `Zapora Happier jest wyłączona na ${machine}`,
                 turnOnFirewall: "Włącz zaporę",
                 unchanged: ({ machine }) => `${machine} już tak działał. Nic się nie zmieniło.`,

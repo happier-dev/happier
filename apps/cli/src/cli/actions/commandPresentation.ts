@@ -1,3 +1,5 @@
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import type { ActionId } from '@happier-dev/protocol';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { CliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
@@ -142,7 +144,16 @@ async function loadProviderOutputPresentation(): Promise<ActionCliPresentation> 
  * command handlers do — presenting one Action must not pull every other Action's
  * output module into a cold CLI start.
  */
+function loadMachineReachabilityPresentation(actionId: ActionId): () => Promise<ActionCliPresentation> {
+  return async () => {
+    const { describeMachineReachabilityActionWarning } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+    return { describeSuccessWarning: payload => describeMachineReachabilityActionWarning(actionId, payload) };
+  };
+}
+
 const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPresentation>>> = {
+  [MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1]: loadMachineReachabilityPresentation(MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1),
+  [APPROVAL_REQUEST_GET_ACTION_ID_V1]: loadMachineReachabilityPresentation(APPROVAL_REQUEST_GET_ACTION_ID_V1),
   ...{
     'workflow.authoring.conversation.bind': loadWorkflowAuthoringPresentation,
     'workflow.authoring.draft.get': loadWorkflowAuthoringPresentation,

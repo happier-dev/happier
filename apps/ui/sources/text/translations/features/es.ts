@@ -12432,6 +12432,8 @@ const machineDetailPageTranslations = { es: translated({
                 applied: ({ machine }) => `${machine} ya sigue tu nueva elección.`,
                 savedNotEnforced: ({ machine }) => `Se guardó la configuración SSH de ${machine}. El cortafuegos no cambió.`,
                 applyFirewallRecipe: "Primero activa el cortafuegos y después cierra SSH aquí.",
+                credentialCleanup: ({ path }: { path: string }) => `Pide a un administrador que elimine el archivo de clave de configuración que quedó en ${path}.`,
+                providersUnread: ({ providers }: { providers: string }) => `Happier no pudo leer ${providers}.`,
                 firewallOff: ({ machine }) => `El cortafuegos de Happier está desactivado en ${machine}`,
                 turnOnFirewall: "Activar cortafuegos",
                 unchanged: ({ machine }) => `${machine} ya funcionaba así. No cambió nada.`,

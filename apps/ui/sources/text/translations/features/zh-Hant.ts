@@ -12452,6 +12452,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 applied: ({ machine }) => `${machine} 現在依照你的新選擇運作。`,
                 savedNotEnforced: ({ machine }) => `已儲存 ${machine} 的 SSH 設定，防火牆未變更。`,
                 applyFirewallRecipe: "請先開啟防火牆，再在此處關閉 SSH。",
+                credentialCleanup: ({ path }: { path: string }) => `請管理員刪除留在 ${path} 的設定金鑰檔案。`,
+                providersUnread: ({ providers }: { providers: string }) => `Happier 無法讀取 ${providers}。`,
                 firewallOff: ({ machine }) => `${machine} 上的 Happier 防火牆已關閉`,
                 turnOnFirewall: "開啟防火牆",
                 unchanged: ({ machine }) => `${machine} 已經是這樣。沒有任何變更。`,

@@ -11,6 +11,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readPluginEventTriggerApprovalSummary } from './approvalFieldValues';
 import {
   presentActionApproval,
+  readMachineNetworkApprovalWarning,
   readActionApprovalSubject,
   readApprovalPreviewSummary,
   readCarriedApprovalSummary,
@@ -114,7 +115,8 @@ export function resolveApprovalRequestTitle(
     generated
       ? (presentation.title ?? actionTitle ?? t('inbox.work.rows.approvalUntitled'))
       : firstLine;
-  const detail = repeatsPreview ? null : rest.join('\n').trim();
+  const detail = [repeatsPreview ? null : rest.join('\n').trim(), readMachineNetworkApprovalWarning({ ...input, actionId })]
+    .filter(Boolean).join('\n') || null;
   // A generated title already identifies the Action, including its named subject.
   // The Inbox facts and page Action row must not repeat it beside that title.
   const titleNamesAction = Boolean(subjectName && actionTitle) || generated;

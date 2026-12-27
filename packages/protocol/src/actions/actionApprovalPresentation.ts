@@ -1,4 +1,8 @@
 import { ManagedSessionPlacementV1Schema } from '../teams/managedSessionDefaultsV1.js';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1 } from './actionIds.js';
+import { MachineReachabilityConfigureResultV1Schema, readMachineReachabilityResultWarnings } from '../machines/reachability/actionsV1.js';
+import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '../machines/reachability/actionIdsV1.js';
+import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { readUsageCoachReviewFacts } from '../usage/coach/coachRemedy.js';
 import { USAGE_COACH_APPLY_ACTION_ID } from '../usage/usageActionIdsV1.js';
 import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
@@ -1529,6 +1533,24 @@ function presentWorkflowTriggerApproval(
         ? { ...row, technical: true } : row];
     }),
   ] };
+}
+
+/** Human-readable receipt text accompanying the unmodified structured result. */
+export function describeMachineReachabilityActionWarning(actionId: unknown, result: unknown): string | null {
+  const request = actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1 ? readBuiltInApprovalReceipt(result) : null;
+  const reachability = actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 ? result
+    : request?.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 && request.execution?.ok ? request.execution.result
+      : actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && isRecord(result)
+        && isRecord(result.execution) && result.execution.ok === true ? result.execution.result : null;
+  if (reachability === null) return null;
+  const parsed = MachineReachabilityConfigureResultV1Schema.safeParse(reachability);
+  if (!parsed.success) return null;
+  const { credentialCleanupPath, unavailableProviders } = readMachineReachabilityResultWarnings(parsed.data);
+  const names = unavailableProviders.map(provider => 'kind' in provider ? provider.id : buildQualifiedPluginContributionKey(provider));
+  return [
+    credentialCleanupPath && `Ask an administrator to remove the leftover setup key file at ${credentialCleanupPath}.`,
+    names.length ? `Happier couldn't read ${names.join(', ')}.` : null,
+  ].filter(Boolean).join(' ') || null;
 }
 
 function readBuiltInApprovalReceipt(result: unknown) {

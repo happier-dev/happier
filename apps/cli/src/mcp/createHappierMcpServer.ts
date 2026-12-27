@@ -12,7 +12,7 @@ import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sess
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { describeMachineReachabilityActionWarning, describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { configuration } from '@/configuration';
 import { projectActionResultImages } from '@/mcp/server/projectActionResultImages';
@@ -1340,6 +1340,7 @@ export function createHappierMcpServer(
           const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
             ? describeWorkflowApprovalReadText(result.result)
             : null;
+          const warning = describeMachineReachabilityActionWarning(requestedActionId, result.result);
           const presentedResult = augmentFastToolProjectExecutionOutput(requestedActionId, result.result);
           const stringifyPayload = (value: unknown) => {
             const serialized = JSON.stringify(value);
@@ -1348,6 +1349,7 @@ export function createHappierMcpServer(
           return {
             content: [
               { type: 'text' as const, text: reviewText ?? stringifyPayload(presentedResult) },
+              ...(warning ? [{ type: 'text' as const, text: warning }] : []),
               ...(result.automationNotices?.length
                 ? [{ type: 'text' as const, text: stringifyPayload({ automationNotices: result.automationNotices }) }]
                 : []),

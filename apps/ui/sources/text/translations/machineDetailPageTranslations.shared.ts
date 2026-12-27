@@ -800,6 +800,8 @@ export const english = {
             applied: ({ machine }: { machine: string }) => `${machine} now follows your new choice.`,
             savedNotEnforced: ({ machine }: { machine: string }) => `SSH settings saved for ${machine}. This save leaves the firewall unchanged.`,
             applyFirewallRecipe: "Turn on the firewall first, then close SSH here.",
+            credentialCleanup: ({ path }: { path: string }) => `Ask an administrator to remove the leftover setup key file at ${path}.`,
+            providersUnread: ({ providers }: { providers: string }) => `Happier couldn't read ${providers}.`,
             firewallOff: ({ machine }: { machine: string }) => `Happier's firewall is off on ${machine}`,
             turnOnFirewall: "Turn on firewall",
             unchanged: ({ machine }: { machine: string }) => `${machine} already worked this way. Nothing changed.`,

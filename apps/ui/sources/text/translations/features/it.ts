@@ -12545,6 +12545,8 @@ const machineDetailPageTranslations = { it: translated({
                 applied: ({ machine }) => `${machine} ora segue la tua nuova scelta.`,
                 savedNotEnforced: ({ machine }) => `Le impostazioni SSH per ${machine} sono state salvate. Il firewall non è cambiato.`,
                 applyFirewallRecipe: "Prima attiva il firewall, poi chiudi SSH qui.",
+                credentialCleanup: ({ path }: { path: string }) => `Chiedi a un amministratore di rimuovere il file della chiave di configurazione rimasto in ${path}.`,
+                providersUnread: ({ providers }: { providers: string }) => `Happier non ha potuto leggere ${providers}.`,
                 firewallOff: ({ machine }) => `Il firewall di Happier è disattivato su ${machine}`,
                 turnOnFirewall: "Attiva firewall",
                 unchanged: ({ machine }) => `${machine} funzionava già così. Non è cambiato nulla.`,

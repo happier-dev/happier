@@ -12537,6 +12537,8 @@ const machineDetailPageTranslations = { ca: translated({
                 applied: ({ machine }) => `${machine} ja segueix la teva nova elecció.`,
                 savedNotEnforced: ({ machine }) => `S’ha desat la configuració SSH de ${machine}. El tallafoc no ha canviat.`,
                 applyFirewallRecipe: "Primer activa el tallafoc i després tanca SSH aquí.",
+                credentialCleanup: ({ path }: { path: string }) => `Demana a un administrador que elimini el fitxer de clau de configuració que ha quedat a ${path}.`,
+                providersUnread: ({ providers }: { providers: string }) => `Happier no ha pogut llegir ${providers}.`,
                 firewallOff: ({ machine }) => `El tallafoc de Happier està desactivat a ${machine}`,
                 turnOnFirewall: "Activa el tallafoc",
                 unchanged: ({ machine }) => `${machine} ja funcionava així. No ha canviat res.`,

@@ -12546,6 +12546,8 @@ const machineDetailPageTranslations = { de: translated({
                 applied: ({ machine }) => `${machine} folgt jetzt deiner neuen Wahl.`,
                 savedNotEnforced: ({ machine }) => `SSH-Einstellungen für ${machine} gespeichert. Die Firewall ist unverändert.`,
                 applyFirewallRecipe: "Schalte zuerst die Firewall ein und schließe dann SSH hier.",
+                credentialCleanup: ({ path }: { path: string }) => `Bitte die Administration, die zurückgebliebene Einrichtungsschlüsseldatei unter ${path} zu entfernen.`,
+                providersUnread: ({ providers }: { providers: string }) => `Happier konnte ${providers} nicht lesen.`,
                 firewallOff: ({ machine }) => `Die Firewall von Happier ist auf ${machine} aus`,
                 turnOnFirewall: "Firewall einschalten",
                 unchanged: ({ machine }) => `${machine} lief schon so. Nichts hat sich geändert.`,

@@ -23,6 +23,7 @@ import { t } from '@/text';
 import { describeMachineSetupFailureCause, describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
 import type { PlanChecklistExecutionState, PlanChecklistItem, PlanChecklistItemStatus } from '@/components/systemTasks/planChecklist';
 import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { describeMachineNetworkResultWarning } from '@/components/machines/security/network/networkSurface';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MachineReachabilityConfigureResultV1Schema, MachineReachabilityConfigureFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -472,12 +473,16 @@ function projectMachineSetup(snapshot: ActionOperationSnapshot): Omit<ActionOper
     const attachment = snapshot.domainRef;
     if (attachment?.kind !== 'machineSetup') return projectPlugin(snapshot);
     let machineFirewallRecovery: MachineFirewallRecoveryV1 | null = null;
+    let warning: ActionOperationDetailProjection['warning'] = null;
     let summary: unknown = snapshot.result;
     if (snapshot.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1) {
         const configured = MachineReachabilityConfigureResultV1Schema.safeParse(unwrapResult(snapshot));
         if (configured.success) {
             const { recovery, ...result } = configured.data;
             machineFirewallRecovery = recovery ?? null;
+            const message = describeMachineNetworkResultWarning(configured.data);
+            if (message) warning = { code: configured.data.credentialCleanup ?? 'unavailable', message,
+                title: t('common.warning'), description: message };
             // The complete capture has its own copyable surface, never a truncated generic summary.
             summary = result;
         }
@@ -491,6 +496,7 @@ function projectMachineSetup(snapshot: ActionOperationSnapshot): Omit<ActionOper
         kind: 'machineSetup',
         machineSetup: attachment,
         machineFirewallRecovery,
+        warning,
         failure: presentFailure(snapshot),
         ...succeededResultFacts(snapshot, summary),
         nextAction: attachment.terminalId ? {

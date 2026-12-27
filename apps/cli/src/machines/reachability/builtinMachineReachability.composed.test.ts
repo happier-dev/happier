@@ -12,6 +12,7 @@ import type { AccessProviderSelectionV1 } from '@happier-dev/plugin-sdk/access-p
 import { relayAccessProviderDescriptors } from '@happier-dev/cli-common/relayAccess/catalog';
 import { MachineReachabilityPostureV1Schema } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { MachineReachabilityInspectInputV1Schema, MachineReachabilityConfigureResultV1Schema, type MachineReachabilityInspectInputV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import * as installationStore from '@/daemon/identity/store';
@@ -223,6 +224,40 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     expect(configured).toMatchObject({ status: 'applied', observation: { privateNetworks: [] } });
     expect(f.hostNative.tailscaleMutations).toEqual([['logout']]);
     expect(f.metadata.read()).toMatchObject({ metadata: { accessProviderSelections: [] }, metadataVersion: metadataVersion + 1 });
+  });
+
+  it.each([1, 2])('keeps confirmed native Leave when the provider transport fails on read %s', async failRead => {
+    const selected = builtin(false);
+    const f = await journey('external', [], {
+      authoredProvider: createDockerNetworkAuthoredProvider(false, true),
+      providerSelection: selected, builtinTailscale: true,
+    });
+    const { metadata, metadataVersion } = f.metadata.read();
+    expect(await f.metadata.port.compareAndSwap({ expectedMetadataVersion: metadataVersion,
+      metadata: { ...metadata, accessProviderSelections: [selection] } })).toMatchObject({ status: 'applied' });
+    let readsAfterLogout = 0;
+    const hostReviewedChild: HostReviewedChildPortV1 = {
+      async invoke() {
+        if (f.hostNative.tailscaleState() === 'NeedsLogin' && ++readsAfterLogout >= failRead) {
+          const code = 'plugin_exec_termination_incomplete';
+          return { ok: false, errorCode: code, error: code };
+        }
+        return { ok: true, result: { kind: 'confirmed', facts: { state: 'stopped' } } };
+      },
+    };
+    const context = { ...f.context(), hostReviewedChild };
+    const review = parseReachabilityInspectResult(await inspectMachineReachability({
+      serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'leave', selection: selected },
+    }, f.dependencies(context)));
+    const result = await executeMachineReachabilityTransition(f.configureInput(review),
+      f.dependencies({ ...context, operationAcceptance: {
+        operationId: 'native-leave-with-unread-provider', actionId: 'machines.reachability.configure', accept() {},
+      } }));
+    expect(f.hostNative.tailscaleMutations).toEqual([['logout']]);
+    expect(readsAfterLogout).toBeGreaterThanOrEqual(failRead);
+    expect(result).toMatchObject({ status: 'applied', observation: {
+      privateNetworks: [expect.objectContaining({ provider: selection.provider, state: 'unavailable' })],
+    } });
   });
 
   it('settles a plain Network Inspect on an Ask Machine without protected reads or attendance', async () => {
@@ -1084,6 +1119,41 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       expect(operation).toMatchObject({ state: 'failed', error: { errorCode: refusal.errorCode, details: result.details } });
       expect(JSON.stringify(result.details)).not.toContain(resolveMachineEffectCli().installedCli);
     } finally { await api.dispose(); }
+  });
+
+  it.each([false, true])('reports unfinished Join credential cleanup (publication refused: %s)', async rejectPublication => {
+    const { f, api, selected } = prepared;
+    try {
+      // The final publication must observe a different native membership from Inspect.
+      f.hostNative.setTailscaleState('NeedsLogin');
+      const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
+        serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+      }));
+      const grantPath = review.plan?.basis.credentialFileReview?.path;
+      if (!grantPath) throw new Error('Expected a reviewed credential file');
+      f.filesystem.refuseUnlink(grantPath);
+      api.setStatePublicationRejected(rejectPublication);
+
+      const { result, request } = await executeReviewedReachabilityConfigure(f, api, review);
+      expect(f.hostNative.tailscaleState()).toBe('Running');
+      expect(f.hostNative.tailscaleMutations.filter(args => args[0] === 'up')).toHaveLength(1);
+      expect((await lstat(grantPath)).isFile()).toBe(true);
+      expect(await f.home.readConnectorGrantCount()).toBe(0);
+      if (rejectPublication) expect(api.statePublicationRejections.some(row => row.nativeMutations > 0)).toBe(true);
+      const receipt = {
+        ...(rejectPublication
+          ? { status: 'outcome_unknown', errorCode: 'machine_reachability_publication_unavailable' }
+          : { status: 'applied' }),
+        credentialCleanup: 'recoveryRequired', credentialCleanupPath: grantPath,
+        observation: { privateNetworks: [{ provider: selected.provider, state: 'ready' }] },
+      };
+      expect(parseCompletedReachabilityConfigure(result)).toMatchObject(receipt);
+      expect(request.execution).toMatchObject({ ok: true, result: receipt });
+    } finally {
+      f.filesystem.refuseUnlink(undefined);
+      api.setStatePublicationRejected(false);
+      await api.dispose();
+    }
   });
 
   it('retains both the native Join failure and the credential cleanup disposition', async () => {

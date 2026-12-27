@@ -45,7 +45,7 @@ import {
   type MachineNetworkReview,
 } from './useMachineNetworkReview';
 
-import { resolveMachineNetworkProviderTitle, type MachineNetworkProviderTitle } from './networkSurface';
+import { describeMachineNetworkResultWarning, resolveMachineNetworkProviderTitle, type MachineNetworkProviderTitle } from './networkSurface';
 import type { MachineNetworkExposureFacts, MachineNetworkPortFact } from './networkExposureFacts';
 import { buildNetworkConsoleConfirmationChange, builtinTailscaleMembershipSelection, projectMachineNetworkAccessFacts } from './networkAccessFacts';
 import { MachineFirewallRecovery } from './MachineFirewallRecovery';
@@ -1084,6 +1084,7 @@ function NetworkReviewFoot(
     );
   }
   if (review.kind === 'settled') {
+    const warning = describeMachineNetworkResultWarning(review.result, props.providerTitle);
     return (
       <>
       <ItemGroup surface="none">
@@ -1095,7 +1096,7 @@ function NetworkReviewFoot(
           layout="inline"
           size="line"
           title={t(SETTLED_KEYS[review.result.status], { machine })}
-          reason={review.result.nextStep === 'apply_firewall_recipe' ? t('machineDetailPage.network.applyFirewallRecipe') : undefined}
+          reason={review.result.nextStep === 'apply_firewall_recipe' ? t('machineDetailPage.network.applyFirewallRecipe') : warning ?? undefined}
           action={review.result.nextStep === 'apply_firewall_recipe' && props.onOpenSetup
             ? { label: t('machineDetailPage.network.turnOnFirewall'), onPress: props.onOpenSetup } : undefined}
           diagnosticCode={review.result.errorCode ?? null}

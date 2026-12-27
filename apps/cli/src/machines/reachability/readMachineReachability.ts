@@ -113,6 +113,8 @@ export async function observeMachineReachability(input: Readonly<{
   state: Awaited<ReturnType<typeof readMachineReachabilityMetadata>>;
   providers: ReturnType<typeof createReachabilityProviderHost>;
   additionalSelection?: AccessProviderSelectionV1;
+  /** Keep read-only failures as unavailable. If an additional selection is checked, its failures still abort that check. */
+  retainUnrelatedFailures?: boolean;
   membership?: Readonly<{ intent: AccessProviderMembershipIntentV1; agentIsolationEnabled: boolean | undefined;
     observe(facts: AccessProviderMembershipFactsV1): void }>;
   isCurrent(): Promise<boolean>;
@@ -146,11 +148,14 @@ export async function observeMachineReachability(input: Readonly<{
       const outcome = await input.providers.invoke(selected.selection, 'inspect', membership
         ? { membershipIntent: membership.intent, agentIsolationEnabled: membership.agentIsolationEnabled } : {});
       if (!outcome.ok) {
-        if (outcome.errorCode === 'plugin_exec_termination_incomplete') throw new PluginError({
-          code: outcome.errorCode, message: 'Native process termination is incomplete', retryable: false,
-          failureCause: outcome.failureCause,
-        });
-        if (input.additionalSelection && sameStrictJsonValue(input.additionalSelection, selection)) throw createActionExecuteFailureError(outcome);
+        const isSelected = additional && sameStrictJsonValue(additional, selection);
+        if (outcome.errorCode === 'plugin_exec_termination_incomplete' && (!input.retainUnrelatedFailures || isSelected)) {
+          throw new PluginError({
+            code: outcome.errorCode, message: 'Native process termination is incomplete', retryable: false,
+            failureCause: outcome.failureCause,
+          });
+        }
+        if (isSelected) throw createActionExecuteFailureError(outcome);
         return { selection, networkRequired, state: 'unavailable' as const, code: outcome.errorCode };
       }
       if (outcome.result.kind === 'refused' && input.additionalSelection
@@ -173,7 +178,8 @@ export async function observeMachineReachability(input: Readonly<{
   if (ingressSelected) {
     const selected = ingressSelected;
     const native = nativeIngress;
-    if (native && !native.ok && native.errorCode === 'plugin_exec_termination_incomplete') throw new PluginError({
+    if (native && !native.ok && native.errorCode === 'plugin_exec_termination_incomplete'
+      && !input.retainUnrelatedFailures) throw new PluginError({
       code: native.errorCode, message: 'Native process termination is incomplete', retryable: false,
       failureCause: readActionFailureEnvelope(native)?.failureCause,
     });
