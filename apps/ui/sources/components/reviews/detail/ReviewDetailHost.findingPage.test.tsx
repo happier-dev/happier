@@ -8,7 +8,7 @@ import {
   projectReviewCommentStructuralMutationV1,
 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
-import { collectNodeText, standardCleanup } from '@/dev/testkit';
+import { collectNodeText, createDeferred, standardCleanup } from '@/dev/testkit';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
   createSessionFilesViewFixture,
@@ -585,6 +585,62 @@ it('opens a finding on its own phone page at the Home its Review belongs to', as
       `/reviews/${reviewId}?thread=${root.id}&serverId=${encodeURIComponent(fixture.scope.serverId)}`);
   } finally { await screen.unmount(); }
 });
+
+it('loads three cursor pages for 450 findings while applying a pushed revision', async () => {
+  const reviewId = 'progressive-findings';
+  const rows = Array.from({ length: 450 }, (_, index) => buildReviewCommentFixture({
+    id: `row-${index}`, accountId: 'alice', reviewId, roundOrdinal: 1, findingIdentity: index.toString(16).padStart(64, '0'),
+    finding: { id: `finding-${index}`, title: `Finding ${index}`, summary: 'A review finding',
+      severity: index === 449 ? 'high' : 'low', category: 'correctness' },
+  }));
+  const pages: (string | null)[] = [];
+  const third = createDeferred<void>();
+  let targeted = 0;
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname === '/v1/reviews/comments/row-0') {
+      targeted += 1;
+      return Response.json({ comment: storePlainReviewCommentFixture({ ...rows[0]!, serverRevision: 2, reviewTriageStatus: 'accept' }) });
+    }
+    if (pathname !== '/v1/reviews/comments') return Response.json({}, { status: 404 });
+    const cursor = searchParams.get('cursor');
+    pages.push(cursor);
+    const offset = Number(cursor ?? 0);
+    if (offset === 400) await third.promise;
+    return Response.json({ items: rows.slice(offset, offset + 200).map(storePlainReviewCommentFixture),
+      cursor: offset < 400 ? String(offset + 200) : null });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Progressive findings', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Progressive findings' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
+  const { List } = await import('@happier-dev/plugin-ui/components');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const findTabs = () => screen.findAllByType(SegmentedTabBar)
+    .find(node => node.props.testIDPrefix === 'review-findings:filters')?.props.tabs;
+  try {
+    await vi.waitFor(() => expect(pages).toEqual([null, '200', '400']));
+    expect(findTabs()).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'all' })]));
+    expect(findTabs().find((tab: { id: string }) => tab.id === 'all').count).toBeUndefined();
+    await act(async () => publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
+      artifactKinds: ['review.v1'], feedPageConsumed: true, reviewCommentChanges: [{ reviewId, commentId: 'row-0', serverRevision: 2 }] }));
+    await vi.waitFor(() => expect(targeted).toBe(1));
+    third.resolve();
+    await vi.waitFor(() => expect(findTabs()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'all', count: '450' }), expect.objectContaining({ id: 'accept', count: '1' }),
+    ])));
+    const list = screen.findAllByType(List).find(node =>
+      node.props.sections?.reduce((total: number, section: { data: unknown[] }) => total + section.data.length, 0) === 450);
+    expect(list?.props.sections[0].data[0]).toMatchObject({ rowId: 'row-449', severity: 'high' });
+    const store = list?.props.selection.multiple.store;
+    await act(async () => store.selectAllVisible());
+    expect(store.getSnapshot().selectedKeys.size).toBe(450);
+    expect(pages).toEqual([null, '200', '400']);
+  } finally { third.resolve(); await screen.unmount(); }
+}, 30_000);
 
 it.each([
   ['opens it on a phone', 390, 'found'],

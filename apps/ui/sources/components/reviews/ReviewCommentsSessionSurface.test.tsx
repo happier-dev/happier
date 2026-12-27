@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { ReviewCommentListRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { reviewCommentTransitionAllowedV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -570,7 +570,7 @@ describe('ReviewCommentsSessionSurface', () => {
             },
             reviewCommentAction: async ({ actionId, input }) => {
                 if (actionId === 'reviews.comments.list') {
-                    const { commentIds } = ReviewCommentListRequestV1Schema.parse(input);
+                    const { commentIds } = ReviewCommentListActionRequestV1Schema.parse(input);
                     const items = other ? [current, other] : [current];
                     return { items: items.filter(item => commentIds === undefined || commentIds.includes(item.id)), cursor: null };
                 }

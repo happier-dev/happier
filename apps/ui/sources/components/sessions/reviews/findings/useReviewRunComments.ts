@@ -11,6 +11,7 @@ import {
     decideReviewRunFindings,
     ensureReviewRunComments,
     loadMoreReviewRunComments,
+    loadRemainingReviewRunComments,
     loadReviewRunComments,
     markReviewRunCommentsFailed,
     readReviewRunComments,
@@ -163,6 +164,7 @@ export function useReviewComments(params: Readonly<{
     enabled: boolean;
     refresh?: boolean;
     openedContent?: OpenedArtifactViewContent;
+    loadAll?: boolean;
     /** The comment a link opens; read by its id when the first page leaves it out. */
     addressedCommentId?: string;
 }>): ReviewCommentsModel {
@@ -177,5 +179,15 @@ export function useReviewComments(params: Readonly<{
     const execute = React.useMemo(() => target && openedContent ? createReviewCommentExecutor(target.scope, openedContent) : undefined,
         [target, openedContent]);
     const snapshots = useReviewCommentTargets({ targets, enabled, refresh, execute, addressedCommentId: params.addressedCommentId });
-    return snapshots[0] ?? EMPTY_REVIEW_COMMENTS_MODEL;
+    const model = snapshots[0] ?? EMPTY_REVIEW_COMMENTS_MODEL;
+    const continueReading = enabled && params.loadAll && model.status === 'loaded' && model.cursor != null && !model.loadMoreFailed;
+    React.useEffect(() => {
+        if (!target || !continueReading) return;
+        const controller = new AbortController();
+        // The owner surfaces continuation errors and retains the cursor for the Retry action.
+        fireAndForget(loadRemainingReviewRunComments({ ...target, execute }, controller.signal).catch(() => undefined),
+            { tag: 'useReviewComments.loadRemaining' });
+        return () => controller.abort();
+    }, [continueReading, execute, target]);
+    return model;
 }

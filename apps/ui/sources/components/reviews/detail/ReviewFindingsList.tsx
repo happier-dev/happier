@@ -129,10 +129,10 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
       ).map((id) => ({
         id,
         label: id === 'all' ? t('common.all') : id === 'fixed' ? t('reviewWalkthrough.detail.fixed') : reviewFindingDecisionLabel(id),
-        ...((counts.get(id) ?? 0) > 0 ? { count: String(counts.get(id)) } : {}),
+        ...(!props.hasMore && (counts.get(id) ?? 0) > 0 ? { count: String(counts.get(id)) } : {}),
         testID: `review-findings:filter:${id}`,
       })),
-    [counts],
+    [counts, props.hasMore],
   );
   const active = tabs.some((tab) => tab.id === filter) ? filter : 'all';
   const groups = React.useMemo(() => {
@@ -170,8 +170,8 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
     multiple: { store: selectionStore, retainedSelectionKeys: eligibleKeys }, isItemDisabled: () => disabled,
   } : undefined, [selectionStore, eligibleKeys, disabled]);
   const sections = React.useMemo(() => groups.map(([group, rows]) => ({
-    key: group, title: t(`runPage.review.severityGroup.${group}`), count: rows.length, data: rows,
-  })), [groups]);
+    key: group, title: t(`runPage.review.severityGroup.${group}`), count: props.hasMore ? undefined : rows.length, data: rows,
+  })), [groups, props.hasMore]);
   const renderItem = React.useCallback((row: ReviewFindingsListRow, index: number) =>
     <FindingRow rowId={row.rowId} divided={index > 0} renderRow={props.renderRow} disabled={disabled} />,
   [props.renderRow, disabled]);

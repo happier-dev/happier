@@ -313,13 +313,25 @@ export function loadMoreReviewRunComments(params: LoadParams): Promise<void> {
     return entry.snapshot.cursor ? loadReviewRunCommentsPage(params, entry.snapshot.cursor) : Promise.resolve();
 }
 
-function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise<void> {
+/** Keep using the shared cursor while the full Findings page is presented. */
+export async function loadRemainingReviewRunComments(params: LoadParams, signal: AbortSignal): Promise<void> {
+    const entry = entryFor(params);
+    while (!signal.aborted) {
+        if (entry.inFlight) await entry.inFlight;
+        if (signal.aborted || entry.snapshot.status !== 'loaded' || !entry.snapshot.cursor || entry.snapshot.loadMoreFailed) return;
+        await loadReviewRunCommentsPage(params, entry.snapshot.cursor, signal);
+    }
+}
+
+function loadReviewRunCommentsPage(params: LoadParams, cursor?: string, signal?: AbortSignal): Promise<void> {
     const entry = entryFor(params);
     if (entry.inFlight) return params.commentIds?.length
         ? entry.inFlight.then(() => ensureReviewRunComments(params))
         : entry.inFlight;
     const execute = resolveReviewCommentExecutor(params.scope, params.execute);
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
     entry.controller = controller;
     const revisionsBeforeRead = new Map(entry.snapshot.comments.map((comment) => [comment.id, comment.serverRevision]));
     if (entry.snapshot.status === 'idle' || entry.snapshot.status === 'failed') publish(entry, { ...entry.snapshot, status: 'loading' });
@@ -376,9 +388,13 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
             if (failure) throw createActionExecuteFailureError(failure);
             throw new Error('review_run_comments_unavailable', { cause });
         } finally {
+            signal?.removeEventListener('abort', abort);
             if (entry.controller === controller) {
                 entry.controller = null;
                 entry.inFlight = null;
+                if (controller.signal.aborted && entry.snapshot.loadingMore) {
+                    publish(entry, { ...entry.snapshot, loadingMore: false });
+                }
             }
         }
     })();

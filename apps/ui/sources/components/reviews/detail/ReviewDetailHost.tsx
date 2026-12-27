@@ -535,6 +535,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     reviewId: record?.reviewId ?? (openingRecord ? reviewId : null),
     openedContent: props.openedContent ?? pendingContent,
     enabled: presented && tab !== 'runs',
+    loadAll: tab === 'findings' && props.presentation !== 'embedded' && !props.focusThreadId,
     addressedCommentId: props.focusThreadId,
   });
   // A link can name a Home this device doesn't know, is signed out of or can't read: that Home settles, never loads.
@@ -792,7 +793,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     previousFindingListRows.current = rows;
     return rows;
   }, [findings.rows]);
-  const fixedCount = React.useMemo(() => findings.rows.filter(row => row.fixed).length, [findings.rows]);
+  const fixedCount = React.useMemo(() => comments.cursor ? undefined : findings.rows.filter(row => row.fixed).length,
+    [comments.cursor, findings.rows]);
   const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
   const openedFindingComment = openFinding && findingById.has(openFinding) ? commentById.get(openFinding) : undefined;
   const seenBefore = useReviewHistory({ reviewId: record?.reviewId ?? artifact.id,
@@ -999,7 +1001,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // One primary (lab `detail-findings`): Submit review when the Review asks it of you; otherwise "Implement N fixes"
   // once a finding is accepted and not yet fixed. While findings still wait for a decision and none is accepted there
   // is no primary (the glance names the next step); New round leads only once the round is settled.
-  const implementAction = canEdit && findings.implement.count > 0 ? {
+  const implementAction = canEdit && !comments.cursor && findings.implement.count > 0 ? {
     title: t('runPage.review.implementFixes', { count: findings.implement.count }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy, onPress: implementFindings } : null;
   const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), loading: newRound.starting,
@@ -1121,7 +1123,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={hasQuestions} hasMore={comments.cursor != null}
               revealRequest={!phone && linkedFindingReveal?.key === openFinding && linkedFindingReveal !== handledFindingReveal
                 ? linkedFindingReveal : undefined}
-              selection={listSelection}
+              selection={comments.cursor ? undefined : listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
             // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says it
@@ -1151,8 +1153,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {comments.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
           action={{ label: t('common.retry'), onPress: () => void comments.refresh() }} /> : null}
         {comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
-          label={t(comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')} onPress={() => void comments.loadMore()} /> : null}
-        {!embedded && canEdit && selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
+          label={t(comments.loadingMore ? 'common.loading' : comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')}
+          onPress={() => void comments.loadMore()} /> : null}
+        {!embedded && canEdit && selecting && !comments.cursor ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         {questionRunsLoading
           ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
         {questionRuns.state.kind === 'unavailable' && !(canRecoverFromDirectRun && questionRuns.state.reason === 'read_failed')
@@ -1222,7 +1225,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }
   // Select mode's one bottom bar (lab `detail-bulk`): the decision verbs for the selected findings, pinned over the
   // page's bottom; applying the decided fixes stays the header's primary, and the rare actions wait under "…".
-  const bulkBar = canEdit ? <ReviewFindingBulkBar store={selectionStore} pending={comments.pending}
+  const bulkBar = canEdit && !comments.cursor ? <ReviewFindingBulkBar store={selectionStore} pending={comments.pending}
     scope={scope} onDecide={findings.onDecideMany} onCreateTask={findings.createTask} /> : null;
   return (
     <ReviewArtifactPageContent artifact={artifact} addressedScope={props.addressedScope} onDeleted={props.onDeleted}
