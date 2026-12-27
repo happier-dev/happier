@@ -5,7 +5,7 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { SessionIdSchema } from '../idsV1.js';
 import { SESSION_FOLLOW_ERROR_CODES_V1 } from './api.js';
 import { FollowPolicyV1Schema } from './sessionFollowPolicyV1.js';
-import { FollowListPageResultFieldsV1 } from './sessionFollowListV1.js';
+import { FollowListPageResultFieldsV1, FollowListQueryV1Schema } from './sessionFollowListV1.js';
 import { FollowSourceRefV1Schema } from './sessionDeliveryMuteV1.js';
 
 const FollowSessionIdSchema = asProtocolZod(SessionIdSchema);
@@ -83,9 +83,19 @@ export const FollowSourceRelationV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type FollowSourceRelationV1 = z.infer<typeof FollowSourceRelationV1Schema>;
 
-/** `GET /v2/sessions/:destinationSessionId/follows/sessions` takes no input. */
+export const ListSessionFollowSourcesQuerySchema = lazyZodSchema(() => z.strictObject({
+  ...FollowListQueryV1Schema.shape,
+  projection: z.optional(z.literal('recovery')),
+}));
+export type ListSessionFollowSourcesQuery = z.infer<typeof ListSessionFollowSourcesQuerySchema>;
+
 export const ListSessionFollowSourcesResponseSchema = lazyZodSchema(() => z.strictObject({ sources: z.array(FollowSourceRelationV1Schema), ...FollowListPageResultFieldsV1 }));
 export type ListSessionFollowSourcesResponse = z.infer<typeof ListSessionFollowSourcesResponseSchema>;
+/** Durable Follow eligibility, before any live source observation. */
+export const ListSessionFollowSourcesRecoveryResponseSchema = lazyZodSchema(() => z.strictObject({
+  sources: z.array(z.strictObject({ source: FollowSourceRefV1Schema, deliveryState: SessionFollowSourceDeliveryStateV1Schema })),
+  ...FollowListPageResultFieldsV1,
+}));
 export const GetOtherSessionFollowSourceResponseSchema = lazyZodSchema(() => z.strictObject({
   source: z.nullable(OtherSessionFollowSourceV1Schema),
 }));

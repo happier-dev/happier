@@ -17,7 +17,7 @@ import { AutonomousExchangeStateV1Schema, createAutonomousExchangeStateV1,
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
-import { type FollowSourceRelationV1, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { type FollowSourceRelationV1, type ListSessionFollowSourcesQuery, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { type SessionFollowSourceProjectionRequestV1, type SessionFollowSourceProjectionResponseV1, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -798,6 +798,7 @@ export async function listSessionFollowSources(input: Readonly<{
     accountId: string;
     destinationSessionId: string;
     authentication: SessionAccessAuthentication;
+    projection?: ListSessionFollowSourcesQuery['projection'];
 }> & FollowListRequestV1): Promise<SessionFollowSourceResult<Readonly<{ sources: readonly FollowSourceRelationV1[]; continuation?: string }>>> {
     let selection: FollowListRequestV1, scope: string, after: string | undefined;
     try {
@@ -875,7 +876,7 @@ export async function listSessionFollowSources(input: Readonly<{
         return { ok: true, value: { sources: visible, ...(page.continuation
             ? { continuation: sealSessionFollowListCursor(scope, page.continuation) } : {}) } };
     }, materialize: async captured => {
-        if (!captured.ok) return captured;
+        if (!captured.ok || input.projection === 'recovery') return captured;
         const runFrontiers = await readExecutionRunFollowProjectionFrontiers({ ...input, sources: captured.value.sources });
         if (!runEdges.size) return captured;
         return inReadSnapshot(async tx => {

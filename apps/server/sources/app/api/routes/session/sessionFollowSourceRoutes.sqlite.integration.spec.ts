@@ -371,6 +371,33 @@ describe('Session Follow source routes', () => {
             }
             terminal = true;
             await db.automationRun.update({ where: { id: run.id }, data: { revision: 4, state: outcome } });
+            if (kind === 'execution_run') {
+                const listPath = `/v2/sessions/${destination.id}/follows/sessions?limit=1`;
+                frontierRequests.length = 0;
+                const display = await app.inject({ method: 'GET', url: listPath });
+                const displayOccurrence = await read();
+                expect(display.statusCode, display.body).toBe(200);
+                expect(display.json().sources).toMatchObject([{ sourceAvailability: 'available', hasPendingUpdates: true }]);
+                const listedSource = display.json().sources[0].source;
+                expect(frontierRequests).toEqual([listedSource.runId, 'followed-run']);
+
+                frontierRequests.length = 0;
+                const recovery = await app.inject({ method: 'GET', url: `${listPath}&projection=recovery` });
+                expect(recovery.statusCode, recovery.body).toBe(200);
+                expect(recovery.json()).toEqual({ sources: [{ source: listedSource, deliveryState: 'eligible' }], continuation: expect.any(String) });
+                expect(frontierRequests).toEqual([]);
+                const recoveryOccurrence = await read();
+                expect(recoveryOccurrence.body).toBe(displayOccurrence.body);
+                expect(frontierRequests).toEqual(['followed-run']);
+                const next = await app.inject({ method: 'GET', url: `${listPath}&projection=recovery&cursor=${encodeURIComponent(recovery.json().continuation)}` });
+                expect(next.statusCode, next.body).toBe(200);
+                expect(next.json()).toEqual({ sources: [{ source: { ...listedSource,
+                    runId: listedSource.runId === 'followed-run' ? 'unrelated-run' : 'followed-run' }, deliveryState: 'eligible' }] });
+                expect(frontierRequests).toEqual(['followed-run']);
+                const displayAfter = await app.inject({ method: 'GET', url: listPath });
+                // Cursor sealing uses fresh randomness on every page read.
+                expect(JSON.stringify(displayAfter.json().sources)).toBe(JSON.stringify(display.json().sources));
+            }
             const response = await read();
             expect(response.statusCode, response.body).toBe(200);
             if (kind === 'execution_run') {

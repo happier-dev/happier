@@ -1,4 +1,4 @@
-import { GetOtherSessionFollowSourceResponseSchema, ListSessionFollowSourcesResponseSchema, RemoveSessionFollowSourceResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceRequestSchema, SetSessionFollowSourceResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { GetOtherSessionFollowSourceResponseSchema, ListSessionFollowSourcesQuerySchema, ListSessionFollowSourcesRecoveryResponseSchema, ListSessionFollowSourcesResponseSchema, RemoveSessionFollowSourceResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceRequestSchema, SetSessionFollowSourceResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { parseOtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { SessionFollowSourceProjectionRequestV1Schema, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInactiveResponseV1Schema, SessionFollowPendingReceiversResponseV1Schema,
@@ -9,7 +9,7 @@ import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInacti
     SessionFollowRunOccurrenceRoutesQueryV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { z } from "zod/mini";
 import { FollowListActionOutputV1Schema } from '@happier-dev/protocol/sessions/follow/actions';
-import { FollowListPageQueryV1Schema, FollowListQueryV1Schema, parseFollowListQueryV1, type FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
+import { FollowListPageQueryV1Schema, parseFollowListQueryV1, type FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -362,15 +362,17 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
             restrictedCredentialBinding: { scope: 'session', session: 'params.destinationSessionId', allowSessionRuntime: false } },
         schema: {
             params: destinationParamsSchema,
-            querystring: FollowListQueryV1Schema,
-            response: { 200: ListSessionFollowSourcesResponseSchema, ...errorResponses },
+            querystring: ListSessionFollowSourcesQuerySchema,
+            response: { 200: z.union([ListSessionFollowSourcesResponseSchema, ListSessionFollowSourcesRecoveryResponseSchema]), ...errorResponses },
         },
     }, async (request, reply) => {
         const params = destinationParamsSchema.safeParse(request.params);
+        const requestQuery = ListSessionFollowSourcesQuerySchema.safeParse(request.query);
+        if (!params.success || !requestQuery.success) return reply.code(400).send({ error: 'invalid_parameters' });
+        const { projection, ...listQuery } = requestQuery.data;
         let query: FollowListRequestV1;
-        try { query = parseFollowListQueryV1(request.query); }
+        try { query = parseFollowListQueryV1(listQuery); }
         catch { return reply.code(400).send({ error: 'invalid_parameters' }); }
-        if (!params.success) return reply.code(400).send({ error: "invalid_parameters" });
 
         const result = await listSessionFollowSources({
             app,
@@ -378,8 +380,18 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
             destinationSessionId: params.data.destinationSessionId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             ...query,
+            projection,
         });
         if (!result.ok) return reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        if (projection === 'recovery') {
+            return reply.send(ListSessionFollowSourcesRecoveryResponseSchema.parse({
+                ...result.value,
+                sources: result.value.sources.map(row => ({
+                    source: 'source' in row ? row.source : { kind: 'session', sessionId: row.sourceSessionId },
+                    deliveryState: row.deliveryState,
+                })),
+            }));
+        }
         return reply.send(ListSessionFollowSourcesResponseSchema.parse(result.value));
     });
 
