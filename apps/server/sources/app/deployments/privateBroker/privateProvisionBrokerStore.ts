@@ -87,7 +87,7 @@ function json(value: unknown): string {
 function formFromRow(row: FormRow): PrivateProvisionForm {
     return { brokerId: row.broker_id, armId: row.arm_id, homeId: row.home_id, accountId: row.account_id, serializedArm: row.serialized_arm };
 }
-/** A due time that was closed before anything was made has no entry and no computer to speak of. */
+/** A due time closed or refused before a launch was recorded has no computer to operate on. */
 function operationFromRow(row: OperationRow | undefined): PrivateProvisionOperation | undefined {
     return !row || row.provider_id === null || row.launch === null || row.expires_at === null ? undefined : {
         operationId: row.operation_id, scheduledFor: Number(row.scheduled_for), provider: row.provider_id, launch: row.launch,
@@ -164,17 +164,21 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             /** The provider entry the Home named, and what the Broker's own list makes with it; null when it makes nothing new there. */
             provider: string; launch: HomeComputerLaunch | null;
         }>): Promise<Readonly<{ kind: 'admitted'; operation: PrivateProvisionOperation; nativeResult?: AcquireResultV1 }>
-            | Readonly<{ kind: 'replay'; result: unknown }> | null> {
+            | Readonly<{ kind: 'refused'; code: string }> | Readonly<{ kind: 'replay'; result: unknown }> | null> {
             const { brokerId, armId, operationId, scheduledFor, leaseExpiresAt, provider, launch } = input;
             const admittedAt = now();
             const expiresAt = Math.min(leaseExpiresAt, admittedAt + input.maxLeaseSeconds * 1_000);
-            if (launch !== null && expiresAt > admittedAt) {
+            if (expiresAt > admittedAt) {
+                // Only the fresh admission can record that an unavailable entry never reached a provider.
+                const refusal = launch === null ? { kind: 'rejected', code: 'provider_unavailable' } satisfies AcquireResultV1 : null;
                 const { rows } = await pool.query<OperationRow>(`WITH active AS (${activeForm})
                     INSERT INTO broker_computer_operation
-                        (operation_id, broker_id, arm_id, scheduled_for, provider_id, launch, lease_expires_at, expires_at)
-                    SELECT $3, broker_id, arm_id, $4::bigint, $5, $6::jsonb, $7::bigint, $8::bigint FROM active
+                        (operation_id, broker_id, arm_id, scheduled_for, provider_id, launch, lease_expires_at, expires_at, result)
+                    SELECT $3, broker_id, arm_id, $4::bigint, $5, $6::jsonb, $7::bigint, $8::bigint, $9::jsonb FROM active
                     ON CONFLICT DO NOTHING RETURNING *`,
-                [brokerId, armId, operationId, scheduledFor, provider, json(launch), leaseExpiresAt, expiresAt]);
+                [brokerId, armId, operationId, scheduledFor, provider, launch && json(launch), leaseExpiresAt, expiresAt,
+                    refusal && json(refusal)]);
+                if (rows[0] && refusal) return { kind: 'refused', code: refusal.code };
                 const admitted = operationFromRow(rows[0]);
                 if (admitted) return { kind: 'admitted', operation: admitted };
             }
@@ -196,11 +200,13 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                     json({ kind: 'unknown', recovery: { reference: operationId, reason: 'unanswered_request' } } satisfies AcquireResultV1)]);
                 row = await readRow(operationId);
             }
+            if (row?.provider_id !== provider) return null;
+            const native = row.result == null ? undefined : AcquireResultV1Schema.safeParse(row.result);
+            if (native?.success && native.data.kind === 'rejected') return { kind: 'refused', code: native.data.code };
             const operation = operationFromRow(row);
-            if (operation?.provider !== provider) return null;
+            if (!operation) return null;
             if (operation.result == null) return { kind: 'admitted', operation };
-            const native = AcquireResultV1Schema.safeParse(operation.result);
-            if (native.success) return { kind: 'admitted', operation, nativeResult: native.data };
+            if (native?.success) return { kind: 'admitted', operation, nativeResult: native.data };
             return privateProvisionCleanedSchema.safeParse(operation.result).success ? null : { kind: 'replay', result: operation.result };
         },
         /**

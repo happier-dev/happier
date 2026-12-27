@@ -269,7 +269,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             return await verifyStoredProvisionReceipt(consumed.result, occurrence) ?? reply.code(503).send(brokerUncertain());
         }
         const nothingMade = (code: string) => ({ state: 'nothing_made', code }) satisfies z.input<typeof PrivateProvisionBrokerOperationResultV1Schema>;
-        if (consumed.nativeResult?.kind === 'rejected') return nothingMade(consumed.nativeResult.code);
+        if (consumed.kind === 'refused') return nothingMade(consumed.code);
         const abort = createRequestAbortSignal(reply);
         try {
             let receipt: PrivateProvisionBrokerOperationReceiptV1 | null;

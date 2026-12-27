@@ -51,7 +51,6 @@ describe('private provision broker store', () => {
 
     it('gives a computer to another entry only after the first one refused it, and never twice', async () => {
         const { ask, operationId } = (await pin('moves')).due();
-        await expect(ask({ provider: 'first', launch: null }), 'nothing starts at an entry the Broker does not offer').resolves.toBeNull();
         await expect(ask(first)).resolves.toMatchObject({ kind: 'admitted', operation: { launch: first.launch } });
         await expect(ask(entry('second')), 'the first entry has not answered').resolves.toBeNull();
         await store.recordNativeProvisionResult(operationId, 'first', refusal);
@@ -73,6 +72,19 @@ describe('private provision broker store', () => {
         await store.recordNativeProvisionResult(waiting.operationId, 'first', refusal);
         await store.withdrawForm(withdrawn.form.brokerId, withdrawn.form.armId, receipt);
         await expect(waiting.ask(entry('second'))).resolves.toBeNull();
+    });
+
+    it('records an unavailable provider only on fresh admission and replays its refusal until the operation moves', async () => {
+        const { ask, operationId } = (await pin('unavailable')).due();
+        const unavailable = { provider: 'first', launch: null };
+        const answer = { kind: 'refused', code: 'provider_unavailable' };
+        await expect(ask(unavailable)).resolves.toEqual(answer);
+        await expect(store.readOperation(operationId)).resolves.toBeUndefined();
+        await expect(ask(first)).resolves.toEqual(answer);
+        await expect(ask({ ...unavailable, provider: 'elsewhere' })).resolves.toBeNull();
+        await expect(ask(entry('second'))).resolves.toMatchObject({ kind: 'admitted', operation: { provider: 'second' } });
+        await expect(ask(unavailable)).resolves.toBeNull();
+        await expect(ask(entry('third'))).resolves.toBeNull();
     });
 
     it('admits every due time of a form once, and answers a repeated request with what it made', async () => {

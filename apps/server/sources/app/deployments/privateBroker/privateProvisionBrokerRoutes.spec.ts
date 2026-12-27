@@ -239,8 +239,8 @@ describe('private provision broker arm route', () => {
             expect((await provision(otherSubmissionToken)).statusCode).toBe(403);
             expect((await provision(submissionToken, { armId: rejectedArm.armId })).statusCode).toBe(409);
             const unknownEntry = await provision(submissionToken);
-            expect(unknownEntry.statusCode, unknownEntry.body).toBe(409);
-            expect(unknownEntry.json()).toMatchObject({ errorCode: 'provider_unavailable' });
+            expect(unknownEntry.statusCode, unknownEntry.body).toBe(200);
+            expect(unknownEntry.json()).toEqual({ state: 'nothing_made', code: 'provider_unavailable' });
             // The clock of the person's device may run a little ahead.
             const pressedAt = Date.now() + 60_000;
             const press = await signPrivateProvisionBrokerPressV1(reference, pressedAt, random);
@@ -255,7 +255,8 @@ describe('private provision broker arm route', () => {
             }
             // A valid off-schedule press advances to provider selection.
             const valid = await provision(submissionToken, { scheduledFor: pressedAt, press });
-            expect(valid.json()).toMatchObject({ errorCode: 'provider_unavailable' });
+            expect(valid.statusCode, valid.body).toBe(200);
+            expect(valid.json()).toEqual({ state: 'nothing_made', code: 'provider_unavailable' });
             const withdrawal = await signPrivateProvisionBrokerArmWithdrawalV1(reference, Date.now(), random);
             const retired = await broker.app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
                 headers: { authorization: `Bearer ${submissionToken}` }, payload: { withdrawal } });

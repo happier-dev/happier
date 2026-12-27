@@ -1497,13 +1497,15 @@ Home reserves cloud computer hours for the signed size, payer and time, picks an
 entry with the same policy as for a plain Account, and sends the Broker only the
 entry's name. The Broker checks the signature, that the sealed setup, size, payer
 and time say the same. It takes provider,
-key and launch from its own settings and refuses a name it doesn't have there. It
-records the entry it used. It accepts another entry only after it has recorded
-that provider's refusal as the first answer, and tells Home so with
-`nothing_made`. Without an answer it stays at that entry. Start, Stop and cleanup
-use the recorded entry, also when the operator changed the order or stopped using
-that entry for new computers. The key of a removed entry must stay in the
-settings until its computers are gone.
+key and launch from its own settings. For a fresh operation with an unavailable
+entry or a missing key, it records a refusal before contacting a provider. The
+Broker also records a definite provider refusal when it is the first answer.
+Both refusals are returned to Home as `nothing_made`. Repeating the request for
+the same entry and lease replays the recorded refusal until the operation moves
+to the next entry. Without a definite refusal, Home stays at the recorded entry.
+Start, Stop and cleanup use the recorded entry even if the operator changed the
+order or stopped using that entry for new computers. The key of a removed entry
+must stay in the settings until its computers are gone.
 
 For each due time the Broker makes the Run's key itself. It seals the key for the
 person to the public key in their own arm, seals the start with that key to the new

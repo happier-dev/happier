@@ -72,7 +72,7 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
         /** Happens after the provider moved its delete time and before the Broker hears of it. */
         onRenewed?: () => Promise<void> } = { calls: [] };
     const brokerEnv: NodeJS.ProcessEnv = { ...computeProviderSettings(lists.broker, 'boat') };
-    const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId, key, computeEnv: brokerEnv,
+    const openBroker = () => createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId, key, computeEnv: brokerEnv,
         submissionTokens: [{ homeId, token: submitToken }],
         fetchProvider: async (url, init) => {
             const { origin, pathname } = new URL(String(url));
@@ -90,18 +90,30 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
             if (init?.method === 'PATCH') await vendor.onRenewed?.();
             return response;
         } });
+    let broker = await openBroker();
     closing.push(() => broker.close());
 
     const requests: Record<string, unknown>[] = [];
+    const transport: { firstProvision?: (send: () => Promise<Response>) => Promise<Response> } = {};
     const ask = async (path: string, payload: string, token = submitToken) => await broker.app.inject({ method: 'POST', url: path, payload,
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
     const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
         const { origin, pathname } = new URL(String(url));
         if (origin !== brokerOrigin) throw new Error(`The Home must ask only the Broker, not ${String(url)}`);
         requests.push(JSON.parse(String(init?.body)));
-        const response = await ask(pathname, String(init?.body));
-        if (vendor.losesRenewal && requests.at(-1)?.intent === 'renew') { vendor.losesRenewal = false; throw new TypeError('fetch failed'); }
-        return new Response(response.body, { status: response.statusCode });
+        const send = async () => {
+            const response = await ask(pathname, String(init?.body));
+            return new Response(response.body, { status: response.statusCode });
+        };
+        const request = requests.at(-1);
+        if (transport.firstProvision && request?.operation === 'managed.provision' && request.provider === 'first') {
+            const intercept = transport.firstProvision;
+            delete transport.firstProvision;
+            return await intercept(send);
+        }
+        const response = await send();
+        if (vendor.losesRenewal && request?.intent === 'renew') { vendor.losesRenewal = false; throw new TypeError('fetch failed'); }
+        return response;
     });
     closing.push(() => upstream.mockRestore());
     expect((await ask(PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, JSON.stringify({ arm }))).json()).toEqual({ state: 'armed' });
@@ -132,7 +144,11 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const errors: unknown[] = [];
     const row = () => db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
     return {
-        web, vendor, brokerEnv, managedId, row, automation: { accountId, automationId },
+        web, vendor, brokerEnv, managedId, row, transport, automation: { accountId, automationId },
+        async restartBroker() {
+            await broker.close();
+            broker = await openBroker();
+        },
         /** Everything the Home asked the Broker, in short. */
         asked: () => requests.map(({ operation, provider, intent }) => [operation, provider ?? intent].filter(Boolean).join(' ')),
         run: () => db.automationRun.findUniqueOrThrow({ where: { id: runId } }),
@@ -213,6 +229,51 @@ it('gets the computer from the next provider when the first one made nothing, an
     expect(new Set(vendor.calls.map(({ key }) => key))).toEqual(new Set(['key-of-second']));
 }, 120_000);
 
+const providerUnavailableRefusal = { state: 'nothing_made', code: 'provider_unavailable' };
+
+it.each(['entry', 'key'] as const)('uses the second provider when the first provider’s Broker %s is missing', async missing => {
+    const { web, vendor, brokerEnv, managedId, asked, lease, start, why } = await openHomeAndBroker({
+        home: ['first', 'second'], broker: missing === 'entry' ? ['second'] : ['first', 'second'],
+    });
+    if (missing === 'key') brokerEnv.HAPPIER_COMPUTE_PROVIDER_KEYS = computeProviderSettings(['second'], 'boat').HAPPIER_COMPUTE_PROVIDER_KEYS;
+    await start().settled();
+    expect(await lease(), why()).toMatchObject({ status: 'running', provider: 'second' });
+    expect(asked()).toEqual(['managed.provision first', 'managed.provision second', 'managed.provision.complete']);
+    expect([...web.sandboxes.values()].map(sandbox => sandbox.managedId)).toEqual([managedId]);
+    expect(web.state.created).toBe(1);
+    expect(new Set(vendor.calls.map(({ key }) => key))).toEqual(new Set(['key-of-second']));
+}, 120_000);
+
+it.each(['repeat', 'concurrent', 'restart'] as const)('replays the recorded refusal on %s and makes one computer at the next provider', async scenario => {
+    const { web, vendor, brokerEnv, managedId, transport, restartBroker, asked, lease, start, why } = await openHomeAndBroker({
+        home: ['first', 'second'], broker: ['second'],
+    });
+    const replies: { status: number; body: unknown }[] = [];
+    transport.firstProvision = async send => {
+        let responses: Response[];
+        if (scenario === 'concurrent') {
+            responses = await Promise.all([send(), send()]);
+        } else {
+            const first = await send();
+            // Replay the request before the Home sees any reply. The entry is available again by then.
+            Object.assign(brokerEnv, computeProviderSettings(['first', 'second'], 'boat'));
+            if (scenario === 'restart') await restartBroker();
+            responses = [first, await send()];
+        }
+        for (const response of responses) replies.push({ status: response.status, body: await response.clone().json() });
+        return responses[1]!;
+    };
+    await start().settled();
+    expect(replies).toEqual([
+        { status: 200, body: providerUnavailableRefusal }, { status: 200, body: providerUnavailableRefusal },
+    ]);
+    expect(await lease(), why()).toMatchObject({ status: 'running', provider: 'second' });
+    expect(asked()).toEqual(['managed.provision first', 'managed.provision second', 'managed.provision.complete']);
+    expect([...web.sandboxes.values()].map(sandbox => sandbox.managedId)).toEqual([managedId]);
+    expect(web.state.created).toBe(1);
+    expect(vendor.calls.filter(({ call }) => call === 'POST /api/v1/sandboxes').map(({ key }) => key)).toEqual(['key-of-second']);
+}, 120_000);
+
 it('ends the Run with no provider left when the bill at every one is unpaid, and tells the operator why', async () => {
     const { vendor, run, lease, start, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
     vendor.answersCreate = noCredit;
@@ -236,7 +297,7 @@ it.each(['after', 'before'] as const)('makes one computer at the first provider 
 }, 120_000);
 
 it('stays at a provider that did not answer, also when it refuses later and the Home asks for another', async () => {
-    const { web, vendor, asked, lease, start, askBrokerFor, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
+    const { web, vendor, brokerEnv, asked, lease, start, askBrokerFor, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
     let creates = 0;
     vendor.answersCreate = () => { if (++creates === 1) throw new TypeError('fetch failed'); return noCredit(); };
     const worker = start();
@@ -246,6 +307,9 @@ it('stays at a provider that did not answer, also when it refuses later and the 
     expect(await askBrokerFor('second')).toBe(403);
     expect(await askBrokerFor('first')).toBe(503);
     expect(await askBrokerFor('second'), why()).toBe(403);
+    Object.assign(brokerEnv, computeProviderSettings(['second'], 'boat'));
+    expect(await askBrokerFor('first')).toBe(409);
+    expect(await askBrokerFor('elsewhere')).toBe(409);
     expect(asked().filter(request => request.includes('second'))).toEqual([]);
     expect(await lease()).toMatchObject({ provider: 'first' });
     expect(web.state.created).toBe(0);
