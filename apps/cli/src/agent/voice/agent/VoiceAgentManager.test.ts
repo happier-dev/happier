@@ -4466,11 +4466,11 @@ describe('VoiceAgentManager', () => {
     const opened = { ok: true, status: 'opened', sessionId: destinationId };
     const persona = (id: string) => `Voice instructions for ${id}`;
     const streamDirectVoiceTurn = bindDirectVoiceTurn(() => async request => {
-      if (request.toolResults) {
+      if ('toolResults' in request) {
         expect(request.toolResults).toEqual([{ id: 'open-call', output: JSON.stringify(opened) }]);
         return { text: 'Opened Harbour list.', toolCalls: [] };
       }
-      if (request.text?.includes('What is this Session?')) {
+      if (request.text.includes('What is this Session?')) {
         expect(request.text).toContain(persona(destinationId));
         expect(request.text).not.toContain(persona(sourceId));
         return { text: 'This is Harbour list.', toolCalls: [] };
