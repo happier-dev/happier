@@ -632,7 +632,11 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             if (released) return;
             released = true;
             params.signal?.removeEventListener('abort', releaseOnce);
-            if (onCertificateRetired) entry.certificateRetirementListeners.delete(onCertificateRetired);
+            const listeners = replacementListeners.get(entry);
+            if (onCertificateRetired && listeners) {
+                listeners.delete(onCertificateRetired);
+                if (listeners.size === 0) replacementListeners.delete(entry);
+            }
             connectedListeners?.forEach((_callback, listener) => removeConnectedListener(listener));
             releaseEntryUse(entry);
         };
