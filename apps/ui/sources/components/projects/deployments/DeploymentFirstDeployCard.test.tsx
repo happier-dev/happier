@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { t } from '@/text';
 import {
@@ -36,7 +37,7 @@ vi.mock(
 
 afterEach(standardCleanup);
 
-const { DeploymentFirstDeployCardView } =
+const { DeploymentFirstDeployCardView, deploymentFirstDeployFooter } =
   await import('./DeploymentFirstDeployCard');
 type Phase = import('./DeploymentFirstDeployCard').DeploymentFirstDeployPhase;
 type Head = import('./DeploymentFirstDeployCard').DeploymentFirstDeployFramedHead;
@@ -951,6 +952,28 @@ describe('Cancel in the Deploy an app sheet (R6-LIVE D-1, D-2, N1)', () => {
       await sheet.settle(() => expect(sheet.head()?.cancel).toMatchObject({ busy: false, disabled: false }));
       await act(async () => sheet.head()!.cancel!.press());
       expect(asked).toEqual(['first', 'second']);
+    } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
+  });
+
+  it('shows why the interrupted build ended and offers another deploy in the same open sheet', async () => {
+    const sheet = await open(null, attempt('first', 'running'), true);
+    try {
+      await sheet.settle(() => expect(sheet.phases.at(-1)).toBe('deploying'));
+      const failed = { ...attempt('first', 'failed', [
+        { id: 'build', label: 'Build images', state: 'failed' }, STEPS[1],
+      ]), failure: {
+        code: 'machine_unavailable', phase: 'build', effectAttempted: false,
+        failureCause: { phase: 'deployment.controller', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null },
+      } };
+      await sheet.push([failed]);
+      await sheet.settle(() => expect(sheet.phases.at(-1)).toBe('failed'));
+      expect(sheet.head()).toMatchObject({
+        lead: expect.stringContaining(t('projects.deployments.nothingChanged')),
+        cancel: null,
+        canRetry: true,
+      });
+      expect(sheet.head()?.lead).toContain(readDeploymentRefusalRecoveryV1(failed.failure.code, failed.failure)?.remedy);
+      expect(deploymentFirstDeployFooter('failed', sheet.head()?.canRetry)).toEqual({ primary: 'retry', secondary: 'openEnvironment' });
     } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
   });
 

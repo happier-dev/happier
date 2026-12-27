@@ -19,6 +19,7 @@ import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protoc
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createDeploymentEnvironmentHeaderV1,
     createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DeploymentTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { configuration } from '@/configuration';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
@@ -75,7 +76,7 @@ import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopped' | 'removed' | 'partially-removed' = 'running',
-    homeInventoryMode?: 'plain' | 'e2ee', sourceCase?: 'reused-container' | 'foreign-environment' | 'mixed-service-sources', publishedPorts = true, noHealthcheck = false,
+    homeInventoryMode?: 'plain' | 'e2ee' | 'plainInterruptedBuild', sourceCase?: 'reused-container' | 'foreign-environment' | 'mixed-service-sources', publishedPorts = true, noHealthcheck = false,
     primaryService = 'app', appliedServiceExports: DeploymentServiceExportV1[] = [], restoration = false, prepareReadRole = false,
     referencePublication?: Readonly<{ host: string; port: string }>, includeUnreadableEnvironment = false, readTelemetryCollectorEndpoint?: () => string | null) {
     const root = await mkdtemp(join(tmpdir(), 'happier-retained-service-recovery-'));
@@ -92,6 +93,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         endpoints: [{ kind: 'https', url: serverUrl }],
     } });
     // Installed identity is an OS-file boundary; all source and service owners remain real.
+    const interruptedBuild = homeInventoryMode === 'plainInterruptedBuild';
     const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
     const installation = { machineId: 'machine-a', installationId: 'installation-a',
         publicKey: Buffer.from(installationKeys.publicKey).toString('base64url'),
@@ -99,8 +101,8 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: installation.installationId, createdAt: 1,
-        publicKey: prepareReadRole ? installation.publicKey : Buffer.alloc(32).toString('base64url'),
-        privateKey: prepareReadRole ? Buffer.from(installationKeys.secretKey).toString('base64url') : Buffer.alloc(64).toString('base64url') });
+        publicKey: prepareReadRole || interruptedBuild ? installation.publicKey : Buffer.alloc(32).toString('base64url'),
+        privateKey: prepareReadRole || interruptedBuild ? Buffer.from(installationKeys.secretKey).toString('base64url') : Buffer.alloc(64).toString('base64url') });
     const target = { serverId: profile.id, machineId: 'machine-a' };
     // Reload16: serving B reused the native container created from retained A.
     const sourceDeploymentId = sourceCase ? 'cmvxhjin9002amcvu7wok7vi1' : 'deployment-a';
@@ -201,6 +203,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         throw new Error(`Unexpected retained receipt: ${deploymentId}`);
     };
     let inventoryReads = 0;
+    let interruptedBuildState: string | undefined;
     const unreadableReads: string[] = [];
     const noticeRows = new Map<string, { id: string } & Record<string, unknown>>();
     const healthLog = vi.spyOn(logger, 'warnLocalFile');
@@ -216,23 +219,34 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
                 data: [{ engine: 'postgres', service: primaryService, version: '16', variables: { database: 'DB_NAME' } }] } } }) : undefined;
     let requester: Awaited<ReturnType<typeof createDeploymentChildRequesterHarness>> | undefined;
     if (homeInventoryMode) {
-        const mode = homeInventoryMode;
+        const mode = homeInventoryMode === 'e2ee' ? 'e2ee' : 'plain';
         const sealRecipient = credentials.encryption?.type === 'legacy' ? await createArtifactOwnerRecipientFixture({
             homeId: identity.homeServerIdentityId, accountId: 'owner', accountSecret: credentials.encryption.secret,
         }) : null;
         const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, key.dataKey));
-        const failed = createDeploymentReceiptDetailV1({ deployment: receiptHeader({
-            environmentId: environment.id, id: 'deployment-newer-failed', state: 'failed', revision: 2,
-            contentArtifactId: 'artifact-newer-failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
-            content: { ...receipt.content, machineResults: [] } });
-        const availableReceipts = [failed, receipt, ...(sourceCase === 'reused-container' || sourceCase === 'mixed-service-sources' ? [sourceReceipt] : [])];
+        const controller = { machineId: installation.machineId, installationId: installation.installationId };
+        const newer = createDeploymentReceiptDetailV1({ deployment: receiptHeader({
+            environmentId: environment.id, id: 'deployment-newer-failed', state: interruptedBuild ? 'outcome_unknown' : 'failed', revision: 2,
+            contentArtifactId: 'artifact-newer-failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002,
+            ...(interruptedBuild ? { requestedByAccountId: 'owner', acceptedExecution: { v: 1, controller, builder: controller } } : {}) }),
+            content: { ...receipt.content, machineResults: [],
+                ...(interruptedBuild ? { steps: [{ id: 'build', label: 'Build images', state: 'running' }],
+                    ownServer: { ...receipt.content.ownServer, stageLogs: [{ machineId: installation.machineId, installationId: installation.installationId,
+                        relativePath: '.happier/deploy.log', steps: [{ ref: 'build', range: { start: 0, end: null } }] }] } } : {}) } });
+        const availableReceipts = [newer, receipt, ...(sourceCase === 'reused-container' || sourceCase === 'mixed-service-sources' ? [sourceReceipt] : [])];
         // Home HTTP and Account Artifact storage are genuine boundaries. The
         // real history projection selects the serving version; source custody
         // opens its historical receipt through the mode-correct Artifact owner.
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             const path = new URL(request.url!).pathname;
+            if (interruptedBuild && path.endsWith('/transitions')) {
+                const transition = DeploymentTransitionInputV1Schema.parse(request.data);
+                interruptedBuildState = transition.state;
+                return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision,
+                    deploymentId: newer.deployment.id, deploymentRevision: newer.deployment.revision + 1, state: transition.state } };
+            }
             if (prepareReadRole && path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true,
                 grants: [], bindingPreparation: { runtimeInstallations: [installation], buildInstallation: installation } } };
             expect(request.method).toBe('GET');
@@ -351,11 +365,14 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         restoreServiceReferences?: RestoreOwnServerDeploymentServicesInput['restoreServiceReferences']) =>
         restoreOwnServerDeploymentServices({ ...target, installationId: 'installation-a', receipt, owner, signal,
             isCurrent: () => !signal.aborted, readReceipt, ...(restoreServiceReferences ? { restoreServiceReferences } : {}) });
+    const operations = interruptedBuild
+        ? createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => 'owner' }) : null;
     const runtime = createMachineServicesRuntime({ target,
         readMetadata: () => ({ status: 'ready', metadataVersion: 1, metadata: { serviceWatchesV1: { v: 1, watches: [] } } }),
         captureMetadataPort() { throw new Error('Read-only recovery must not write Machine metadata'); },
         restoreEnvironmentServices: (owner, signal, observations, environmentId) => homeInventoryMode
             ? restoreOwnServerServicesForHost({ ...observations, readTelemetryCollectorEndpoint, ...target, environmentId, installationId: 'installation-a', owner, signal,
+                ...(operations ? { readOperation: (operationId, context) => operations.readRestorePreparation({ operationId, context }) } : {}),
                 isCurrent: () => !signal.aborted, async resolveRuntime() { return { ...target, accountId: 'owner', credentials,
                     serverHttpBaseUrl: serverUrl, isCurrent: async () => !signal.aborted }; } })
             : recover(owner, signal),
@@ -372,7 +389,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
     const readInput = { ...target, environmentId: environment.id, deploymentId: receipt.deployment.id,
         targetLinkId: link.id, installationId: 'installation-a', service };
-    return { docker, runtime, reads, context, readInput, service, serviceFor,
+    return { docker, runtime, reads, context, readInput, service, serviceFor, get interruptedBuildState() { return interruptedBuildState; },
         async startExporter() {
             await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName, 'start', primaryService]);
         },
@@ -1051,10 +1068,14 @@ describe('retained Environment service recovery on first use', () => {
         } finally { await fixture.dispose(); }
     });
 
-    it.each([{ mode: 'plain', published: true }, { mode: 'e2ee', published: true },
+    it.each([{ mode: 'plain', published: true }, { mode: 'e2ee', published: true }, { mode: 'plainInterruptedBuild', published: true },
         { mode: 'plain', published: false }] as const)('finds the activated retained receipt through real $mode Home inventory (published=$published)', async ({ mode, published }) => {
         const fixture = await createRestartedEnvironmentFixture('running', mode, undefined, published);
         try {
+            if (mode === 'plainInterruptedBuild') {
+                await fixture.runtime.ensureEnvironmentServices();
+                expect(fixture.interruptedBuildState).toBe('failed');
+            }
             expect(await fixture.list()).toMatchObject({ kind: 'snapshot', services: [{ serviceId: fixture.service.serviceId,
                 state: 'healthy', health: { freshness: 'current' }, deployment: { deploymentId: 'deployment-a' },
                 configuration: { ports: published ? [

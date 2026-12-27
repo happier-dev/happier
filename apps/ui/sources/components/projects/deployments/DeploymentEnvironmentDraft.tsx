@@ -1586,7 +1586,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     const configureWaitingFor = draftStep !== 'configure' ? null
       : setupWaitsForMachine && !partialEnvironment && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
       : definitionWaitingFor ?? projectWaiting ?? platformWaiting;
-    const handoffFooter = handoffPhase ? deploymentFirstDeployFooter(handoffPhase.phase) : null;
     // A greyed Save says why (UI-FIDELITY-R2 F5b): the first thing still missing, in the order the page asks for it.
     const saveDisabledReason = !saveAction.disabled || saving || stepReview || partialEnvironment || createOutcomeUnknown ? null
       : configure.name.status !== 'valid' ? t('newApp.deploy.configureNeeds.name')
@@ -1622,14 +1621,18 @@ export const DeploymentEnvironmentDraft = React.memo(
         },
       });
     });
-    // "Build it automatically" is Setup's own Deploy, pressed once Setup stands on the saved Environment with that build.
+    // Both recovery presses use Setup's Deploy once it stands on the saved Environment.
     const deployRevised = useEventCallback(() => { setDeployingRevised(false); void save(); });
     React.useEffect(() => { if (deployingRevised) deployRevised(); }, [deployingRevised, deployRevised]);
     const pressStep = useEventCallback(() => {
       if (missingCompose && reviseSaved) { reviseSaved(true); setDeployingRevised(true); return; }
-      // The deploy card is the step now: Close leaves it running (it keeps going), as closing the dialog does. A failed or
-      // unconfirmed deploy's primary is the Environment, where its log, its fix and Deploy again are (R6 D13).
-      if (draftStep === 'deploying') { if (handoffFooter?.primary === 'openEnvironment') openHandoffEnvironment(); else props.onDiscard(); return; }
+      if (draftStep === 'deploying') {
+        if (handoffFooter?.primary === 'retry') {
+          if (!saving && reviseSaved) { reviseSaved(false); setDeployingRevised(true); }
+        } else if (handoffFooter?.primary === 'openEnvironment') openHandoffEnvironment();
+        else props.onDiscard();
+        return;
+      }
       if (draftStep !== 'where') { void save(); return; }
       if (!whereReady) return;
       if (connectServerSelected) {
@@ -1663,6 +1666,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       setConfigureVisited(true);
       setFormStep('configure');
     } : null;
+    const handoffFooter = handoffPhase ? deploymentFirstDeployFooter(handoffPhase.phase, runHead?.canRetry && reviseSaved !== null) : null;
     // Open Setup on a saved Environment is the first step again; only a question it asks can be backed out of.
     const revisingSetup = stepped && revising !== null && draftStep === 'configure' && !partialEnvironment && !createOutcomeUnknown
       && !stepReview ? revising : null;
@@ -1765,6 +1769,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           loading: saveAction.loading, testID: 'project-deployments.draft.deploy' }
         : draftStep === 'deploying' ? handoffFooter?.primary === 'openEnvironment' ? { title: t('projects.deployments.openEnvironment'),
           disabled: false, loading: false, testID: 'project-deployments.draft.openEnvironment' }
+          : handoffFooter?.primary === 'retry' ? { title: t('projects.deployments.receipt.deployAgain'),
+            disabled: saving, loading: false, testID: 'project-deployments.draft.retryDeploy' }
           : { title: t(handoffFooter?.primary === 'close' ? 'common.close' : 'common.done'), disabled: false, loading: false,
             testID: 'project-deployments.draft.done' }
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };

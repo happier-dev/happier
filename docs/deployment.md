@@ -2484,6 +2484,13 @@ its next write returns the Receipt to `running` and its real result settles it.
 Home refuses this after a Stop, while other work is in progress, or once a newer
 Receipt exists for the target. A controller process that restarted does not resume.
 
+In 0.3 development, startup also settles an interrupted Own server image build
+for the installed Account on its captured controller. The recorded build step
+must still be open, with no live Action operation or evidence that activation
+began. The signed failure updates the open deploy sheet, which says that nothing
+changed and offers Deploy again for the saved Environment. The preceding
+deployment keeps serving.
+
 When the controller loses its connection to a native child during preparation,
 the receipt names the source or build step if the same receipt revision still
 shows activation has not begun and no earlier rollout step changed what was

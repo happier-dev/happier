@@ -1158,6 +1158,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const at = (revision: number) => ({ ...request, expectedRevision: revision, receiptHeader: { ...held, revision } });
         const current = at(latest.deployment.revision);
         if (request.state === 'running') return current;
+        // A pre-activation failure can settle directly if the evidence it read is still current.
+        if (held.operation === 'deploy' && request.state === 'failed' && request.content?.failure?.effectAttempted === false) {
+            if (held.contentHeaderVersion !== latest.deployment.contentHeaderVersion
+                || held.contentBodyVersion !== latest.deployment.contentBodyVersion) return null;
+            return { ...current, receiptHeader: latest.deployment };
+        }
         // A provider can report its final result after Home released the effect slot.
         if (held.operation === 'deploy' && request.content?.platform) return { ...current, receiptHeader: latest.deployment };
         const running = await targetHost.writeTransition({ ...current, state: 'running', content: undefined });
@@ -1177,13 +1183,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (identity && accountId) {
                     const recovered = await settleInterruptedDeploymentReceiptForHost({ environmentId,
                         accountId, machineId: host.machineId, installationId: identity.installationId, context,
-                        operation, requestKey: input.requestKey }, {
+                        nextAction: { operation, requestKey: input.requestKey } }, {
                         readOperation: host.readOperation,
                         readReceipt: (header, context) => openDeploymentReceiptForHost(header, context, { open, assertCurrent }),
                         writeTransition: targetHost.writeTransition,
                         readInProgress: () => readReceiptsInProgress(environmentId, context),
                     });
-                    if (recovered) return recovered;
+                    if (recovered && !recovered.ok) return recovered;
                 }
             } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
         }
@@ -2335,6 +2341,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     }
 
     const deps = {
+        async settleInterruptedBuildOnRestore(receipt: DeploymentReceiptDetailV1, request: Readonly<{
+            accountId: string; installationId: string; context: ActionExecutorContext;
+        }>) {
+            if (!host.readOperation) return null;
+            return await settleInterruptedDeploymentReceiptForHost({ ...request, machineId: host.machineId,
+                environmentId: receipt.deployment.environmentId }, {
+                readInProgress: async () => [receipt.deployment], readOperation: host.readOperation,
+                readReceipt: async () => receipt, writeTransition: targetHost.writeTransition,
+            });
+        },
         deploymentTelemetrySet,
         deploymentChild,
         deploymentBackupAction: createDeploymentBackupActionForHost({ ...host, assertCurrent, backup: target.backup,

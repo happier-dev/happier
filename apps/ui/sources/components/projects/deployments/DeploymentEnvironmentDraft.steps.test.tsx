@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
 import { DEPLOY_HOST_DOCKER_ITEM } from '@happier-dev/protocol/deployments/deployHostReadiness';
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
   act,
   createMachineFixture,
@@ -33,8 +36,8 @@ const routerMock = await vi.hoisted(async () => {
 });
 vi.mock('expo-router', () => routerMock.module);
 
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { alwaysOnAccountPlanFixture } from '@/dev/testkit/fixtures/alwaysOnAccountPlan';
 
 const homes = createHomeGovernanceHarness();
@@ -72,7 +75,7 @@ const { ModalRoutePresentationContext } = await import('@/modal/context/ModalRou
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 describe('Environment draft hosted as steps (Deploy an app: Where → Setup, whose one press creates and deploys)', () => {
-  it.each(['created', 'outcome unknown'] as const)('preserves the draft across steps and handles Create ending as %s', async result => {
+  it.each(['created', 'outcome unknown', 'interrupted build'] as const)('preserves the draft across steps and handles %s', async result => {
     const serverId = await homes.addHome({
       name: 'Deploy',
       serverUrl: 'https://draft-steps.test',
@@ -191,6 +194,29 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           deployed.push(input);
           return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         } };
+      let buildReceipt = createDeploymentReceiptHeaderV1({ id: 'first-deploy', environmentId: 'created-environment', targetLinkId: 'runtime-link',
+        state: 'running', settledAtMs: undefined, contentArtifactId: 'build-receipt' });
+      if (result === 'interrupted build') {
+        const environment = createDeploymentEnvironmentHeaderV1({
+          id: 'created-environment', serverId: `srv_${'d'.repeat(32)}`, projectSourceId: 'created-project',
+          controllerMachineId: 'runtime', runtimeTargetLinkId: undefined,
+        });
+        await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+          header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' },
+          body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
+        homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', {
+          body: { ok: true, environment, targetLinks: [] },
+        });
+        await account.createArtifactDocument({ artifactId: buildReceipt.contentArtifactId,
+          header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Build images' },
+          body: JSON.stringify(createDeploymentReceiptDetailV1({ deployment: buildReceipt }).content) });
+        homes.answer(serverId, 'GET /v1/deployments/environments/created-environment/deployments', {
+          select: () => ({ body: { ok: true, items: [buildReceipt], nextCursor: null } }),
+        });
+        homes.answer(serverId, 'GET /v1/deployments/receipts/first-deploy', {
+          select: () => ({ body: { ok: true, deployment: buildReceipt } }),
+        });
+      }
       function SteppedDraft() {
         const projectChoice = useDeploymentProjectChoice({
           lifetime: account.accountLifetime,
@@ -259,7 +285,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       // Under deploy-flow-final-1203 (f-d1–f-d14), Setup renders the Release on connector and Environment name directly
       // without a collapsed More settings drawer; renaming Production → Staging with its switch untouched clears production.
       expect(screen.findByTestId('project-deployments.draft.releaseRule')).not.toBeNull();
-      if (result === 'created') {
+      if (result !== 'outcome unknown') {
         await act(async () => field('project-deployments.draft.nameField')!.props.onChangeText('Staging'));
       }
 
@@ -327,6 +353,36 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(frame().primary.title).toBe(translate('common.close'));
       expect(frame().secondary).toMatchObject({ testID: 'newApp.deploy.live.cancel',
         title: translate('projects.deployments.receipt.cancelAnyway') });
+
+      if (result === 'interrupted build') {
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        await act(async () => {
+          const { content } = createDeploymentReceiptDetailV1({ deployment: buildReceipt });
+          const updated = await account.updateArtifactDocument({
+            artifactId: 'build-receipt', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+            header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Build images' },
+            body: JSON.stringify({ ...content, steps: [{ id: 'build', label: 'Build images', state: 'failed' }],
+              failure: { code: 'machine_unavailable', phase: 'build', effectAttempted: false,
+                failureCause: { phase: 'deployment.controller', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null } } }),
+          });
+          if (!updated.ok) throw new Error(updated.errorCode);
+          buildReceipt = createDeploymentReceiptHeaderV1({ ...buildReceipt, state: 'failed', revision: 2,
+            settledAtMs: 2000, contentHeaderVersion: updated.revision.headerVersion, contentBodyVersion: updated.revision.bodyVersion });
+          publishHomeAccountChange(serverId, [buildDeploymentAccountChangeV1({
+            projectSourceId: 'created-project', environmentId: buildReceipt.environmentId, deploymentId: buildReceipt.id, revision: buildReceipt.revision,
+          }).entityId], { changeKinds: ['account'] });
+        });
+        await settle(() => expect(frame().handoff?.phase, JSON.stringify(homes.requests.map(({ method, path }) => [method, path])
+          .filter(([, path]) => path?.includes('/deployments/') || path?.includes('/artifacts')))).toBe('failed'));
+        await settle(() => expect(frame().primary.title).toBe(translate('projects.deployments.receipt.deployAgain')));
+        expect(frame().runHead?.lead).toContain(translate('projects.deployments.nothingChanged'));
+        await act(async () => frame().press());
+        await settle(() => expect(deployed).toHaveLength(2));
+        expect(deployed[1]).toEqual(expect.objectContaining({ environmentId: 'created-environment', targetLinkId: 'runtime-link' }));
+        expect(committed).toHaveLength(1);
+        await screen.unmount();
+        return;
+      }
 
       // Once it is live, the card's Add an address opens the Environment on its Domains add form.
       await act(async () => screen.findByType(DeploymentFirstDeployCard).props.onAddAddress());

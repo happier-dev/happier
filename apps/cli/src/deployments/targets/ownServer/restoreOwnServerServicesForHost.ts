@@ -4,6 +4,7 @@ import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import { getDeploymentTargetLinkCustodyLineageV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentMemberVersionProjectionV1 } from '@happier-dev/deployments';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -38,6 +39,7 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
     signal: AbortSignal;
     isCurrent(): boolean;
     resolveRuntime(signal: AbortSignal): Promise<MachineTerminalAccountReadRuntime | null>;
+    readOperation?(operationId: string, context: ActionExecutorContext): Promise<ActionOperationSnapshotV1 | null>;
     acquireServiceExportForward?: OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
     readTelemetryCollectorEndpoint?: RestoreOwnServerDeploymentServicesInput['readTelemetryCollectorEndpoint'];
     readHealthAlertSource?: DeploymentServiceHealthNoticeInput['readHealthAlertSource'];
@@ -82,10 +84,12 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
     };
     const host = { credentials: runtime.credentials, serverId: input.serverId,
         serverHttpBaseUrl: runtime.serverHttpBaseUrl, machineId: input.machineId,
+        readOperation: input.readOperation,
         resolveRequesterIdentity: async () => ({ kind: 'unknown' as const, reason: 'requester_authority_unavailable' as const }),
         acquirePluginRuntimeRegistryLease, acquireServiceExportForward: input.acquireServiceExportForward };
     const dependencies = createDaemonDeploymentActionDeps({ ...host, runtime: createOwnServerDeploymentRuntimeForHost(host) });
     const failures: EnvironmentServiceRecoveryRow[] = [];
+    const settlementFailures: unknown[] = [];
     let cursor: string | undefined;
     do {
         const page = DeploymentEnvironmentListResultV1Schema.parse(await deploymentAction!('deployments.environments.list',
@@ -130,8 +134,19 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                 }),
             });
             for await (const receipt of receiptHistory(input.signal, 4)) {
+                let observed = receipt;
+                if (opened.size === 0 && input.readOperation) {
+                    try {
+                        await assertCurrent();
+                        const settled = await dependencies.settleInterruptedBuildOnRestore(receipt, {
+                            accountId: runtime.accountId, installationId: input.installationId, context,
+                        });
+                        if (settled?.ok) observed = { ...receipt, deployment: { ...receipt.deployment, state: settled.state } };
+                        else if (settled) settlementFailures.push(createActionExecuteFailureError(settled));
+                    } catch (error) { settlementFailures.push(error); }
+                }
                 opened.set(receipt.deployment.id, receipt);
-                const complete = projection.addReceipt(receipt);
+                const complete = projection.addReceipt(observed);
                 if (complete || projection.getVersions()[input.machineId]?.deploymentId != null) break;
             }
             const version = projection.getVersions()[input.machineId];
@@ -182,5 +197,6 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
     await assertCurrent();
+    if (settlementFailures.length > 0) throw settlementFailures[0];
     return failures;
 }

@@ -3,7 +3,8 @@ import { readHomeRequestBody } from './homeRequestBody.testkit';
 import { z } from 'zod';
 import tweetnacl from 'tweetnacl';
 import axios from '@/api/client/credentialAxios';
-import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentContentV1Schema, DeploymentPlatformContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -17,6 +18,11 @@ import type { StoredCredentials } from '@/persistence';
 import * as installationStore from '@/daemon/identity/store';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { configuration } from '@/configuration';
+import { createMachineServicesRuntime } from '@/daemon/local/services/launch/machineServices';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { restoreOwnServerServicesForHost } from './targets/ownServer/restoreOwnServerServicesForHost';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -24,13 +30,19 @@ afterEach(() => vi.restoreAllMocks());
 // scoped operation custody, admission transport and signed settlement stay real.
 const cases = (['plain', 'e2ee'] as const).flatMap(mode =>
     ([['missing', false], ['missing', true], ['succeeded', false], ['failed', false], ['running', false]] as const)
-        .map(([operationState, existingFailure]) => ({ mode, operationState, existingFailure, providerHandoff: false, retry: false }))
+        .map(([operationState, existingFailure]) => ({ mode, operationState, existingFailure, providerHandoff: false, retry: false, restart: undefined as 'running' | 'outcome_unknown' | undefined, activationStarted: false }))
         .concat([
-            { mode, operationState: 'succeeded' as const, existingFailure: false, providerHandoff: true, retry: false },
-            { mode, operationState: 'succeeded' as const, existingFailure: false, providerHandoff: false, retry: true },
-        ]));
+            { mode, operationState: 'succeeded' as const, existingFailure: false, providerHandoff: true, retry: false, restart: undefined, activationStarted: false },
+            { mode, operationState: 'succeeded' as const, existingFailure: false, providerHandoff: false, retry: true, restart: undefined, activationStarted: false },
+            { mode, operationState: 'missing' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'running' as const, activationStarted: false },
+            { mode, operationState: 'missing' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'outcome_unknown' as const, activationStarted: false },
+            { mode, operationState: 'running' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'running' as const, activationStarted: false },
+            { mode, operationState: 'missing' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'outcome_unknown' as const, activationStarted: true },
+        ]).map(testCase => ({ ...testCase, offlineDuringSettle: false })));
+cases.push({ mode: 'plain', operationState: 'missing', existingFailure: false, providerHandoff: false, retry: false,
+    restart: 'running', activationStarted: false, offlineDuringSettle: true });
 it.each(cases)(
-    'settles interrupted native execution while retaining provider handoff ($mode / $operationState / existing reason: $existingFailure / provider: $providerHandoff / identical Promote retry: $retry)', async ({ mode, operationState, existingFailure, providerHandoff, retry }) => {
+    'recovers interrupted execution ($mode / $operationState / existing reason: $existingFailure / provider: $providerHandoff / identical Promote retry: $retry / daemon startup: $restart / activation: $activationStarted / offline during settle: $offlineDuringSettle)', async ({ mode, operationState, existingFailure, providerHandoff, retry, restart, activationStarted, offlineDuringSettle }) => {
     const token = `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
@@ -63,6 +75,24 @@ it.each(cases)(
         actionOperationId: 'old-operation', acceptedExecution: { v: 1,
             controller: { machineId: 'machine-a', installationId: identity.installationId },
             builder: { machineId: 'machine-a', installationId: identity.installationId } } });
+    const environment = createDeploymentEnvironmentHeaderV1({ id: receipt.deployment.environmentId,
+        runtimeTargetLinkId: receipt.deployment.targetLinkId });
+    const link = createDeploymentTargetLinkHeaderV1({ id: receipt.deployment.targetLinkId, environmentId: environment.id,
+        ...(restart ? { activeDeploymentId: undefined, state: 'configured' } : {}) });
+    if (restart) {
+        Object.assign(receipt.deployment, { operation: 'deploy', state: restart });
+        receipt.content = { ...receipt.content, images: [], machineResults: [],
+            steps: [{ id: 'build', label: 'Build images', state: 'running' }],
+            ownServer: { approvedInputBasis: { v: 1, environmentId: environment.id, environmentRevision: environment.revision,
+                targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
+                manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+                services: ['app'], profiles: [], members: [{ machineId: 'machine-a', installationId: identity.installationId }],
+                bindings: [], images: [], buildServices: ['app'] },
+            stageLogs: [{ machineId: 'machine-a', installationId: identity.installationId,
+                relativePath: '.happier/deploy.log', steps: [{ ref: 'build', range: { start: 0, end: null } },
+                    ...(activationStarted ? [{ ref: 'activate', range: { start: 10, end: null } }] : [])] }] } };
+        DeploymentContentV1Schema.parse(receipt.content);
+    }
     let nextOperationId = retry ? 'old-operation' : 'fresh-operation';
     const operations = createHostActionOperationRuntime({ machineId: 'machine-a', resolveAccountId: async () => 'owner',
         generateOperationId: () => nextOperationId });
@@ -100,10 +130,22 @@ it.each(cases)(
     });
     vi.spyOn(axios, 'request').mockImplementation(async request => {
         const path = new URL(request.url!).pathname;
+        if (restart && path === '/v1/deployments/environments') return { status: 200, data: {
+            ok: true, items: [environment], runtimeTargetLinks: [link], nextCursor: null, coverage: 'complete' } };
+        if (restart && path === `/v1/deployments/environments/${environment.id}`) return { status: 200, data: {
+            ok: true, environment, targetLinks: [link] } };
+        if (restart && path === `/v1/deployments/receipts/${receipt.deployment.id}`) return { status: 200, data: {
+            ok: true, deployment: receipt.deployment } };
         if (path.endsWith('/deployments') && request.method === 'GET')
-            return { status: 200, data: { ok: true, items: receipt.deployment.state === 'running' ? [receipt.deployment] : [], nextCursor: null } };
+            return { status: 200, data: { ok: true, items: restart || receipt.deployment.state === 'running' ? [receipt.deployment] : [], nextCursor: null } };
         if (path.endsWith('/transitions')) {
             const body = DeploymentTransitionInputV1Schema.parse(request.data);
+            if (offlineDuringSettle && receipt.deployment.state === 'running') {
+                receipt.deployment.state = 'outcome_unknown';
+                receipt.deployment.revision++;
+                return { status: 409, data: { ok: false, error: 'deployment_conflict' } };
+            }
+            if (offlineDuringSettle) expect(body.state).toBe('failed');
             writtenContent = body;
             receipt.deployment.state = body.state;
             receipt.deployment.revision++;
@@ -119,6 +161,38 @@ it.each(cases)(
         return { status: 200, data: { ok: true, environmentId: receipt.deployment.environmentId, revision: 2,
             deploymentId: 'fresh-receipt', deploymentRevision: 1, state: 'failed' } };
     });
+    if (restart) {
+        const target = { serverId: homeId, machineId: 'machine-a' };
+        const input = { ...target, installationId: identity.installationId, isCurrent: () => true,
+            async resolveRuntime() { return { serverId: homeId, machineId: 'machine-a', accountId: 'owner',
+                credentials, serverHttpBaseUrl: 'https://home.test' }; },
+            readOperation: (operationId: string, context: import('@happier-dev/protocol').ActionExecutorContext) =>
+                operations.readRestorePreparation({ operationId, context }) };
+        const plugin = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
+            controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const services = createMachineServicesRuntime({ target,
+            readMetadata: () => ({ status: 'ready', metadataVersion: 1, metadata: { serviceWatchesV1: { v: 1, watches: [] } } }),
+            captureMetadataPort() { throw new Error('Recovery must not write Machine metadata'); },
+            restoreEnvironmentServices: (owner, signal, observations) =>
+                restoreOwnServerServicesForHost({ ...observations, ...input, owner, signal }),
+        });
+        try { await services.ensureEnvironmentServices(); }
+        finally { await services.dispose(); await plugin.dispose(); }
+        if (operationState === 'running' || activationStarted) {
+            expect(receipt.deployment.state).toBe(restart);
+            expect(writtenContent).toBeUndefined();
+        } else {
+            expect(receipt.deployment.state).toBe('failed');
+            expect(writtenContent).toMatchObject({ kind: 'settle', expectedRevision: offlineDuringSettle ? 3 : 2, actionOperationId: 'old-operation' });
+            const stored = writtenContent!.contentUpdate!.body!;
+            const opened = resource.mode === 'plain' ? decodePlainArtifactStoredContent(stored)
+                : decryptWithDataKey(Buffer.from(stored, 'base64'), resource.dataKey);
+            expect(DeploymentContentV1Schema.parse(JSON.parse(z.object({ body: z.string() }).parse(opened).body))).toMatchObject({
+                steps: [{ id: 'build', state: 'failed' }], failure: { phase: 'build', effectAttempted: false },
+            });
+        }
+        return;
+    }
     const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home',
         serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
         readOperation: (operationId, context) => operations.readRestorePreparation({ operationId, context }),

@@ -4099,6 +4099,7 @@ export class ApiMachineClient {
                 const { restoreOwnServerServicesForHost } = await import('@/deployments/targets/ownServer/restoreOwnServerServicesForHost');
                 return await restoreOwnServerServicesForHost({ ...observations, serverId, machineId: this.machine.id, environmentId, installationId, owner, signal,
                     acquireServiceExportForward: this.lifecycleDependencies.acquireServiceExportForward,
+                    readOperation: (operationId, context) => this.readRestorePreparation({ operationId, context }),
                     resolveRuntime: async workSignal => {
                         let reason = 'unavailable';
                         const runtime = await this.resolveInstalledAccountRuntime(workSignal, undefined,

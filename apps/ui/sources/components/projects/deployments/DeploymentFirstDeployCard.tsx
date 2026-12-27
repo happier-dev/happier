@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/deployments';
 import type { HappierNodeOutlet } from '@happier-dev/plugin-ui/presentation';
 import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { readDeploymentFailureRecoverySentencesV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 import { t } from '@/text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -141,12 +142,13 @@ type FirstDeployCardProps = Readonly<{
  * A framed card's way on for its sheet's footer (lab f-e1, f-e3, f-e9): while it deploys, Close leaves it running beside
  * Cancel deploy; a deploy that needs a look leads to its Environment; one that ended needs nothing more.
  */
-export function deploymentFirstDeployFooter(phase: DeploymentFirstDeployPhase): Readonly<{
-  primary: 'close' | 'openEnvironment' | 'done'; secondary: 'cancelDeploy' | 'openEnvironment' | 'close';
+export function deploymentFirstDeployFooter(phase: DeploymentFirstDeployPhase, canRetry = false): Readonly<{
+  primary: 'close' | 'openEnvironment' | 'retry' | 'done'; secondary: 'cancelDeploy' | 'openEnvironment' | 'close';
 }> {
   switch (phase) {
     case 'deploying': return { primary: 'close', secondary: 'cancelDeploy' };
-    case 'failed':
+    case 'failed': if (canRetry) return { primary: 'retry', secondary: 'openEnvironment' };
+      return { primary: 'openEnvironment', secondary: 'close' };
     case 'unconfirmed': return { primary: 'openEnvironment', secondary: 'close' };
     case 'cancelled':
     case 'live': return { primary: 'done', secondary: 'openEnvironment' };
@@ -164,6 +166,7 @@ export type DeploymentFirstDeployFramedHead = Readonly<{
   lead: string | null;
   /** The running deploy's Cancel: busy from its press until the deploy settles. Null once nothing runs. */
   cancel: Readonly<{ busy: boolean; disabled: boolean; press: () => void }> | null;
+  canRetry?: true;
 }>;
 
 export function DeploymentFirstDeployCard(props: FirstDeployCardProps & Readonly<{ projectSourceId: string }>) {
@@ -336,6 +339,9 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   })();
   const effectiveRunCaption = props.runCaption ?? derivedRunCaption;
   const framed = props.framedInModal === true;
+  const failure = latest?.failure;
+  const interruptedBuild = phase === 'failed' && failure?.phase === 'build'
+    && readDeploymentFailureRecoverySentencesV1(failure.code, failure).action?.id === 'preparation_connection_lost';
   const latestFacts = latest ? readOpenedDeploymentHistoryReceiptFactsV1(latest) : null;
   const run = ((): DeploymentCardRun | null => {
     if (phase === 'live' || !controller) return null;
@@ -399,7 +405,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     return {
       kind,
       title: runningWords.title,
-      lead: runningWords.lead,
+      lead: interruptedBuild && runningWords.lead ? `${runningWords.lead} ${t('projects.deployments.nothingChanged')}` : runningWords.lead,
       steps,
       startedAtMs: kind === 'running' ? (latest?.startedAtMs ?? null) : null,
       ...(kind === 'cancelled' ? { dimmed: true } : {}),
@@ -426,8 +432,9 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const pressCancel = useEventCallback(cancellation.pressCancel);
   React.useEffect(() => {
     onFramedHead?.(headTitle === null ? null : { title: headTitle, lead: headLead,
+      ...(interruptedBuild ? { canRetry: true as const } : {}),
       cancel: offersCancel ? { busy: canceling, disabled: cancelDisabled, press: pressCancel } : null });
-  }, [onFramedHead, headTitle, headLead, offersCancel, canceling, cancelDisabled, pressCancel]);
+  }, [onFramedHead, headTitle, headLead, interruptedBuild, offersCancel, canceling, cancelDisabled, pressCancel]);
   if (phase === 'unconfirmed' && !framed) {
     // Happier lost the deploy's outcome (a Cancel the provider never confirmed): said as its receipt says it, never as
     // Serving now (R6 D12).
