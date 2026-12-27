@@ -34,6 +34,7 @@ import { FreshAccountProvisionAbort, provisionFreshAccountInTx } from "@/app/aut
 import {
     isEffectiveHomeAuthMethodActionEnabled,
     isEffectiveHomeAuthMethodActionEnabledInTx,
+    isResolvedHomeAuthMethodActionEnabled,
     resolveEffectiveHomeAuthMethodsInTx,
 } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { isAccountProvisionModePermittedByHomePolicy } from "@/app/auth/methods/effectiveAuthMethods";
@@ -411,12 +412,18 @@ function registerKeyChallengeAuthRoutesForPurpose(
                             ? "email_password"
                             : "key_challenge";
                     if (purpose.passwordProofOnly && verifiedMethodId !== "email_password") return null;
-                    if (purpose.tokenKind === "account" && !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                        env: requestHomeEnv,
-                        methodId: verifiedMethodId,
-                        actionId: "login",
-                        mode: "keyed",
-                    })) return null;
+                    let methodEnabled = true;
+                    if (purpose.tokenKind === "account") {
+                        const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, { env: requestHomeEnv });
+                        if (methods.status !== "ready") return null;
+                        methodEnabled = isResolvedHomeAuthMethodActionEnabled(methods, {
+                            methodId: verifiedMethodId, actionId: "login", mode: "keyed",
+                        });
+                        // Only the ordinary verifier's current sign-in can renew when key login is off.
+                        if (!methodEnabled && !(verifiedMethodId === "key_challenge" && (valid?.signIn || valid?.legacySignIn))) {
+                            return null;
+                        }
+                    }
                     const claimed = await claimAccountProofInTx(tx, expectedAccount.id);
                     if (claimed.encryptionMode !== expectedAccount.encryptionMode) throw new InvalidAccountKeyChallengeProof();
                     if (contentKeyBinding === null && claimed.encryptionMode === "e2ee") {
@@ -428,15 +435,15 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         await ensureSameServiceHomeEntryInTx(tx, { accountId: expectedAccount.id, preparation: directoryHome });
                     }
                     // A renewal keeps the sign-ins its still valid predecessor proved, a Team's company sign-in among them.
-                    const proved = { kind: "home_method", methodId: verifiedMethodId } as const;
+                    const proved = methodEnabled ? [{ kind: "home_method", methodId: verifiedMethodId } as const] : [];
                     const kept = valid?.authenticationEvidence?.filter(item => item.kind !== "home_method" || item.methodId !== verifiedMethodId) ?? [];
-                    const authenticationEvidence = kept.length === 0 ? [proved] : await mergeCurrentAuthenticationEvidenceInTx(tx, {
-                        env: requestHomeEnv, accountId: expectedAccount.id, initiating: kept, newlyVerified: [proved],
+                    const authenticationEvidence = kept.length === 0 ? proved : await mergeCurrentAuthenticationEvidenceInTx(tx, {
+                        env: requestHomeEnv, accountId: expectedAccount.id, initiating: kept, newlyVerified: proved,
                     });
                     return auth.createKeyChallengeTokenInTx(tx, expectedAccount.id, undefined, { signIn, signInMethod: verifiedMethodId,
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                        authenticationEvidence,
+                        ...(authenticationEvidence.length > 0 ? { authenticationEvidence } : {}),
                     });
                 }, {
                     // Credential proof and current Home login policy must describe one token-admission snapshot.

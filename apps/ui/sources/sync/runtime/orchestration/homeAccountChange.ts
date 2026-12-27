@@ -434,7 +434,9 @@ function retainsProvenKeyChallengeRenewal(original: AuthCredentials | null, next
         || !('secret' in original) || readCredentialAuthorityKind(original.token) !== 'account'
         || readCredentialAuthorityKind(next.token) !== 'account') return false;
     try {
-        return parseTokenPayload(original.token).sid === undefined
+        // A Home that switched key sign-in off renews the same sign-in without the evidence of that method.
+        const { sid } = parseTokenPayload(original.token);
+        return (sid === undefined || sid === parseTokenPayload(next.token).sid)
             && parseToken(original.token) === parseToken(next.token)
             && areCredentialsEqual({ ...original, token: next.token }, next);
     } catch {

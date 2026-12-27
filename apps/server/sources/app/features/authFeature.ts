@@ -97,9 +97,8 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
         effectiveMethodDecisions.find((m) => String(m?.id ?? "").trim().toLowerCase() === "key_challenge") ?? null;
     const keyChallengeLoginEnabled =
         keyChallengeMethod?.actions?.some((a: any) => a?.id === "login" && a?.enabled === true) === true;
-    const keyChallengeV2Available =
-        keyChallengeLoginEnabled
-        && readCachedServerIdentityIdForHotPath(env) !== null;
+    // The ordinary proof protocol also serves renewal when new key sign-ins are disabled.
+    const keyChallengeV2Available = readCachedServerIdentityIdForHotPath(env) !== null;
 
     const mtlsAdmission = resolveMtlsHomeAdmissionForDecisions(effectiveMethodDecisions);
     const mtlsGateEnabled = mtlsAdmission.keylessLogin;

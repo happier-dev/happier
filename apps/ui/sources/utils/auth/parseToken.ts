@@ -11,6 +11,16 @@ export function readTokenAccountId(credentials: Readonly<{ token: string }>): st
     catch { return undefined; }
 }
 
+/** Whether a token names an end that has passed. One without an end, or that can't be read, is the Home's to judge. */
+export function isTokenExpired(token: string): boolean {
+    try {
+        const { exp } = parseTokenPayload(token);
+        return typeof exp === 'number' && exp * 1000 <= Date.now();
+    } catch {
+        return false;
+    }
+}
+
 export function parseTokenPayload(token: string): Readonly<Record<string, unknown>> & { sub: string } {
     const parts = token.split('.');
     if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {

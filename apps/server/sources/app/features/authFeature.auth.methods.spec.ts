@@ -67,6 +67,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
         const feature = resolveAuthFeature({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_SERVER_IDENTITY_ID: "srv_disabled_key_challenge",
         } as NodeJS.ProcessEnv);
 
         const keyChallenge = getMethod(feature, "key_challenge");
@@ -77,7 +78,8 @@ describe("resolveAuthFeature (auth.methods)", () => {
         const signupMethods = feature?.capabilities?.auth?.signup?.methods ?? [];
         const anonymous = signupMethods.find((m: any) => String(m?.id ?? "").toLowerCase() === "anonymous") ?? null;
         expect(anonymous?.enabled).toBe(false);
-        expect(feature?.capabilities?.auth?.keyChallenge?.v2).toBe(false);
+        expect(feature?.features?.auth?.login?.keyChallenge?.enabled).toBe(false);
+        expect(feature?.capabilities?.auth?.keyChallenge?.v2).toBe(true);
     });
 
     it("disables mTLS provisioning when keyless auto-provision eligibility is not satisfied", () => {

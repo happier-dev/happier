@@ -18,6 +18,7 @@ import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/aut
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
+import { isTokenExpired } from '@/utils/auth/parseToken';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 
@@ -155,7 +156,10 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         // refusal as a challenge from another identity, so sign-in names it instead of failing bare.
         throw createHomeIdentityMismatchFailure();
     }
-    if (keyLoginDisabled) {
+    const replacesBearer = params.credentialTarget === 'ordinary_home'
+        && params.requireExistingAccount && params.expectedAccountId ? params.replacesBearer : undefined;
+    // Switching key sign-in off stops new sign-ins. A current one may still renew; the Home decides.
+    if (keyLoginDisabled && !(offersKeyChallenge && replacesBearer && !isTokenExpired(replacesBearer))) {
         throw createKeySignInUnavailableFailure('Authentication failed: key-challenge login is disabled on this server.');
     }
     if (!offersKeyChallenge) {
@@ -244,10 +248,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            ...(params.credentialTarget === 'ordinary_home'
-                && params.requireExistingAccount && params.expectedAccountId && params.replacesBearer
-                ? { Authorization: `Bearer ${params.replacesBearer}` }
-                : {}),
+            ...(replacesBearer ? { Authorization: `Bearer ${replacesBearer}` } : {}),
         },
         body: JSON.stringify({ ...body, ...contentBinding }),
     }, { includeAuth: false });
