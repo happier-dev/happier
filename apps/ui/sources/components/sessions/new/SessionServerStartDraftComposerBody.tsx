@@ -46,12 +46,13 @@ export function SessionServerStartDraftComposerBody(props: Readonly<{
     seed: SessionServerStartDraftSeed;
     model: SessionServerStartDraftRecipe;
     presentation?: 'fields' | 'chips';
+    showPlacement?: boolean;
     onMoveMachine?: (machineId: string, directory: string) => void;
 }>) {
     const machineCatalogReason = resolveRecipeCatalogMachineReason(props.model.facts.agentCatalog.failureReason);
     const showPlacementWarning = !props.model.machineReady && !machineCatalogReason;
     if (props.presentation === 'chips') return <ComposerChips model={props.model} onMoveMachine={props.onMoveMachine}
-        machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
+        showPlacement={props.showPlacement !== false} machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
     return <ComposerFields seed={props.seed} model={props.model}
         machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
 }
@@ -128,6 +129,7 @@ function resolveRecipeProjectionFailureTitle(reason: RecipeCatalogFailure): stri
 
 function ComposerChips(props: Readonly<{
     model: SessionServerStartDraftRecipe;
+    showPlacement: boolean;
     machineCatalogReason: string | null;
     showPlacementWarning: boolean;
     onMoveMachine?: (machineId: string, directory: string) => void;
@@ -160,7 +162,7 @@ function ComposerChips(props: Readonly<{
                 </View>
             ) : <RecipeAgentChoiceState model={props.model} machineCatalogReason={props.machineCatalogReason} loadingRows={1} />}
             {/* Machine and folder are New Session's two chips and pickers (owner 2026-11-12). */}
-            <SessionPlacementChips
+            {props.showPlacement ? <SessionPlacementChips
                 serverId={selectedTarget.serverId}
                 machine={machine}
                 path={directory}
@@ -168,7 +170,7 @@ function ComposerChips(props: Readonly<{
                 onSelectPath={changeDirectory}
                 onSelectNoFolder={clearDirectory}
                 {...(placementCandidates ? { placementCandidates } : {})}
-            />
+            /> : null}
             {showPlacementWarning ? (
                 <Text testID="server-start-draft-machine-not-ready" style={styles.note}>{t('newSession.recipeComposerMachineNotReady')}</Text>
             ) : null}

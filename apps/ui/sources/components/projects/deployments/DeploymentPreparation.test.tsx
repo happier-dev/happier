@@ -8,6 +8,7 @@ import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { ScmStatusSnapshotResponseSchema, createScmCapabilities } from '@happier-dev/protocol/scm';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { DeploymentPrepareInputV1Schema, type DeploymentPrepareResultV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
@@ -44,9 +45,7 @@ const { ProjectDeploymentsView } = await import('./ProjectDeploymentsBody');
 const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
 const { createDeploymentActions } = await import('./deploymentActions');
 const { buildScopedSessionRouteHref } = await import('@/hooks/session/sessionRouteServerScope');
-const { SessionServerStartDraftComposerModal } = await import('@/components/sessions/new/SessionServerStartDraftComposerModal');
 const { SessionAuthoringControls } = await import('@/components/sessions/authoring/controls/SessionAuthoringControls');
-const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { storage } = await import('@/sync/domains/state/storage');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const selectedRecipe = {
@@ -58,7 +57,7 @@ const selectedRecipe = {
 // Load the actual lazy Action graph during collection, outside the interaction's deadline.
 await import('@/sync/ops/actions/defaultActionExecutor');
 
-async function fixture({ observedWithoutCompose = false } = {}) {
+async function fixture({ observedWithoutCompose = false, availableAgents = true } = {}) {
   await homes.reset();
   router.resetParams(); router.spies.push.mockClear();
   const serverId = await homes.addHome({ name: 'Preparation', serverUrl: 'https://preparation-entry.test',
@@ -70,6 +69,9 @@ async function fixture({ observedWithoutCompose = false } = {}) {
       repository: { nameWithOwner: 'owner/app', visibility: 'private' }, protocol: 'https' },
   });
   homes.answer(serverId, 'GET /v1/projects/sources/project', { body: { ok: true, source, canManage: true } });
+  homes.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, {
+    body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } },
+  });
   const sourceRevision = { sourceId: source.id, revision: source.revision };
   const workspaceRefs = [{
     id: 'checkout', serverId, machineId: 'workspace-machine', rootPath: '/app', label: 'App checkout',
@@ -92,10 +94,10 @@ async function fixture({ observedWithoutCompose = false } = {}) {
       includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
   } });
   const account = await captureLazyActionAccountContext(serverId);
-  const inventory = createReadyMachineAgentInventoryFixture([
+  const inventory = createReadyMachineAgentInventoryFixture(availableAgents ? [
     { agentId: 'claude', title: 'Claude' },
     { agentId: 'codex', title: 'Codex' },
-  ]);
+  ] : []);
   scm.inventory = inventory.projection;
   scm.capabilities = inventory.capabilities;
   storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: 'workspace-machine', accountId: 'owner',
@@ -104,19 +106,16 @@ async function fixture({ observedWithoutCompose = false } = {}) {
   return { serverId, account, workspaceRefs };
 }
 async function waitReady(screen: Awaited<ReturnType<typeof renderAccountScreen>>) {
-  await waitForTestEvent(screen.subscribe, () => {
-    expect(screen.findByTestId('project-deployments.prepare.confirm')?.props.disabled).toBe(false);
+  await waitForHomeGovernance(() => {
+    expect(screen.findByTestId('project-deployments.prepare.confirm')?.props.disabled, screen.getTextContent()).toBe(false);
   });
 }
 
-async function submitSessionRecipe(screen: Awaited<ReturnType<typeof renderAccountScreen>>) {
+async function selectSessionRecipe(screen: Awaited<ReturnType<typeof renderAccountScreen>>) {
   await waitForTestEvent(screen.subscribe, () => {
     expect(screen.findAllByType(SessionAuthoringControls).length, screen.getTextContent()).toBeGreaterThan(0);
   });
   await act(async () => { screen.findAllByType(SessionAuthoringControls)[0]!.props.onChangeFields(selectedRecipe); });
-  const submit = () => screen.findAllByType(RoundButton).find(button => button.props.title === t('common.continue'));
-  await waitForTestEvent(screen.subscribe, () => { expect(submit()?.props.disabled).toBe(false); });
-  await act(async () => { submit()!.props.onPress(); });
 }
 
 
@@ -291,9 +290,9 @@ describe('deployment preparation entry', () => {
       lifetime={account.accountLifetime} projectSourceId="project" mode="prepare" /></ModalProvider>);
     try {
       await screen.pressByTestIdAsync('project-deployments.prepare.open');
+      await selectSessionRecipe(screen);
       await waitReady(screen);
       await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
-      await submitSessionRecipe(screen);
       await waitForTestEvent(screen.subscribe, () => {
         expect(screen.findByTestId('project-deployments.prepare.refused')).not.toBeNull();
       });
@@ -307,8 +306,47 @@ describe('deployment preparation entry', () => {
       expect(router.spies.push).not.toHaveBeenCalled();
     } finally { await screen.unmount(); account.dispose(); }
   });
-  it('opens the canonical Session recipe before dispatch and cancels without creating a Session', async () => {
+  it.each([false, true])('prefills the Session in Prepare and dispatches only on Ask an agent (cancel=%s)', async cancel => {
     const { serverId, account } = await fixture();
+    const { DeploymentPreparationEntry } = await import('./DeploymentPreparation');
+    const sessionRef = { serverId, sessionId: 'default-session' };
+    const execute = vi.fn((raw: unknown) => {
+      const input = DeploymentPrepareInputV1Schema.parse(raw);
+      expect(input.sessionDraft).toMatchObject({
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        permissionMode: 'default',
+        executionTarget: { serverId: `srv_${'7'.repeat(32)}`, machineId: 'workspace-machine' },
+        directory: { kind: 'path', path: '/app' },
+      });
+      return { kind: 'handedOff' as const, sessionRef };
+    });
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'workspace-machine',
+      actionId: 'deployments.prepare', tokenEpoch: 0, execute });
+    const screen = await renderAccountScreen(<ModalProvider><DeploymentPreparationEntry
+      lifetime={account.accountLifetime} projectSourceId="project" mode="prepare" /></ModalProvider>);
+    try {
+      await screen.pressByTestIdAsync('project-deployments.prepare.open');
+      await waitReady(screen);
+      expect(screen.findAllByType(SessionAuthoringControls)).toHaveLength(1);
+      expect(screen.getTextContent()).toContain('Claude');
+      expect(execute).not.toHaveBeenCalled();
+      if (cancel) {
+        await screen.pressByTestIdAsync('project-deployments.prepare.cancel');
+        expect(screen.findByTestId('project-deployments.prepare.sheet')).toBeNull();
+        expect(execute).not.toHaveBeenCalled();
+        expect(router.spies.push).not.toHaveBeenCalled();
+      } else {
+        await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
+        await waitForTestEvent(screen.subscribe, () => {
+          expect(router.spies.push).toHaveBeenCalledWith(buildScopedSessionRouteHref(sessionRef));
+        });
+        expect(execute).toHaveBeenCalledTimes(1);
+      }
+    } finally { await screen.unmount(); account.dispose(); }
+  });
+
+  it('explains why Ask an agent is disabled when the checkout Machine has no eligible agent', async () => {
+    const { serverId, account } = await fixture({ availableAgents: false });
     const { DeploymentPreparationEntry } = await import('./DeploymentPreparation');
     const execute = vi.fn(() => ({ kind: 'handedOff' as const, sessionRef: { serverId, sessionId: 'unexpected' } }));
     await answerExternalActionAccountForHome(homes, serverId, { machineId: 'workspace-machine',
@@ -317,16 +355,12 @@ describe('deployment preparation entry', () => {
       lifetime={account.accountLifetime} projectSourceId="project" mode="prepare" /></ModalProvider>);
     try {
       await screen.pressByTestIdAsync('project-deployments.prepare.open');
-      await waitReady(screen);
-      await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('App checkout'));
+      expect(screen.findByTestId('project-deployments.prepare.confirm')?.props.disabled).toBe(true);
       await waitForTestEvent(screen.subscribe, () => {
-        expect(screen.findAllByType(SessionServerStartDraftComposerModal).length + execute.mock.calls.length).toBeGreaterThan(0);
+        expect(screen.getTextContent()).toContain(t('newSession.recipeComposerNoEligibleAgents'));
       });
-      expect(screen.findAllByType(SessionServerStartDraftComposerModal)).toHaveLength(1);
       expect(execute).not.toHaveBeenCalled();
-      await act(async () => { screen.findByType(SessionServerStartDraftComposerModal).props.onResolve(null); });
-      expect(execute).not.toHaveBeenCalled();
-      expect(router.spies.push).not.toHaveBeenCalled();
     } finally { await screen.unmount(); account.dispose(); }
   });
 
@@ -353,9 +387,9 @@ describe('deployment preparation entry', () => {
       });
       expect(screen.findByTestId('project-deployments.import.open')).not.toBeNull();
       await screen.pressByTestIdAsync('project-deployments.prepare.open');
+      await selectSessionRecipe(screen);
       await waitReady(screen);
       await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
-      await submitSessionRecipe(screen);
       await waitForTestEvent(screen.subscribe, () => {
         expect(router.spies.push).toHaveBeenCalledWith(buildScopedSessionRouteHref(sessionRef));
       });
@@ -395,9 +429,9 @@ describe('deployment preparation entry', () => {
     try {
       const originalMount = control.mount;
       await screen.pressByTestIdAsync('project-deployments.prepare.open');
+      await selectSessionRecipe(screen);
       await waitReady(screen);
       await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
-      await submitSessionRecipe(screen);
       await waitForTestEvent(screen.subscribe, () => {
         expect(router.spies.push).toHaveBeenCalledWith(buildScopedSessionRouteHref(sessionRef));
       });
@@ -464,9 +498,9 @@ describe('deployment preparation entry', () => {
         screen.changeTextByTestId('project-deployments.import.tool', 'Coolify');
         screen.changeTextByTestId('project-deployments.import.paths', 'compose.yaml\n  config/coolify.json  ');
       });
+      await selectSessionRecipe(screen);
       await waitReady(screen);
       await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
-      await submitSessionRecipe(screen);
       await waitForTestEvent(screen.subscribe, () => {
         if (kind === 'partial') expect(screen.findByTestId('project-deployments.prepare.session')).not.toBeNull();
         else {

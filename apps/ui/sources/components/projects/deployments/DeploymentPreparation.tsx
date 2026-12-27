@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DeploymentPrepareInputV1Schema, type DeploymentPrepareResultV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -18,8 +19,8 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { composeSessionServerStartDraft } from '@/components/sessions/new/serverStartDraftComposer';
-import { presentSessionServerStartDraftComposer } from '@/components/sessions/new/serverStartDraftComposerPresentation';
+import { SessionServerStartDraftComposerBody } from '@/components/sessions/new/SessionServerStartDraftComposerBody';
+import { useSessionServerStartDraftRecipe } from '@/components/sessions/new/useSessionServerStartDraftRecipe';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -28,6 +29,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { selectSourceCheckoutWorkspaceRefs } from '@/sync/domains/workspaces/workspaceRefs';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { machineScmStatusSnapshot } from '@/sync/ops/scm/machineScm';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -144,6 +146,48 @@ function failureCode(error: unknown): string {
     return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'unavailable';
 }
 
+type PreparationFooterProps = Pick<CustomModalInjectedProps, 'onClose' | 'setChrome'> & Readonly<{
+    busy: boolean;
+    showRailpack: boolean;
+    onChooseRailpack: () => void;
+    confirmTitle: string;
+    confirmDisabled: boolean;
+    onConfirm: () => void;
+}>;
+
+function DeploymentPreparationFooter(props: PreparationFooterProps) {
+    const { onClose, setChrome, busy, showRailpack, onChooseRailpack, confirmTitle, confirmDisabled } = props;
+    const onConfirm = useEventCallback(props.onConfirm);
+    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: onClose, disabled: busy,
+        testID: 'project-deployments.prepare.cancel' }}>
+        {showRailpack ? <RoundButton
+            testID="project-deployments.prepare.railpack" display="secondary"
+            title={t('projects.deployments.preparation.railpack.chooseRailpack')} disabled={busy} onPress={onChooseRailpack} /> : null}
+        <RoundButton testID="project-deployments.prepare.confirm"
+            title={confirmTitle} loading={busy} disabled={confirmDisabled} onPress={onConfirm} />
+    </ModalCardFooterActions>, [onClose, busy, showRailpack, onChooseRailpack, confirmTitle, confirmDisabled, onConfirm]);
+    const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+    useModalCardChrome(setChrome, chrome);
+    return setChrome ? null : footer;
+}
+
+function DeploymentPreparationRecipe({ workspace, onConfirm, ...footer }: Omit<PreparationFooterProps, 'onConfirm'> & Readonly<{
+    workspace: MachineWorkspaceRefV1;
+    onConfirm: (draft: SessionServerStartSpawnDraftV1) => void;
+}>) {
+    const { rootPath, serverId, machineId } = workspace;
+    const seed = React.useMemo(() => ({ directory: rootPath }), [rootPath]);
+    const target = React.useMemo(() => ({ serverId: resolveServerProfileScopeIdForIdentifier(serverId), machineId }), [serverId, machineId]);
+    const model = useSessionServerStartDraftRecipe({ seed, target });
+    return <>
+        <SessionServerStartDraftComposerBody seed={seed} model={model} presentation="chips" showPlacement={false} />
+        <DeploymentPreparationFooter {...footer} confirmDisabled={footer.confirmDisabled || !model.canSubmit} onConfirm={() => {
+            const draft = model.resolveDraft();
+            if (draft) onConfirm(draft);
+        }} />
+    </>;
+}
+
 /** Opened only on the person's gesture: Source and Account rows retain their existing readers. */
 function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readonly<{ mode: PreparationMode; allowRailpack: boolean;
     onSessionAvailable(session: SessionAddress, recognized: RecognizedRepositoryRead | null): void }> & CustomModalInjectedProps) {
@@ -186,8 +230,6 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
     const [refused, setRefused] = React.useState<ActionExecuteFailure | null>(null);
     const refusal = refused ? presentActionFailureOutcome(refused, 'deployment').reason ?? deploymentActionRefusalRemedy(refused.errorCode) : null;
     const [partial, setPartial] = React.useState<Extract<DeploymentPrepareResultV1, { kind: 'partial' }> | null>(null);
-    const authoring = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => authoring.current?.abort(), []);
     const router = useRouter();
     const openNewApp = useOpenNewApp();
     const navigateToProjectOpen = useNavigateToProjectOpen();
@@ -196,24 +238,11 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
     const openSession = (session: NonNullable<NonNullable<typeof partial>['sessionRef']>) => {
         props.onSessionAvailable(session, readAtHandoff); props.onClose(); router.push(buildScopedSessionRouteHref(session));
     };
-    const confirm = async () => {
+    const confirm = useEventCallback(async (sessionDraft?: SessionServerStartSpawnDraftV1) => {
         if (!chosen || !source || !repository || busy) return;
         const chosenMachineId = chosen.machineId;
         setBusy(true); setRefused(null); setPartial(null);
-        const cancellation = new AbortController();
-        authoring.current = cancellation;
-        const retired = lifetime.onRetire(() => cancellation.abort());
         try {
-            const recipe = partial?.sessionRef ? null : await composeSessionServerStartDraft({
-                draft: { directory: chosen.rootPath },
-                target: { serverId: chosen.serverId, machineId: chosenMachineId },
-                signal: cancellation.signal, isCurrent: () => lifetime.isCurrent(),
-                present: presentSessionServerStartDraftComposer,
-            });
-            if (recipe && recipe.kind !== 'submitted') {
-                if (recipe.kind !== 'cancelled') setRefused({ ok: false, errorCode: recipe.reason, error: recipe.reason });
-                return;
-            }
             const status = await machineScmStatusSnapshot(chosenMachineId, { cwd: chosen.rootPath }, lifetime.scope);
             if (!status.success) { const code = status.errorCode ?? 'unavailable'; setRefused({ ok: false, errorCode: code, error: code }); return; }
             const baseCommit = status.snapshot?.branch.headOid;
@@ -222,7 +251,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
                 workspace: { kind: 'workspace-ref', serverId: chosen.serverId, id: chosen.id },
                 ...(props.environmentId ? { environmentId: props.environmentId } : {}),
                 ...(partial?.sessionRef ? { sessionRef: partial.sessionRef } : {}),
-                ...(recipe?.kind === 'submitted' ? { sessionDraft: recipe.draft } : {}),
+                ...(sessionDraft ? { sessionDraft } : {}),
                 ...(props.mode === 'import' ? { importFrom: { tool, configurationPaths } } : {}) });
             const result = await createDeploymentActions(lifetime, projectSourceId).prepare(input, chosenMachineId);
             if (result.kind === 'handedOff') openSession(result.sessionRef);
@@ -236,30 +265,20 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
             setRefused(projectActionExecuteFailure({ ok: false, errorCode: code, error: code,
                 ...(error instanceof HappyError ? error : {}) }));
         }
-        finally { retired.dispose(); authoring.current = null; setBusy(false); }
-    };
+        finally { setBusy(false); }
+    });
     const onChooseRailpack = useEventCallback(() => {
         props.onClose();
         openNewApp(null, null, { projectSourceId, projectSourceServerId: lifetime.scope.serverId,
             prepareRailpack: { scope: lifetime.scope, recognized: readAtHandoff } });
     });
-    const onConfirm = useEventCallback(() => { void confirm(); });
-    const showRailpack = props.mode === 'prepare' && Boolean(props.allowRailpack) && Boolean(repository);
-    const confirmTitle = props.mode === 'prepare' ? t('projects.deployments.preparation.askAgent') : title;
-    const confirmDisabled = busy || !chosen || !repository || (props.mode === 'import' && (!tool.trim() || configurationPaths.length === 0));
-    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy,
-        testID: 'project-deployments.prepare.cancel' }}>
-        {showRailpack ? <RoundButton
-            testID="project-deployments.prepare.railpack" display="secondary"
-            title={t('projects.deployments.preparation.railpack.chooseRailpack')} disabled={busy} onPress={onChooseRailpack} /> : null}
-        <RoundButton testID="project-deployments.prepare.confirm"
-            title={confirmTitle} loading={busy}
-            disabled={confirmDisabled}
-            onPress={onConfirm} />
-    </ModalCardFooterActions>, [props.onClose, busy, showRailpack, onChooseRailpack, confirmTitle, confirmDisabled, onConfirm]);
-    const { setChrome } = props;
-    const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
-    useModalCardChrome(setChrome, chrome);
+    const { onClose, setChrome } = props;
+    const footer = {
+        onClose, setChrome, busy, onChooseRailpack,
+        showRailpack: props.mode === 'prepare' && Boolean(props.allowRailpack) && Boolean(repository),
+        confirmTitle: props.mode === 'prepare' ? t('projects.deployments.preparation.askAgent') : title,
+        confirmDisabled: busy || !chosen || !repository || (props.mode === 'import' && (!tool.trim() || configurationPaths.length === 0)),
+    };
     React.useEffect(() => () => setChrome?.(null), [setChrome]);
     return <ListPresentationProvider value="page" pageInsets="contained">
         <View testID="project-deployments.prepare.sheet" style={deploymentSheetStyles.body}>
@@ -300,7 +319,10 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
                 reason={refusal ?? undefined} diagnosticCode={refused.errorCode} diagnosticDetail={refused.requestId}
                 {...(partial?.sessionRef ? { action: { label: t('common.open'), testID: 'project-deployments.prepare.session',
                     onPress: () => { if (partial.sessionRef) openSession(partial.sessionRef); } } } : {})} /> : null}
-            {setChrome ? null : footer}
+            {chosen && repository && !partial?.sessionRef ?
+                <DeploymentPreparationRecipe key={JSON.stringify([chosen.id, chosen.serverId, chosen.machineId, chosen.rootPath])}
+                    {...footer} workspace={chosen} onConfirm={confirm} /> :
+                <DeploymentPreparationFooter {...footer} onConfirm={() => { void confirm(); }} />}
         </View>
     </ListPresentationProvider>;
 }
