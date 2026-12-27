@@ -9433,18 +9433,10 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('derives continuation authority from explicit switch effects instead of live inFlight state', () => {
-        const turnDeferralQueue = {
-            getTurnLifecycleState: () => ({
-                inFlight: true,
-                hasProviderActivityThisTurn: true,
-            }),
-        } as never;
-
         expect(resolveConnectedServiceContinuationInterruptionForSwitch({
             sessionId: 'session-hot',
             action: 'hot_applied',
             switchReason: 'manual',
-            turnDeferralQueue,
         })).toBe('none');
         expect(resolveConnectedServiceContinuationInterruptionForSwitch({
             sessionId: 'session-hot-after-limit',
@@ -9452,13 +9444,11 @@ describe('startDaemonSessionControlRuntime', () => {
             switchReason: 'automatic_runtime_failure',
             groupSwitchTriggerReason: 'usage_limit',
             failureDriven: true,
-            turnDeferralQueue,
         })).toBe('none');
         expect(resolveConnectedServiceContinuationInterruptionForSwitch({
             sessionId: 'session-clean',
             action: 'restart_requested',
             switchReason: 'manual',
-            turnDeferralQueue,
         })).toBe('clean_boundary');
         expect(resolveConnectedServiceContinuationInterruptionForSwitch({
             sessionId: 'session-failure',
@@ -9466,7 +9456,6 @@ describe('startDaemonSessionControlRuntime', () => {
             action: 'restart_requested',
             switchReason: 'automatic_runtime_failure',
             failureDriven: true,
-            turnDeferralQueue,
         })).toBe('provider_failed_turn');
     });
 

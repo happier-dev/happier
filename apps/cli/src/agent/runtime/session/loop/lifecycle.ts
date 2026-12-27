@@ -1383,9 +1383,26 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ]).then(() => undefined);
     return { permissions, completed, isExplicitStop: () => explicitStop };
   };
-  const handleAbort = (replacementInputIds?: readonly string[]) => {
+  const handleAbort = async (replacementInputIds?: readonly string[]) => {
     turnStoppedByPerson = activeRuntimeTranscriptTurnId;
-    return cancelCurrentTurn('foreground', 'user', replacementInputIds).completed;
+    const stopNote = params.opts.startedBy === 'daemon' ? (async () => {
+      try {
+        const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
+          sessionId: params.session.sessionId,
+          event: 'foreground_stop_requested',
+        });
+        if (!('status' in result) || result.status !== 'foreground_stop_recorded') {
+          logger.warn('[connected-services] Daemon could not record the foreground Stop');
+        }
+      } catch {
+        logger.warn('[connected-services] Daemon could not record the foreground Stop');
+      }
+    })() : undefined;
+    const [cancellation] = await Promise.allSettled([
+      cancelCurrentTurn('foreground', 'user', replacementInputIds).completed,
+      stopNote,
+    ]);
+    if (cancellation.status === 'rejected') throw cancellation.reason;
   };
   const settleExplicitlyStoppedTurn = async (): Promise<void> => {
     if (!sessionTurnLifecycle.hasActiveTurn() || !activeRuntimeTranscriptTurnId) return;

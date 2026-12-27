@@ -1041,6 +1041,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   readonly #degradedBackoffMs: number;
   readonly #jitterMs: () => number;
   readonly #scheduler: DurableBackoffRecoveryScheduler<RuntimeAuthRecoveryIntent>;
+  readonly #onUsageLimitResumeAdmitted: ((sessionId: string) => void) | undefined;
   readonly #recordDiagnostic: ((event: RuntimeAuthRecoveryDiagnostic) => void) | null;
   readonly #recoveryKeysBySessionId = new Map<string, Set<string>>();
   readonly #requestedResumePromptModeByKey = new Map<string, 'standard' | 'off' | 'custom'>();
@@ -1072,6 +1073,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       /** The choice given with the Check now that runs this attempt. */
       requestedResumePromptMode?: 'standard' | 'off' | 'custom';
     }) => Promise<unknown>;
+    onUsageLimitResumeAdmitted?: (sessionId: string) => void;
     recordDiagnostic?: (event: RuntimeAuthRecoveryDiagnostic) => void;
     durableStore?: DurableBackoffRecoveryStore<RuntimeAuthRecoveryIntent>;
   }>) {
@@ -1080,6 +1082,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     const maxBackoffMs = clampPositiveInteger(deps.maxBackoffMs, DEFAULT_RUNTIME_AUTH_RECOVERY_MAX_BACKOFF_MS);
     this.#degradedBackoffMs = clampPositiveInteger(deps.degradedBackoffMs, DEFAULT_RUNTIME_AUTH_RECOVERY_DEGRADED_BACKOFF_MS);
     this.#jitterMs = deps.jitterMs ?? (() => 0);
+    this.#onUsageLimitResumeAdmitted = deps.onUsageLimitResumeAdmitted;
     this.#recordDiagnostic = deps.recordDiagnostic ?? null;
     // Only attempts restored before this process's intake lost their in-band owner.
     // Live initial attempts keep their null deadline until the handler settles.
@@ -1948,7 +1951,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       ? intents.find((candidate) => candidate.attemptId === input.attemptId && isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? null
       : intents.find((candidate) => isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? intents[0] ?? null;
     if (input.attemptId !== undefined && !intent) return { status: 'inactive' };
-    const retryPool = input.reason === 'resume' && intent?.classification.kind === 'usage_limit' && intent.groupId !== null;
+    const retryPool = input.reason === 'resume' && !input.waitAgain
+      && intent?.classification.kind === 'usage_limit' && intent.groupId !== null;
     if (intent && (retryPool || input.resumePromptMode !== undefined)) {
       const expectedAttemptId = intent.attemptId;
       intent = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
@@ -1968,6 +1972,9 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         },
       });
       if (!intent) return { status: 'inactive' };
+    }
+    if (input.reason === 'resume' && intent?.classification.kind === 'usage_limit') {
+      this.#onUsageLimitResumeAdmitted?.(intent.sessionId);
     }
     const key = intent ? this.#keyForIntent(intent) : input.sessionId;
     if (input.resumePromptMode !== undefined) this.#requestedResumePromptModeByKey.set(key, input.resumePromptMode);

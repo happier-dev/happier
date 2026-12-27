@@ -72,6 +72,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     return;
   }
   respond(true, {});
+  if (text === 'stop this turn') {
+    send({ type: 'agent_start' });
+    return;
+  }
   const message = { role: 'assistant', content: [{ type: 'text', text: 'Pi answered' }],
     api: 'openai-responses', provider: model.provider, model: model.id, stopReason: 'stop', timestamp: Date.now() };
   send({ type: 'agent_start' });
@@ -129,15 +133,17 @@ async function platformExecutable(dir: string, name: string, script: string): Pr
 }
 
 it.each([
-  { backend: 'pi', role: 'owner', pool: 'replacement', queueFollower: true },
-  { backend: 'pi', role: 'guest', pool: 'replacement', queueFollower: false },
-  { backend: 'pi', role: 'owner', pool: 'exhausted', queueFollower: false },
-  { backend: 'copilot', role: 'owner', pool: 'replacement', queueFollower: false },
-] as const)('handles a refused $backend input for the $role with pool outcome $pool', async ({ backend, role, pool, queueFollower }) => {
+  { backend: 'pi', role: 'owner', pool: 'replacement', queueFollower: true, stop: 'without Stop' },
+  { backend: 'pi', role: 'owner', pool: 'replacement', queueFollower: true, stop: 'with Stop before refusal' },
+  { backend: 'pi', role: 'guest', pool: 'replacement', queueFollower: false, stop: 'without Stop' },
+  { backend: 'pi', role: 'owner', pool: 'exhausted', queueFollower: false, stop: 'without Stop' },
+  { backend: 'copilot', role: 'owner', pool: 'replacement', queueFollower: false, stop: 'without Stop' },
+] as const)('handles a refused $backend input for the $role with pool outcome $pool $stop', async ({ backend, role, pool, queueFollower, stop }) => {
+  const stopBeforeRefusal = stop === 'with Stop before refusal';
   const sharedSession = role === 'guest';
   const agent = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
   const modelId = backend === 'pi' ? 'openai/fake-model' : 'fake-model';
-  const dir = run.testDir(backend + '-' + role + '-' + pool);
+  const dir = run.testDir([backend, role, pool, ...(stopBeforeRefusal ? ['stop'] : [])].join('-'));
   const log = join(dir, 'native-prompts.jsonl');
   const refusalGate = join(dir, 'release-refusal');
   const env = backend === 'pi'
@@ -228,11 +234,21 @@ it.each([
       });
       return raw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     };
+    if (stopBeforeRefusal) {
+      expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: 'stop this turn',
+        localId: randomUUID(), requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
+      await waitFor(async () => (await fetchSessionV2(query.baseUrl, query.token, query.sessionId)).latestTurnStatus === 'in_progress',
+        { timeoutMs: 40_000, context: 'the first native turn is running on A' });
+    }
     const localId = randomUUID();
     const text = 'move this input';
     expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: text, localId,
       requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
-    await waitFor(async () => (await prompts()).some(row => row.account === 'owner-a'),
+    if (stopBeforeRefusal) {
+      expect((await prompts()).map(row => row.text)).toEqual(['stop this turn']);
+      expect(await execute('session.turn.cancel', { sessionId: started.sessionId })).toMatchObject({ ok: true });
+    }
+    await waitFor(async () => (await prompts()).some(row => row.account === 'owner-a' && row.text === text),
       { timeoutMs: 40_000, context: 'the original queued input reaches the native Agent on A' });
     const follower = { localId: randomUUID(), text: 'queued after it' };
     if (queueFollower) {
@@ -266,11 +282,12 @@ it.each([
     { timeoutMs: 50_000, context: 'the replacement completes the original durable input' });
     const attempts = await prompts();
     expect(attempts.map(({ account, text, model }) => ({ account, text, model }))).toEqual([
+      ...(stopBeforeRefusal ? [{ account: 'owner-a', text: 'stop this turn', model: modelId }] : []),
       { account: 'owner-a', text, model: modelId },
       { account: 'owner-b', text, model: modelId },
       ...(queueFollower ? [{ account: 'owner-b', text: follower.text, model: modelId }] : []),
     ]);
-    expect(attempts[1]?.pid).not.toBe(attempts[0]?.pid);
+    expect(attempts.find(row => row.account === 'owner-b')?.pid).not.toBe(attempts[0]?.pid);
     const response = await fetchJson<{ messages: Array<{
       seq: number; localId: string | null; accountActor?: { accountId: string } | null;
     }> }>(`${query.baseUrl}/v1/sessions/${query.sessionId}/messages?afterSeq=0&limit=100`, {

@@ -1,3 +1,4 @@
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { logger } from '@/ui/logger';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -855,6 +856,24 @@ export function createSessionClientInteractionApi(
         if (materializedLocalId && (!sentAgain && claimCustodyLocalIds.includes(materializedLocalId)
             || !target && deps.hasPendingProviderInput(materializedLocalId))) {
             return { didMaterialize: false, result: { type: 'no_pending' } };
+        }
+        if (!target && materializedLocalId && isContinuationLocalId(materializedLocalId) && deps.getStartedByDaemonProcess()) {
+            const { notifyDaemonConnectedServiceTurnLifecycle } = await import('@/daemon/controlClient');
+            const admission = await notifyDaemonConnectedServiceTurnLifecycle({
+                sessionId: deps.sessionId,
+                event: 'admit_recovery_continuation',
+            }).catch(() => null);
+            if (!admission || !('status' in admission) || admission.status !== 'recovery_continuation') {
+                return { didMaterialize: false, result: { type: 'retryable_transport' } };
+            }
+            if (admission.stopped) {
+                const settled = await settlePendingQueueV2Admission({
+                    signal: deps.signal ?? metadataWaitAbortController.signal,
+                    socket, sessionId: deps.sessionId, localId: materializedLocalId,
+                    decision: { kind: 'reject', code: 'session_input_cancelled' },
+                });
+                return { didMaterialize: false, result: { type: settled.status === 'rejected' ? 'no_pending' : 'retryable_transport' } };
+            }
         }
         const materializedMessageWithLocalId =
             materializeResult.message && !materializeResult.message.localId && materializedLocalId

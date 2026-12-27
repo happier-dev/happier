@@ -6,7 +6,6 @@ import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
 import type { ConnectedServiceRuntimeFailureClassification } from "@/daemon/connectedServices/runtimeAuth/types";
-import { createConnectedServiceSwitchDeferralQueue } from "@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue";
 import { runSelectionPostSwitchRecovery } from "@/daemon/connectedServices/sessionAuthSwitch/runSelectionPostSwitchRecovery";
 import { createConnectedServiceContinuationMessageDispatcher, type ConnectedServiceContinuationInterruption, type RuntimeAuthRecoveryContinuationAdmission } from "@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher";
 import type { ConnectedServiceSessionAuthSwitchReason } from "@/daemon/connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore";
@@ -158,9 +157,6 @@ export function resolveConnectedServiceContinuationInterruptionForSwitch(
     switchReason?: ConnectedServiceSessionAuthSwitchReason;
     groupSwitchTriggerReason?: string | null;
     failureDriven?: boolean;
-    turnDeferralQueue: ReturnType<
-      typeof createConnectedServiceSwitchDeferralQueue
-    >;
   }>,
 ): ConnectedServiceContinuationInterruption {
   if (
@@ -176,9 +172,7 @@ export function resolveConnectedServiceContinuationInterruptionForSwitch(
       input.groupSwitchTriggerReason === 'auth_expired' ||
       input.groupSwitchTriggerReason === 'refresh_failed')
   ) {
-    return input.turnDeferralQueue.getTurnLifecycleState(input.sessionId).lastEvent === 'turn_cancelled'
-      ? 'none'
-      : 'provider_failed_turn';
+    return 'provider_failed_turn';
   }
   if (
     input.action === 'hot_applied' ||

@@ -35,6 +35,9 @@
 // suite covers the network/degraded-track and daemon-lifecycle edges plus the
 // no-fresh-candidate no-storm invariant that the requeue suite does not exercise.
 
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
+import { callSessionRpc } from '../../../../apps/cli/src/session/transport/rpc/sessionRpc';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { storeFailedTurn } from '../../src/testkit/storedFailedTurn';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -62,7 +65,6 @@ import {
   fetchQualifiedConnectedAccountGroup,
   patchQualifiedConnectedAccountGroupMemberExhaustion,
   readRuntimeAuthRecoveryIntent,
-  recordConnectedServiceTurnLifecycle,
   reportConnectedServiceRuntimeAuthFailure,
   spawnConnectedClaudeGroupSession,
   spawnConnectedClaudeSession,
@@ -360,11 +362,24 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     proxy = null;
   }, 60_000);
 
-  async function checkPoolContinuation({ emitsPartialAnswer, holdOldExit, queueWaiting, creditRefusal = false }: Readonly<{
+  async function stopForegroundTurn(fixture: Awaited<ReturnType<typeof startConnectedServicesClaudeDaemon>>, sessionId: string): Promise<void> {
+    const { crypto } = await openSessionForRead({
+      rawSession: await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId),
+      accountEncryptionMode: 'e2ee',
+      credentials: { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
+    });
+    if (crypto?.mode !== 'e2ee') throw new Error('Expected the Session to be encrypted');
+    await runWithServerHttpBaseUrl(fixture.serverBaseUrl, () => callSessionRpc({
+      token: fixture.auth.token, sessionId, method: 'abort', request: null, ctx: crypto.ctx,
+    }));
+  }
+
+  async function checkPoolContinuation({ emitsPartialAnswer, holdOldExit, queueWaiting, creditRefusal = false, stopAt }: Readonly<{
     emitsPartialAnswer: boolean;
     holdOldExit: boolean;
     queueWaiting: boolean;
     creditRefusal?: boolean;
+    stopAt?: 'during move' | 'during continuation admission';
   }>) {
     const groupId = `claude-pool-continuation-${randomUUID()}`;
     const serviceId = creditRefusal ? 'anthropic' : CLAUDE_SUBSCRIPTION_SERVICE_ID;
@@ -384,6 +399,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       { localId: randomUUID(), text: 'waiting maple' },
       { localId: randomUUID(), text: 'waiting oak' },
     ] : [];
+    let stopSessionId: string | undefined;
+    let continuationPostEntered = false;
+    const releaseContinuationPost = Promise.withResolvers<void>();
     let recoveryArmed = false;
     let recoveryEntered = false;
     const releaseRecovery = Promise.withResolvers<void>();
@@ -407,12 +425,17 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       accountSettings: { claudeUnifiedTerminalEnabled: false },
       ...(creditRefusal ? { sessionEncryption: 'dataKey' } : {}),
       extraEnv: {
-        ...(queueWaiting || creditRefusal ? { HAPPIER_E2E_FAKE_CLAUDE_POOL_REFUSAL_SIGNAL: refusalSignal } : {}),
+        ...(queueWaiting || creditRefusal || stopAt ? { HAPPIER_E2E_FAKE_CLAUDE_POOL_REFUSAL_SIGNAL: refusalSignal } : {}),
         ...(creditRefusal ? { HAPPIER_E2E_FAKE_CLAUDE_POOL_CONTINUATION_SIGNAL: continuationSignal } : {}),
       },
       serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
-      ...(holdOldExit || queueWaiting || creditRefusal ? { homeRequestProxy: {
+      ...(holdOldExit || queueWaiting || creditRefusal || stopAt ? { homeRequestProxy: {
         onRequestStart: async (request) => {
+          if (stopAt === 'during continuation admission' && recoveryArmed && !continuationPostEntered
+            && request.method === 'POST' && request.path === `/v2/sessions/${stopSessionId}/pending`) {
+            continuationPostEntered = true;
+            await releaseContinuationPost.promise;
+          }
           if (continuationIngress && request.method === 'POST'
             && request.path === `/v2/sessions/${continuationIngress.sessionId}/pending`) {
             const { sessionId, pid } = continuationIngress;
@@ -491,6 +514,51 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     await waitFor(async () => (await providerInputs()).some(event => event.account === 'a' && event.input === 'pool continuation ash')
       && (await readSession()).latestTurnStatus === 'completed',
     { timeoutMs: 60_000, context: 'account A answers the control turn' });
+
+    if (stopAt) {
+      stopSessionId = sessionId;
+      const stop = () => stopForegroundTurn(current, sessionId);
+      const text = 'pool continuation birch after partial output';
+      const next = { localId: randomUUID(), text: 'next dill' };
+      try {
+        await send({ text });
+        await waitFor(async () => (await providerInputs()).some(event => event.input === text)
+          && (await readSession()).latestTurnStatus === 'in_progress',
+        { timeoutMs: 30_000, context: 'A is working before the controlled refusal' });
+        recoveryArmed = true;
+        await writeFile(refusalSignal, '');
+        await waitFor(async () => recoveryEntered && (await providerInputs()).some(event => event.input === text && event.refused),
+          { timeoutMs: 20_000, context: 'the real refusal reaches pool recovery' });
+        if (stopAt === 'during move') await stop();
+        releaseRecovery.resolve();
+        if (stopAt === 'during continuation admission') {
+          await waitFor(() => continuationPostEntered,
+            { timeoutMs: 45_000, context: 'the daemon starts admitting the automatic continuation' });
+          await stop();
+          releaseContinuationPost.resolve();
+          await waitFor(async () => (await listPendingQueueV2({ ...query, includeDiscarded: true })).data.pending
+            ?.some(row => row.localId.startsWith('connected-service-continuation:') && row.status === 'discarded') === true,
+          { timeoutMs: 45_000, context: 'the admitted continuation leaves the queue without a provider dispatch' });
+        }
+        await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
+          { timeoutMs: 45_000, context: 'the pool moves to B after Stop' });
+        await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
+        const pending = async () => (await listPendingQueueV2(query)).data.pending ?? [];
+        await waitFor(async () => ((await providerInputs()).some(event => event.input === next.text)
+          && (await readSession()).latestTurnStatus === 'completed' && (await pending()).length === 0)
+          || (await pending()).some(row => 'deliveryStatus' in row && asRecord(row.deliveryStatus)?.reason),
+        { timeoutMs: 30_000, context: 'B answers the next message or a blocked row prevents it' });
+        const history = await providerInputs();
+        expect(history.filter(event => event.account === 'b').map(event => event.input))
+          .toEqual([next.text]);
+        expect((await pending()).map(row => row.localId)).toEqual([]);
+      } finally {
+        await writeFile(refusalSignal, '');
+        releaseRecovery.resolve();
+        releaseContinuationPost.resolve();
+      }
+      return;
+    }
 
     const localId = randomUUID();
     const text = emitsPartialAnswer ? 'pool continuation birch after partial output' : 'pool continuation birch';
@@ -589,6 +657,12 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     { boundary: 'with a partial answer', emitsPartialAnswer: true, holdOldExit: true, queueWaiting: false },
     { boundary: 'with two waiting messages', emitsPartialAnswer: true, holdOldExit: false, queueWaiting: true },
   ])('continues accepted input on the replacement pool account $boundary', checkPoolContinuation, 360_000);
+
+  it.each(['during move', 'during continuation admission'] as const)(
+    'ends the turn and drains real messages on B when a person stops %s', async stopAt => {
+      await checkPoolContinuation({ emitsPartialAnswer: true, holdOldExit: false, queueWaiting: false, stopAt });
+    }, 360_000,
+  );
 
   it('continues after a credit refusal in a warm encrypted host with an API-key pool', async () => {
     await checkPoolContinuation({ emitsPartialAnswer: true, holdOldExit: false, queueWaiting: false, creditRefusal: true });
@@ -761,11 +835,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       intervalMs: 100,
       context: 'the refused sign-in is renewed',
     });
-    await recordConnectedServiceTurnLifecycle({
-      fixture: claudeFixture,
-      sessionId,
-      event: 'turn_cancelled',
-    });
+    await stopForegroundTurn(claudeFixture, sessionId);
 
     // Longer than the delayed restart and the wait for provider activity.
     await sleep(15_000);

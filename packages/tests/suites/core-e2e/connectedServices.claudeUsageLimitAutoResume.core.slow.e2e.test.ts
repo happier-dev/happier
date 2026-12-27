@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 as usageLimitActions } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ConnectedAccountServiceKeyIngressSchema, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol';
 import { createRecoveryIntentFileStore } from '../../../../apps/cli/src/daemon/connectedServices/recoveryScheduler/recoveryIntentFileStore';
@@ -281,7 +282,12 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     await sleep(Math.max(0, resetAtMs - Date.now()));
   }
 
-  async function checkNowThroughCli(sessionId: string, resumePromptMode: 'custom' | 'off', label: string): Promise<unknown> {
+  async function runUsageLimitAction(
+    sessionId: string,
+    actionId: typeof usageLimitActions[keyof typeof usageLimitActions],
+    input: Readonly<Record<string, unknown>>,
+    label: string,
+  ): Promise<unknown> {
     const current = fixture!;
     const testDir = dirname(current.fakeClaudeLogPath);
     const env = { ...process.env, CI: '1', HAPPIER_HOME_DIR: current.daemonHomeDir,
@@ -290,8 +296,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     const launch = await resolveCliTestLaunchSpec({ testDir, env }, { snapshotDir: resolve(testDir, 'cli-source'), preferSourceEntrypoint: true });
     const stdoutPath = resolve(testDir, `${label}.stdout.log`);
     await runLoggedCommand({ command: launch.command,
-      args: [...launch.args, 'session', 'actions', 'execute', sessionId, 'session.usageLimit.checkNow',
-        '--input-json', JSON.stringify({ sessionId, resumePromptMode }), '--json'],
+      args: [...launch.args, 'session', 'actions', 'execute', sessionId, actionId,
+        '--input-json', JSON.stringify({ ...input, sessionId }), '--json'],
       cwd: launch.cwd ?? testDir, env: { ...env, ...launch.env }, stdoutPath,
       stderrPath: resolve(testDir, `${label}.stderr.log`), timeoutMs: providerAcceptTimeoutMs,
     }).catch(async (cause: unknown) => {
@@ -510,8 +516,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     fiveHourLimit = { utilization: 0, resets_at: null };
     // The public action routes an active daemon-owned Check now through MachineRPC admission.
     const checks = await Promise.all([
-      checkNowThroughCli(sessionId, 'custom', 'manual-first'),
-      checkNowThroughCli(sessionId, 'custom', 'manual-second'),
+      runUsageLimitAction(sessionId, usageLimitActions.checkNow, { resumePromptMode: 'custom' }, 'manual-first'),
+      runUsageLimitAction(sessionId, usageLimitActions.checkNow, { resumePromptMode: 'custom' }, 'manual-second'),
     ]);
     for (const check of checks) expect(check).toMatchObject({ ok: true, data: { result: { ok: true, status: 'waiting' } } });
     await expectContinued(sessionId);
@@ -519,6 +525,45 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       && typeof event.userTextPreview === 'string'
       && event.userTextPreview.includes('Continue the interrupted Claude work carefully.'))).toBe(true);
     process.kill(runnerPid, 0);
+  }, 360_000);
+
+  it.each([
+    { action: 'Resume', waitAgain: false },
+    { action: 'Wait and resume', waitAgain: true },
+  ])('delivers the continuation after foreground Stop and $action', async ({ waitAgain }) => {
+    fiveHourLimit = { utilization: 100, resets_at: new Date(Date.now() + 3600_000).toISOString() };
+    const { sessionId } = await startLimitedSession({ resetDelayMs: 3600_000 });
+    const current = fixture!;
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    await connectRpc();
+    expect((await callRpc('abort', sessionId)) ?? null).toBeNull();
+
+    const { metadata } = await readSessionContent(sessionId);
+    const { issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId } =
+      SessionUsageLimitRecoveryV1Schema.parse(metadata?.sessionUsageLimitRecoveryV1);
+    if (waitAgain) {
+      const cancelled = await runUsageLimitAction(sessionId, usageLimitActions.waitResumeCancel,
+        { issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId }, 'cancel-wait');
+      expect(cancelled).toMatchObject({ ok: true, data: { result: { ok: true, status: 'cancelled' } } });
+      expect((await readIntent(sessionId))?.status).toBe('cancelled');
+    }
+    await expectNoSyntheticAdmission(sessionId);
+
+    fiveHourLimit = { utilization: 0, resets_at: null };
+    const resume = await runUsageLimitAction(sessionId, waitAgain ? usageLimitActions.waitResumeEnable : usageLimitActions.checkNow,
+      { issueFingerprint, resumePromptMode: 'standard' }, 'resume-after-stop');
+    expect(resume).toMatchObject({ ok: true, data: { result: { ok: true, status: 'waiting' } } });
+
+    // A discarded continuation is a terminal result even before Claude could receive the prompt.
+    await waitFor(async () => {
+      const queued = (await listPendingQueueV2({ ...query, includeDiscarded: true })).data.pending ?? [];
+      expect(queued.filter(row => row.localId.startsWith('connected-service-continuation:') && row.status === 'discarded'),
+        'a person’s Resume must reach Claude instead of being discarded').toEqual([]);
+      return (await providerEvents(current.fakeClaudeLogPath)).some(event => event.type === 'sdk_stdin'
+        && typeof event.userText === 'string' && event.userText.includes('Continue where you left off'));
+    }, { timeoutMs: providerAcceptTimeoutMs, failFast: true, context: 'the explicitly resumed continuation is delivered' });
+    await expectContinued(sessionId);
+    expect((await readIntent(sessionId))?.attemptId).toBe(runtimeAuthRecoveryAttemptId);
   }, 360_000);
 
   it('admits fresh explicit instructions after reset without waking an obsolete continuation first', async () => {

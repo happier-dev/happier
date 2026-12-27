@@ -9764,7 +9764,6 @@ export async function startDaemonSessionControlRuntime(
                 action,
                 switchReason,
                 failureDriven: true,
-                turnDeferralQueue: connectedServiceTurnDeferralQueue,
               }),
           });
         const continueAfterRuntimeAuthSwitch: typeof sendContinuation = async continuation => {
@@ -10090,6 +10089,7 @@ export async function startDaemonSessionControlRuntime(
   const runtimeAuthRecoveryScheduler: RuntimeAuthRecoveryScheduler =
     createRuntimeAuthRecoverySchedulerForDaemon({
       activeServerDir: configuration.activeServerDir,
+      onUsageLimitResumeAdmitted: connectedServiceTurnDeferralQueue.clearForegroundStop,
       nowMs: () => Date.now(),
       baseBackoffMs: resolvePositiveIntEnv(
         params.processEnv
@@ -17310,7 +17310,6 @@ export async function startDaemonSessionControlRuntime(
                       interruptedSessionId: input.sessionId,
                       action,
                       switchReason,
-                      turnDeferralQueue: connectedServiceTurnDeferralQueue,
                     }),
                 }),
               recoverAfterRuntimeAuthSwitch:
@@ -17478,6 +17477,14 @@ export async function startDaemonSessionControlRuntime(
       },
       runtimeAuthRecoveryScheduler,
       handleConnectedServiceTurnLifecycle: async (input) => {
+        if (input.event === 'foreground_stop_requested') {
+          connectedServiceTurnDeferralQueue.recordForegroundStop(input.sessionId);
+          return { status: 'foreground_stop_recorded' };
+        }
+        if (input.event === 'admit_recovery_continuation') {
+          return { status: 'recovery_continuation', stopped: connectedServiceTurnDeferralQueue.hasForegroundStop(input.sessionId) };
+        }
+        const lifecycleEvent = input.event;
         const lifecycleObservedAtMs = Date.now();
         let pendingSourceCutover =
           pendingRequestAuthSourceCutoverBySessionId.get(input.sessionId) ??
@@ -17581,14 +17588,14 @@ export async function startDaemonSessionControlRuntime(
               }
               if (
                 isProviderActivityTurnLifecycleEvent(
-                  input.event,
+                  lifecycleEvent,
                   input.terminalStatus,
                 )
               ) {
                 if (turnCustody.status === 'recorded') {
                   await temporaryThrottleScheduler.recordTurnLifecycle({
                     sessionId: input.sessionId,
-                    event: input.event,
+                    event: lifecycleEvent,
                     terminalStatus: input.terminalStatus,
                     observedAtMs: lifecycleObservedAtMs,
                   });

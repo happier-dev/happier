@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createConnectedServiceSwitchDeferralQueue } from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { ConnectedServiceAuthGroupGenerationConsumer } from '../connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
 import {
   isSupersededRuntimeAuthFailure,
@@ -23,27 +22,23 @@ function createConsumer(adopt = true) {
 
 describe('runtime-v2 connected-service continuation composition', () => {
   it('classifies only the interrupted origin session as continuation-eligible', () => {
-    const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
     expect(resolveConnectedServiceContinuationInterruptionForSwitch({
       sessionId: 'session-1',
       interruptedSessionId: 'session-1',
       action: 'hot_applied',
       failureDriven: true,
-      turnDeferralQueue,
     })).toBe('provider_failed_turn');
     expect(resolveConnectedServiceContinuationInterruptionForSwitch({
       sessionId: 'session-1',
       interruptedSessionId: 'session-1',
       action: 'restart_requested',
       failureDriven: true,
-      turnDeferralQueue,
     })).toBe('provider_failed_turn');
     expect(resolveConnectedServiceContinuationInterruptionForSwitch({
       sessionId: 'session-sibling',
       interruptedSessionId: 'session-1',
       action: 'restart_requested',
       failureDriven: true,
-      turnDeferralQueue,
     })).toBe('none');
   });
 

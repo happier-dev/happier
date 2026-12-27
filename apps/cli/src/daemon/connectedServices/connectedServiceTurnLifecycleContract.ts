@@ -15,6 +15,8 @@ export const ConnectedServiceTurnLifecycleRequestBodySchema =
       'task_started',
       'assistant_message_end',
       'turn_cancelled',
+      'foreground_stop_requested',
+      'admit_recovery_continuation',
     ]),
     terminalStatus: z.optional(z.enum(['completed', 'failed'])),
     providerAnswered: z.optional(z.boolean()),
@@ -33,6 +35,13 @@ export const ConnectedServiceTurnLifecycleResultSchema =
     z.strictObject({
       status: z.literal('continue'),
       turnCustody: TrackedSessionTurnLifecycleResultSchema,
+    }),
+    z.object({
+      status: z.literal('foreground_stop_recorded'),
+    }),
+    z.strictObject({
+      status: z.literal('recovery_continuation'),
+      stopped: z.boolean(),
     }),
     z.strictObject({
       status: z.literal('input_blocked'),

@@ -31,8 +31,11 @@ import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from './life
 afterEach(() => vi.unstubAllEnvs());
 afterAll(() => rm(home, { recursive: true, force: true }));
 
-it('uses each added Session selection for provider-started turn custody on a shared host', async () => {
+it('keeps provider-started turn custody per Session and cancels before the daemon acknowledges Stop', async () => {
   const requests: ConnectedServiceTurnLifecycleRequestBody[] = [];
+  const stopNoteReceived = createDeferred<void>();
+  const releaseStopReply = createDeferred<void>();
+  const providerCancelRequested = vi.fn<(turnId: string) => void>();
   const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { session: {
     pendingInput: { protocolVersion: 1 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 },
   } } });
@@ -43,6 +46,12 @@ it('uses each added Session selection for provider-started turn custody on a sha
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const body = ConnectedServiceTurnLifecycleRequestBodySchema.parse(JSON.parse(Buffer.concat(chunks).toString()));
       requests.push(body);
+      if (body.event === 'foreground_stop_requested') {
+        stopNoteReceived.resolve();
+        await releaseStopReply.promise;
+        response.end(JSON.stringify({ ok: true, result: { status: 'foreground_stop_recorded' } }));
+        return;
+      }
       response.end(JSON.stringify({ ok: true, result: connectedServiceTurnLifecycleContinue({ status: 'recorded', activeTurnId: body.event === 'task_started' ? body.turnId ?? null : null }) }));
     } else {
       response.end(JSON.stringify(request.url?.startsWith('/v1/features') ? features : {}));
@@ -64,6 +73,7 @@ it('uses each added Session selection for provider-started turn custody on a sha
   const finishPresentation = createDeferred<void>();
   const publishers = new Map<string, (event: AgentSessionRuntimeEvent) => void>();
   const stops: Array<() => Promise<void>> = [];
+  const aborts = new Map<string, () => void | Promise<void>>();
   const clients: ApiSessionClient[] = [];
   const errors: unknown[] = [];
   const hostProcess = new EventEmitter();
@@ -81,17 +91,21 @@ it('uses each added Session selection for provider-started turn custody on a sha
         });
         clients.push(client);
         // The provider transport is the external boundary; all host event admission stays real.
+        const cancel: NonNullable<AgentSessionRuntime['cancel']> = async ({ turnId }) => {
+          providerCancelRequested(turnId);
+          return { status: 'requested', turnId };
+        };
         const native: AgentSessionRuntime = {
+          cancel,
           send: async () => { throw new Error('Provider-started fixture sends no host input'); },
           watch(listener) { publishers.set(sessionId, listener); return { dispose() { publishers.delete(sessionId); } }; },
           dispose: async () => {},
         };
         const runtime = createNativeAgentSessionOperations(native, sessionId, undefined, undefined, undefined, undefined, undefined, {
-          // No native controls are declared or invoked by this provider-started turn fixture.
           context: { agent: { id: 'fixture-agent' }, signal: new AbortController().signal } as AgentSessionRuntimeContext,
           cwd: home, connectedAccounts: [],
-          capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
-          cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+          capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+          cancellation: { declared: true, cancel }, configuration: { declared: false }, compaction: { capability: null },
         });
         const permissionModeState = createPermissionModeQueueState({ session: client, agentTargetKey: 'fixture-agent', initialPermissionMode: 'default' });
         const params: SessionLoopLifecycleParams = {
@@ -117,7 +131,7 @@ it('uses each added Session selection for provider-started turn custody on a sha
           sessionSwapStrategy: { requestSessionSwap: async () => { throw new Error('No Session swap requested'); } },
           runtimeDirectory: home, runtimeMetadata: fixture.metadata, machineId: 'fixture-machine', memoryRecallGuidanceEnabled: false,
           policyAgentId: 'fixture-agent', setActiveAgentCompositionToolSelection: () => {}, happyMcpServerStop: () => {},
-          reconnectionHandle: null, startupCoordinator: null, runtimeState: { thinking: false }, setAbortRequestedCallback: () => {},
+          reconnectionHandle: null, startupCoordinator: null, runtimeState: { thinking: false }, setAbortRequestedCallback: callback => { if (callback) aborts.set(sessionId, callback); },
           transitionModelSelection: async () => { throw new Error('No model transition requested'); }, deps: {}, initialResumeId: '',
         };
         await runSessionLoopLifecycle(params);
@@ -128,6 +142,7 @@ it('uses each added Session selection for provider-started turn custody on a sha
     argv: [`session-${index}`, '--started-by', 'daemon'], cwd: home, env: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: selection },
   }));
   let exitResults: Readonly<{ exitCode: number }>[] = [];
+  let stopRequest: Promise<void> | undefined;
   try {
     await vi.waitFor(() => { expect(errors).toEqual([]); expect(publishers.size).toBe(2); expect(stops).toHaveLength(2); }, { timeout: 10_000 });
     await bothPrepared.promise;
@@ -139,7 +154,13 @@ it('uses each added Session selection for provider-started turn custody on a sha
     expect(requests).toEqual(expect.arrayContaining(selections.map((selection, index) => ({
       sessionId: `session-${index}`, event: 'task_started', turnId: `turn-session-${index}`, connectedServiceSelectionsEnvRaw: selection,
     }))));
+    stopRequest = Promise.resolve(aborts.get('session-0')!());
+    await stopNoteReceived.promise;
+    // The real daemon HTTP call stays in flight until cleanup releases its reply.
+    await vi.waitFor(() => expect(providerCancelRequested).toHaveBeenCalledWith('turn-session-0'));
   } finally {
+    releaseStopReply.resolve();
+    await stopRequest;
     finishPresentation.resolve();
     await Promise.all(stops.map(stop => stop()));
     exitResults = await Promise.all(added);

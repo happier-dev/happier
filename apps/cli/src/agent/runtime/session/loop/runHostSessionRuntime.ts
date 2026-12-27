@@ -3778,10 +3778,19 @@ async function runHostedSessionRuntime(
     && initialResumeId
     ? readSessionExplicitStopV1FromMetadata(currentLifecycleSession.getMetadataSnapshot())
     : null;
-  // Until the loop is up there is no turn to stop, so Stop ends the start. The daemon stops it, as Stop Session does,
-  // and then knows that nothing failed; without a daemon this process ends by itself.
+  // A hosted pool resume may still owe a continuation from the preceding turn.
+  // It can receive foreground Stop before the native loop is ready.
   currentControlRpcRegistrar.registrar.registerHandler('abort', async () => {
-    void stopDaemonSession(currentLifecycleSession.sessionId).catch(() => null)
+    const sessionId = currentLifecycleSession.sessionId;
+    if (runtimeOpts.startedBy === 'daemon' && initialResumeId && runtimeOpts.existingSessionId === sessionId
+      && [...(readConnectedServiceChildSelectionsFromEnv(sessionEnvironment)?.values() ?? [])].some(selection => selection.kind === 'group')) {
+      const result = await notifyDaemonConnectedServiceTurnLifecycle({ sessionId, event: 'foreground_stop_requested' });
+      if (!('status' in result) || result.status !== 'foreground_stop_recorded') {
+        throw new Error('Daemon could not record the foreground Stop');
+      }
+      return undefined;
+    }
+    void stopDaemonSession(sessionId).catch(() => null)
       .then(() => requestRuntimeStop()).catch(() => {});
     return undefined;
   });

@@ -69,7 +69,7 @@ type PendingSwitch = {
 
 type SessionTurnState = {
     inFlight: boolean;
-    lastEvent: ConnectedServiceTurnLifecycleEvent | null;
+    lastEvent: ConnectedServiceTurnLifecycleEvent | 'foreground_stop_requested' | null;
     hasProviderActivityThisTurn: boolean;
 };
 
@@ -157,6 +157,9 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
         event: ConnectedServiceTurnLifecycleEvent;
         activeTurnIdWitness?: string | null;
     }>) => void;
+    recordForegroundStop: (sessionId: string) => void;
+    clearForegroundStop: (sessionId: string) => void;
+    hasForegroundStop: (sessionId: string) => boolean;
     isTurnInFlight: (sessionId: string) => boolean;
     getTurnLifecycleState: (sessionId: string) => ConnectedServiceSwitchTurnLifecycleState;
     cancelSession: (sessionId: string, reason: 'session_terminated' | 'session_restarting') => Promise<void>;
@@ -385,7 +388,10 @@ export function createConnectedServiceSwitchDeferralQueue(
         const sessionId = String(input.sessionId ?? '').trim();
         if (!sessionId) return;
         const state = readTurnState(sessionId);
-        state.lastEvent = input.event;
+        // A terminal receipt from the outgoing runner cannot erase a foreground Stop.
+        if (state.lastEvent !== 'foreground_stop_requested' || input.event === 'task_started') {
+            state.lastEvent = input.event;
+        }
         if (input.event === 'prompt_or_steer' || input.event === 'task_started') {
             state.inFlight = input.event === 'prompt_or_steer'
                 ? input.activeTurnIdWitness !== null
@@ -469,6 +475,12 @@ export function createConnectedServiceSwitchDeferralQueue(
     return {
         requestSwitch,
         recordTurnLifecycleEvent,
+        recordForegroundStop: (sessionId) => { readTurnState(sessionId).lastEvent = 'foreground_stop_requested'; },
+        clearForegroundStop: (sessionId) => {
+            const state = turnStateBySessionId.get(sessionId);
+            if (state?.lastEvent === 'foreground_stop_requested') state.lastEvent = null;
+        },
+        hasForegroundStop: (sessionId) => turnStateBySessionId.get(sessionId)?.lastEvent === 'foreground_stop_requested',
         isTurnInFlight,
         getTurnLifecycleState,
         cancelSession,
