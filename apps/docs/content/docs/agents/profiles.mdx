@@ -108,11 +108,13 @@ Keyboard shortcuts in the list: **x** or **Space** toggles the focused row, **Sh
 2. Open **Start as** and choose a preset. **Code** starts with your normal defaults. **Work** starts as Assistant with no selected folder and hides ordinary tool steps.
 3. Adjust the agent or other setup for this session and complete any missing requirements if Happier asks.
 
-For UI-started or remote-started sessions, Happier satisfies required secrets from:
+In 0.2, Happier can supply required secrets for UI-started or remote-started sessions from:
 
 - the **machine environment** on the daemon host
 - a **saved secret** bound to that preset
 - a **session-only secret** entered at start time
+
+In unreleased 0.3 development source, when you start a Session on a connected Machine from the app, Happier uses your Saved Secret selection for that start, then the preset's Saved Secret binding. The Machine environment supplies the variable when neither is set. To enter a new credential for a connected Machine start, add it as a Saved Secret in the picker. Temporary-computer starts still offer **Use once**.
 
 If a required config variable is missing on the target machine, the app blocks the start instead of launching a broken session. After launch, the chosen preset appears in **Session Info**. Configured ACP backends participate in this flow just like built-in Agents.
 

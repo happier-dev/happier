@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { applySecretRequirementResult, type SecretChoiceByProfileIdByEnvVarName } from '@/utils/secrets/secretRequirementApply';
 import { shouldAutoPromptSecretRequirement } from '@/utils/secrets/secretRequirementPromptEligibility';
 import { getSecretSatisfaction, type UsableSavedSecret } from '@/utils/secrets/secretSatisfaction';
+import { getStrictProfileSecretSatisfaction } from '@/utils/secrets/strictProfileSecretSource';
 import { Modal } from '@/modal';
 import { SecretRequirementModal, type SecretRequirementModalResult } from '@/components/secrets/requirements';
 import type { SerializedBackendTargetRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
@@ -27,6 +28,7 @@ export function useSecretRequirementFlow(params: Readonly<{
     selectedMachineId: string | null;
     machineEnvPresence: UseMachineEnvPresenceResult;
     savedSecretIsLoading: boolean;
+    allowSessionOnly?: boolean;
     secrets: readonly UsableSavedSecret[];
     secretBindingsByProfileId: Record<string, Record<string, string>>;
     setSecretBindingsByProfileId: (next: Record<string, Record<string, string>>) => Promise<void>;
@@ -42,11 +44,12 @@ export function useSecretRequirementFlow(params: Readonly<{
 }>): Readonly<{
     openSecretRequirementModal: (profile: AIBackendProfile, options: { revertOnCancel: boolean }) => void;
 }> {
+    const getSatisfaction = params.allowSessionOnly ? getSecretSatisfaction : getStrictProfileSecretSatisfaction;
     const openSecretRequirementModal = React.useCallback((profile: AIBackendProfile, options: { revertOnCancel: boolean }) => {
         const selectedSecretIdByEnvVarName = params.selectedSecretIdByProfileIdByEnvVarName[profile.id] ?? {};
         const sessionOnlySecretValueByEnvVarName = params.sessionOnlySecretValueByProfileIdByEnvVarName[profile.id] ?? {};
 
-        const satisfaction = getSecretSatisfaction({
+        const satisfaction = getSatisfaction({
             profile,
             secrets: params.secrets,
             defaultBindings: params.secretBindingsByProfileId[profile.id] ?? null,
@@ -58,7 +61,7 @@ export function useSecretRequirementFlow(params: Readonly<{
         });
 
         const targetEnvVarName =
-            satisfaction.items.find((i) => i.required && !i.isSatisfied)?.envVarName ??
+            satisfaction.items.find((i) => !i.isSatisfied && (i.required || !params.allowSessionOnly))?.envVarName ??
             satisfaction.items[0]?.envVarName ??
             null;
         if (!targetEnvVarName) {
@@ -81,6 +84,7 @@ export function useSecretRequirementFlow(params: Readonly<{
                     secretEnvVarName: targetEnvVarName,
                     secretEnvVarNames: secretEnvVarNames.join(','),
                     revertOnCancel: options.revertOnCancel ? '1' : '0',
+                    ...(params.allowSessionOnly ? { allowSessionOnly: '1' } : {}),
                     selectedSecretIdByEnvVarName: encodeURIComponent(JSON.stringify(selectedSecretIdByEnvVarName)),
                 },
             } as any);
@@ -198,7 +202,7 @@ export function useSecretRequirementFlow(params: Readonly<{
                     }
                 },
                 allowManage: true,
-                allowSessionOnly: true,
+                strictLaunch: !params.allowSessionOnly,
                 onResolve: handleResolve,
             },
             onDismissRequest: (reason) => {
@@ -207,6 +211,8 @@ export function useSecretRequirementFlow(params: Readonly<{
             closeOnBackdrop: true,
         });
     }, [
+        getSatisfaction,
+        params.allowSessionOnly,
         params.machineEnvPresence.meta,
         params.secrets,
         params.secretBindingsByProfileId,
@@ -240,7 +246,7 @@ export function useSecretRequirementFlow(params: Readonly<{
             ? (params.sessionOnlySecretValueByProfileIdByEnvVarName[params.selectedProfileId] ?? {})
             : {};
 
-        const satisfaction = getSecretSatisfaction({
+        const satisfaction = getSatisfaction({
             profile: params.selectedProfile ?? null,
             secrets: params.secrets,
             defaultBindings: params.selectedProfileId ? (params.secretBindingsByProfileId[params.selectedProfileId] ?? null) : null,
@@ -257,7 +263,7 @@ export function useSecretRequirementFlow(params: Readonly<{
             return;
         }
 
-        const missing = satisfaction.items.find((i) => i.required && !i.isSatisfied) ?? null;
+        const missing = satisfaction.items.find((i) => !i.isSatisfied && (i.required || !params.allowSessionOnly)) ?? null;
         const promptKey = `${params.selectedMachineId ?? 'no-machine'}:${params.selectedProfileId}:${missing?.envVarName ?? 'unknown'}`;
         if (params.suppressNextSecretAutoPromptKeyRef.current === promptKey) {
             // One-shot suppression (used when the user explicitly opened the modal via the badge).
@@ -273,6 +279,8 @@ export function useSecretRequirementFlow(params: Readonly<{
         }
         openSecretRequirementModal(params.selectedProfile, { revertOnCancel: true });
     }, [
+        getSatisfaction,
+        params.allowSessionOnly,
         params.secrets,
         params.secretBindingsByProfileId,
         params.machineEnvPresence.isLoading,

@@ -3170,6 +3170,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         secrets,
         selectedMachineId,
         machineEnvPresence,
+        allowSessionOnly: executionTarget?.kind === 'temporary_computer',
         setSelectedProfileId,
         router,
         navigation: navigation as any,
@@ -5776,6 +5777,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         },
         profileSecrets: {
             machineEnvPresence,
+            allowSessionOnly: startsOnTemporaryComputer,
             secrets,
             secretBindingsByProfileId,
             selectedSecretIdByProfileIdByEnvVarName,

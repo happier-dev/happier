@@ -15,6 +15,7 @@ import type {
 } from '@/utils/secrets/secretRequirementApply';
 import { sync } from '@/sync/sync';
 import { useSavedSecretReferenceResolver } from '@/components/secrets/useSavedSecretCatalog';
+import { resolveStrictProfileSecretSource } from '@/utils/secrets/strictProfileSecretSource';
 
 type PersistedDraftLike = Readonly<{
     selectedSecretIdByProfileIdByEnvVarName?: unknown;
@@ -38,6 +39,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     secrets: readonly UsableSavedSecret[];
     selectedMachineId: string | null;
     machineEnvPresence: UseMachineEnvPresenceResult;
+    allowSessionOnly?: boolean;
     setSelectedProfileId: (id: string | null) => void;
     router: { push: (options: any) => void };
     navigation: NavigationParamController;
@@ -141,8 +143,14 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
 
     const savedSecretRefs = secretRequirements.flatMap(({ name }) => {
         if (!params.selectedProfileId) return [];
-        const ref = selectedSecretIdByProfileIdByEnvVarName[params.selectedProfileId]?.[name]
-            ?? params.secretBindingsByProfileId[params.selectedProfileId]?.[name];
+        const selectedReference = selectedSecretIdByProfileIdByEnvVarName[params.selectedProfileId]?.[name];
+        const defaultReference = params.secretBindingsByProfileId[params.selectedProfileId]?.[name];
+        const { source } = resolveStrictProfileSecretSource({
+            selectedReference, defaultReference, machineEnvironmentReady: false, required: false,
+        });
+        const ref = params.allowSessionOnly
+            ? selectedReference ?? defaultReference
+            : source.kind === 'saved_reference' ? source.reference : undefined;
         return ref ? [ref] : [];
     });
     const savedSecretReferences = useSavedSecretReferenceResolver({ refs: savedSecretRefs });
@@ -169,6 +177,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         shouldShowSecretSection,
         selectedMachineId: params.selectedMachineId,
         machineEnvPresence: params.machineEnvPresence,
+        allowSessionOnly: params.allowSessionOnly,
         savedSecretIsLoading,
         secrets: usableSecrets,
         secretBindingsByProfileId: params.secretBindingsByProfileId,

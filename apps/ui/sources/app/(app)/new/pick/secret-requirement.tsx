@@ -60,6 +60,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
         profileId?: string;
         secretEnvVarName?: string;
         secretEnvVarNames?: string;
+        allowSessionOnly?: string;
         machineId?: string;
         revertOnCancel?: string;
         spawnServerId?: string;
@@ -245,7 +246,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
                         });
                     }}
                     allowManage
-                    allowSessionOnly={true}
+                    strictLaunch={params.allowSessionOnly !== '1'}
                     onResolve={sendResultToNewSession}
                     onClose={handleCancel}
                 />

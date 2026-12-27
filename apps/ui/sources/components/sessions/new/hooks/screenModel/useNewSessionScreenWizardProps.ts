@@ -63,6 +63,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
     profileSecrets: Pick<
         NewSessionWizardParams,
         | 'machineEnvPresence'
+        | 'allowSessionOnly'
         | 'secrets'
         | 'secretBindingsByProfileId'
         | 'selectedSecretIdByProfileIdByEnvVarName'
