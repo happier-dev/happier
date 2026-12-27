@@ -394,6 +394,42 @@ describe('ApprovalPromptCard', () => {
         );
     });
 
+    it('recomputes the card and resend state only for the approval being answered', async () => {
+        const { decideApprovalHere } = await import('@/sync/domains/artifacts/approvalsDecidingHere');
+        const { useApprovalResultResend } = await import('@/components/approvals/useApprovalResultResend');
+        const artifact = approvalArtifact(homeId);
+        const approval = localUiApprovalRequest();
+        const cardCommits = vi.fn();
+        const resendCommits = vi.fn();
+        function Resend() {
+            useApprovalResultResend({
+                artifactId: artifact.id, request: approval, serverId: homeId,
+                delivery: undefined, allowed: false, decide: async () => false,
+            });
+            return null;
+        }
+        await renderWithSessionTranscriptSource(<>
+            <React.Profiler id="approval-card" onRender={cardCommits}>
+                <ApprovalPromptCard artifact={artifact} approval={approval} sessionId="session-1" canApprove />
+            </React.Profiler>
+            <React.Profiler id="approval-resend" onRender={resendCommits}><Resend /></React.Profiler>
+        </>, createApprovalTestSource());
+
+        async function answerAndCount(artifactId: string) {
+            cardCommits.mockClear();
+            resendCommits.mockClear();
+            let finish = () => {};
+            const effect = new Promise<boolean>(resolve => { finish = () => resolve(true); });
+            let decision: Promise<boolean> | undefined;
+            await act(async () => { decision = decideApprovalHere(artifactId, 'approve', () => effect); });
+            await act(async () => { finish(); await decision; });
+            return { card: cardCommits.mock.calls.length, resend: resendCommits.mock.calls.length };
+        }
+
+        expect(await answerAndCount(artifact.id)).toEqual({ card: 2, resend: 2 });
+        expect(await answerAndCount('another-session-approval')).toEqual({ card: 0, resend: 0 });
+    });
+
     describe('for a deployment an Agent asks for', () => {
         const environmentId = 'cenvironmentrawid00000001';
         const targetLinkId = 'link-1';

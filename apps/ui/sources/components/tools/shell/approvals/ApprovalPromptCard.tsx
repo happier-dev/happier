@@ -89,7 +89,7 @@ import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar'
 import { useApprovalResultResend } from '@/components/approvals/useApprovalResultResend';
 import { readApprovedRequestContinuation } from '@/sync/domains/artifacts/approvalContinuation';
 import { isLeftBehindWithoutCall, runsInApprovingApp, useApprovalExecutorComputer } from '@/components/approvals/approvalLeftBehind';
-import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
+import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
 
 
 type ApprovalPromptCardArtifact = Pick<DecryptedArtifact, 'id' | 'header' | 'sourceServerId'>;
@@ -481,7 +481,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
     const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision);
-    const decidingHere = useApprovalsDecidingHere().has(props.artifact.id);
+    const decidingHere = useApprovalAnswerInFlight(props.artifact.id) !== undefined;
     const continuation = !computerNotice ? readApprovedRequestContinuation(props.approval) : null;
     const approvedNotStarted = !decidingHere && continuation !== null;
     const approvalRouteUnavailable = (props.approval.status === 'open' || approvedNotStarted) && isApprovalReplayRouteUnavailable(props.approval);

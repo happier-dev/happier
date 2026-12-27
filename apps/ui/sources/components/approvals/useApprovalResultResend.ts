@@ -5,7 +5,7 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approv
 import { canSendApprovalResultAgainV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
-import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
+import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
 import { useServerScopedMachineRecords } from '@/sync/store/hooks';
@@ -58,7 +58,7 @@ export function useApprovalResultResend(params: Readonly<{
   // A recorded arrival stands, whatever a later copy of the same answer was told.
   const arrived = params.delivery !== undefined && !canSendApprovalResultAgainV1(params.delivery);
   const delivery = arrived ? params.delivery : resent ?? params.delivery;
-  const decidingHere = useApprovalsDecidingHere().has(artifactId);
+  const decidingHere = useApprovalAnswerInFlight(artifactId) !== undefined;
   const unrecorded = delivery === undefined && !decidingHere && request !== null && isApprovalAnswerUnrecorded(request);
   const undelivered = unrecorded || canSendApprovalResultAgainV1(delivery);
   const machineId = undelivered ? readOnlyDestinationMachineId(request) : undefined;
