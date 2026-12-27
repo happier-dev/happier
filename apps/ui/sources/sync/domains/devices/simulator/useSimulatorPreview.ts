@@ -118,21 +118,21 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
     const nowMsFn = input.nowMs ?? Date.now;
     const nowMsRef = React.useRef(nowMsFn);
     nowMsRef.current = nowMsFn;
-    const [localSelectedSimulatorId, setLocalSelectedSimulatorId] = React.useState<string | null>(
-        input.selectedSimulatorId ?? null,
+    const [selection, setSelection] = React.useState<Readonly<{ id: string | null; avdName?: string }>>(
+        { id: input.selectedSimulatorId ?? null },
     );
 
     React.useEffect(() => {
-        if (input.selectedSimulatorId !== undefined) {
-            setLocalSelectedSimulatorId(input.selectedSimulatorId);
-        }
+        const id = input.selectedSimulatorId;
+        if (id !== undefined) setSelection(current => current.id === id ? current : { id });
     }, [input.selectedSimulatorId]);
 
     const viewModel = React.useMemo(() => selectSimulatorPreviewViewModel({
         resources: input.resources,
         attachedResource: input.attachedResource,
         snapshotState: input.snapshotState,
-        selectedSimulatorId: localSelectedSimulatorId,
+        selectedSimulatorId: selection.id,
+        selectedAndroidAvdName: selection.avdName,
         viewerId: input.viewerId,
         previewStatesBySimulatorId: input.previewStatesBySimulatorId,
         playerStatesBySimulatorId: input.playerStatesBySimulatorId,
@@ -144,12 +144,21 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
         input.snapshotState?.resources,
         input.snapshotState?.refreshState,
         input.snapshotState?.snapshotFailure,
-        localSelectedSimulatorId,
+        selection,
         input.viewerId,
         input.previewStatesBySimulatorId,
         input.playerStatesBySimulatorId,
         input.snapshotDiagnostics,
     ]);
+
+    const resourceId = viewModel.resource?.simulatorId;
+    const avdName = viewModel.resource?.platform === 'android' ? viewModel.resource.avdName : undefined;
+    const viewingAndroid = !!avdName && viewModel.resource?.state === 'running';
+    React.useEffect(() => {
+        if (!resourceId || (!selection.id && !viewingAndroid)) return;
+        if (resourceId === selection.id && avdName === selection.avdName) return;
+        setSelection(current => current === selection ? { id: resourceId, avdName } : current);
+    }, [avdName, resourceId, selection, viewingAndroid]);
 
     const sourceAndStream = resolveSourceAndStream(viewModel);
     const { simulatorId, sourceId, streamId } = sourceAndStream ?? {};
@@ -187,7 +196,7 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
     const actions = React.useMemo<SimulatorPreviewActions>(() => ({
         refreshDevices: input.api?.listDevices,
         selectDevice: (simulatorId) => {
-            setLocalSelectedSimulatorId(simulatorId);
+            setSelection(current => current.id === simulatorId ? current : { id: simulatorId });
         },
         openStream: async () => {
             // Server-relayed live capture is opened by `useSimulatorRelayIngestion` via the

@@ -112,7 +112,7 @@ function SessionSimulatorSurface(props: Readonly<{
     });
     // Mount below the tab's presentation owner so the runtime observes its own visibility.
     const enabled = props.simulatorPreview === undefined;
-    const socket = useSimulatorLiveStreamRelaySocket({
+    const relay = useSimulatorLiveStreamRelaySocket({
         machineId: props.machineId, serverId: props.serverId, enabled,
     });
     const livePreview = useSimulatorPreviewLiveSurface({
@@ -122,7 +122,7 @@ function SessionSimulatorSurface(props: Readonly<{
             selectedSimulatorId: pane?.selectedSimulatorId ?? readOptionalNullableString(props.resource.selectedSimulatorId),
             nowMs: props.nowMs,
         },
-        relay: { socket },
+        relay,
     });
     const runtime = props.simulatorPreview !== undefined ? props.simulatorPreview : livePreview;
     const happyHomeDir = useServerScopedMachine(props.serverId, props.machineId, selectHappyHomeDir);

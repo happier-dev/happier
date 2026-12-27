@@ -422,6 +422,7 @@ const SIMULATOR_PREVIEW_KEYS = {
     webcodecs_decoder_unavailable: 'simulatorPreview.device.videoUnsupportedBody',
     webcodecs_chunk_unavailable: 'simulatorPreview.device.videoUnsupportedBody',
     android_emulator_exited: 'simulatorPreview.device.emulatorExited',
+    android_simulator_keyboard_text_rejected: 'simulatorPreview.device.androidTextUnsupported',
     android_emulator_acceleration_unavailable: 'simulatorPreview.device.emulatorAccelerationUnavailable',
 } as const satisfies Record<string, SimulatorPreviewMessageKey>;
 
@@ -638,6 +639,7 @@ type SimulatorPreviewMessageKey =
     | 'simulatorPreview.availability.streamUnavailable'
     | 'simulatorPreview.device.videoUnsupportedBody'
     | 'simulatorPreview.device.emulatorExited'
+    | 'simulatorPreview.device.androidTextUnsupported'
     | 'simulatorPreview.device.emulatorAccelerationUnavailable';
 
 type StreamPlayerMessageKey =

@@ -192,7 +192,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                                         <SimulatorInputLayer
                                             viewModel={viewModel}
                                             onSendControl={(control) => {
-                                                void actions.sendControl?.(control);
+                                                void operations.runControl(() => actions.sendControl?.(control));
                                             }}
                                             testID={`${props.testID}-input`}
                                         />

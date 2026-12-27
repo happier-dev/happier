@@ -100,7 +100,7 @@ function streamFromPreviewState(input: Readonly<{
     suppliedStream: SimulatorPreviewStreamState | null;
 }>): SimulatorPreviewStreamState {
     const supplied = input.suppliedStream;
-    if (supplied?.lastFrameUrl || !input.previewState?.lastFrame) {
+    if (supplied?.connectionFailure || supplied?.lastFrameUrl || !input.previewState?.lastFrame) {
         return supplied ?? emptyStreamState;
     }
 
@@ -297,10 +297,14 @@ export function selectSimulatorPreviewViewModel(input: SimulatorPreviewSelection
     const attachedResource = input.attachedResource;
     const selectedAttachment = input.selectedSimulatorId == null || input.selectedSimulatorId === attachedResource?.simulatorId
         ? attachedResource : undefined;
-    const selectedResource = selectedAttachment ?? input.resources.find((resource) => resource.simulatorId === input.selectedSimulatorId)
-        // A chosen device that is gone leaves the list to choose from; it never opens another device.
-        ?? (input.selectedSimulatorId == null ? input.resources[0] : undefined)
-        ?? null;
+    let selected = selectedAttachment
+        ?? input.resources.find(resource => resource.simulatorId === input.selectedSimulatorId);
+    if (!selected && input.selectedAndroidAvdName) {
+        const stoppedAvds = input.resources.filter(resource => resource.platform === 'android'
+            && resource.state === 'stopped' && resource.avdName === input.selectedAndroidAvdName);
+        if (stoppedAvds.length === 1) selected = stoppedAvds[0];
+    }
+    const selectedResource = selected ?? (input.selectedSimulatorId == null ? input.resources[0] : undefined) ?? null;
     const kind = selectedResource
         ? 'selected'
         : input.snapshotState?.refreshState === 'error'

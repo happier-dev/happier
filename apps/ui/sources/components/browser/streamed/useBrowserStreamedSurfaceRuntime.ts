@@ -186,7 +186,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     const captureSource = discoveredView?.captureSource ?? null;
     const sourceId = captureSource ? discoveredView?.sourceId ?? null : null;
     const sourceOccurrenceId = discoveredView?.sourceOccurrenceId;
-    const socket = useMachineLiveStreamRelaySocket({
+    const { socket } = useMachineLiveStreamRelaySocket({
         machineId,
         serverId,
         ...(sessionRpcSessionId ? { sessionId: sessionRpcSessionId } : {}),

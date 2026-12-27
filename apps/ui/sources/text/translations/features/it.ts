@@ -707,6 +707,7 @@ const simulatorDeviceToolsTranslations = {
     videoUnsupported: "Il video non può essere riprodotto qui",
     videoUnsupportedBody: "Questo browser non può decodificare il video del dispositivo. Apri Happier in un Chrome, Edge o Safari aggiornato, o nell’app.",
     emulatorExited: "L’emulatore Android su quel computer si è chiuso prima dell’avvio del telefono. Avvialo una volta in Android Studio su quel computer per vedere il motivo.",
+    androidTextUnsupported: "L’emulatore Android può digitare solo lettere non accentate, numeri e simboli comuni. Lettere accentate, altri alfabeti ed emoji non sono supportati.",
     emulatorAccelerationUnavailable: "Quel computer non può ancora eseguire un emulatore Android perché Happier non ha accesso all’accelerazione hardware. Su Linux, aggiungi al gruppo kvm l’utente con cui è in esecuzione Happier, poi riavvia Happier su quel computer.",
     appSection: "App",
     appDescription: "Avvia o chiudi un’app tramite il suo ID bundle o pacchetto.",

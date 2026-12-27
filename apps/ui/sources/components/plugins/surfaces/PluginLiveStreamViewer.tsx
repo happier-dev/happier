@@ -48,7 +48,7 @@ export function PluginLiveStreamViewer(props: HappierLiveStreamProps & Readonly<
                 payload: { subscriptionId } });
         };
     }, [hostApi, mountLifetime, readViewing, referenceKey, viewingId, props.surface]);
-    const socket = useMachineLiveStreamRelaySocket({ machineId: props.machineId, serverId: props.serverId,
+    const { socket } = useMachineLiveStreamRelaySocket({ machineId: props.machineId, serverId: props.serverId,
         enabled: Boolean(source && mountLifetime.isCurrent()), disconnectTag: 'plugin-live-stream-disconnect' });
     const transport = React.useMemo<SimulatorRelayTransport | null>(() => socket
         ? { send: (_event, envelope) => socket.sendEnvelope(envelope), onEnvelope: listener => socket.onEnvelope(listener) } : null, [socket]);

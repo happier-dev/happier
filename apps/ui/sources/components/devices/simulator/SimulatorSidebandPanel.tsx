@@ -206,7 +206,11 @@ export function SimulatorSidebandPanel(props: Readonly<{
                                     testID={`${props.testID}-${preset.id}`}
                                     title={preset.title}
                                     disabled={!controls.canWatch}
-                                    onPress={() => { void preset.onPress?.(); }}
+                                    onPress={() => {
+                                        const runControl = props.operations?.runControl;
+                                        if (runControl && preset.onPress) void runControl(preset.onPress);
+                                        else void preset.onPress?.();
+                                    }}
                                 />
                             ))}
                         </View>

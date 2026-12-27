@@ -9,6 +9,7 @@ export type SimulatorDeviceToolsCopy = Readonly<{
   videoUnsupported: string;
   videoUnsupportedBody: string;
   emulatorExited: string;
+  androidTextUnsupported: string;
   emulatorAccelerationUnavailable: string;
   appSection: string;
   appDescription: string;
@@ -70,6 +71,7 @@ export const simulatorDeviceToolsTranslations = {
     videoUnsupported: "Video can’t play here",
     videoUnsupportedBody: "This browser can’t decode the device’s video. Open Happier in a current Chrome, Edge or Safari, or in the app.",
     emulatorExited: "The Android emulator on that computer closed before the phone started. Start it once in Android Studio on that computer to see why.",
+    androidTextUnsupported: "The Android emulator can only type plain letters, numbers and common symbols. Accented letters, other alphabets and emoji aren’t supported.",
     emulatorAccelerationUnavailable: "That computer can’t run an Android emulator yet, because Happier has no access to hardware acceleration there. On Linux, add the user Happier runs as to the kvm group, then restart Happier on that computer.",
     appSection: "App",
     appDescription: "Launch or stop an app by its bundle or package ID.",

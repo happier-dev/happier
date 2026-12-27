@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
+import type { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
+import { projectMachineActionRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { MachineLiveStreamCapsV1} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import type { SimulatorDeviceResourceV1 } from '@happier-dev/protocol/devices/simulator/v1';
 
@@ -45,8 +47,9 @@ import {
  */
 export type UseSimulatorPreviewLiveSurfaceInput = Readonly<{
     runtime: UseSimulatorPreviewSessionSurfaceRuntimeInput;
-    relay?: Readonly<{
-        socket: ServerScopedMachineLiveStreamRelaySocket | null;
+    relay?: Pick<ReturnType<typeof useMachineLiveStreamRelaySocket>, 'socket'>
+        & Partial<Pick<ReturnType<typeof useMachineLiveStreamRelaySocket>, 'failure' | 'retry'>>
+        & Readonly<{
         enabled?: boolean;
         caps?: MachineLiveStreamCapsV1;
         createStreamId?: CreateSimulatorLiveStreamId;
@@ -61,10 +64,11 @@ function createViewerSocketUnavailablePlayerStates(input: Readonly<{
     relayEnabled: boolean;
     socket: ServerScopedMachineLiveStreamRelaySocket | null;
     resource: SimulatorDeviceResourceV1 | null;
+    failure: ReturnType<typeof useMachineLiveStreamRelaySocket>['failure'];
 }>): Readonly<Record<string, SimulatorPreviewStreamState | undefined>> | null {
-    if (!input.relayEnabled || !input.socket || normalizeRelaySocketId(input.socket.socketId)) {
-        return null;
-    }
+    if (!input.relayEnabled) return null;
+    const { failure, socket } = input;
+    if (!failure && (!socket || normalizeRelaySocketId(socket.socketId))) return null;
 
     const { resource } = input;
     if (!resource || resource.unavailableReason || resource.capture.status === 'unavailable') {
@@ -79,6 +83,8 @@ function createViewerSocketUnavailablePlayerStates(input: Readonly<{
         droppedFrames: 0,
         bufferedBytes: 0,
         diagnostic: { reasonCode: 'viewer_unreachable' },
+        ...(failure ? { connectionFailure: projectMachineActionRpcFailure(failure.error)
+            ?? { ok: false, errorCode: 'viewer_unreachable', error: 'viewer_unreachable' } } : {}),
     };
 
     return { [resource.simulatorId]: streamState };
@@ -96,7 +102,8 @@ export function useSimulatorPreviewLiveSurface(
     }, []);
 
     const socket = input.relay?.socket ?? null;
-    const relayEnabled = (input.relay?.enabled ?? true) && socket !== null;
+    const relayEnabled = input.relay?.enabled ?? true;
+    const failure = input.relay?.failure ?? null;
     const identityResolverRef = React.useRef(createSimulatorLiveStreamIdentityResolver());
 
     const transport = React.useMemo<SimulatorRelayTransport | null>(() => {
@@ -159,8 +166,10 @@ export function useSimulatorPreviewLiveSurface(
         relayEnabled,
         socket,
         resource: selectedResourceRef.current,
+        failure,
     }), [
         relayEnabled,
+        failure,
         socket,
         socket?.socketId,
         runtimeFactsVersion,
@@ -199,10 +208,9 @@ export function useSimulatorPreviewLiveSurface(
         if (pictureEnded) void refreshDevicesRef.current?.();
     }, [pictureEnded]);
 
-    // The relay ingestion owns (re)opening the stream, so the preview's open action is its retry.
-    const retry = ingestion.retry;
+    const retry = failure ? input.relay?.retry : socket ? ingestion.retry : undefined;
     const runtimeActions = runtime.actions;
-    const actions = React.useMemo(() => relayEnabled
+    const actions = React.useMemo(() => relayEnabled && retry
         ? { ...runtimeActions, openStream: async () => { retry(); } }
         : runtimeActions, [relayEnabled, retry, runtimeActions]);
     return React.useMemo(() => actions === runtimeActions ? runtime : { ...runtime, actions }, [actions, runtime, runtimeActions]);

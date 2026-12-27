@@ -15,6 +15,8 @@ import type {
     SimulatorSidebandMessageV1,
 } from '@happier-dev/protocol/devices/simulator/sidebandV1';
 
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+
 import type { LiveStreamPlayerState } from '@/sync/domains/machines/peer/mediation/stream';
 import type { LiveStreamPlayerDiagnostic } from '@/sync/domains/machines/peer/mediation/stream/diagnostics';
 
@@ -82,6 +84,7 @@ export type SimulatorPreviewStreamState = Pick<
     | 'bufferedBytes'
     | 'diagnostic'
 > & Readonly<{
+    connectionFailure?: ActionExecuteFailure;
     sidebands?: Partial<Record<SimulatorSidebandKindV1, SimulatorSidebandMessageV1>>;
     streamId?: string;
     avccChunks?: readonly Uint8Array[];
@@ -115,6 +118,7 @@ export type SimulatorPreviewSelectionInput = Readonly<{
     /** The selected relay can still be active after its provider leaves discovery. */
     attachedResource?: SimulatorDeviceResourceV1;
     selectedSimulatorId?: string | null;
+    selectedAndroidAvdName?: string;
     viewerId: string;
     previewStatesBySimulatorId?: Readonly<Record<string, SimulatorPreviewState | undefined>>;
     playerStatesBySimulatorId?: Readonly<Record<string, SimulatorPreviewStreamState | undefined>>;
@@ -127,6 +131,6 @@ export type SimulatorPreviewSelectionInput = Readonly<{
  * reference and the hook resolves `Date.now()` inside its memo/effect rather than on every
  * render. The pure selector (`selectSimulatorPreviewViewModel`) keeps a resolved `number`.
  */
-export type SimulatorPreviewSelectionHookInput = Omit<SimulatorPreviewSelectionInput, 'nowMs'> & Readonly<{
+export type SimulatorPreviewSelectionHookInput = Omit<SimulatorPreviewSelectionInput, 'nowMs' | 'selectedAndroidAvdName'> & Readonly<{
     nowMs?: () => number;
 }>;

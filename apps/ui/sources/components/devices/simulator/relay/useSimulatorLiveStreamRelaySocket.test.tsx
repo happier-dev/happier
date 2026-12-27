@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { act } from 'react-test-renderer';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import type { ServerScopedMachineLiveStreamRelaySocket } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStreamRelaySocket';
 
@@ -49,11 +50,28 @@ describe('useSimulatorLiveStreamRelaySocket', () => {
             serverId: 'server_1',
         }));
 
-        expect(testState.resolveSocket).toHaveBeenCalledWith({ machineId: 'daemon_1', serverId: 'server_1' });
-        expect(hook.getCurrent()?.machineId).toBe('daemon_1');
+        expect(testState.resolveSocket).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'daemon_1', serverId: 'server_1' }));
+        expect(hook.getCurrent().socket?.machineId).toBe('daemon_1');
 
         await hook.unmount();
         expect(disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('exposes a refused acquisition until the person retries once', async () => {
+        testState.useFeatureDecision.mockReturnValue({ state: 'enabled' });
+        const failure = new Error('Connection refused');
+        const socket = fakeSocket(async () => {});
+        testState.resolveSocket.mockRejectedValueOnce(failure).mockResolvedValueOnce(socket);
+        const { useSimulatorLiveStreamRelaySocket } = await import('./useSimulatorLiveStreamRelaySocket');
+        const hook = await renderHook(() => useSimulatorLiveStreamRelaySocket({ machineId: 'daemon_1' }));
+        try {
+            expect(hook.getCurrent()).toMatchObject({ socket: null, failure: { error: failure } });
+            await act(async () => { hook.getCurrent().retry(); });
+            expect(hook.getCurrent()).toMatchObject({ socket, failure: null });
+            expect(testState.resolveSocket).toHaveBeenCalledTimes(2);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('stays null and opens no socket while the feature gate is disabled', async () => {
@@ -65,7 +83,7 @@ describe('useSimulatorLiveStreamRelaySocket', () => {
             serverId: 'server_1',
         }));
 
-        expect(hook.getCurrent()).toBeNull();
+        expect(hook.getCurrent().socket).toBeNull();
         expect(testState.resolveSocket).not.toHaveBeenCalled();
     });
 
@@ -78,7 +96,7 @@ describe('useSimulatorLiveStreamRelaySocket', () => {
             serverId: 'server_1',
         }));
 
-        expect(hook.getCurrent()).toBeNull();
+        expect(hook.getCurrent().socket).toBeNull();
         expect(testState.resolveSocket).not.toHaveBeenCalled();
     });
 });

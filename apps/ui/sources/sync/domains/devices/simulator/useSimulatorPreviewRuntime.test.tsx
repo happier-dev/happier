@@ -98,6 +98,44 @@ describe('useSimulatorPreviewSessionSurfaceRuntime', () => {
         standardCleanup();
     });
 
+    it('carries input and quality refusals while a refused keyframe stays quiet', async () => {
+        testState.useFeatureDecision.mockReturnValue(simulatorPreviewDecision('enabled'));
+        const capture = availableResource.capture;
+        if (capture.status === 'unavailable') throw new Error('Missing capture fixture');
+        testState.machineRpcWithServerScope.mockImplementation(async ({ payload }) => {
+            if (payload.event.type === 'simulator.quality.set') {
+                return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+            }
+            return { protocolVersion: 1, result: { v: 1, eventType: payload.event.type, status: 'rejected',
+                reasonCode: 'android_simulator_keyboard_text_rejected' } };
+        });
+        const { useSimulatorPreviewSessionSurfaceRuntime } = await import('./useSimulatorPreviewRuntime');
+        const hook = await renderHook(() => useSimulatorPreviewSessionSurfaceRuntime({
+            machineId: 'machine_1', serverId: home.id, viewerId: 'viewer_1', selectedSimulatorId: 'sim_1',
+            resources: [{ ...availableResource, capture: { ...capture,
+                streamControls: { ...capture.streamControls!, setQuality: true, requestKeyframe: true },
+            } }],
+            playerStatesBySimulatorId: { sim_1: { phase: 'playing', streamId: 'stream_1',
+                selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } },
+            previewStatesBySimulatorId: { sim_1: { phase: 'connected', lastFrame: null, activeLease: {
+                v: 1, leaseId: 'lease_1', streamId: 'stream_1', sourceId: 'source_1', holderId: 'viewer_1',
+                mode: 'exclusive', acquiredAtMs: 1_000, expiresAtMs: 61_000,
+            } } },
+            nowMs: () => 1_000,
+        }));
+        try {
+            const actions = hook.getCurrent().actions!;
+            await expect(actions.sendControl!({ v: 1, kind: 'keyboard_text', streamId: 'stream_1',
+                sourceId: 'source_1', eventId: 'text_1', leaseId: 'lease_1', text: 'é' })).rejects.toMatchObject({
+                errorCode: 'android_simulator_keyboard_text_rejected',
+            });
+            await expect(actions.lowerQuality!()).rejects.toMatchObject({ errorCode: 'permission_denied' });
+            await expect(actions.requestKeyframe!()).resolves.toBeUndefined();
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it.each(['layout', 'host'] as const)('keeps discovery idle while %s is hidden and after it is shown again', async hiddenOwner => {
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
         testState.useFeatureDecision.mockReturnValue(simulatorPreviewDecision('enabled'));

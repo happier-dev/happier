@@ -221,6 +221,33 @@ describe('SimulatorPreviewPane', () => {
         expect(actions.lowerQuality).toHaveBeenCalledTimes(1);
     });
 
+    it('shows one permission refusal when the viewer repeats a refused quality change', async () => {
+        const { Modal } = await import('@/modal');
+        const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        let dismiss = () => {};
+        const alert = vi.spyOn(Modal, 'alertAsync').mockImplementation(() => new Promise(resolve => { dismiss = resolve; }));
+        const lowerQuality = vi.fn(async () => {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+        });
+        try {
+            const screen = await renderPane(selectedViewModel({
+                controls: { ...selectedViewModel().controls, canSetQuality: true },
+            }), { lowerQuality });
+            await screen.pressByTestIdAsync('simulator-preview-bar-tools');
+            await screen.pressByTestIdAsync('simulator-preview-sidebands-lower-quality');
+            await screen.pressByTestIdAsync('simulator-preview-sidebands-lower-quality');
+            expect(lowerQuality).toHaveBeenCalledTimes(2);
+            expect(alert).toHaveBeenCalledTimes(1);
+            expect(alert.mock.calls[0]?.[1]).toBe('errors.permissionDenied');
+            await act(async () => { dismiss(); });
+            await screen.pressByTestIdAsync('simulator-preview-sidebands-lower-quality');
+            expect(alert).toHaveBeenCalledTimes(2);
+        } finally {
+            dismiss();
+            alert.mockRestore();
+        }
+    });
+
     it('offers a retry on a failed stream and none on a capture setup problem', async () => {
         const openStream = vi.fn();
         const failed = await renderPane(selectedViewModel({

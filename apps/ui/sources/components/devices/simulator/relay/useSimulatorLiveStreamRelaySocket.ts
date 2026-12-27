@@ -2,7 +2,6 @@ import * as React from 'react';
 
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
-import type { ServerScopedMachineLiveStreamRelaySocket } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStreamRelaySocket';
 
 /**
  * The simulator's relay socket: the shared machine live-stream socket owner, opened only while the
@@ -12,7 +11,7 @@ export function useSimulatorLiveStreamRelaySocket(input: Readonly<{
     machineId?: string | null;
     serverId?: string | null;
     enabled?: boolean;
-}>): ServerScopedMachineLiveStreamRelaySocket | null {
+}>) {
     const enabled = input.enabled ?? true;
     const machineId = String(input.machineId ?? '').trim();
     const serverId = String(input.serverId ?? '').trim();

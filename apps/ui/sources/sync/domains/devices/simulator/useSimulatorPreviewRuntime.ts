@@ -247,7 +247,18 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
         const signal = actionScope.current?.signal;
         if (!machineId || !signal || signal.aborted) return;
         const outcome = await dispatchSimulatorPreviewActionViaMachineRpc({ machineId, serverId, event, signal });
-        if (!signal.aborted && outcome.ok && (event.type === 'simulator.lease.renew' || event.type === 'simulator.sideband.request')) {
+        if (signal.aborted) return;
+        if (event.type === 'simulator.control.send' || event.type === 'simulator.quality.set') {
+            if (!outcome.ok) {
+                throw createActionExecuteFailureError(readActionFailureEnvelope(outcome)
+                    ?? { ok: false, errorCode: outcome.reason, error: outcome.reason });
+            }
+            if (outcome.result.status !== 'accepted') {
+                const code = outcome.result.reasonCode;
+                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+            }
+        }
+        if (outcome.ok && (event.type === 'simulator.lease.renew' || event.type === 'simulator.sideband.request')) {
             setDaemonState((previous) => applySimulatorPreviewDaemonActionResult(previous, event, outcome.result));
         }
     }, [machineId, serverId]);

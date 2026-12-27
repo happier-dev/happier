@@ -52,7 +52,7 @@ export function useComputerScreenStream(input: ComputerScreenStreamInput): Brows
     const sourceId = input.sourceId;
     const viewerKey = JSON.stringify([input.accountLifetime?.scope.accountId ?? null, computerScopeKey(input.scope)]);
     const inputEnabled = input.enabled !== false && (input.inputEnabled ?? true);
-    const socket = useMachineLiveStreamRelaySocket({
+    const { socket } = useMachineLiveStreamRelaySocket({
         machineId,
         serverId,
         accountLifetime: input.accountLifetime,

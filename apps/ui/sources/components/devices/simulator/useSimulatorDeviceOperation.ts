@@ -10,17 +10,17 @@ import type { SimulatorDeviceOperationRequest } from '@/sync/domains/devices/sim
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 
-export function presentSimulatorActionFailure(error: unknown): void {
+export function presentSimulatorActionFailure(error: unknown, alert = Modal.alert): void {
     const failure = readActionFailureEnvelope(error);
     const title = t('simulatorPreview.device.operationFailed');
     if (!failure) {
-        Modal.alert(title, t('errors.unknownError'));
+        alert(title, t('errors.unknownError'));
         return;
     }
     const fallback = resolveReasonCopy({ reasonCode: failure.errorCode, kind: 'simulatorPreview' }).body;
     const presentation = presentActionExecutionFailure(failure, fallback, { closedCodesOnly: true });
     alertActionFailure({ title, reason: presentation.reason, code: failure.errorCode, requestId: failure.requestId,
-        context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code').map(line => [line.key, line.value])) });
+        context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code').map(line => [line.key, line.value])) }, alert);
 }
 
 /**
@@ -30,6 +30,7 @@ export function presentSimulatorActionFailure(error: unknown): void {
  */
 export function useSimulatorDeviceOperation(actions: Partial<SimulatorPreviewActions>): Readonly<{
     pending: string | null;
+    runControl: (control: () => void | Promise<void>) => Promise<void>;
     run: (
         key: string,
         simulatorId: string,
@@ -37,6 +38,21 @@ export function useSimulatorDeviceOperation(actions: Partial<SimulatorPreviewAct
     ) => Promise<SimulatorDeviceOperationResultV1 | null>;
 }> {
     const [pending, setPending] = React.useState<string | null>(null);
+    const visibleFailure = React.useRef<Promise<void> | null>(null);
+    const runControl = React.useCallback(async (control: () => void | Promise<void>) => {
+        try {
+            await control();
+        } catch (error) {
+            if (visibleFailure.current) return;
+            presentSimulatorActionFailure(error, (...args) => {
+                const dismissal = Modal.alertAsync(...args);
+                visibleFailure.current = dismissal;
+                void dismissal.then(() => {
+                    if (visibleFailure.current === dismissal) visibleFailure.current = null;
+                });
+            });
+        }
+    }, []);
     const runDeviceOperation = actions.runDeviceOperation;
     const run = React.useCallback(async (key: string, simulatorId: string, request: SimulatorDeviceOperationRequest) => {
         if (!runDeviceOperation) return null;
@@ -54,5 +70,5 @@ export function useSimulatorDeviceOperation(actions: Partial<SimulatorPreviewAct
             setPending((current) => (current === key ? null : current));
         }
     }, [runDeviceOperation]);
-    return { pending, run };
+    return { pending, run, runControl };
 }

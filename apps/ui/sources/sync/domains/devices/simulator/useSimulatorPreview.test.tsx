@@ -44,6 +44,41 @@ const producerControlledResource: SimulatorDeviceResourceV1 = {
 };
 
 describe('useSimulatorPreview', () => {
+    it.each([
+        { matchCount: 1, pickExplicitly: true },
+        { matchCount: 0, pickExplicitly: true },
+        { matchCount: 2, pickExplicitly: true },
+        { matchCount: 1, pickExplicitly: false },
+    ])('follows a vanished Android device with $matchCount stopped AVD matches (explicit pick: $pickExplicitly)', async ({ matchCount, pickExplicitly }) => {
+        const { useSimulatorPreview } = await import('./useSimulatorPreview');
+        const running: SimulatorDeviceResourceV1 = {
+            ...availableResource, platform: 'android', simulatorId: 'emulator-5554',
+            deviceId: 'emulator-5554', avdName: 'Pixel', state: 'running',
+        };
+        const stopped: SimulatorDeviceResourceV1 = {
+            ...running, simulatorId: 'avd:Pixel', deviceId: 'avd:Pixel', state: 'stopped',
+            capture: { status: 'unavailable', reasonCode: 'android_emulator_exited' },
+            supportedDeviceOperations: ['boot'],
+        };
+        const other = { ...stopped, simulatorId: 'avd:Other', deviceId: 'avd:Other', avdName: 'Other' };
+        let resources = pickExplicitly ? [other, running] : [running, other];
+        const hook = await renderHook(() => useSimulatorPreview({
+            resources, selectedSimulatorId: pickExplicitly ? running.simulatorId : null, viewerId: 'viewer_1',
+        }));
+        try {
+            expect(hook.getCurrent().viewModel.selectedSimulatorId).toBe(running.simulatorId);
+            resources = [other, ...Array.from({ length: matchCount }, (_, index) =>
+                index === 0 ? stopped : { ...stopped, simulatorId: 'second-match' })];
+            await hook.rerender();
+            expect(hook.getCurrent().viewModel.selectedSimulatorId).toBe(matchCount === 1 ? stopped.simulatorId : null);
+            if (matchCount === 1) expect(hook.getCurrent().viewModel.devices).toContainEqual(
+                expect.objectContaining({ simulatorId: stopped.simulatorId, state: 'stopped', canBoot: true, selected: true }),
+            );
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('renews a held control lease at its lifetime threshold without another frame or render', async () => {
         const { useSimulatorPreview } = await import('./useSimulatorPreview');
         vi.useFakeTimers();

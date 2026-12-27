@@ -87,7 +87,7 @@ function parsePushPayload(value: string): Record<string, unknown> | null {
 export function SimulatorDeviceTools(
   props: Readonly<{
     viewModel: SimulatorPreviewViewModel;
-    operations: ReturnType<typeof useSimulatorDeviceOperation>;
+    operations: Pick<ReturnType<typeof useSimulatorDeviceOperation>, 'pending' | 'run'>;
     testID: string;
   }>,
 ): React.ReactElement | null {

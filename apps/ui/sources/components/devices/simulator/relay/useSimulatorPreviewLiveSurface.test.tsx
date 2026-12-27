@@ -37,6 +37,11 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { t } from '@/text';
 
+vi.mock('react-native', async () => {
+    const { createMeasuredImageMock, createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 390, height: 844 }) });
+});
+
 const network = await installSessionOpsNetworkBoundary();
 const home = await network.addHome('https://simulator-stream.test', 'account-a');
 await import('@/sync/domains/machines/peer/mediation/stream/productionRoute');
@@ -259,6 +264,37 @@ describe('Simulator preview inventory', () => {
 });
 
 describe('useSimulatorPreviewLiveSurface', () => {
+    it('shows a refused connection and reopens the picture on one press of Retry', async () => {
+        const { useSimulatorPreviewLiveSurface } = await import('./useSimulatorPreviewLiveSurface');
+        const { useMachineLiveStreamRelaySocket } = await import('@/components/stream/useMachineLiveStreamRelaySocket');
+        const { SimulatorPreviewPane } = await import('../SimulatorPreviewPane');
+        const fake = createSocket();
+        const resolveSocket = vi.fn()
+            .mockRejectedValueOnce(new Error('Connection refused'))
+            .mockResolvedValueOnce(fake.socket);
+        function Pane() {
+            const relay = useMachineLiveStreamRelaySocket({ machineId: 'daemon_1', serverId: home.id,
+                resolveSocket, disconnectTag: 'simulator-test' });
+            const runtime = useSimulatorPreviewLiveSurface({
+                runtime: { serverId: home.id, machineId: 'daemon_1', viewerId: 'viewer_1',
+                    selectedSimulatorId: 'sim_1', resources, nowMs },
+                relay: { ...relay, createStreamId },
+            });
+            return runtime.viewModel && <SimulatorPreviewPane viewModel={runtime.viewModel} actions={runtime.actions ?? {}} testID="simulator-retry" />;
+        }
+        const screen = await renderScreen(<Pane />);
+        try {
+            expect(screen.findByTestId('simulator-retry-stream-unavailable')).toBeTruthy();
+            expect(screen.getTextContent()).toContain(t('errors.networkError'));
+            await screen.pressByTestIdAsync('simulator-retry-stream-unavailable-action');
+            await vi.waitFor(() => expect(daemonStarts).toHaveLength(1));
+            await act(async () => fake.deliver(imageFrameEnvelope(daemonStarts[0]!.startRequest.streamId)));
+            expect(screen.findByTestId('simulator-retry-stream-player-frame')).toBeTruthy();
+            expect(resolveSocket).toHaveBeenCalledTimes(2);
+        } finally {
+            await screen.unmount();
+        }
+    });
     it('keeps an admitted pool viewer attached when picker discovery returns empty', async () => {
         const fake = createSocket();
         const { useSimulatorPreviewLiveSurface } = await import('./useSimulatorPreviewLiveSurface');

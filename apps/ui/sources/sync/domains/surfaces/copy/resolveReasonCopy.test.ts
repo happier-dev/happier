@@ -837,6 +837,8 @@ describe('resolveReasonCopy — simulator / stream / plugin-runtime kinds (L0-3)
     const copy = resolveReasonCopy({ reasonCode: 'webcodecs_decoder_unavailable', kind: 'simulatorPreview' });
     expect(copy.title).toBe(t('simulatorPreview.device.videoUnsupported'));
     expect(copy.body).toBe(t('simulatorPreview.device.videoUnsupportedBody'));
+    expect(resolveReasonCopy({ reasonCode: 'android_simulator_keyboard_text_rejected', kind: 'simulatorPreview' }).body)
+      .toBe(t('simulatorPreview.device.androidTextUnsupported'));
   });
 
   it('maps known simulator preview codes to their availability copy', () => {

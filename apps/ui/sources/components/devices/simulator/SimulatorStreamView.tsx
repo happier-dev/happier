@@ -10,6 +10,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { SimulatorPreviewStreamState } from '@/sync/domains/devices/simulator/types';
 import type { LiveStreamPlayerRenderEvent } from '@/sync/domains/machines/peer/mediation/stream/player';
 import { t } from '@/text';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import { SimulatorUnavailableState } from './SimulatorUnavailableState';
 import { simulatorStreamStyles } from './styles';
@@ -75,7 +76,7 @@ function StateStage(props: React.PropsWithChildren<Readonly<{ testID?: string }>
 
 export function SimulatorStreamView(props: Readonly<{
     resource: SimulatorDeviceResourceV1;
-    playerState: LiveStreamPlayerDisplayState & Pick<SimulatorPreviewStreamState, 'avccChunks' | 'onFrameDecoded' | 'onDecoderRecoveryRequired' | 'onDecoderFailure'>;
+    playerState: LiveStreamPlayerDisplayState & Pick<SimulatorPreviewStreamState, 'connectionFailure' | 'avccChunks' | 'onFrameDecoded' | 'onDecoderRecoveryRequired' | 'onDecoderFailure'>;
     controls: SimulatorStreamViewControls;
     /** Reopen the stream; offered on a failed or stopped stream, never on a capture setup problem. */
     onRetry?: () => void;
@@ -125,6 +126,8 @@ export function SimulatorStreamView(props: Readonly<{
         const reasonCode = videoUnsupportedReason ?? (captureUnavailable
             ? resolveCaptureReason(props.resource)
             : props.playerState.diagnostic?.reasonCode ?? resolveCaptureReason(props.resource) ?? 'watch_unavailable');
+        const failure = captureUnavailable ? undefined : props.playerState.connectionFailure;
+        const connectionFailure = failure ? presentActionExecutionFailure(failure, t('errors.networkError'), { closedCodesOnly: true }) : null;
         const poolFailureReason = props.resource.pool && !captureUnavailable && !videoUnsupportedReason
             ? props.playerState.diagnostic?.nativeErrorText : undefined;
         return (
@@ -132,7 +135,10 @@ export function SimulatorStreamView(props: Readonly<{
                 <SimulatorUnavailableState
                     reasonCode={reasonCode}
                     action={retry}
-                    failurePresentation={poolFailureReason ? { reason: poolFailureReason } : undefined}
+                    failurePresentation={connectionFailure && failure ? {
+                        reason: connectionFailure.reason,
+                        diagnosticCode: failure.errorCode,
+                    } : poolFailureReason ? { reason: poolFailureReason } : undefined}
                     testID={props.testID}
                 />
             </StateStage>

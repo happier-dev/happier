@@ -93,7 +93,7 @@ afterAll(async () => {
 });
 
 function useViewer(target = home) {
-    const socket = useMachineLiveStreamRelaySocket({ machineId: 'machine-1', serverId: target.id,
+    const { socket } = useMachineLiveStreamRelaySocket({ machineId: 'machine-1', serverId: target.id,
         disconnectTag: 'stream-reconnect-test' });
     const transport = React.useMemo(() => socket ? {
         send: (_event: typeof MACHINE_LIVE_STREAM_SOCKET_EVENT, envelope: Parameters<typeof socket.sendEnvelope>[0]) => socket.sendEnvelope(envelope),

@@ -31,7 +31,7 @@ const RAIL_BUTTONS: readonly Readonly<{
 export function SimulatorToolbar(props: Readonly<{
     viewModel: SimulatorPreviewViewModel;
     actions: Partial<SimulatorPreviewActions>;
-    operations: ReturnType<typeof useSimulatorDeviceOperation>;
+    operations: Pick<ReturnType<typeof useSimulatorDeviceOperation>, 'pending' | 'run'>;
     /** The Session a screenshot lands in; without one there is nowhere to put it, so none is offered. */
     sessionId?: string;
     orientation?: 'vertical' | 'horizontal';
