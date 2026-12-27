@@ -12,6 +12,7 @@ import {
   defineUiSurface,
   useExecutePluginAction,
   usePluginHostApi,
+  usePluginHostReadiness,
   LoadingState,
   Action,
   ErrorState,
@@ -149,6 +150,7 @@ export function SeoSiteSurface(
   const words = useSeoWords();
   const { text } = words;
   const hostApi = usePluginHostApi();
+  const { revision: machineReadmission } = usePluginHostReadiness();
   const { siteId, initialSite } = props;
   const now = props.now ?? Date.now();
   const exec = React.useCallback(
@@ -253,6 +255,9 @@ export function SeoSiteSurface(
     needsChecks ? signal => exec<{ keywordMetric: boolean }>(SEO_ACTION_IDS.checksAvailability, {}, signal) : null,
     [exec, needsChecks],
   );
+  // A Machine can come back with the same crawl and Search data. Reread its
+  // placed Actions even when the history snapshot has nothing new to publish.
+  const historyReadmission = cloud ? 0 : machineReadmission;
   const [reportRead, retryReport] = useSeoRead(
     site
       ? (signal) =>
@@ -262,7 +267,7 @@ export function SeoSiteSurface(
             signal,
           )
       : null,
-    [exec, site?.id, historyBaseline.reportRevision],
+    [exec, site?.id, historyBaseline.reportRevision, historyReadmission],
   );
   const finalSearchDay = reportRead.kind === 'ready' ? reportRead.value.latestFinalDate : null;
   const [countryChoices] = useSeoRead(
@@ -287,7 +292,7 @@ export function SeoSiteSurface(
     site
       ? (signal) => exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal)
       : null,
-    [exec, site?.id, historyBaseline.auditRevision],
+    [exec, site?.id, historyBaseline.auditRevision, historyReadmission],
   );
 
   if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||

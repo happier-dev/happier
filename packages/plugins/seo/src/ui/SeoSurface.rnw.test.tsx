@@ -1521,6 +1521,48 @@ describe('the site surface', () => {
     await vi.waitFor(() => expect(mounted!.text()).not.toContain('· offline'));
   });
 
+  it('reads an offline audit again when the Machine returns with the same crawl', async () => {
+    const boundary = handlers(false, []);
+    const offline = handlers(true, []);
+    const site = SITES[0]!;
+    let settleOfflineAudit!: () => void;
+    const offlineAudit = new Promise<void>(resolve => { settleOfflineAudit = resolve; });
+    let machineReturned = false;
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitePlacement) {
+        return json({ placement: { placement: { kind: 'machine', machineId: site.homeMachineId },
+          revision: 1 }, rebindPending: false });
+      }
+      if (localId === SEO_ACTION_IDS.audit && !machineReturned) {
+        await offlineAudit;
+        return offline.executeAction(call);
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      executeAction,
+      watchResource: () => ({ digest: history.digest }),
+    }, { siteId: site.id }, 'e2ee', true);
+    await vi.waitFor(() => expect(mounted!.text()).toContain('History on dev-box-2'));
+    await act(async () => {
+      await mounted!.kit.updateSurface(createSurfaceContextFixture({ machineExecutionReady: false }));
+      settleOfflineAudit();
+    });
+    expect(mounted.text()).toContain('History on dev-box-2 · offline');
+
+    executeAction.mockClear();
+    machineReturned = true;
+    await act(async () => {
+      await mounted!.kit.updateSurface(createSurfaceContextFixture({ machineExecutionReady: true }));
+    });
+    await vi.waitFor(() => expect(mounted!.text()).not.toContain('· offline'));
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.audit }, input: { siteId: site.id },
+    }));
+  });
+
   it('refreshes Speed from the open Machine history demand without repeating its placed read', async () => {
     const site = SITES[0]!;
     const boundary = handlers(false, []);
