@@ -124,7 +124,7 @@ it.each([false, true])('retains the logical view through a real profile restart 
     const control = createBrowserDaemonControlRoutes({ broker, profiles });
     const target = { kind: 'externalUrl', targetId: 'page', url: 'https://example.test' } as const;
     for (const viewId of ['view', 'other']) expect(await control.dispatchCommand({ kind: 'openView', commandId: `initial-${viewId}`,
-      browserSessionId: 'session', viewId, platform: 'web', target })).toMatchObject({ status: 'dispatched' });
+      browserSessionId: 'session', viewId, platform: 'web', focus: true, target })).toMatchObject({ status: 'dispatched' });
     const source = registry.resolve({ sourceId: browserViewKey(view) });
     if (!source.ok) throw new Error('Live Browser source missing');
     const frames: string[][] = [[], []];
@@ -307,7 +307,7 @@ it('refuses profile replacement without a process owner and keeps the original C
     const control = createBrowserDaemonControlRoutes({ broker, profiles });
     const target = { kind: 'externalUrl', targetId: 'page', url: 'https://example.test' } as const;
     await control.dispatchCommand({ kind: 'openView', commandId: 'initial', browserSessionId: 'session',
-      viewId: 'view', platform: 'web', target });
+      viewId: 'view', platform: 'web', focus: true, target });
     const daemon = createBrowserDaemonRuntimeActionExecutor({ control,
       featureGate: { isEnabled: () => true, refresh: async () => {} } });
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: daemon }));
@@ -346,7 +346,7 @@ it('selects a saved profile through the process replacement owner and preserves 
     broker.registerAdapter(runtime.adapter);
     const control = createBrowserDaemonControlRoutes({ broker, profiles });
     const views = () => control.listViews('session');
-    await control.dispatchCommand({ kind: 'openView', commandId: 'initial', browserSessionId: 'session', viewId: 'old', platform: 'web', target });
+    await control.dispatchCommand({ kind: 'openView', commandId: 'initial', browserSessionId: 'session', viewId: 'old', platform: 'web', focus: true, target });
     let sidecarEnabled = true;
     const daemon = createBrowserDaemonRuntimeActionExecutor({ control,
       featureGate: { isEnabled: feature => feature !== 'browser.sidecar' || sidecarEnabled, refresh: async () => {} } });

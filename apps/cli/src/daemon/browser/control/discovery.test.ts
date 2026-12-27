@@ -60,7 +60,7 @@ describe('daemon browser view discovery', () => {
       const rpcWatch = handlers.get(RPC_METHODS.DAEMON_BROWSER_VIEW_WATCH);
       const change = rpcWatch?.({ machineId: 'machine', browserSessionId: 'session', knownViewIds: [] });
       const target = { kind: 'externalUrl' as const, targetId: 'external', url: 'https://example.test/' };
-      await routes.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, target, platform: 'web' });
+      await routes.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, target, platform: 'web', focus: true });
       expect(discover()).toMatchObject([{ ...view, sourceId: browserViewKey(view), target,
         adapterKind: 'chromiumSidecar', events: [
           expect.objectContaining({ kind: 'viewOpened', target,
@@ -125,7 +125,7 @@ describe('daemon browser view discovery', () => {
       await routes.dispatchCommand({ kind: 'closeView', commandId: 'close', ...view }, { authority: 'present_user' });
       expect(discover()).toMatchObject([{ ...view, events: [expect.objectContaining({ kind: 'viewClosed' })] }]);
       expect(discover()[0]?.captureSource).toBeUndefined();
-      await routes.dispatchCommand({ kind: 'openView', commandId: 'reopen', ...view, target, platform: 'web' });
+      await routes.dispatchCommand({ kind: 'openView', commandId: 'reopen', ...view, target, platform: 'web', focus: true });
       expect(discover()).toHaveLength(1);
       expect(discover()[0]?.events.map(event => event.kind)).toEqual(['viewOpened', 'navigationStateChanged']);
       expect(discover()[0]?.captureSource).toBeDefined();

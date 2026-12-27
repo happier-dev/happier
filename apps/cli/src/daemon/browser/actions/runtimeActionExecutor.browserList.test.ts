@@ -20,7 +20,7 @@ describe('browser view discovery Action', () => {
     const execute = createBrowserDaemonRuntimeActionExecutor({ control, featureGate: { isEnabled: () => true, refresh: async () => {} } });
     try {
       expect(await control.dispatchCommand({ kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'view',
-        platform: 'web', target: { kind: 'externalUrl', targetId: 'intent', url: 'https://example.test/' } })).toMatchObject({ status: 'dispatched' });
+        platform: 'web', focus: true, target: { kind: 'externalUrl', targetId: 'intent', url: 'https://example.test/' } })).toMatchObject({ status: 'dispatched' });
       const before = commands;
       const result = await execute({ actionId: 'browser.view.list', input: { machineId: 'machine', browserSessionId: 'session' },
         context: { defaultSessionId: 'session' } });
