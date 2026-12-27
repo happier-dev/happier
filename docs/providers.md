@@ -976,7 +976,10 @@ decoder, which reads `usage.cost` and ignores `cost_details.upstream_inference_c
 The admitted terminal DTO carries optional `reportedCostUsd` to the existing Team
 usage writer with `costSource: 'provider_reported'`, USD and no stored estimate.
 Its immutable request admission retains actor/resource/group attribution and
-idempotency. Ordinary Session Agent observations remain their accounting owner;
+idempotency. Replaying identical terminal facts returns the original observation.
+Changing those facts returns `terminal_usage_mismatch`. Concurrent conflicting
+database writes use Home’s existing transaction retry. Ordinary Session Agent
+observations remain their accounting owner;
 the external observer does not book their requests a second time. Existing
 price estimation and cost-mode projections remain authoritative for estimates
 and selection between cost facts.

@@ -1771,6 +1771,8 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
     return { id: event.id, created: true };
 }
 
+export class TeamCredentialExternalTerminalUsageMismatchError extends Error {}
+
 /**
  * Records the optional public-external terminal measurement. Normal Sessions
  * never call this owner: their Agent observation remains the sole terminal
@@ -1893,7 +1895,7 @@ export async function recordTeamCredentialExternalTerminalUsageEventInTx(
             metadata: existing.metadata,
         };
         if (!isDeepStrictEqual(comparable, expected)) {
-            throw new Error("conflicting team credential terminal usage fact");
+            throw new TeamCredentialExternalTerminalUsageMismatchError("conflicting team credential terminal usage fact");
         }
         return { id: existing.id, created: false };
     }
