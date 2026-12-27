@@ -89,15 +89,17 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
         const retained = archive
           ? await hasPinnedArchiveManagedInstall({ installId: archive.capabilityId, env })
           : (npm ?? uv) !== null && await hasAgentCliManagedInstallForRuntime({ runtimeSpec: (npm ?? uv)!, env });
-        // A pin change acquires another root. Repair/removal of this exact version still needs live-use evidence.
-        const needsRemoval = retained && (input.force || resolutionBeforeInstall.kind !== 'ready');
-        const replacingInUse = needsRemoval && isTargetInUse();
-        if (replacingInUse) {
+        // A pin change acquires a different root. A replacement needs the existing live-use guard.
+        const replaceExistingCurrent = retained && (input.force || resolutionBeforeInstall.kind !== 'ready');
+        if (replaceExistingCurrent && isTargetInUse()) {
           result = fail('in_use', 'Stop the sessions using this Agent before replacing its managed installation.');
         } else {
-          const removed = needsRemoval ? await removeManagedAcpInstall({ accountId: options.accountId,
+          const removed = uv && replaceExistingCurrent ? await removeManagedAcpInstall({ accountId: options.accountId,
             definitionId: definition.id, version: definition.launch.version, env, signal, isDefinitionInUse: () => isTargetInUse() }) : { ok: true as const };
-          const installed: AcpLaunchInstallResult = removed.ok ? await installAcpLaunch(params, { installerDeps })
+          const installed: AcpLaunchInstallResult = removed.ok ? await installAcpLaunch({
+            ...params,
+            canReplaceExistingCurrent: replaceExistingCurrent && !uv ? () => !isTargetInUse() : undefined,
+          }, { installerDeps })
             : { ok: false, errorCode: removed.code, errorMessage: 'The retained version cannot be removed for repair.', logPath: null };
           if (!installed.ok) {
             if (installed.errorCode === 'termination-failed') cleanupError = new ExecFileTerminationError(new Error(installed.errorMessage));

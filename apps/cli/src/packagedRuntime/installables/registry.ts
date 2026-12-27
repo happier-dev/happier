@@ -60,7 +60,8 @@ export type RuntimeInstallableInstallErrorCode =
   | 'rate-limited'
   | 'verification-failed'
   | 'command-timed-out'
-  | 'termination-failed';
+  | 'termination-failed'
+  | 'in_use';
 
 export type RuntimeInstallableCapabilityStatusParams = Readonly<{
   env?: NodeJS.ProcessEnv;
@@ -73,6 +74,7 @@ export type RuntimeInstallableInstallOptions = Readonly<{
   signal?: AbortSignal;
   onProgress?: AgentInstallProgressCallback;
   managedAcpDefinition?: Readonly<{ definitionId: string; title: string }>;
+  canReplaceExistingCurrent?: () => boolean;
 }>;
 
 export type RuntimeInstallableAdapter = Readonly<{

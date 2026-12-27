@@ -134,7 +134,8 @@ export async function installManagedPackageAgentCli(params: Readonly<{
   appendCommandLog: AppendCommandLogFn;
   onProgress?: AgentInstallProgressCallback;
   appendLogLine: AppendLogLineFn;
-}>): Promise<void> {
+  canReplaceExistingCurrent?: () => boolean;
+}>): ReturnType<typeof promoteManagedCurrentInstall> {
   params.signal?.throwIfAborted();
   const pnpmCommand = await (params.deps.ensureManagedPnpmCommand ?? ensureManagedPnpmCommand)(params.env, {}, { signal: params.signal, onProgress: params.onProgress });
   if (!pnpmCommand) {
@@ -245,11 +246,12 @@ export async function installManagedPackageAgentCli(params: Readonly<{
     });
 
     params.signal?.throwIfAborted();
-    await promoteManagedCurrentInstall({
+    return await promoteManagedCurrentInstall({
       installRoot,
       signal: params.signal,
       candidatePath: candidateDir,
-      preserveExistingCurrent: definition !== undefined,
+      preserveExistingCurrent: definition !== undefined && !params.canReplaceExistingCurrent,
+      canReplaceExistingCurrent: params.canReplaceExistingCurrent,
       reportWarning: (message) => params.appendLogLine(params.logPath, `# ${message}`),
     });
   } finally {

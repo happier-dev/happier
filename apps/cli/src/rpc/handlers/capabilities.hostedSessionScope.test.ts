@@ -1,15 +1,56 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createOwnerMachineRpcTestClient } from './encryptedRpc.testkit';
 import { afterAll, describe, expect, it } from 'vitest';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { invalidateCliSnapshots } from '@/capabilities/snapshots/cliSnapshot';
-import { createCliCapabilitiesService } from './capabilities';
+import { detectCliSnapshotOnDaemonPath, invalidateCliSnapshots } from '@/capabilities/snapshots/cliSnapshot';
+import { createCliCapabilitiesService, registerCapabilitiesHandlers } from './capabilities';
 
 describe('hosted Session capability discovery', () => {
   afterAll(async () => { await pluginReloadController.shutdown(); });
+
+  it.each(['tool.tmux', 'tool.windowsTerminal'] as const)('detects %s without launching Agent version commands', async id => {
+    const root = await mkdtemp(join(tmpdir(), 'terminal-capability-'));
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController });
+    const onWindows = process.platform === 'win32';
+    const calls = join(root, 'agent-calls');
+    const claude = join(root, onWindows ? 'claude.cmd' : 'claude');
+    const tmux = join(root, onWindows ? 'tmux.cmd' : 'tmux');
+    const windowsTerminal = join(root, 'wt.exe');
+    try {
+      await writeFile(calls, '');
+      await writeFile(claude, onWindows ? '@echo off\r\necho version>>agent-calls\r\necho 1.2.3\r\n'
+        : '#!/bin/sh\necho version >> agent-calls\necho 1.2.3\n', { mode: 0o755 });
+      await writeFile(tmux, onWindows ? '@echo off\r\necho tmux 3.5\r\n' : '#!/bin/sh\necho tmux 3.5\n', { mode: 0o755 });
+      await writeFile(windowsTerminal, 'Windows Terminal fixture', { mode: 0o755 });
+      const environment = { NODE_ENV: 'test', PATH: root, HOME: root, USERPROFILE: root,
+        HAPPIER_HOME_DIR: root, HAPPIER_CLAUDE_PATH: claude };
+      const { call } = createOwnerMachineRpcTestClient({
+        machineId: 'terminal-fixture-machine',
+        registerHandlers: (manager, filesystemEffectAdmission) => registerCapabilitiesHandlers(manager, { filesystemEffectAdmission }),
+      });
+      await runAddedHostedSession({ environment, workingDirectory: root, end() {} }, async () => {
+        const response = await call(RPC_METHODS.CAPABILITIES_DETECT, { requests: [{ id }] });
+        expect(response).toMatchObject({ protocolVersion: 1, results: {
+          [id]: { ok: true, data: { available: true, resolvedPath: id === 'tool.tmux' ? tmux : windowsTerminal } },
+        } });
+        const terminalLaunches = (await readFile(calls, 'utf8')).trim().split(/\s+/).filter(Boolean);
+        const inventory = await detectCliSnapshotOnDaemonPath({ requestedTools: [], bypassCache: true });
+        expect(inventory.clis.claude).toMatchObject({ available: true, version: '1.2.3' });
+        expect((await readFile(calls, 'utf8')).trim().split(/\s+/).filter(Boolean)).toHaveLength(terminalLaunches.length + 1);
+        expect(terminalLaunches).toHaveLength(0);
+        const toolsOnly = await detectCliSnapshotOnDaemonPath({
+          requestedCliNames: [], requestedTools: [], bypassCache: true,
+        });
+        expect(toolsOnly.clis.claude).toEqual({ available: false });
+        expect((await readFile(calls, 'utf8')).trim().split(/\s+/).filter(Boolean)).toHaveLength(1);
+      });
+    } finally { invalidateCliSnapshots(); await runtime.dispose(); await rm(root, { recursive: true, force: true }); }
+  });
   it.skipIf(process.platform === 'win32')('resolves identical relative PATH entries in each registering Session directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'hosted-capability-cwd-'));
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController });

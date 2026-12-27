@@ -6090,9 +6090,10 @@ development-source contracts do not establish released or loaded-UI availability
 Managed configured ACP installs are indivisible Account/definition/version/source-kind cache items.
 Pin changes install side by side through the existing archive/npm owners. A complete ready
 daemon-Account catalog identifies removed definitions, displayed as
-`<name> · removed agent` from retained install metadata. Exact items use the same
-live-session-protected version remover as install jobs and successful catalog sweeps;
-the automatic sweep considers only the custodian Account's namespace and removes
+`<name> · removed agent` from retained install metadata. An archive or npm repair
+stages the replacement before promoting it over the current install. The live-session
+guard protects exact replacements and removals. The automatic sweep considers only the
+custodian Account's namespace and removes
 only versions no longer referenced by its complete catalog. Storage binds an exact
 namespace/version/source kind so removing one item cannot remove another Account's
 install, another pin, or a retained item from a different distribution kind;

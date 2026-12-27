@@ -1,7 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GH_DEP_ID } from '@happier-dev/protocol/installables';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { flushHookEffects, renderSettingsView } from '@/dev/testkit';
+import {
+    createProviderSettingsAccountHarness,
+    createProviderSettingsHarness,
+    installProviderSettingsRpcBoundary,
+} from '@/dev/testkit/harness/providerSettingsHarness';
 import type { InstallableDepDataLike, InstallableRegistryEntry } from '@/capabilities/installablesRegistry';
 import { installMachineComponentCommonModuleMocks } from '../machineComponentTestHelpers';
 import type { MachineToolRowProps } from './MachineToolRow';
@@ -15,6 +22,10 @@ installMachineComponentCommonModuleMocks({
     text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key: string) => key }),
     unistyles: async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock({ theme: { colors: { textSecondary: '#999999' } } }),
 });
+
+const rpc = createProviderSettingsHarness();
+installProviderSettingsRpcBoundary(rpc);
+const account = createProviderSettingsAccountHarness();
 
 const entry = {
     key: 'tool',
@@ -87,6 +98,70 @@ describe('MachineToolRow', () => {
         await act(async () => { current.screen.pressRow('machine-tool-tool'); });
         await vi.waitFor(() => expect(current.screen.findRowByTitle('reinstall-label')).not.toBeNull());
         await current.screen.unmount();
+    });
+
+    it.each(['1.0.0', '2.0.0'])('keeps the selected system GitHub CLI visible when latest is %s', async (latestVersion) => {
+        const ghEntry = { ...entry, key: 'gh', capabilityId: 'dep.gh' as const, title: 'GitHub CLI' };
+        const releaseSource = { resolvedSource: 'system' as const };
+        const { screen } = await renderRow({ entry: ghEntry, status: dep({
+            ...releaseSource,
+            sourceKind: 'github_release_binary',
+            latestVersionCheck: { ok: true, latestVersion, label: 'latest' },
+        }) });
+        try {
+            await act(async () => { screen.pressRow('machine-tool-gh'); });
+            expect(screen.findRowByTitle('machineDetailPage.toolsPage.autoUpdateTitle')).not.toBeNull();
+            expect(screen.findRowByTitle('GitHub CLI')).not.toBeNull();
+            expect(screen.findRowByTitle('common.update')).toBeNull();
+            expect(screen.findRowByTitle('reinstall-label')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('shows the refreshed installed version after updating managed GitHub CLI', async () => {
+        const { MachineInstallablesSection } = await import('./MachineInstallablesSection');
+        const machine = rpc.state.machines[0]!;
+        const { serverId } = await account.restore({
+            machines: rpc.state.machines, currentAccount: true, waivedActions: ['machines.capabilities.install'],
+        });
+        const publishVersion = (installedVersion: string) => rpc.setResponse(RPC_METHODS.CAPABILITIES_DETECT, {
+            protocolVersion: 1,
+            results: { [GH_DEP_ID]: { ok: true, checkedAt: Date.now(), data: dep({
+                resolvedSource: 'managed', installedVersion,
+                sourceKind: 'github_release_binary',
+                latestVersionCheck: { ok: true, latestVersion: '2.0.0', label: 'latest' },
+            }) } },
+        });
+        publishVersion('1.0.0');
+        const invoke = vi.fn(async () => {
+            publishVersion('2.0.0');
+            return { ok: true, result: {} };
+        });
+        rpc.intercept(RPC_METHODS.CAPABILITIES_INVOKE, invoke);
+        const screen = await renderSettingsView(
+            <MachineInstallablesSection machineId={machine.id} serverId={serverId} machineSentenceName="Test Machine" />,
+        );
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findRow('machine-tool-gh')?.props.titleAccessory?.props.children).toBe('1.0.0');
+                expect(screen.findRow('machine-tool-gh.action')).not.toBeNull();
+            });
+            await act(async () => { screen.pressRow('machine-tool-gh.action'); });
+            await vi.waitFor(() => {
+                expect(screen.findRow('machine-tool-gh')?.props.titleAccessory?.props.children).toBe('2.0.0');
+                expect(screen.findRow('machine-tool-gh.action')).toBeNull();
+            });
+            expect(invoke).toHaveBeenCalledOnce();
+            expect(invoke).toHaveBeenCalledWith(
+                expect.objectContaining({ payload: { id: GH_DEP_ID, method: 'upgrade' } }),
+                expect.any(Function),
+            );
+        } finally {
+            await screen.unmount();
+            await account.reset();
+            rpc.reset();
+        }
     });
 
     it('offers no install while the machine cannot answer', async () => {

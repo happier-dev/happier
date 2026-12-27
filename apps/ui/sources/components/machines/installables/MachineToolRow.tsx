@@ -8,7 +8,7 @@ import type {
   InstallableDepDataLike,
   InstallableRegistryEntry,
 } from '@/capabilities/installablesRegistry';
-import { isInstallableDepUpdateAvailable } from '@/capabilities/installablesUpdateAvailable';
+import { canReinstallInstallableDep, isInstallableDepUpdateAvailable } from '@/capabilities/installablesUpdateAvailable';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -134,7 +134,7 @@ export const MachineToolRow = React.memo(function MachineToolRow(
   const testID = `machine-tool-${entry.key}`;
   const canAct = props.capabilitiesStatus === 'loaded' && !isInstalling;
   const installed = status?.installed === true;
-  const updateAvailable = installed && isInstallableDepUpdateAvailable(status);
+  const updateAvailable = isInstallableDepUpdateAvailable(status);
   const action = !props.canManage ? null : !installed
     ? props.capabilitiesStatus === 'loaded' || isInstalling
       ? t('common.install')
@@ -277,7 +277,7 @@ export const MachineToolRow = React.memo(function MachineToolRow(
               onPress={() => void openExternalUrl(entry.setupUrl!)}
             />
           ) : null}
-          {installed && !updateAvailable ? (
+          {canReinstallInstallableDep(status) && !updateAvailable ? (
             <Item
               testID={`${testID}.reinstall`}
               title={entry.installLabels.reinstall}

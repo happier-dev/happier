@@ -626,11 +626,10 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
     const registry = factorySource && 'registry' in factorySource ? factorySource.registry : undefined;
     const catalogEntries = (registry?.contributes ?? readAgentCatalogSnapshot()).catalogEntriesById;
     const installedAgentIds = Object.keys(catalogEntries);
-    const requestedCliNames = Array.isArray(data?.requestedCliNames)
+    const names = Array.isArray(data?.requestedCliNames)
         ? data.requestedCliNames.filter((name): name is DetectCliName => typeof name === 'string' && Object.hasOwn(catalogEntries, name))
-        : [];
+        : Object.keys(catalogEntries);
     const probeTimeoutMs = resolveCliSnapshotProbeTimeoutMs(includeLoginStatus || verifyVersion, environment);
-    const names = requestedCliNames.length > 0 ? requestedCliNames : installedAgentIds;
     const nativeFactoryObservations = await Promise.allSettled(names.map(name => observeCurrentAgentSessionFactory(name, factorySource)));
     const nativeFactories = new Map(names.map((name, index) => [name, nativeFactoryObservations[index]!] as const));
     const resolutionEnvironment = data.resolution?.sourcePolicy === 'member'

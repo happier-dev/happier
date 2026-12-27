@@ -169,13 +169,15 @@ export async function installPinnedArchive(params: Readonly<{
         : params.version;
     await writeBytesAtomic(join(candidateDir, PINNED_ARCHIVE_MANAGED_VERSION_FILENAME), new TextEncoder().encode(versionContent));
     await writeBytesAtomic(join(candidateDir, PINNED_ARCHIVE_MANAGED_EXECUTABLE_DIGEST_FILENAME), new TextEncoder().encode(executableDigest));
-    await promoteManagedCurrentInstall({
+    const refusal = await promoteManagedCurrentInstall({
       signal: params.signal,
       installRoot: root,
       candidatePath: candidateDir,
-      preserveExistingCurrent: params.managedAcpDefinition !== undefined,
+      preserveExistingCurrent: params.managedAcpDefinition !== undefined && !params.canReplaceExistingCurrent,
+      canReplaceExistingCurrent: params.canReplaceExistingCurrent,
       currentPath: currentRoot(params.installId, params.env),
     });
+    if (refusal) return { ok: false, ...refusal };
     const executablePath = safePinnedArchiveExecutablePath(currentRoot(params.installId, params.env), params.asset.executableSubpath);
     if (!executablePath) return { ok: false, errorMessage: 'Pinned archive executable path is unsafe' };
     return { ok: true, executablePath, version: params.version, integrityDigest: archiveIntegrityDigest, checksum: integrityDigest ? 'verified' : 'not_published' };

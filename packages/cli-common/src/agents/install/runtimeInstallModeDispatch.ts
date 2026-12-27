@@ -15,6 +15,7 @@ export async function runRuntimeInstallModeDispatch(params: Readonly<{
     lifecycleContext: RuntimeInstallLifecycleContext;
     signal?: AbortSignal;
     onProgress?: AgentInstallProgressCallback;
+    canReplaceExistingCurrent?: () => boolean;
     deps: ManagedInstallDeps;
 }>): Promise<InstallAgentCliResult> {
     const { runtimeSpec, plan, env, lifecycleContext } = params;
@@ -28,6 +29,7 @@ export async function runRuntimeInstallModeDispatch(params: Readonly<{
             deps: params.deps,
             signal: params.signal,
             onProgress: params.onProgress,
+            canReplaceExistingCurrent: params.canReplaceExistingCurrent,
         })
         : null;
     if (modeResult) {

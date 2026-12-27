@@ -21,6 +21,7 @@ export type InstallableDepDataLike = {
     installed: boolean;
     installedVersion: string | null;
     sourceKind: string;
+    resolvedSource?: 'system' | 'managed' | null;
     lastInstallLogPath: string | null;
     lastBackgroundUpdateCheckAtMs: number | null;
     runtimeState?: 'downloading' | 'ready' | 'unavailable';

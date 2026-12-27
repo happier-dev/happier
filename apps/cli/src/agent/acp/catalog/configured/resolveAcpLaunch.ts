@@ -115,6 +115,7 @@ export async function resolveAcpLaunch(params: AcpLaunchParams): Promise<AcpLaun
 
 export type AcpLaunchInstallParams = AcpLaunchParams & Readonly<{
   signal?: AbortSignal; onProgress?: Parameters<typeof installAgentCliForRuntime>[0]['onProgress']; intent?: 'install' | 'update'; force?: boolean;
+  canReplaceExistingCurrent?: () => boolean;
 }>;
 export type AcpLaunchInstallResult = Readonly<{ ok: true; checksum?: 'verified' | 'not_published' }>
   | Readonly<{ ok: false; errorMessage: string; errorCode?: string; failureCause?: ActionFailureCauseV1; logPath: string | null }>;
@@ -136,6 +137,7 @@ export async function installAcpLaunch(params: AcpLaunchInstallParams,
     const platform = resolvePlatformFromNodePlatform(params.platform ?? '');
     if (!platform) return { ok: false, errorMessage: 'Unsupported npm install platform', logPath: null };
     const result = await installAgentCliForRuntime({ runtimeSpec, platform, env: params.env, sourcePolicy: 'managed_only',
+      canReplaceExistingCurrent: params.canReplaceExistingCurrent,
       skipIfInstalled: !params.force && resolution.kind === 'ready', intent: params.intent, signal: params.signal, onProgress: params.onProgress, deps: deps.installerDeps });
     if (!result.ok) return result;
   } else if (params.definition.launch.kind === 'uv') {
@@ -146,6 +148,7 @@ export async function installAcpLaunch(params: AcpLaunchInstallParams,
     const descriptor = getAcpArchiveInstallableDescriptor(params.definition, params.accountId ?? '')!;
     const adapter = await getRuntimeInstallableAdapterForDescriptor(descriptor, { ownerId: descriptor.id }, archiveHost(params));
     const result = await adapter.installOrUpgrade({ env: params.env, signal: params.signal, onProgress: params.onProgress,
+      canReplaceExistingCurrent: params.canReplaceExistingCurrent,
       managedAcpDefinition: { definitionId: params.definition.id, title: params.definition.title },
     });
     if (!result.ok) return result;

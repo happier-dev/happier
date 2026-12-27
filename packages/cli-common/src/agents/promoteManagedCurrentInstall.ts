@@ -143,8 +143,10 @@ export async function promoteManagedCurrentInstall(params: Readonly<{
   activateVersionedRelease?: boolean;
   /** Version-qualified acquisitions may join a completed acquisition under this same commit lock. */
   preserveExistingCurrent?: boolean;
+  /** Invoked under the install lock immediately before replacing a retained install. */
+  canReplaceExistingCurrent?: () => boolean;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>): Promise<Readonly<{ errorCode: 'in_use'; errorMessage: string }> | void> {
   params.signal?.throwIfAborted();
   const candidatePath = params.candidatePath ?? join(params.installRoot, 'next');
   const currentPath = params.currentPath ?? join(params.installRoot, 'current');
@@ -154,18 +156,23 @@ export async function promoteManagedCurrentInstall(params: Readonly<{
   await lstat(candidatePath);
 
   let didReportWait = false;
-  await withWorkspaceBundleLock(async () => {
+  return await withWorkspaceBundleLock(async () => {
     if (params.preserveExistingCurrent && await pathExists(currentPath)) return;
     if (process.platform !== 'win32') {
       await publishRuntimePayloadPermissions(candidatePath);
       await chmod(params.installRoot, 0o755);
     }
-    if (
-      params.activateVersionedRelease
-      && process.platform !== 'win32'
-      && (await pathExists(currentPath) || await pathExists(activePath))
-    ) {
-      params.signal?.throwIfAborted();
+    const hadCurrent = await pathExists(currentPath);
+    const versionedRelease = params.activateVersionedRelease && process.platform !== 'win32'
+      && (hadCurrent || await pathExists(activePath));
+    params.signal?.throwIfAborted();
+    if ((hadCurrent || versionedRelease) && params.canReplaceExistingCurrent?.() === false) {
+      return {
+        errorCode: 'in_use',
+        errorMessage: 'Stop the sessions using this Agent before replacing its managed installation.',
+      } as const;
+    }
+    if (versionedRelease) {
       await promoteVersionedManagedInstallCandidate({
         installRoot: params.installRoot,
         candidatePath,
@@ -175,8 +182,6 @@ export async function promoteManagedCurrentInstall(params: Readonly<{
     }
 
     const backupPath = join(params.installRoot, `.current.backup-${process.pid}-${randomUUID()}`);
-    const hadCurrent = await pathExists(currentPath);
-    params.signal?.throwIfAborted();
     if (hadCurrent) {
       await rename(currentPath, backupPath);
     }

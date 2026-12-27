@@ -11,6 +11,7 @@ export type RuntimeInstallModeHandlerParams = Readonly<{
     lifecycleContext: RuntimeInstallLifecycleContext;
     signal?: AbortSignal;
     onProgress?: AgentInstallProgressCallback;
+    canReplaceExistingCurrent?: () => boolean;
     deps: ManagedInstallDeps;
 }>;
 
