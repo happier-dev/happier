@@ -19467,7 +19467,7 @@ const enSettingsAccount = {
       confirmTitle: ({name}: { name: string }) => `Sign out ${name}?`,
       consequence: "The device loses access to your account the next time it connects. It keeps anything it already downloaded, and your recovery key stays the same. Its notifications and Live Activities stop now. If your account is encrypted, the device also keeps its encryption key, so replace your recovery key too if the device is lost.",
       otherComputerConsequence: "Sessions, Workflows and wakes you started there will stop the next time that computer contacts your Home.",
-      logoutConsequence: "This device will be signed out of your account. It keeps anything it already downloaded, and your recovery key stays the same. Its notifications and Live Activities stop now.",
+      logoutConsequence: "This device will be signed out of your account. Drafts and unsent messages wait here for you, and your recovery key stays the same. Its notifications and Live Activities stop now.",
       logoutRemovesRecoveryKey: "This also removes your encryption key from this device, so make sure you’ve saved your recovery key.",
       logoutRemovesDeviceKey: "This also removes the encryption key from this device. To read your encrypted content here again, approve the sign-in on another device or enter your recovery key.",
       logoutRemovesDeviceKeyPassword: "This also removes the encryption key from this device. To read your encrypted content here again, sign in with your email and password, approve the sign-in on another device or enter your recovery key.",

@@ -16922,7 +16922,7 @@ settingsSession: {
         confirmTitle: ({name}: { name: string }) => `要让 ${name} 退出登录吗？`,
         consequence: "设备下次连接时将无法访问你的账户。已下载的内容会保留，恢复密钥保持不变。此设备的通知和 Live Activities 会立即停止。如果你的账户已加密，该设备还会保留其加密密钥；如果设备丢失，请同时更换恢复密钥。",
         otherComputerConsequence: "你在那台电脑上启动的会话、工作流和唤醒将在其下次联系你的 Home 时停止。",
-        logoutConsequence: "此设备将退出你的账户。已下载的内容会保留，恢复密钥保持不变。此设备的通知和 Live Activities 会立即停止。",
+        logoutConsequence: "此设备将退出你的账户。草稿和未发送的消息会保留在这里，恢复密钥保持不变。此设备的通知和 Live Activities 会立即停止。",
         logoutRemovesRecoveryKey: "你的加密密钥也会从此设备中移除，请确认你已保存恢复密钥。",
         logoutRemovesDeviceKey: "加密密钥也会从此设备中移除。如需在此设备上再次查看加密内容，请在另一台设备上批准登录，或输入恢复密钥。",
         logoutRemovesDeviceKeyPassword: "加密密钥也会从此设备中移除。如需在此设备上再次查看加密内容，请使用邮箱和密码登录、在另一台设备上批准登录，或输入恢复密钥。",

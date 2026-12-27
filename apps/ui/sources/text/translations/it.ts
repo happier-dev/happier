@@ -17624,7 +17624,7 @@ settingsSession: {
         confirmTitle: ({name}: { name: string }) => `Disconnettere ${name}?`,
         consequence: "Il dispositivo perderà l’accesso al tuo account alla prossima connessione. Conserva i download e la chiave di recupero resta valida. Le sue notifiche e Live Activities si interrompono subito. Se il tuo account è crittografato, il dispositivo conserva anche la chiave di crittografia: se lo hai perso, sostituisci anche la chiave di recupero.",
         otherComputerConsequence: "Le sessioni, i flussi di lavoro e le riattivazioni che hai avviato lì si interromperanno al prossimo contatto di quel computer con il tuo Home.",
-        logoutConsequence: "Questo dispositivo verrà disconnesso dal tuo account. Il dispositivo conserva i download e la chiave di recupero resta valida. Le sue notifiche e Live Activities si interrompono subito.",
+        logoutConsequence: "Questo dispositivo verrà disconnesso dal tuo account. Bozze e messaggi non inviati ti aspettano qui e la chiave di recupero resta valida. Le sue notifiche e Live Activities si interrompono subito.",
         logoutRemovesRecoveryKey: "Viene rimossa anche la tua chiave di crittografia da questo dispositivo, quindi assicurati di aver salvato la chiave di recupero.",
         logoutRemovesDeviceKey: "Viene rimossa anche la chiave di crittografia da questo dispositivo. Per leggere di nuovo qui i tuoi contenuti crittografati, approva l’accesso da un altro dispositivo o inserisci la chiave di recupero.",
         logoutRemovesDeviceKeyPassword: "Viene rimossa anche la chiave di crittografia da questo dispositivo. Per leggere di nuovo qui i tuoi contenuti crittografati, accedi con e-mail e password, approva l’accesso da un altro dispositivo o inserisci la chiave di recupero.",

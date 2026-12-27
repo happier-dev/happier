@@ -17228,7 +17228,7 @@ settingsSession: {
         confirmTitle: ({name}: { name: string }) => `Wylogować urządzenie ${name}?`,
         consequence: "Urządzenie utraci dostęp do konta przy następnym połączeniu. Zachowa pobrane dane, a klucz odzyskiwania się nie zmieni. Jego powiadomienia i Live Activities przestają działać od razu. Jeśli konto jest zaszyfrowane, urządzenie zachowa też klucz szyfrowania, więc w razie jego utraty zastąp również klucz odzyskiwania.",
         otherComputerConsequence: "Uruchomione tam przez ciebie sesje, przepływy pracy i wybudzenia zatrzymają się, gdy ten komputer następnym razem połączy się z twoim Home.",
-        logoutConsequence: "To urządzenie zostanie wylogowane z konta. Pobrane dane pozostaną na urządzeniu. Klucz odzyskiwania się nie zmieni. Jego powiadomienia i Live Activities przestają działać od razu.",
+        logoutConsequence: "To urządzenie zostanie wylogowane z konta. Wersje robocze i niewysłane wiadomości będą tu na Ciebie czekać. Klucz odzyskiwania się nie zmieni. Jego powiadomienia i Live Activities przestają działać od razu.",
         logoutRemovesRecoveryKey: "Z tego urządzenia zostanie też usunięty Twój klucz szyfrowania, więc upewnij się, że masz zapisany klucz odzyskiwania.",
         logoutRemovesDeviceKey: "Z tego urządzenia zostanie też usunięty klucz szyfrowania. Aby znów czytać tu zaszyfrowane treści, zatwierdź logowanie na innym urządzeniu lub wpisz klucz odzyskiwania.",
         logoutRemovesDeviceKeyPassword: "Z tego urządzenia zostanie też usunięty klucz szyfrowania. Aby znów czytać tu zaszyfrowane treści, zaloguj się adresem e-mail i hasłem, zatwierdź logowanie na innym urządzeniu lub wpisz klucz odzyskiwania.",

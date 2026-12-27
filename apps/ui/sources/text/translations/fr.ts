@@ -17256,7 +17256,7 @@ settingsSession: {
         confirmTitle: ({name}: { name: string }) => `Déconnecter ${name} ?`,
         consequence: "L’appareil perdra l’accès à votre compte à sa prochaine connexion. Il conserve ses téléchargements et votre clé de récupération reste valide. Ses notifications et Live Activities s’arrêtent maintenant. Si votre compte est chiffré, l’appareil conserve aussi sa clé de chiffrement : s’il est perdu, remplacez également votre clé de récupération.",
         otherComputerConsequence: "Les sessions, workflows et réveils que vous y avez lancés s’arrêteront au prochain contact de cet ordinateur avec votre Home.",
-        logoutConsequence: "Cet appareil sera déconnecté de votre compte. Les téléchargements restent sur l’appareil et votre clé de récupération reste valide. Ses notifications et Live Activities s’arrêtent maintenant.",
+        logoutConsequence: "Cet appareil sera déconnecté de votre compte. Les brouillons et les messages non envoyés vous attendent ici et votre clé de récupération reste valide. Ses notifications et Live Activities s’arrêtent maintenant.",
         logoutRemovesRecoveryKey: "Votre clé de chiffrement est aussi supprimée de cet appareil : vérifiez que vous avez enregistré votre clé de récupération.",
         logoutRemovesDeviceKey: "La clé de chiffrement est aussi supprimée de cet appareil. Pour relire ici votre contenu chiffré, approuvez la connexion depuis un autre appareil ou saisissez votre clé de récupération.",
         logoutRemovesDeviceKeyPassword: "La clé de chiffrement est aussi supprimée de cet appareil. Pour relire ici votre contenu chiffré, connectez-vous avec votre adresse e-mail et votre mot de passe, approuvez la connexion depuis un autre appareil ou saisissez votre clé de récupération.",

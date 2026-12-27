@@ -14450,7 +14450,7 @@ settingsSession: {
             confirmTitle: ({name}: { name: string }) => `要登出 ${name} 嗎？`,
             consequence: "裝置下次連線時將無法存取你的帳戶。已下載的內容會保留，復原金鑰維持不變。此裝置的通知和 Live Activities 會立即停止。如果你的帳戶已加密，該裝置還會保留其加密金鑰；如果裝置遺失，請同時更換復原金鑰。",
             otherComputerConsequence: "你在那部電腦上啟動的工作階段、工作流程和喚醒將在其下次聯絡你的 Home 時停止。",
-            logoutConsequence: "此裝置將登出你的帳戶。已下載的內容會保留，復原金鑰維持不變。此裝置的通知和 Live Activities 會立即停止。",
+            logoutConsequence: "此裝置將登出你的帳戶。草稿和未傳送的訊息會保留在這裡，復原金鑰維持不變。此裝置的通知和 Live Activities 會立即停止。",
             logoutRemovesRecoveryKey: "你的加密金鑰也會從此裝置中移除，請確認你已儲存復原金鑰。",
             logoutRemovesDeviceKey: "加密金鑰也會從此裝置中移除。如需在此裝置上再次查看加密內容，請在另一台裝置上核准登入，或輸入復原金鑰。",
             logoutRemovesDeviceKeyPassword: "加密金鑰也會從此裝置中移除。如需在此裝置上再次查看加密內容，請使用電子郵件和密碼登入、在另一台裝置上核准登入，或輸入復原金鑰。",
