@@ -1430,17 +1430,31 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(finished?.workerUpdates).toMatchObject([{ ownerState: 'settled', result: 'Finished the work' }]);
         await intake.accept(finished!);
         await f.appendTurnInput('failed-policy-turn');
-        await f.recordTerminalTurn('failed-policy-turn', 'failed');
+        const failedSeq = (await db.session.findUniqueOrThrow({ where: { id: f.source.id }, select: { seq: true } })).seq;
+        await f.recordTerminalTurn('failed-policy-turn', 'failed', { startSeqInclusive: failedSeq, endSeqInclusive: failedSeq });
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            occurredAt: 1, code: 'provider_endpoint_unavailable',
+            failureCause: { code: 'provider_endpoint_unavailable', phase: 'turn', failureReason: 'unknown',
+                retryable: true, requestId: 'failed-turn-request' } };
+        await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId: f.source.id, turnId: 'failed-policy-turn' } },
+            data: { lastRuntimeIssueJson: JSON.stringify(issue) } });
         const failed = await intake.prepare('wake');
-        expect(failed?.workerUpdates).toMatchObject([{ ownerState: 'failed' }]);
+        expect(failed?.workerUpdates).toMatchObject([{ ownerState: 'failed', runtimeIssueV1: issue }]);
         await db.sessionFollowEdge.update({ where: { managerSourceSessionId: f.source.id },
             data: { policyJson: serializeFollowPolicyV1({ preset: 'quiet' }) } });
         expect(await failed!.recheckAdmission(new AbortController().signal)).toBe(false);
         expect(await intake.prepare('wake')).toBeNull();
-        const quiet = await intake.prepare('natural');
+        await f.appendTurnInput('successor-turn');
+        await publishAcceptedTurnFixture(f.source.id, 'successor-turn');
+        await db.session.update({ where: { id: f.source.id }, data: {
+            latestTurnId: 'successor-turn', latestTurnStatus: 'in_progress',
+            lastRuntimeIssue: JSON.stringify({ ...issue, failureCause: { ...issue.failureCause, requestId: 'successor-request' } }),
+        } });
+        const quiet = await intake.prepare('natural', undefined, false, 'admitted');
         expect(quiet?.representedFollowLocalInputIds).toEqual(failed?.representedFollowLocalInputIds);
-        expect(quiet?.workerUpdates).toMatchObject([{ ownerState: 'failed' }]);
+        expect(quiet?.workerUpdates).toMatchObject([{ ownerState: 'failed', runtimeIssueV1: issue }]);
         await intake.accept(quiet!);
+        expect(f.acceptedPrompts.at(-1)).toContain('"requestId":"failed-turn-request"');
         expect(await f.acknowledgements.at(-1)).toMatchObject({ ok: true });
         expect(await inTx(tx => readSessionManagerInTx(tx, f.source.id)))
             .toMatchObject({ deliveredTurnId: 'failed-policy-turn', deliveredTurnStatus: 'failed' });

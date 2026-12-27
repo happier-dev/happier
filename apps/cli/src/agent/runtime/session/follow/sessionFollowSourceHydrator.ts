@@ -627,7 +627,8 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         const turn = observation.delivery.original.sourceTurn;
         const ownerState = turn.status === 'completed' ? 'settled' : turn.status;
         const wake = resolveWorkerUpdateWakeV1(classifyWorkerUpdateEventV1({ workerKind: 'session', ownerState })!);
-        const issue = turn.status === 'failed' && projection.source.latestTurnId === turn.id
+        // The admitted projection carries the exact turn's issue. The latest turn can already be different.
+        const issue = turn.status === 'failed'
           ? SessionRuntimeIssueV1Schema.safeParse(projection.source.lastRuntimeIssue) : null;
         const result = final?.text;
         return { v: 1, kind: 'session_follow_update', edge: {
