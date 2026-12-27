@@ -2016,7 +2016,10 @@ describe('ExecutionRunManager (review intent)', () => {
     expect((manager.getStructuredMeta(followUpRunId) as any)?.payload?.requestMarkdown).toBe('Please clarify why this matters.');
   });
 
-  it('starts the reviewer fresh in a new round when its session does not come back', async () => {
+  it.each([
+    { sourceKind: 'direct', workflowRunId: undefined },
+    { sourceKind: 'workflow', workflowRunId: 'original-workflow-run' },
+  ] as const)('starts the reviewer fresh after reopen fails for a $sourceKind Review', async ({ sourceKind, workflowRunId }) => {
     const provisioned: Array<string | null> = [];
     const createRuntime = () => createPromptRuntime((promptRuntime) => {
       promptRuntime.emitMessage({ type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_lost' } } as AgentMessage);
@@ -2037,7 +2040,7 @@ describe('ExecutionRunManager (review intent)', () => {
     const reviewRecords = createReviewRecordPortV1({ read: async () => row, create: async input => save(input),
       update: async input => ({ ok: true, revision: save(input).revision }) });
     const { reviewRound } = await reviewRecords.start({ reviewId: 'lost-session-review', title: 'Review', subjectKind: 'repository',
-      sourceKind: 'direct', reviewerIds: ['first'], startedAt: 1 });
+      sourceKind, workflowRunId, reviewerIds: ['first'], startedAt: 1 });
     const manager = createExecutionRunManager({
       ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), createRuntime, sendAcp: async () => {},
@@ -2055,6 +2058,8 @@ describe('ExecutionRunManager (review intent)', () => {
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
       });
       await manager.waitForTerminal(started.runId);
+      const originalRound = (await reviewRecords.read(reviewRound.reviewId))?.rounds[0];
+      expect(originalRound?.runs.map(run => run.kind)).toEqual(workflowRunId ? ['workflow', 'execution'] : ['execution']);
       const next = await runWithScmAccountScope(managerFixtureAccountId, () =>
         manager.applyAction(started.runId, { actionId: 'review.new_round', input: {} }));
       expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 } } });
@@ -2062,6 +2067,7 @@ describe('ExecutionRunManager (review intent)', () => {
       await manager.waitForTerminal(nextRunId);
       expect(manager.get(nextRunId)?.status, JSON.stringify(manager.get(nextRunId)?.error)).toBe('succeeded');
       expect(provisioned).toEqual([null, 'vendor_review_lost', null]);
+      expect((await reviewRecords.read(reviewRound.reviewId))?.rounds[0]).toEqual(originalRound);
     } finally {
       await manager.dispose();
     }

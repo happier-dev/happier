@@ -540,6 +540,32 @@ describe('durable Review rounds', () => {
     expect(f.writes()).toBe(2);
   });
 
+  it('keeps a completed Workflow-backed round when its reviewer cannot reopen for another round', async () => {
+    const f = fixture();
+    const start = { reviewId: 'review-1', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'workflow' as const, reviewerIds: ['engine'], startedAt: 10 };
+    const { reviewRound: binding } = await f.records.start({ ...start, workflowRunId: 'workflow-run-1' });
+    const run = { kind: 'execution' as const, runId: 'run-1', machineId: 'machine-1', sessionId: 'session-1' };
+    const completed = await f.records.settle({
+      ...binding, outcome: 'completed', finishedAt: 20, runs: [run],
+      reviewerOutcomes: [{ key: 'engine', runId: run.runId, outcome: 'completed', materialization: { kind: 'complete' } }],
+    });
+    expect(completed.runs).toEqual([{ kind: 'workflow', runId: 'workflow-run-1' }, run]);
+    await f.records.start({ ...start, startedAt: 30, newRound: true });
+
+    const failedReplay = {
+      ...binding, outcome: 'failed' as const, finishedAt: 40, runs: [run],
+      reviewerOutcomes: [{ key: 'engine', runId: run.runId, outcome: 'failed' as const }],
+    };
+    await expect(f.records.settle(failedReplay)).resolves.toEqual(completed);
+    await expect(f.records.settle({ ...failedReplay, runs: [{ ...run, machineId: 'machine-2' }] }))
+      .rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await f.records.read(start.reviewId)).toMatchObject({
+      rounds: [completed, { ordinal: 2, state: 'running' }],
+    });
+    expect(f.writes()).toBe(3);
+  });
+
   it.each(['before', 'after'] as const)(
     'takes the result of a resumed Run that arrives %s its earlier loss is stored', async order => {
     const f = fixture();

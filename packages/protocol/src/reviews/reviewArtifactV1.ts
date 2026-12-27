@@ -472,13 +472,12 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     async settle(input: ReviewRoundSettlementV1): Promise<ReviewArtifactBodyV1['rounds'][number]> {
       input.signal?.throwIfAborted();
       const [execution] = input.runs;
-      const matchesLinkedExecution = (runs: readonly ReviewRunReferenceV1[]) => {
-        const [linked] = runs;
-        return input.runs.length === 1 && execution?.kind === 'execution'
-          && runs.length === 1 && linked?.kind === 'execution'
-          && linked.runId === execution.runId && linked.machineId === execution.machineId
-          && linked.sessionId === execution.sessionId;
-      };
+      const matchesReportedExecution = (linked: ReviewRunReferenceV1 | undefined) =>
+        input.runs.length === 1 && execution?.kind === 'execution' && linked?.kind === 'execution'
+        && linked.runId === execution.runId && linked.machineId === execution.machineId
+        && linked.sessionId === execution.sessionId;
+      const matchesLinkedExecution = (runs: readonly ReviewRunReferenceV1[]) =>
+        runs.length === 1 && matchesReportedExecution(runs[0]);
       const settle = async (row: Opened | null, update: ReviewArtifactTransportV1['update'], canResolveReceiptRace: boolean):
         Promise<ReviewArtifactBodyV1['rounds'][number]> => {
         if (!row) refused('artifact_not_found');
@@ -498,7 +497,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           && input.outcome === 'completed' && matchesLinkedExecution(round.runs);
         if (round.state !== 'running' && !failedInitialAdmission && !lateStart && !resumedResult) {
           if (input.runs.length === 1 && execution?.kind === 'execution'
-            && !matchesLinkedExecution(round.runs)) return refused('version_mismatch');
+            && !round.runs.some(matchesReportedExecution)) return refused('version_mismatch');
           return round;
         }
         const byReviewer = new Map((input.reviewerOutcomes ?? []).flatMap(reviewer =>
