@@ -1,4 +1,5 @@
 import React from 'react';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -150,7 +151,7 @@ describe('/restore/manual', () => {
     it('preserves the case of a pasted legacy Base64 key in storage and dismisses to Home without a nested replace', async () => {
         let pendingAtDismissal = false;
         navigation.dismissTo.mockImplementationOnce(() => { pendingAtDismissal = isHomeArrivalMotionPending(); });
-        const token = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
+        const token = createAccountTokenForTests('account-a', { currentAccount: true });
         const secret = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
         const authRequests: RequestInit[] = [];
         const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
