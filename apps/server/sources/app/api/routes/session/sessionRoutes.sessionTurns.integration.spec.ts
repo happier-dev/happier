@@ -44,6 +44,70 @@ describe("sessionRoutes session turns (integration)", () => {
         ]);
     });
 
+    it.each(["Stop first", "same time", "refusal first"] as const)(
+        "keeps the stopped refusal off the Session when the writes arrive %s",
+        async (order) => {
+            const account = await db.account.create({ data: { publicKey: "pk-turn-refusal-stop", encryptionMode: "plain" } });
+            const session = await db.session.create({
+                data: {
+                    tag: "turn-refusal-stop",
+                    accountId: account.id,
+                    encryptionMode: "plain",
+                    metadata: JSON.stringify({ t: "plain", v: {} }),
+                },
+            });
+            await withAuthenticatedTestApp(
+                (app) => sessionRoutes(app as any),
+                async (app) => {
+                    const headers = { "x-test-user-id": account.id };
+                    const mutate = async (mutation: SessionTurnMutationV1) => {
+                        const res = await app.inject({
+                            method: "POST", url: `/v1/sessions/${session.id}/turns/mutations`,
+                            headers, payload: mutation,
+                        });
+                        expect(res.statusCode).toBe(200);
+                        return res.json();
+                    };
+                    const readPage = async () => {
+                        const res = await app.inject({ method: "GET", url: `/v2/sessions/${session.id}`, headers });
+                        expect(res.statusCode).toBe(200);
+                        return res.json().session;
+                    };
+                    const turn = { v: 1, sessionId: session.id, turnId: "refused-turn" } as const;
+                    const refusalAt = order === "Stop first" ? 300 : 200;
+                    const stopAt = order === "refusal first" ? 300 : 200;
+                    const issue = {
+                        v: 1, scope: "primary_session", status: "failed", code: "usage_limit",
+                        source: "usage_limit", occurredAt: refusalAt,
+                    } as const;
+                    const refuse = () => mutate({ ...turn, action: "fail", mutationId: "refuse", observedAt: refusalAt, issue });
+                    const stop = () => mutate({ ...turn, action: "cancel", reason: "explicit_stop", mutationId: "stop", observedAt: stopAt });
+                    await mutate({ ...turn, action: "begin", provider: "claude", mutationId: "begin", observedAt: 100 });
+
+                    if (order === "Stop first") {
+                        await stop();
+                        await refuse();
+                    } else {
+                        await refuse();
+                        expect(await readPage()).toMatchObject({ latestTurnStatus: "failed", lastRuntimeIssue: issue });
+                        await stop();
+                    }
+                    expect(await readPage()).toMatchObject({
+                        latestTurnId: turn.turnId, latestTurnStatus: "cancelled", lastRuntimeIssue: null,
+                    });
+
+                    const next = { ...turn, turnId: "next-turn" };
+                    await mutate({ ...next, action: "begin", provider: "claude", mutationId: "next-begin", observedAt: 400 });
+                    const newIssue = { ...issue, occurredAt: 500 };
+                    await mutate({ ...next, action: "fail", mutationId: "next-refuse", observedAt: 500, issue: newIssue });
+                    expect(await readPage()).toMatchObject({
+                        latestTurnId: next.turnId, latestTurnStatus: "failed", lastRuntimeIssue: newIssue,
+                    });
+                },
+            );
+        },
+    );
+
     it("accepts the initial begin mutation through the HTTP route", async () => {
         const account = await db.account.create({
             data: {

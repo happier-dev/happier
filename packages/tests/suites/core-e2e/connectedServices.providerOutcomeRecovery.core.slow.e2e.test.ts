@@ -543,6 +543,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         }
         await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
           { timeoutMs: 45_000, context: 'the pool moves to B after Stop' });
+        if (stopAt === 'during move') {
+          expect(await readSession()).toMatchObject({ latestTurnStatus: 'cancelled', lastRuntimeIssue: null });
+        }
         await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
         const pending = async () => (await listPendingQueueV2(query)).data.pending ?? [];
         await waitFor(async () => ((await providerInputs()).some(event => event.input === next.text)

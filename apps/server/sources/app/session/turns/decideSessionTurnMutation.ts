@@ -1,6 +1,8 @@
-import type { PrimaryTurnStatusV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionTurnMutationDecisionV1, SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { isExactSessionTurnEndMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+
+import { isSessionUsageLimitIssueCurrentV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 type Turn = Readonly<{ status: string; startedAt: bigint | number; updatedAt: bigint | number }>;
 type Refusal = Readonly<{
@@ -25,6 +27,7 @@ export function resolveSessionTurnTerminalStatus(mutation: SessionTurnMutationV1
 export async function decideSessionTurnMutation(params: Readonly<{
     mutation: SessionTurnMutationV1;
     currentTurn: Turn | null;
+    readCurrentTurnIssue: () => SessionRuntimeIssueV1 | null;
     targetTurnId: string;
     requestedTurnId: string | undefined;
     latestTurnId: string | null;
@@ -43,8 +46,9 @@ export async function decideSessionTurnMutation(params: Readonly<{
     }
     const isExitSettlement = mutation.action === 'end_session'
         || (mutation.action === 'fail' && isExactSessionTurnEndMutationV1(mutation));
-    // A delayed exit cannot settle a replacement turn begun after that exit.
-    if (isExitSettlement && currentTurn?.status === 'in_progress') {
+    const isExplicitStop = mutation.action === 'cancel' && mutation.reason === 'explicit_stop';
+    // A delayed exit or Stop cannot settle a turn begun after the request.
+    if (currentTurn && ((isExitSettlement && currentTurn.status === 'in_progress') || isExplicitStop)) {
         const startedAt = typeof currentTurn.startedAt === 'bigint'
             ? Number(currentTurn.startedAt) : currentTurn.startedAt;
         if (Number.isFinite(startedAt) && startedAt > mutation.observedAt) return terminal();
@@ -52,11 +56,16 @@ export async function decideSessionTurnMutation(params: Readonly<{
     const updatesRollbackFacet = mutation.action === 'mark_rollback_eligible' || mutation.action === 'mark_rolled_back';
     const cancelsWaitingTurn = currentTurn?.status === 'waiting'
         && mutation.action === 'cancel'
-        && (mutation.reason === 'explicit_stop' || params.archiveWaitingTurn === true);
+        && (isExplicitStop || params.archiveWaitingTurn === true);
+    // A refusal and a person's Stop can reach Home in either order. The Stop
+    // settles the exact current turn, so a late refusal cannot make it current again.
+    const cancelsCurrentRefusal = isExplicitStop && currentTurn?.status === 'failed'
+        && targetTurnId === latestTurnId
+        && isSessionUsageLimitIssueCurrentV1({ issue: params.readCurrentTurnIssue() });
     // Late anchors may annotate a cancelled turn without reopening its lifecycle.
     const appendsCancelledTurnAnchors = currentTurn?.status === 'cancelled' && mutation.action === 'append_transcript_anchors';
     if (currentTurn && isTerminal(currentTurn.status)
-        && !updatesRollbackFacet && !cancelsWaitingTurn && !appendsCancelledTurnAnchors) {
+        && !updatesRollbackFacet && !cancelsWaitingTurn && !cancelsCurrentRefusal && !appendsCancelledTurnAnchors) {
         return { ...terminal(), decision: isExitSettlement
             && requestedTurnId === targetTurnId && latestTurnId === targetTurnId
                 ? 'duplicate-terminal' : 'stale-terminal' };

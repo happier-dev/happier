@@ -4256,6 +4256,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         const transition = await decideSessionTurnMutation({
             mutation: params.turnMutation, currentTurn, targetTurnId, requestedTurnId,
             latestTurnId: session.latestTurnId, terminalStatus,
+            readCurrentTurnIssue: () => sessionTurnRowRuntimeIssue(currentTurn),
             archiveWaitingTurn: params.archiveWaitingTurn,
             loadLatestTurnStatus: async turnId => {
                 const latest = await tx.sessionTurn.findUnique({

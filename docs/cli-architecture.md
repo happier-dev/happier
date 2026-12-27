@@ -752,6 +752,10 @@ its separately owned quota backoff. A newer accepted failure replaces an older
 wait through the canonical usage-limit metadata merge; the presence of an older
 daemon attempt alone cannot suppress it.
 
+A person's Stop ends the exact turn and its wait. Home clears that turn's
+current usage-limit issue even if the refusal was recorded first. The next
+message can produce a fresh refusal of its own.
+
 Everybody who may read a Session learns that it waits. `projectSessionSharedMetadataV1` derives
 `usageLimitWaitV1` from the owner's `sessionUsageLimitRecoveryV1` on every owner write: the status,
 the reset and next-check times, the attempt count and the identity an exact Cancel names. The account,

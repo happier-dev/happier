@@ -5535,6 +5535,25 @@ export class ApiSessionClient extends EventEmitter {
         if (!result.delivered) throw new Error('Request settlement is durably admitted and awaiting acknowledged delivery');
     }
 
+    async settleExplicitStopTurn(activeTurnId: string | null, observedAt: number): Promise<void> {
+        // The Agent may already have retired the failed turn locally. Home can
+        // still settle that exact refusal, even if it won the race to publish.
+        let turnId = activeTurnId;
+        if (!turnId) {
+            const session = await this.runSessionRequest(() => fetchSessionByIdCompat({
+                token: this.token, sessionId: this.sessionId,
+                sessionDetailProof: this.transport.sessionDetailProof, reason: 'session-control',
+            }));
+            if (session?.latestTurnStatus !== 'failed') return;
+            turnId = session.latestTurnId ?? null;
+        }
+        if (!turnId) return;
+        await this.enqueueSessionTurnMutation({
+            v: 1, sessionId: this.sessionId, mutationId: randomUUID(), observedAt,
+            action: 'cancel', turnId, reason: 'explicit_stop',
+        });
+    }
+
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
         const observed = this.observeSessionTurnMutationForCachedTurnStatus(mutation);
         if (observed.isTerminal) this.answeredRequestHistoryCutoffMs = mutation.observedAt;

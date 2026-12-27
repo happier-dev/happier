@@ -95,6 +95,7 @@ export function createLifecycleParams(overrides?: Readonly<{
     enqueueSessionEventCommitted: vi.fn(async () => ({ persisted: true as const, delivered: false as const })),
     enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true as const, delivered: false as const })),
     enqueueSessionTurnMutation: vi.fn(async () => undefined),
+    settleExplicitStopTurn: vi.fn(async () => undefined),
     awaitTurnPublication: vi.fn(async () => undefined),
     endSessionAndClose: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),

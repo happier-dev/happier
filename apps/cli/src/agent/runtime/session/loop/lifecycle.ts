@@ -1386,7 +1386,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     return { permissions, completed, isExplicitStop: () => explicitStop };
   };
   const handleAbort = async (replacementInputIds?: readonly string[]) => {
-    turnStoppedByPerson = activeRuntimeTranscriptTurnId;
+    const stoppedTurnId = activeRuntimeTranscriptTurnId;
+    const stoppedAt = Date.now();
+    turnStoppedByPerson = stoppedTurnId;
     const stopNote = params.opts.startedBy === 'daemon' ? (async () => {
       try {
         const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
@@ -1401,7 +1403,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       }
     })() : undefined;
     const [cancellation] = await Promise.allSettled([
-      cancelCurrentTurn('foreground', 'user', replacementInputIds).completed,
+      cancelCurrentTurn('foreground', 'user', replacementInputIds).completed
+        .then(() => { void params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt).catch(() => logger.warn('[session] Could not publish the stopped turn')); }),
       stopNote,
     ]);
     if (cancellation.status === 'rejected') throw cancellation.reason;
@@ -1633,7 +1636,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const work = (async () => {
         const stoppedByPerson = event.kind === 'signal' && (event.stoppedByPerson || params.session.wasStoppedByPerson?.());
         runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
-        if (stoppedByPerson) turnStoppedByPerson = activeRuntimeTranscriptTurnId;
+        const stoppedTurnId = activeRuntimeTranscriptTurnId;
+        const stoppedAt = Date.now();
+        if (stoppedByPerson) turnStoppedByPerson = stoppedTurnId;
         shouldExit = true;
         try {
           let permissionRetirement = Promise.resolve();
@@ -1656,7 +1661,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           // Native disposal stays independent of provider cancellation. Keep
           // the transport alive until request retirement has read Stop intent.
           await permissionRetirement;
-          if (stoppedByPerson || isExplicitStop()) await settleExplicitlyStoppedTurn();
+          if (stoppedByPerson || isExplicitStop()) {
+            await settleExplicitlyStoppedTurn();
+            await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt).catch(() => {
+              logger.warn('[session] Could not publish the stopped turn before Session close');
+            });
+          }
           params.session.prepareForClose();
           unsubscribeRuntimeEventsOnce();
           await drainRuntimeTranscriptProjections();
