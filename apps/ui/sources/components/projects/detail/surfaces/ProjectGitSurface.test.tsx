@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, standardCleanup } from '@/dev/testkit';
@@ -12,6 +13,7 @@ import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
 let reviewCommits = 0;
 let reviewData: unknown;
@@ -25,6 +27,33 @@ await prepareSessionFilesViewTestkit();
 const { ProjectGitSurface } = await import('./ProjectGitSurface');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
+
+it('keeps the Project Git commit controls above the measured phone navigation', async () => {
+    const snapshot = fileViewSnapshot({ rootPath: '/repo', capabilities: { writeCommit: true } });
+    fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+        if (request.method === 'scm.status.snapshot') return { success: true, snapshot };
+        if (request.method === 'scm.log.list') return { success: true, entries: [] };
+        return undefined;
+    } });
+    fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, snapshot);
+    const noop = () => {};
+    const measuredBarHeight = 73;
+    const screen = await fixture.render(<SessionCockpitBottomChromeHeightContext.Provider value={measuredBarHeight}>
+        <ProjectGitSurface scopeId="project:phone-git" serverId={fixture.home.id} machineId="m1" rootPath="/repo"
+            onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
+            onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />
+    </SessionCockpitBottomChromeHeightContext.Provider>);
+    await screen.pressByTestIdAsync('project-changes-mode:git');
+    const commit = screen.findHostByTestId('scm-commit-submit')!;
+    const surface = screen.tree.root.findByProps({ scopeId: 'project:phone-git' });
+    const bottomPaddings: number[] = [];
+    for (let frame = commit.parent; frame && frame !== surface; frame = frame.parent) {
+        if (typeof frame.type !== 'string') continue;
+        const padding = StyleSheet.flatten(frame.props.style)?.paddingBottom;
+        if (typeof padding === 'number') bottomPaddings.push(padding);
+    }
+    expect(bottomPaddings.filter(padding => padding === measuredBarHeight)).toEqual([measuredBarHeight]);
+});
 
 /** The review reads its files for the height it is measured at, as the browser reports it after mounting. */
 async function measureReview(screen: Awaited<ReturnType<typeof fixture.render>>): Promise<void> {

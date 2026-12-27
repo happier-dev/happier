@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { Platform, Pressable, View } from 'react-native';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -30,6 +31,7 @@ import { applyWorkspaceFileStageAction, WorkspaceScmCommitSelectionToggleButton 
 import { applyWorkspaceFileDiscardAction } from './applyWorkspaceFileDiscardAction';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useWorkspaceScmCommitControls } from './useWorkspaceScmCommitControls';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { WorkspaceScmOutcomeLine } from './WorkspaceScmOutcomeLine';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
@@ -70,6 +72,7 @@ const workspaceScmFileKeyExtractor = (file: Readonly<{ fullPath: string }>) => `
 export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceControlViewProps) => {
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
+    const keyboardBottomInset = useKeyboardHeight();
     const copyFeedback = useHappierCopyFeedback();
     const [searchQuery, setSearchQuery] = React.useState('');
     const [requestedChangedFilesViewMode, setChangedFilesViewMode] = React.useState<ChangedFilesViewMode>('repository');
@@ -478,7 +481,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
     }
 
     return (
-        <View style={{ flex: 1, minHeight: 0 }}>
+        <FloatingChromeClearedFrame style={{ flex: 1, minHeight: 0 }}>
             {folderHeader}
             {!props.hideOutcomeLine ? (
                 <WorkspaceScmOutcomeLine
@@ -512,6 +515,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                         borderTopWidth: Platform.select({ ios: 0.33, default: 1 }),
                         borderTopColor: theme.colors.border.default,
                         backgroundColor: materialColor(theme.colors.surface.base, 'transparent'),
+                        marginBottom: keyboardBottomInset > 0 ? keyboardBottomInset : undefined,
                     }}
                 >
                     <ScmCommitComposerCard
@@ -540,6 +544,6 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                     />
                 </View>
             ) : null}
-        </View>
+        </FloatingChromeClearedFrame>
     );
 });
