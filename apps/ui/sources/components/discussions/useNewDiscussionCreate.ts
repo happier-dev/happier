@@ -10,6 +10,7 @@ import {
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 
+import type { ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { Modal } from '@/modal';
@@ -110,6 +111,8 @@ export function useNewDiscussionCreate(
     address: draftAddress,
     composer: false,
   });
+  // A standalone expression has no message text to supply the first title.
+  const expressionMediaDelivery: ExpressionAttachmentDelivery = resolveDiscussionCreationTitle({ title: draft.title, text: '' }) ? 'send' : 'draft';
   const resolveAccountMode = React.useCallback(async (signal: AbortSignal) => {
     const context = await captureLazyActionAccountContext(params.scope.serverId, signal, undefined, params.scope);
     try {
@@ -396,6 +399,7 @@ export function useNewDiscussionCreate(
     composerDisabled,
     createUnavailableLabel,
     commentStorageNotice,
+    expressionMediaDelivery,
     titleRequired,
     setTitleRequired,
     dismissRefusal,

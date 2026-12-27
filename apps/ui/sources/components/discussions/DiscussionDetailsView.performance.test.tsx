@@ -1952,6 +1952,78 @@ it('posts a clicked inline pack sticker through Discussion and reopens its pinne
     }
 });
 
+it.each([
+    { title: '', text: '', delivery: 'draft' },
+    { title: '', text: 'Release notes', delivery: 'draft' },
+    { title: 'Release review', text: 'Still writing this', delivery: 'send' },
+])('keeps the first sticker recoverable in a New Discussion ($title, $text)', async ({ title, text, delivery }) => {
+    const { serverId, scope, fixture } = await prepareDiscussionHome();
+    const draftId = '00000000-0000-5000-8000-000000000033';
+    const artifactId = '742f9f16-9385-4207-b913-b6ebf7e25ff3';
+    const item = { id: 'wave', label: 'Wave', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' };
+    const pack = RegistryAssetPackPayloadV1Schema.parse({ kind: 'asset', version: '1', itemType: 'sticker', items: [item] });
+    const sticker = { kind: 'pack_asset', packId: artifactId, assetId: item.id, version: pack.version, label: item.label };
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const created = await createDefaultActionExecutor().execute('artifact.create', {
+        artifactId, header: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Waves' }, body: JSON.stringify(pack),
+    }, { surface: 'ui', serverId });
+    if (!created.ok) throw new Error(`Expected the installed sticker pack: ${created.errorCode}`);
+
+    const onCreated = vi.fn();
+    const mount = () => renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'new', address: { serverId }, draftId }} active onCreated={onCreated} />
+    </AppPaneProvider>);
+    const createRequests = () => homes.requestsFor('/v1/discussions').filter(request => request.method === 'POST');
+    let screen = await mount();
+    const composer = () => screen.root.findByType(AgentInput).props as React.ComponentProps<typeof AgentInput>;
+    try {
+        await waitForHomeGovernance(() => expect(composer().disabled).toBe(false));
+        await act(async () => {
+            if (title) screen.changeTextByTestId('session-discussion-title', title);
+            if (text) composer().onChangeText!(text);
+        });
+
+        await screen.pressByTestIdAsync('agent-input-expression');
+        await screen.pressByTestIdAsync('expression-picker-tab:stickers');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('expression-sticker-wave')).not.toBeNull());
+        await screen.pressByTestIdAsync('expression-sticker-wave');
+
+        if (delivery === 'draft') {
+            expect(createRequests()).toHaveLength(0);
+            expect(screen.root.findByType(DiscussionComposer).props.value).toMatchObject({ text, attachments: [{ value: sticker }] });
+            await screen.unmount();
+            screen = await mount();
+            await waitForHomeGovernance(() => expect(screen.root.findByType(DiscussionComposer).props.value)
+                .toMatchObject({ text, attachments: [{ value: sticker }] }));
+            if (!text) {
+                await act(async () => composer().onSend!());
+                expect(screen.findByTestId('session-discussion-title-required')).not.toBeNull();
+                expect(createRequests()).toHaveLength(0);
+                await act(async () => screen.changeTextByTestId('session-discussion-title', 'Release review'));
+                expect(screen.findByTestId('session-discussion-title-required')).toBeNull();
+            }
+            await act(async () => composer().onSend!());
+        }
+
+        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledOnce());
+        expect(createRequests()).toHaveLength(1);
+        const stored = fixture.stored();
+        if (!stored || stored.firstMessage.content.t !== 'plain') throw new Error('Expected the committed plain first message');
+        expect(stored.discussion.titleContent).toEqual({ t: 'plain', v: { v: 1, title: title || text || 'Release review' } });
+        const content = stored.firstMessage.content;
+        expect(content.v.parts.map(part => part.t === 'text' ? { ...part, text: part.text.trim() } : part)).toMatchObject([
+            ...(delivery === 'draft' && text ? [{ t: 'text', text }] : []),
+            { t: 'expression', attachment: { value: sticker } },
+        ]);
+        if (delivery === 'send') {
+            const nextDraft = getSessionDraftSnapshot(scope, { kind: 'discussion', discussionId: stored.discussion.id });
+            expect(nextDraft?.document?.composer.text?.value).toBe(text);
+        }
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('adopts a Store pack through the Account writer and posts its published sticker through the mounted Discussion picker', async () => {
     const discussionId = deriveDiscussionIdV1({ createdByAccountId: 'alice', creationLocalId: 'store-thread' })!;
     const { serverId, scope, fixture, client, credentials } = await prepareDiscussionHome(undefined, {
@@ -2007,11 +2079,13 @@ it('adopts a Store pack through the Account writer and posts its published stick
     }) });
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     const catalogReads: string[] = [];
+    let publicationAvailable = true;
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.href === catalogUrl) {
             expect(init?.credentials).toBe('omit');
             catalogReads.push(url.href);
+            if (!publicationAvailable) return new Response(null, { status: 404 });
             return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary, payload: pack }] });
         }
         return homes.request(input, init);
@@ -2071,7 +2145,8 @@ it('adopts a Store pack through the Account writer and posts its published stick
         expect(posted.content).toMatchObject({ t: 'encrypted' });
         await waitForHomeGovernance(() => expect(producerScreen.root.findAllByType(MediaPicture)
             .map(({ props }) => props)).toContainEqual(expect.objectContaining(postedSticker)));
-        expect(catalogReads, 'the posted sticker uses the installed pack').toEqual([catalogUrl]);
+        expect(catalogReads, 'the posted sticker checks the publication once').toHaveLength(2);
+        const requestsBeforeReopen = homes.requests.length;
 
         await producerScreen.unmount();
         producerMounted = false;
@@ -2082,7 +2157,7 @@ it('adopts a Store pack through the Account writer and posts its published stick
             kind: 'pack_asset', packId: publishedPackId, assetId: pack.items[0]!.id,
             version: source.version, label: pack.items[0]!.label,
         } } }] });
-        expect(catalogReads).toEqual([catalogUrl]);
+        expect(catalogReads).toHaveLength(2);
         const { DiscussionMessageContent } = await import('./DiscussionMessageContent');
         const { PostedExpressionList } = await import('@/components/expressions/PostedExpressionList');
         const screen = consumerScreen = await renderScreen(<DiscussionMessageContent message={reopened} serverId={serverId}
@@ -2093,7 +2168,20 @@ it('adopts a Store pack through the Account writer and posts its published stick
             expect(pictures).toHaveLength(1);
             expect(pictures[0]!.props).toMatchObject(postedSticker);
         });
-        expect(catalogReads, 'the reopened sticker uses the installed pack').toEqual([catalogUrl]);
+        expect(catalogReads, 'the reopened sticker checks the publication again').toHaveLength(3);
+        await screen.unmount();
+        consumerScreen = null;
+
+        publicationAvailable = false;
+        const withdrawn = consumerScreen = await renderScreen(<DiscussionMessageContent message={reopened} serverId={serverId}
+            accountLifetime={accountLifetime} profile="transcript" />);
+        await waitForHomeGovernance(() => expect(catalogReads).toHaveLength(4));
+        await flushHookEffects();
+        expect(withdrawn.getTextContent()).toContain(`:${pack.items[0]!.label}:`);
+        expect(withdrawn.root.findAllByType(MediaPicture)).toHaveLength(0);
+        expect(homes.requests.slice(requestsBeforeReopen).filter(({ method, path }) =>
+            method !== 'GET' && (path.startsWith('/v1/artifacts') || path.startsWith('/v1/discussions')),
+        )).toEqual([]);
     } finally {
         await consumerScreen?.unmount();
         if (producerMounted) await producerScreen.unmount();

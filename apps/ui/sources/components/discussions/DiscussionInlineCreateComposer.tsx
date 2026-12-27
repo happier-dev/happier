@@ -114,6 +114,7 @@ export function DiscussionInlineCreateComposer(
           availability="available"
           disabled={create.composerDisabled}
           isSendDisabled={create.createDisabled}
+          expressionMediaDelivery={create.expressionMediaDelivery}
           isSending={
             mutation?.status === 'sending' || mutation?.status === 'checking'
           }

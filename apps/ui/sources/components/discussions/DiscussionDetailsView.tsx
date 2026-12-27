@@ -602,6 +602,7 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
         </View> : null}
         </>, composer: { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address,
             availability: 'available', disabled: composerDisabled, isSendDisabled: createDisabled,
+            expressionMediaDelivery: props.create.expressionMediaDelivery,
             isSending: mutation?.status === 'sending' || mutation?.status === 'checking',
             onSend: (content, attachments) => void submit(content, attachments),
             onChange: draft.setComposer, draftAddress, invited: composerInvited, contextItems,
