@@ -712,6 +712,9 @@ export async function ensureSessionDisplayProjectionAfterOwnerRead(params: Reado
 }>): Promise<void> {
   if (readSessionAccessProjectionRoleV1(params.rawSession) !== 'owner') return;
   if (isOldLayoutKeptForWaitingMessage(params.rawSession)) return;
+  // A Session encrypted before its Account turned encryption off stays as it is; the Home refuses anything else.
+  if (params.accountEncryptionCurrentness.mode === 'plain'
+    && resolveSessionStoredContentEncryptionMode(params.rawSession) === 'e2ee') return;
   try {
     params.signal?.throwIfAborted();
     // Opening an old envelope is not proof that these credentials match the

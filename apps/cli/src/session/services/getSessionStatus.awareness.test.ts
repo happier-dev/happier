@@ -187,6 +187,18 @@ describe('getSessionStatus awareness acquisition', () => {
     expect(axios.get).toHaveBeenCalledTimes(2);
   });
 
+  it('reads an encrypted Session of a plain Account and leaves it as it is', async () => {
+    const vector = retainedSessions.vectors.find(({ variant }) => variant === 'legacy')!;
+    const raw = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 0, pendingCount: 0,
+      metadata: vector.metadata, agentState: vector.agentState, metadataVersion: 7, agentStateVersion: 4, dataEncryptionKey: null });
+    vi.mocked(axios.get).mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/encryption/currentness')
+      ? createAccountEncryptionCurrentnessFixture() : { session: raw } }));
+    await expect(getSessionStatus({ credentials: { token: credentials.token, encryption: { type: 'legacy',
+      secret: new Uint8Array(Buffer.from(vector.keyHex ?? '', 'hex')) }, accountE2eeCustody: 'historical' }, idOrPrefix: sessionId, live: false }))
+      .resolves.toMatchObject({ ok: true, session: { id: sessionId } });
+    expect(axios.patch).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('uses the winning captured full tuple after a conflict (winner display available: %s)', async available => {
     const initialFields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/before', host: 'host', summary: { text: 'Before', updatedAt: 1 } }, agentState: {} });
