@@ -4162,8 +4162,8 @@ export class ApiMachineClient {
             captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
             validateConfiguredSandboxes: async (entries, ingress) => {
                 const runtime = await this.resolveOwnSessionRuntime(ingress);
-                const installationId = ingress.machineAdmission?.installationId;
-                if (!runtime || !installationId) return 'unavailable';
+                const admission = ingress.machineAdmission;
+                if (!runtime || !admission) return 'unavailable';
                 const homeId = runtime.accountAuthorization?.binding.serverIdentityId
                     ?? await resolveServerProfileHomeIdentityId(runtime.serverId);
                 if (!homeId) return 'unavailable';
@@ -4174,7 +4174,8 @@ export class ApiMachineClient {
                 if (!lease) return 'unavailable';
                 try {
                     return await validateMachineIsolationConfiguredSandboxes({ entries, runtime,
-                        target: { homeId, machineId: this.machine.id, installationId },
+                        target: { homeId, machineId: this.machine.id, installationId: admission.installationId,
+                            custodianAccountId: admission.custodianAccountId },
                         provisioners: lease.registry.contributes.machineProvisioners ?? [], signal: ingress.signal });
                 } finally { await lease.release(); }
             },

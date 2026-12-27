@@ -11,6 +11,7 @@ import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happie
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { SessionPlacementChips, useSessionPlacementPopovers, type SessionPlacementChipsHandle, type SessionPlacementChipTrigger, type SessionPlacementChoiceProps } from '@/components/sessions/new/placement/SessionPlacementChips';
 import type { CloudCodePickerProps } from '@/components/sessions/new/components/CloudCodeSelectionContent';
+import { readBundledConfiguredSandboxType } from '@/components/machines/security/isolation/machineIsolationSummary';
 import type { ConfiguredSandboxSelection } from '@/components/sessions/new/placement/configuredSandboxMachineChoices';
 import type { AgentInputContentPopoverRenderArgs } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
@@ -155,8 +156,9 @@ export function useWorkflowPlace(params: Readonly<{
     // Neither names a computer of the person, so only the files chosen for it say what the work is about.
     const made = preset ?? pool;
     const sandbox = placement?.kind === 'machine' && placement.configuredSandbox ? placement : null;
+    const configuredSandbox = sandbox?.configuredSandbox;
     const { state: { value: held } } = useMachinePreset(preset?.homeId ?? sandbox?.target.serverId ?? '',
-        preset?.presetId ?? sandbox?.configuredSandbox?.presetId ?? '');
+        preset?.presetId ?? configuredSandbox?.presetId ?? '');
     const machineName = preset ? held?.name ?? t('managedMachines.picker.newMachine') : pool ? poolName ?? t('machinePools.title') : params.machineName;
     const source = made?.projectFiles?.kind === 'none' ? undefined : made?.projectFilesSource;
     const repository = made?.projectFiles?.kind === 'git_clone' ? made.projectFiles.source?.repository.nameWithOwner : undefined;
@@ -169,7 +171,8 @@ export function useWorkflowPlace(params: Readonly<{
     const summary = !target || machineName === null ? null : [
         machineName,
         ...(code ? [code.label] : made || typeof target.directory !== 'string' ? [t('newSession.folder.noFolder')] : []),
-        ...(sandbox ? [held?.name ?? sandbox.configuredSandbox!.presetId] : []),
+        ...(configuredSandbox ? [held?.name ?? readBundledConfiguredSandboxType(configuredSandbox)
+            ?? t('homeSettings.choices.sandbox')] : []),
     ].join(' · ');
     return { machineName, code, summary, preset: preset ? held : null };
 }

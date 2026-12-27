@@ -11868,6 +11868,7 @@ const machineDetailPageTranslations = { it: translated({
                     emptyReason: ({ machine }: { machine: string }) => `Una sandbox dà a sessioni, bot o automazioni una macchina tutta loro dentro ${machine}, senza niente di tuo a meno che tu non lo condivida.`,
                     missingType: "Questo tipo di sandbox non è più configurato qui.",
                     presetUnavailable: "Preset non disponibile",
+                    presetOwnerRequired: "Solo preset di chi possiede questo computer",
                     checkFailed: "Impossibile controllare questi tipi di sandbox.",
                     remove: "Rimuovi",
                     removeTitle: ({ name }: { name: string }) => `Rimuovere ${name}?`,

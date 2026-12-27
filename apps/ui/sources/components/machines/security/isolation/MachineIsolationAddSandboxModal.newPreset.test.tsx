@@ -84,6 +84,15 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
     contribution: { pluginId: 'sandbox.kinds', localId: 'ready' }, occurrenceId: 'occurrence-ready', credentialPurposes: [],
     acquireExecutionTarget: 'daemon', descriptor,
   }] });
+  const presetRows = [
+    { id: 'team-preset', owner: { kind: 'team', teamId: 'team' } },
+    { id: 'owner-preset', owner: { kind: 'account', accountId: 'owner' } },
+  ].map(preset => ({ ...preset, homeId: 'srv_sandbox_new_preset', revision: 1, setupRevision: 1,
+    contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
+      v: 1, name: preset.id, launch: { provider: { pluginId: 'sandbox.kinds', localId: 'ready' },
+        schemaVersion: 1, name: preset.id, choices: {} },
+    } } }));
+  harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: presetRows } });
   let listReads = 0;
   let readinessChecks = 0;
   await answerExternalActionAccountForHome(harness, serverId, { ...controller, actionId: 'machines.provisioners.list', tokenEpoch: 0,
@@ -116,6 +125,8 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
       await footer.pressByTestIdAsync('machine-isolation-add.continue');
     } finally { await footer.unmount(); }
     await waitForHomeGovernance(() => expect(screen.findByTestId('machine-isolation-add.new-preset')).not.toBeNull());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-isolation-add.preset:owner-preset')).not.toBeNull());
+    expect(screen.findByTestId('machine-isolation-add.preset:team-preset')).toBeNull();
     const flatMap = Array.prototype.flatMap;
     let projectedCards = 0;
     const observe = vi.spyOn(Array.prototype, 'flatMap').mockImplementation(function (this: unknown[], project, thisArg) {

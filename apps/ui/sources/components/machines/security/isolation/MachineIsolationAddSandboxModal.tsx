@@ -488,6 +488,7 @@ function MachineIsolationPresetStep(
     .filter(hasOpenedManagedMachinePresetCreationV1)
     .filter(
       (preset) =>
+        preset.owner.kind === 'account' &&
         preset.archivedAt === undefined &&
         buildQualifiedPluginContributionKey(preset.launch.provider) === props.provisioner &&
         (!preset.controller || !props.controller || preset.controller.machineId === props.controller.machineId),

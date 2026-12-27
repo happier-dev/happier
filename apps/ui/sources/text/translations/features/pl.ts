@@ -11895,6 +11895,7 @@ const machineDetailPageTranslations = { pl: translated({
                     emptyReason: ({ machine }: { machine: string }) => `Sandbox daje sesjom, botom lub automatyzacjom własną maszynę wewnątrz ${machine}, bez niczego twojego, chyba że to udostępnisz.`,
                     missingType: "Ten typ piaskownicy nie jest już tu skonfigurowany.",
                     presetUnavailable: "Ustawienie wstępne niedostępne",
+                    presetOwnerRequired: "Tylko ustawienia wstępne właściciela tego komputera",
                     checkFailed: "Nie udało się sprawdzić tych typów piaskownic.",
                     remove: "Usuń",
                     removeTitle: ({ name }: { name: string }) => `Usunąć ${name}?`,

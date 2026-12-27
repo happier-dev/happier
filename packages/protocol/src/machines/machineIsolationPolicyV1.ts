@@ -18,14 +18,16 @@ export const MachineIsolationGetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.enum(['locked', 'invalid', 'unavailable']) }),
 ]));
 export type MachineIsolationGetResultV1 = z.infer<typeof MachineIsolationGetResultV1Schema>;
+const MACHINE_ISOLATION_REFERENCE_REFUSALS = ['invalid', 'locked', 'unavailable', 'presetNotOwnedByMachineOwner'] as const;
+
 export const MachineIsolationMutationResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.enum(['applied', 'satisfied', 'unchanged', 'conflict']),
     policy: MachineIsolationPolicyV1Schema, metadataVersion: z.number().check(z.int(), z.nonnegative()) }),
-  z.strictObject({ status: z.enum(['outcomeUnknown', 'cancelled', 'locked', 'invalid', 'unavailable']) }),
+  z.strictObject({ status: z.enum(['outcomeUnknown', 'cancelled', ...MACHINE_ISOLATION_REFERENCE_REFUSALS]) }),
 ]));
 export type MachineIsolationMutationResultV1 = z.infer<typeof MachineIsolationMutationResultV1Schema>;
 export type MachineIsolationConfiguredSandboxV1 = MachineIsolationPolicyV1['configuredSandboxes'][string];
-export type MachineIsolationReferenceValidationV1 = 'valid' | 'invalid' | 'locked' | 'unavailable';
+export type MachineIsolationReferenceValidationV1 = 'valid' | typeof MACHINE_ISOLATION_REFERENCE_REFUSALS[number];
 
 export type MachineIsolationWorkSelectionV1 = Readonly<{
   status: 'selected';

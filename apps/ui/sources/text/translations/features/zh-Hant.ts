@@ -11775,6 +11775,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     emptyReason: ({ machine }: { machine: string }) => `沙盒為工作階段、機器人或自動化在 ${machine} 內提供專屬機器，除非你分享，否則不包含你的任何內容。`,
                     missingType: "此沙箱類型已不在這裡設定。",
                     presetUnavailable: "預設無法使用",
+                    presetOwnerRequired: "僅限此電腦擁有者的預設",
                     checkFailed: "無法檢查這些沙箱類型。",
                     remove: "移除",
                     removeTitle: ({ name }: { name: string }) => `要移除 ${name} 嗎？`,

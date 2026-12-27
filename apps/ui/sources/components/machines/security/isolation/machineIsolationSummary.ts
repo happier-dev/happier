@@ -1,10 +1,22 @@
+import type { MachineIsolationConfiguredSandboxV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import type { MachineAuthorityPresentationV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import { describeMachineShareTrust } from '@/components/sharing/machines/machineShareTrust';
 
+import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
 
 import { MACHINE_ISOLATION_WORK_KINDS } from './machineIsolationChoices';
+
+export function readBundledConfiguredSandboxType(entry: MachineIsolationConfiguredSandboxV1 | undefined): string | undefined {
+    if (!entry) return undefined;
+    const declaration = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(entry.provisioner)];
+    return declaration && resolvePluginLocalizedText({
+        projection: null, pluginId: entry.provisioner.pluginId, value: declaration.descriptor.title,
+    });
+}
 
 /**
  * The sentences that say a Machine's isolation policy back in plain words. The Isolation page leads with it and
@@ -22,7 +34,8 @@ export function describeMachineIsolationPolicy(input: Readonly<{
     // An unknown placement (the platform isn't read yet) says nothing about users; it is not a recipient's trust lead.
     const userIsolation = placement !== 'daemon' && placement !== null
         ? describeMachineShareTrust(placement, false, machineName, authority.isolation).lead : null;
-    const name = (id: string) => input.nameOf(id) ?? t('machineDetailPage.isolation.summary.unnamed');
+    const name = (id: string) => input.nameOf(id) ?? readBundledConfiguredSandboxType(policy.configuredSandboxes[id])
+        ?? t('machineDetailPage.isolation.summary.unnamed');
     const choices = MACHINE_ISOLATION_WORK_KINDS.map(kind => policy.workKinds[kind]);
     const [first] = choices;
     const same = first !== undefined && choices.every(choice => choice.kind === first.kind
@@ -56,7 +69,9 @@ export function describeMachineIsolationTile(input: Readonly<{
     const words = MACHINE_ISOLATION_WORK_KINDS.map(kind => {
         const choice = input.policy.workKinds[kind];
         return choice.kind === 'directly' ? t('machineDetailPage.isolation.directly')
-            : input.nameOf(choice.configuredSandboxId) ?? t('machineDetailPage.isolation.summary.unnamed');
+            : input.nameOf(choice.configuredSandboxId)
+                ?? readBundledConfiguredSandboxType(input.policy.configuredSandboxes[choice.configuredSandboxId])
+                ?? t('machineDetailPage.isolation.summary.unnamed');
     });
     return [...new Set(words)].join(', ');
 }

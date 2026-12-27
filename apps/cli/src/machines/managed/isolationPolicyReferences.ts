@@ -34,7 +34,7 @@ export function isMachineIsolationPresetReference(input: Readonly<{
 
 /** One save uses its admitted requester's Account and one captured admitted contribution catalog. */
 export async function validateMachineIsolationConfiguredSandboxes(input: Readonly<{
-  entries: MachineIsolationPolicyV1['configuredSandboxes']; target: IsolationTarget;
+  entries: MachineIsolationPolicyV1['configuredSandboxes']; target: IsolationTarget & Readonly<{ custodianAccountId: string }>;
   runtime: MachineTerminalOwnSessionReadRuntime;
   provisioners: readonly Readonly<{ identity: MachineIsolationConfiguredSandboxV1['provisioner']; definition: MachineProvisionerContributionV1 }>[];
   signal: AbortSignal;
@@ -84,6 +84,7 @@ export async function validateMachineIsolationConfiguredSandboxes(input: Readonl
     if (result.kind === 'error') throw result.error;
     if (result.kind !== 'found') return result.kind;
     const { preset } = result;
+    if (preset.owner.kind !== 'account' || preset.owner.accountId !== target.custodianAccountId) return 'presetNotOwnedByMachineOwner';
     const accept = (opened: ManagedMachinePresetContentV1) => opened.launch
       && isMachineIsolationPresetReference({ entry, target, preset, launch: opened.launch, descriptor }) ? 'valid' as const : 'invalid' as const;
     if (hydrator) {

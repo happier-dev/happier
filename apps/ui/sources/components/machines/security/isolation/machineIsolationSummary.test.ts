@@ -58,6 +58,13 @@ describe('machine isolation summary', () => {
         ]);
     });
 
+    it('shows the sandbox kind when its preset name cannot be read', () => {
+        const kept = { kind: 'sandbox', configuredSandboxId: 'docker', lifecycle: 'shared-kept' } as const;
+        const policy: MachineIsolationPolicyV1 = { configuredSandboxes: { docker: { provisioner: docker, presetId: 'private-id' } },
+            workKinds: { sessions: kept, botsChannels: kept, automationsWorkflows: kept } };
+        expect(describeMachineIsolationTile({ policy, nameOf })).toBe('Docker Sandboxes');
+    });
+
     it('says it once when every kind of work shares the same sandbox and lifecycle', () => {
         const same = { kind: 'sandbox', configuredSandboxId: 'node', lifecycle: 'shared-kept' } as const;
         const policy: MachineIsolationPolicyV1 = { configuredSandboxes: { node: { provisioner: docker, presetId: 'n' } },

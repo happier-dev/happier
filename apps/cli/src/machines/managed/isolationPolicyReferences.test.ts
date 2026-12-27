@@ -37,7 +37,7 @@ describe('local isolation saved preset reference', () => {
     expect(isMachineIsolationPresetReference({ entry, target, preset, launch: opened.launch, descriptor: null })).toBe(false);
     expect(isMachineIsolationPresetReference({ entry, target, preset: { ...preset, controller: undefined }, launch: opened.launch, descriptor })).toBe(true);
   });
-  it.each(['plain', 'requester-e2ee', 'requester-root-only', 'owner-e2ee-locked', 'network-unavailable', 'parallel', 'ordered-refusal'] as const)(
+  it.each(['guest-personal', 'team', 'plain', 'requester-e2ee', 'requester-root-only', 'owner-e2ee-locked', 'network-unavailable', 'parallel', 'ordered-refusal'] as const)(
     'opens configured references through the Account boundary (%s)', async scenario => {
     const identity = { pluginId: 'test.local', localId: 'vm' };
     const descriptor = MachineProvisionerContributionV1Schema.parse({ id: identity.localId, title: 'Local', icon: 'server', resourceKind: 'vm',
@@ -56,13 +56,16 @@ describe('local isolation saved preset reference', () => {
       grant: rootOnly ? { ...grant, oauth: { ...grant.oauth,
         encryptedContentProof: createRemoteAssistantConsentProofV2({
           accountContentRoot: contentRoot, serverIdentityId: 'home', accountId: 'requester', tokenId, grant }),
-      } } : API_TOKEN_FULL_GRANT_V1, machineId: 'host', custodianAccountId: rootOnly ? 'requester' : 'owner', installationId: 'install',
+      } } : API_TOKEN_FULL_GRANT_V1, machineId: 'host', custodianAccountId: rootOnly || scenario === 'owner-e2ee-locked' ? 'requester' : 'owner', installationId: 'install',
       ...(rootOnly ? { homeMcp: true, accountEncryptionMode: 'e2ee' } : {}),
       actionId: 'machines.isolation.set', requestId: 'save', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'host' } } });
     Object.defineProperty(accountAuthorization, 'requesterHttpProjection', { value: { accountId: 'requester', serverId: 'home', serverIdentityId: 'home',
       serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }) } });
-    const target = { homeId: 'home', machineId: 'host', installationId: 'install' };
-    const preset = { id: 'preset', homeId: 'home', revision: 1, owner: { kind: 'account', accountId: 'requester' },
+    const custodianAccountId = accountAuthorization.binding.custodianAccountId;
+    const target = { homeId: 'home', machineId: 'host', installationId: 'install', custodianAccountId };
+    const preset = { id: 'preset', homeId: 'home', revision: 1, owner: scenario === 'team'
+      ? { kind: 'team', teamId: 'team' }
+      : { kind: 'account', accountId: scenario === 'guest-personal' ? 'requester' : custodianAccountId },
       contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Local', launch: { provider: identity, schemaVersion: 1, name: 'Local', choices: {} } } }, recipients: [] };
     // HTTP is the genuine boundary; the admitted registry, content opener and placement decision stay real.
     const network = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
@@ -129,7 +132,8 @@ describe('local isolation saved preset reference', () => {
           runtime: { serverId: 'home', machineId: 'host', accountId: 'requester', serverHttpBaseUrl: 'https://home.test',
             credentials: { token, encryption: null }, isCurrent: async () => true }, provisioners: [{ identity, definition: descriptor }],
           signal: new AbortController().signal })).toBe('locked');
-      } else expect(await validate()).toBe(scenario === 'plain' ? 'valid' : 'unavailable');
+      } else expect(await validate()).toBe(scenario === 'plain' ? 'valid'
+        : scenario === 'guest-personal' || scenario === 'team' ? 'presetNotOwnedByMachineOwner' : 'unavailable');
     } finally { network.mockRestore(); currentness.mockRestore(); }
   });
 });

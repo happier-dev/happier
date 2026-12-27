@@ -143,6 +143,7 @@ export const english = {
                 emptyReason: ({ machine }: { machine: string }) => `A sandbox gives sessions, bots or automations their own machine inside ${machine}, with nothing of yours unless you share it.`,
                 missingType: "This sandbox type isn’t set up here anymore.",
                 presetUnavailable: "Preset unavailable",
+                presetOwnerRequired: "Only presets owned by this computer’s owner",
                 checkFailed: "Couldn’t check these sandbox types.",
                 remove: "Remove",
                 removeTitle: ({ name }: { name: string }) => `Remove ${name}?`,

@@ -11755,6 +11755,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     emptyReason: ({ machine }: { machine: string }) => `沙盒为会话、机器人或自动化在 ${machine} 内提供专属机器，除非你分享，否则不包含你的任何内容。`,
                     missingType: "此沙盒类型已不在这里设置。",
                     presetUnavailable: "预设不可用",
+                    presetOwnerRequired: "仅限此计算机所有者的预设",
                     checkFailed: "无法检查这些沙盒类型。",
                     remove: "移除",
                     removeTitle: ({ name }: { name: string }) => `移除 ${name}？`,

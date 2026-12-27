@@ -11893,6 +11893,7 @@ const machineDetailPageTranslations = { fr: translated({
                     emptyReason: ({ machine }: { machine: string }) => `Un sandbox donne aux sessions, bots ou automatisations leur propre machine dans ${machine}, sans rien de vous sauf ce que vous partagez.`,
                     missingType: "Ce type de bac à sable n’est plus configuré ici.",
                     presetUnavailable: "Préréglage indisponible",
+                    presetOwnerRequired: "Uniquement les préréglages du propriétaire de cet ordinateur",
                     checkFailed: "Impossible de vérifier ces types de bac à sable.",
                     remove: "Retirer",
                     removeTitle: ({ name }: { name: string }) => `Retirer ${name} ?`,

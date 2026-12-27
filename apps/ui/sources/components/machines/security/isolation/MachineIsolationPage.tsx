@@ -43,6 +43,7 @@ import {
   type MachineIsolationPageViewProps,
   type MachineIsolationProviderSignOutAction,
 } from './MachineIsolationPageView';
+import { readBundledConfiguredSandboxType } from './machineIsolationSummary';
 import { useMachineIsolationPresets } from './useMachineIsolationSummary';
 import { describeMachineIsolationAvailability } from './MachineIsolationAvailability';
 import { MachineIsolationAddSandboxModal, type MachineIsolationAddedSandbox } from './MachineIsolationAddSandboxModal';
@@ -207,6 +208,8 @@ export function MachineIsolationPage(
   const saveFailure: MachineIsolationFailure | null =
     failure?.kind === 'conflict'
       ? { title: t('machineDetailPage.isolation.changed') }
+      : failure?.code === 'presetNotOwnedByMachineOwner'
+        ? { title: t('machineDetailPage.isolation.sandboxes.presetOwnerRequired'), code: failure.code }
       : failure
         ? {
             title: failure.message ?? t('machineDetailPage.isolation.saveFailed'),
@@ -413,7 +416,10 @@ function MachineIsolationConfiguredPage(
             id,
             name:
               preset?.name ??
-              t('machineDetailPage.isolation.sandboxes.presetUnavailable'),
+              (provisioner
+                ? presentation.localized(configured.provisioner.pluginId, provisioner.descriptor.title)
+                : readBundledConfiguredSandboxType(configured)) ??
+              t('homeSettings.choices.sandbox'),
             supportsAgentNativeSandbox:
               provisioner && preset?.launch
                 ? readMachineProvisionerAgentNativeSandboxSupportV1(
@@ -447,6 +453,7 @@ function MachineIsolationConfiguredPage(
       presets.byEntry,
       catalog.provisionersByKey,
       catalogSettled,
+      presentation.localized,
       running,
       serverId,
       accountScope,

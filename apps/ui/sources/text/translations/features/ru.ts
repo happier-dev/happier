@@ -11904,6 +11904,7 @@ const machineDetailPageTranslations = { ru: translated({
                     emptyReason: ({ machine }: { machine: string }) => `Песочница даёт сессиям, ботам или автоматизациям собственную машину внутри ${machine}, без ваших данных, если вы ими не поделитесь.`,
                     missingType: "Этот тип песочницы здесь больше не настроен.",
                     presetUnavailable: "Пресет недоступен",
+                    presetOwnerRequired: "Только пресеты владельца этого компьютера",
                     checkFailed: "Не удалось проверить эти типы песочниц.",
                     remove: "Удалить",
                     removeTitle: ({ name }: { name: string }) => `Удалить ${name}?`,

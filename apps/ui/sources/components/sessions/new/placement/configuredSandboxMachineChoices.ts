@@ -6,6 +6,7 @@ import {
   resolveMachineIsolationSandboxLifecycle,
   type MachineIsolationWorkKind,
 } from '@/components/machines/security/isolation/machineIsolationChoices';
+import { readBundledConfiguredSandboxType } from '@/components/machines/security/isolation/machineIsolationSummary';
 import { useMachineIsolationPresets } from '@/components/machines/security/isolation/useMachineIsolationSummary';
 import type { NewSessionMachineSelectionContentProps } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import { readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
@@ -54,7 +55,8 @@ export function useConfiguredSandboxMachineChoices(params: Readonly<{
     const selection = saved && sandboxOptionId(saved) === id ? saved : sandbox;
     return {
       id,
-      label: presets.byEntry.get(configuredSandboxId)?.name ?? entry.presetId,
+      label: presets.byEntry.get(configuredSandboxId)?.name ?? readBundledConfiguredSandboxType(entry)
+        ?? t('homeSettings.choices.sandbox'),
       subtitle: t(selection.lifecycle === 'fresh' ? 'machineDetailPage.isolation.newEachTime' : 'machineDetailPage.isolation.kept'),
       testID: `${testIdPrefix}-option:sandbox:${configuredSandboxId}`,
       onSelect: () => choice.onSelect(selection),
