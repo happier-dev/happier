@@ -1480,7 +1480,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       authorization: received, target, serverId: args.serverId, serverIdentityId: args.serverIdentityId,
       serverHttpBaseUrl: args.serverHttpBaseUrl, installationId: args.installationId, privateKey: keys.secretKey,
     })).rejects.toMatchObject({ failure: { errorCode: 'action_forbidden',
-      error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)' } });
+      error: expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./) } });
     expect(post).toHaveBeenCalledTimes(2);
   });
 
@@ -1560,7 +1560,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     await expect(verifyExternalActionExecutionAuthorizationCurrent({ authorization: nativeAuthorization, effectActionId: nativeAuthorization.binding.actionId,
       target, privateKey: keys.secretKey, installationId: authorization.binding.installationId,
       serverHttpBaseUrl: 'https://home.test' })).rejects.toMatchObject({
-      ok: false, errorCode: code, error: `action_forbidden (home_signed_authorization_rejected:${phase})`,
+      ok: false, errorCode: code, error: phase === 'verification_purpose' ? expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./)
+          : `action_forbidden (home_signed_authorization_rejected:${phase})`,
       failureCause: { phase: `home.authorization.${phase}`, httpStatus: status },
     });
     expect(post).toHaveBeenCalledTimes(1);
@@ -1884,7 +1885,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       error: 'invalid_token', authorizationRefusal: 'verification_purpose',
     } });
     await expect(prepare(input)).rejects.toMatchObject({
-      errorCode: 'action_forbidden', error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)',
+      errorCode: 'action_forbidden', error: expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./),
       failureCause: { phase: 'home.authorization.verification_purpose', httpStatus: 401 },
     });
     expect(post).toHaveBeenCalledTimes(1);

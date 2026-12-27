@@ -22,9 +22,12 @@ const forbidden = (reason: string): ActionExecuteFailure => ({ ok: false, errorC
     error: `action_forbidden (${reason})` });
 const homeAuthorizationPhasePrefix = HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1;
 
-function signedRefusalReason(status: 401 | 403, phase?: ExternalActionAuthorizationRefusalPhase): string {
-    return phase ? `home_signed_authorization_rejected:${phase}`
+function signedRefusal(status: 401 | 403, phase?: ExternalActionAuthorizationRefusalPhase): ActionExecuteFailure {
+    const reason = phase ? `home_signed_authorization_rejected:${phase}`
         : status === 401 ? 'home_signed_authorization_rejected' : 'home_deployment_http_forbidden';
+    const failure = forbidden(reason);
+    const explanation = phase === 'verification_purpose' ? readHomeAuthorizationRefusalDetails(phase) : undefined;
+    return explanation ? { ...failure, error: explanation.remedy } : failure;
 }
 
 /** Carries the public Action failure and HTTP status without Axios request data. */
@@ -96,7 +99,7 @@ export function readSignedHomeAuthorizationHttpError(status: 401 | 403, payload:
         phase: phase ? `${homeAuthorizationPhasePrefix}${phase}` : cause?.phase ?? `${homeAuthorizationPhasePrefix}signed_request`,
     });
     return new SignedHomeAuthorizationHttpError(status, {
-        ...forbidden(signedRefusalReason(status, phase)), ...(details === undefined ? {} : { details }), failureCause,
+        ...signedRefusal(status, phase), ...(details === undefined ? {} : { details }), failureCause,
         errorCode,
     }, phase);
 }
@@ -107,7 +110,7 @@ export function projectRelayedHomeAuthorizationFailure(failure: ActionExecuteFai
     if (failure.errorCode !== 'action_forbidden' || !cause?.phase.startsWith(homeAuthorizationPhasePrefix)
         || (cause.httpStatus !== 401 && cause.httpStatus !== 403)) return failure;
     const phase = ExternalActionAuthorizationRefusalPhaseSchema.safeParse(cause.phase.slice(homeAuthorizationPhasePrefix.length));
-    const refusal = forbidden(signedRefusalReason(cause.httpStatus, phase.success ? phase.data : undefined));
+    const refusal = signedRefusal(cause.httpStatus, phase.success ? phase.data : undefined);
     const details = failure.details === undefined && phase.success ? readHomeAuthorizationRefusalDetails(phase.data) : undefined;
     return { ...failure, ...refusal, ...(details ? { details } : {}) };
 }

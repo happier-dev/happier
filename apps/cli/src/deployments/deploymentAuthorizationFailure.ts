@@ -1,6 +1,7 @@
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { ExternalActionAuthorizationRefusalPhaseSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { REQUESTER_CURRENTNESS_REFUSAL_BRANCHES } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { readHomeAuthorizationRefusalDetails } from '@/api/client/homeAuthorizationHttpFailure';
@@ -49,6 +50,7 @@ export function refuseDeploymentAuthorization(reason: DeploymentAuthorizationSub
 export function readDeploymentAuthorizationFailure(error: unknown): ActionExecuteFailure | null {
     const refused = ActionExecuteFailureSchema.safeParse(error instanceof Error ? error.cause : error);
     const failure = refused.success && refused.data.errorCode === 'action_forbidden' ? refused.data : null;
+    if (failure?.failureCause?.phase === `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}verification_purpose`) return failure;
     const reason = error instanceof DeploymentAuthorizationRefusal ? error.reason
         : failure && deploymentAuthorizationSubreasons().find(reason => failure.error === `action_forbidden (${reason})`);
     return reason ? {

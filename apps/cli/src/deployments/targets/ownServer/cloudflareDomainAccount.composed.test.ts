@@ -715,7 +715,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
         }
         if (scenario === 'Home Domain admission refused') {
             expect(result).toMatchObject({ ok: false, errorCode: 'action_forbidden',
-                error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)',
+                error: expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./),
                 details: { requiredFact: 'verification_purpose', remedy: expect.any(String) },
                 failureCause: { phase: 'home.authorization.verification_purpose', httpStatus: 403 } });
             expect(trace).toContain('domain-admitted');

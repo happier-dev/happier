@@ -291,7 +291,8 @@ it.each([
           : status === 403 ? 'credential_scope_denied' : 'invalid_token';
       const error = await request.then(() => { throw new Error('Expected signed Home refusal'); }, (reason: unknown) => reason);
       expect(error).toMatchObject({
-        ok: false, code: errorCode, errorCode, error: `action_forbidden (home_signed_authorization_rejected:${phase})`,
+        ok: false, code: errorCode, errorCode, error: phase === 'verification_purpose' ? expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./)
+          : `action_forbidden (home_signed_authorization_rejected:${phase})`,
         response: { status },
         failureCause: { phase: `home.authorization.${phase}`, httpStatus: status,
           ...(phase === 'deployment_domain_preparation' ? { errorCode } : {}) },
