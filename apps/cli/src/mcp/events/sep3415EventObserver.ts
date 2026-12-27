@@ -1273,7 +1273,7 @@ export function createSep3415EventObserverManager(
                 : reportStatus({ state: 'observing', cursor: result.cursor ?? lastCursor });
               if (gapReport) await gapReport;
 
-              let batchCursor = lastCursor;
+              let batchCursor: string | null = lastCursor;
               let batchCheckpointSafe = true;
               try {
                 for (const event of result.events) {
