@@ -19004,7 +19004,7 @@ settingsSession: {
         removeMachineSubtitle:
           "Revoca questa macchina e la rimuove dal tuo account.",
         removeMachineConfirmBody:
-          "Rimuovere un computer associato dal terminale lo disconnette dal tuo account e revoca le sue chiavi di accesso e le assegnazioni delle automazioni. Il computer conserva ciò che ha già scaricato. Puoi riconnetterla più tardi accedendo di nuovo dalla CLI. L’app Happier su quel computer ha un accesso separato, quindi esci anche da lì.",
+          "Rimuovere un computer associato dal terminale lo disconnette dal tuo account e revoca le sue chiavi di accesso e le assegnazioni delle automazioni. Il computer conserva ciò che ha già scaricato. Se presenti, l’utente di servizio, la regola di amministrazione e le app in esecuzione restano sul computer. Puoi riconnetterla più tardi accedendo di nuovo dalla CLI. L’app Happier su quel computer ha un accesso separato, quindi esci anche da lì.",
         removeMachineAlreadyRemoved:
           "Questa macchina è già stata rimossa dal tuo account.",
       },

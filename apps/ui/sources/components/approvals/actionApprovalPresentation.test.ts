@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
@@ -24,6 +25,14 @@ afterEach(() => {
 });
 
 describe('the shared Action approval presentation owner', () => {
+    it('says what stays on the computer when removal is approved in the Inbox', () => {
+        const { summary } = presentActionApproval({
+            actionId: MACHINE_REMOVE_ACTION_ID_V1, actionArgs: { machineId: 'vps' },
+        });
+        expect(summary).toBe(t('machine.actions.removeMachineConfirmBody'));
+        expect(summary).toMatch(/service user.*administrator rule.*running apps.*stay on the computer/i);
+    });
+
     it('translates the approval labels, choices and file size people read in German', async () => {
         await preloadTranslations('de');
         setPreferredLanguageFromSettings('de');

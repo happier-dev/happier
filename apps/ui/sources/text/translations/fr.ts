@@ -18500,7 +18500,7 @@ settingsSession: {
         removeMachineSubtitle:
           "Révoque cette machine et la retire de ton compte.",
         removeMachineConfirmBody:
-          "Retirer un ordinateur associé depuis le terminal le déconnecte de ton compte et révoque ses clés d’accès et ses affectations d’automatisation. Il conserve ce qu’il a déjà téléchargé. Tu pourras la reconnecter plus tard en te reconnectant depuis le CLI. L’app Happier de cet ordinateur a sa propre connexion : déconnecte-toi aussi là-bas.",
+          "Retirer un ordinateur associé depuis le terminal le déconnecte de ton compte et révoque ses clés d’accès et ses affectations d’automatisation. Il conserve ce qu’il a déjà téléchargé. S’ils existent, le compte de service, la règle d’administration et les applications en cours restent sur l’ordinateur. Tu pourras la reconnecter plus tard en te reconnectant depuis le CLI. L’app Happier de cet ordinateur a sa propre connexion : déconnecte-toi aussi là-bas.",
         removeMachineAlreadyRemoved:
           "Cette machine a déjà été retirée de ton compte.",
       },

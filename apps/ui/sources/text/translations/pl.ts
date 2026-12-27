@@ -18449,7 +18449,7 @@ settingsSession: {
         removeMachineSubtitle:
           "Cofa uprawnienia tej maszyny i usuwa ją z Twojego konta.",
         removeMachineConfirmBody:
-          "Usunięcie komputera sparowanego przez terminal wyloguje go z Twojego konta i cofnie jego klucze dostępu oraz przypisania automatyzacji. Komputer zachowa to, co już pobrał. Możesz połączyć ją ponownie, logując się jeszcze raz z CLI. Aplikacja Happier na tym komputerze ma osobne logowanie, więc wyloguj się także tam.",
+          "Usunięcie komputera sparowanego przez terminal wyloguje go z Twojego konta i cofnie jego klucze dostępu oraz przypisania automatyzacji. Komputer zachowa to, co już pobrał. Jeśli istnieją, użytkownik usługi, reguła administratora i uruchomione aplikacje pozostaną na komputerze. Możesz połączyć ją ponownie, logując się jeszcze raz z CLI. Aplikacja Happier na tym komputerze ma osobne logowanie, więc wyloguj się także tam.",
         removeMachineAlreadyRemoved:
           "Ta maszyna została już usunięta z Twojego konta.",
       },

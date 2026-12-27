@@ -15607,7 +15607,7 @@ settingsSession: {
         actions: {
             removeMachine: '移除機器',
             removeMachineSubtitle: '撤銷此機器並將其從你的帳戶中移除。',
-            removeMachineConfirmBody: '移除透過終端機配對的電腦會將它從你的帳戶登出，並撤銷其存取金鑰和自動化指派。電腦上已下載的內容會保留。你之後可以在 CLI 再次登入來重新連線。那台電腦上的 Happier 應用程式有自己的登入，請在那裡也登出。',
+            removeMachineConfirmBody: '移除透過終端機配對的電腦會將它從你的帳戶登出，並撤銷其存取金鑰和自動化指派。電腦上已下載的內容會保留。如果電腦上有服務使用者、管理員規則或執行中的應用程式，它們會保留。你之後可以在 CLI 再次登入來重新連線。那台電腦上的 Happier 應用程式有自己的登入，請在那裡也登出。',
             removeMachineAlreadyRemoved: '此機器已從你的帳戶中移除。',
         },
         replacementRepair: {
