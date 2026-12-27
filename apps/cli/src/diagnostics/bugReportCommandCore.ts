@@ -274,8 +274,7 @@ export async function runBugReportCommand(
     const query = [title, summary, currentBehavior ?? '', expectedBehavior ?? '']
       .map((part) => String(part).trim())
       .filter(Boolean)
-      .join('\n')
-      .slice(0, 1200);
+      .join('\n');
     try {
         const similar = await deps.searchSimilarIssues({
           providerUrl,

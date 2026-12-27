@@ -1,6 +1,7 @@
 import { getJson } from './http.js';
 import { normalizeBugReportProviderUrl } from './sanitize.js';
 import { normalizeBugReportIssueTarget } from './issueTarget.js';
+import { redactBugReportSensitiveText } from './redaction.js';
 
 export type BugReportSimilarIssue = {
   owner: string;
@@ -33,7 +34,8 @@ export async function searchBugReportSimilarIssues(input: {
     throw new Error('Invalid bug report issue target');
   }
 
-  const query = String(input.query ?? '').trim().slice(0, 1200);
+  // Redact the whole text before the cut: half a credential is no longer recognized.
+  const query = redactBugReportSensitiveText(input.query).trim().slice(0, 1200);
   if (query.length < 3) return { issues: [] };
 
   const limitRaw = Number(input.limit);

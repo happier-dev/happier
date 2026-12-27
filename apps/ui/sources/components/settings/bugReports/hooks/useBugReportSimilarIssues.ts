@@ -17,8 +17,7 @@ function buildQueryText(input: {
     input.expectedBehavior.trim(),
   ]
     .filter(Boolean)
-    .join('\n')
-    .slice(0, 1200);
+    .join('\n');
 }
 
 export function useBugReportSimilarIssues(input: {

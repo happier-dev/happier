@@ -80,4 +80,23 @@ describe('searchBugReportSimilarIssues', () => {
     expect(calledUrl).toContain('q=');
     expect(result.issues[0].number).toBe(42);
   });
+
+  it('searches with redacted text, also when a credential crosses the length limit', async () => {
+    const queries: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+      queries.push(new URL(String(input)).searchParams.get('q') ?? '');
+      return mockResponse({ ok: true, status: 200, json: { issues: [] } });
+    }));
+    const credential = `ghp_${'a1B2'.repeat(9)}`;
+    const search = (query: string) => searchBugReportSimilarIssues({
+      providerUrl: 'https://reports.happier.dev', owner: 'happier-dev', repo: 'happier', query,
+    });
+
+    await search(`Sign-in fails with ${credential} after resume`);
+    await search(`${'word '.repeat(238)}${credential}`);
+
+    expect(queries[0]).toMatch(/^Sign-in fails with .+ after resume$/);
+    for (const query of queries) expect(query).not.toContain('ghp_a1B2');
+    expect(queries[1]!.length).toBeLessThanOrEqual(1200);
+  });
 });
