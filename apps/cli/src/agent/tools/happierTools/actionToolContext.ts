@@ -8,6 +8,7 @@ import {
   type WorkspaceRefV1,
 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
+  readWorkspacePathSpellingV1,
   resolveSessionProjectKeyV1,
   workspaceAddressFromRefV1,
 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -50,9 +51,7 @@ export function resolveSessionDefaultWorkspaceAddress(params: Readonly<{
   const machineId = [params.machineId, metadata?.machineId]
     .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
     ?.trim() ?? '';
-  const rootPath = [params.rootPath, metadata?.path]
-    .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-    ?.trim() ?? '';
+  const rootPath = readWorkspacePathSpellingV1(params.rootPath) ?? readWorkspacePathSpellingV1(metadata?.path);
 
   if (serverId && params.workspaceRefs && params.workspaceRefs.length > 0) {
     const mergedMetadata = {

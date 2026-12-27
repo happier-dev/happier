@@ -1,9 +1,10 @@
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
+import { isPosixAbsoluteWorkspacePathV1, readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 
 function trimTrailingSeparators(path: string): string {
-    return path.trim().replace(/[\\/]+$/, '');
+    return (readWorkspacePathSpellingV1(path) ?? '').replace(/[\\/]+$/, '');
 }
 
 function normalizeRelativePath(relativePath: string): string {
@@ -55,7 +56,8 @@ export function resolveSessionHandoffWorkspaceSessionPath(input: Readonly<{
     sessionRelativeCwd: string;
 }>): string {
     const targetRoot = trimTrailingSeparators(input.targetRoot);
-    const relativeCwd = normalizeRelativePath(input.sessionRelativeCwd.trim()).replace(/^\.\/+/, '');
+    const spelling = isPosixAbsoluteWorkspacePathV1(targetRoot) ? input.sessionRelativeCwd : input.sessionRelativeCwd.trim();
+    const relativeCwd = normalizeRelativePath(spelling).replace(/^\.\/+/, '');
     if (!targetRoot || relativeCwd.startsWith('/') || isWindowsAbsolutePath(relativeCwd)) {
         throw new Error('Workspace session path is not contained by its target repository root');
     }

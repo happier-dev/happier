@@ -187,7 +187,7 @@ export type WorkspaceSubpathResolutionV1 =
   | Readonly<{ ok: false; reason: 'outside_root' | 'invalid_path' }>;
 
 function normalizeAbsolutePathSegmentsV1(rawPath: string, sep: '/' | '\\'): string | null {
-  const slash = rawPath.trim().replace(/\\/g, '/');
+  const slash = rawPath.replace(/\\/g, '/');
   let prefix: string;
   let rest: string;
   if (/^\/\/\?\//u.test(slash)) {
@@ -241,30 +241,30 @@ export function resolveWorkspaceSubpathV1(
   rootPath: string,
   candidatePath: string,
 ): WorkspaceSubpathResolutionV1 {
-  const trimmedRoot = typeof rootPath === 'string' ? rootPath.trim() : '';
-  const trimmedCandidate = typeof candidatePath === 'string' ? candidatePath.trim() : '';
-  if (!trimmedRoot || !trimmedCandidate || trimmedRoot.includes('\0') || trimmedCandidate.includes('\0')) {
+  const root = readWorkspacePathSpellingV1(rootPath);
+  const candidate = readWorkspacePathSpellingV1(candidatePath);
+  if (!root || !candidate || root.includes('\0') || candidate.includes('\0')) {
     return { ok: false, reason: 'invalid_path' };
   }
-  if (!isAbsoluteWorkspaceRootPathV1(trimmedRoot)) {
+  if (!isAbsoluteWorkspaceRootPathV1(root)) {
     return { ok: false, reason: 'invalid_path' };
   }
-  if (/^[a-zA-Z]:(?![\\/])/u.test(trimmedCandidate)) {
+  if (/^[a-zA-Z]:(?![\\/])/u.test(candidate)) {
     return { ok: false, reason: 'invalid_path' };
   }
-  const isWindowsRoot = /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]/u.test(trimmedRoot) || trimmedRoot.startsWith('\\\\') || trimmedRoot.startsWith('//');
-  const sep: '/' | '\\' = isWindowsRoot && (trimmedRoot.includes('\\') || trimmedCandidate.startsWith('\\\\')) ? '\\' : '/';
+  const isWindowsRoot = /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]/u.test(root) || root.startsWith('\\\\') || root.startsWith('//');
+  const sep: '/' | '\\' = isWindowsRoot && (root.includes('\\') || candidate.startsWith('\\\\')) ? '\\' : '/';
 
-  if (isAbsoluteWorkspaceRootPathV1(trimmedCandidate)) {
-    const normalizedAbs = normalizeAbsolutePathSegmentsV1(trimmedCandidate, sep);
-    if (!normalizedAbs || !isWorkspacePathWithinRootV1(normalizedAbs, trimmedRoot)) {
+  if (isAbsoluteWorkspaceRootPathV1(candidate)) {
+    const normalizedAbs = normalizeAbsolutePathSegmentsV1(candidate, sep);
+    if (!normalizedAbs || !isWorkspacePathWithinRootV1(normalizedAbs, root)) {
       return { ok: false, reason: 'outside_root' };
     }
     return { ok: true, path: normalizedAbs };
   }
 
   const relativeStack: string[] = [];
-  for (const segment of trimmedCandidate.split(/[\\/]+/u)) {
+  for (const segment of (isPosixAbsoluteWorkspacePathV1(root) ? candidatePath : candidate).split(/[\\/]+/u)) {
     if (!segment || segment === '.') continue;
     if (segment === '..') {
       if (relativeStack.length === 0) {
@@ -276,15 +276,15 @@ export function resolveWorkspaceSubpathV1(
     }
   }
 
-  const baseRoot = trimmedRoot === '/' || trimmedRoot === '\\' || /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]$/u.test(trimmedRoot)
-    ? trimmedRoot
-    : trimmedRoot.replace(/[\\/]+$/u, '');
+  const baseRoot = root === '/' || root === '\\' || /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]$/u.test(root)
+    ? root
+    : root.replace(/[\\/]+$/u, '');
   const resolved = relativeStack.length === 0
     ? baseRoot
     : baseRoot.endsWith('/') || baseRoot.endsWith('\\')
       ? `${baseRoot}${relativeStack.join(sep)}`
       : `${baseRoot}${sep}${relativeStack.join(sep)}`;
-  if (!isWorkspacePathWithinRootV1(resolved, trimmedRoot)) {
+  if (!isWorkspacePathWithinRootV1(resolved, root)) {
     return { ok: false, reason: 'outside_root' };
   }
   return { ok: true, path: resolved };

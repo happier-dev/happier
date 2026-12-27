@@ -23,7 +23,7 @@ import type { ReviewCommentAgentActorResolver } from '@/agent/runtime/bridges/ex
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { readWorkspacePathSpellingV1, resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { bindContextualActionToolInput, normalizeActionExecuteInput } from './actionToolContext';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -361,7 +361,7 @@ function validateContextualActionInput(actionId: string, actionInput: unknown): 
   if (actionId !== 'projects.compute.exec' || !isInputRecord(actionInput)) return null;
   const cwd = actionInput.cwd;
   const workspace = isInputRecord(actionInput.workspace) ? actionInput.workspace : null;
-  const rootPath = workspace && typeof workspace.rootPath === 'string' ? workspace.rootPath.trim() : '';
+  const rootPath = readWorkspacePathSpellingV1(workspace?.rootPath);
   if (typeof cwd !== 'string' || !rootPath) return null;
   const resolved = resolveWorkspaceSubpathV1(rootPath, cwd);
   if (!resolved.ok) {

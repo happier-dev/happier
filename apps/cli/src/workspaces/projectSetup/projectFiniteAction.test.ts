@@ -3551,23 +3551,33 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
     });
 
-    it('projects the accepted SOURCE-relative ad-hoc cwd onto the copied target without rewriting the invocation', async () => {
+    it('preserves compute cwd spelling when projecting it onto the Worker copy', async () => {
         const h = await harness({ version: 1 }, null, 'source-machine');
         const target = await h.addWorkerTarget();
         h.allowAdHoc();
+        const folder = process.platform === 'win32' ? 'nested' : 'nested ';
         await mkdir(join(h.root, 'nested'));
-        const input = { workspace: h.address, executable: '/managed/echo', argv: ['one argument'], cwd: join(h.root, 'nested'),
+        if (folder !== 'nested') {
+            await mkdir(join(h.root, folder));
+            await writeFile(join(h.root, 'nested', 'marker'), 'unspaced');
+        }
+        await writeFile(join(h.root, folder, 'marker'), 'expected folder');
+        const input = { workspace: h.address, executable: '/managed/echo', argv: ['one argument'], cwd: join(h.root, folder),
             choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } };
         expect(await h.rpcInvoke('projects.compute.exec', { ...input, cwd: join(h.root, '..', 'outside') },
             { ...h.context, transportRequestId: 'outside-source' })).toMatchObject({ ok: false, errorCode: 'outside_root' });
+        expect(await h.rpcInvoke('projects.compute.exec', { ...input, cwd: `${h.root}/../outside` },
+            { ...h.context, transportRequestId: 'traversal-source' })).toMatchObject({ ok: false, errorCode: 'outside_root' });
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
         expect(await h.rpcInvoke('projects.compute.exec', input)).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id } } });
         h.continueCopy();
         await expect.poll(() => h.spawned.length).toBe(1);
-        expect(h.spawned[0]!.params).toMatchObject({ file: '/managed/echo', args: ['one argument'], options: { cwd: join(target.rootPath, 'nested') } });
-        expect(input.cwd).toBe(join(h.root, 'nested'));
+        const invocation = h.spawned[0]!.params;
         h.spawned[0]!.pty.exit(0);
         await expect.poll(() => h.runtime.workerAdmission.dependencies()).toEqual([]);
+        expect.soft(invocation).toMatchObject({ file: '/managed/echo', args: ['one argument'], options: { cwd: join(target.rootPath, folder) } });
+        expect(input.cwd).toBe(join(h.root, folder));
+        expect(await readFile(join(invocation.options.cwd!, 'marker'), 'utf8')).toBe('expected folder');
     });
 
     it('preserves authenticated host workflow origin through the real direct Machine Action transport', async () => {
