@@ -46,21 +46,42 @@ describe('runTerminalPromptSubmission', () => {
     expect(elapsedMs).toBe(100);
   });
 
-  it.each(['accepted', 'retired'] as const)('stops waiting when canonical delivery is %s before staging is observed', async state => {
-    let deliveryState: 'accepted' | 'retired' | null = null;
-    let enterCount = 0;
-    const result = await runTerminalPromptSubmission({
+  it('honors canonical acceptance without waiting for a redraw or sending Enter', async () => {
+    let accepted = false;
+    const submitEnter = vi.fn();
+    await expect(runTerminalPromptSubmission({
       promptText: 'loaded prompt',
       signal: new AbortController().signal,
-      resolveDeliveryState: () => deliveryState,
+      resolveDeliveryState: () => accepted ? 'accepted' : null,
       remainingTimeoutMs: () => 0,
-      verifyStagedBeforeSubmit: async () => { deliveryState = state; return false; },
-      submitEnter: async () => { enterCount += 1; return 'success'; },
+      verifyStagedBeforeSubmit: async () => { accepted = true; return false; },
+      submitEnter,
+    })).resolves.toEqual({ success: true });
+    expect(submitEnter).not.toHaveBeenCalled();
+  });
+
+  it('keeps a dismissed paste isolated until the terminal reads it, without submitting it', async () => {
+    let retired = false;
+    let observations = 0;
+    const submitEnter = vi.fn();
+    await expect(runTerminalPromptSubmission({
+      promptText: 'dismissed prompt',
+      signal: new AbortController().signal,
+      resolveDeliveryState: () => retired ? 'retired' : null,
+      remainingTimeoutMs: () => 0,
+      verifyStagedBeforeSubmit: async () => {
+        observations += 1;
+        return observations === 3;
+      },
+      wait: async () => { retired = true; },
+      submitEnter,
+    })).resolves.toMatchObject({
+      success: false,
+      phase: 'after_write_before_enter',
+      submitMayHaveReachedPane: false,
     });
-    expect(result).toMatchObject(state === 'accepted'
-      ? { success: true }
-      : { success: false, phase: 'after_write_before_enter', submitMayHaveReachedPane: false });
-    expect(enterCount).toBe(0);
+    expect(observations).toBe(3);
+    expect(submitEnter).not.toHaveBeenCalled();
   });
 
   it('honors canonical acceptance arriving during a failed staging capture without Enter', async () => {

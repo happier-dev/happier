@@ -60,6 +60,7 @@ describe('createClaudeUnifiedInputArbiter', () => {
     const acceptedTexts: string[] = [];
     const failures: unknown[] = [];
     let enterCount = 0;
+    let staged = false;
     const lifetime = new AbortController();
     const injector = createClaudeUnifiedPromptInjector({
       // External terminal boundary; keep the arbiter, injector and submission owner real.
@@ -70,9 +71,12 @@ describe('createClaudeUnifiedInputArbiter', () => {
             promptText: input.text,
             signal: lifetime.signal,
             resolveDeliveryState: input.resolveDeliveryState,
-            verifyStagedBeforeSubmit: async () => false,
+            verifyStagedBeforeSubmit: async () => staged,
             submitEnter: async () => { enterCount += 1; return 'success'; },
-            wait: async () => { state = settledState; },
+            wait: async () => {
+              state = settledState;
+              staged = true;
+            },
           });
           return result.success
             ? { status: 'injected', at: Date.now(), bytesWritten: input.text.length }

@@ -60,10 +60,12 @@ export async function runTerminalPromptSubmission(params: Readonly<{
     params.signal || stagingWasProvenAtDeadline ? undefined : params.remainingTimeoutMs?.()
   );
   let submitMayHaveReachedPane = false;
-  const settledResult = (): TerminalPromptSubmissionResult | null => {
+  const settledResult = (waitingForStagedPaste = false): TerminalPromptSubmissionResult | null => {
     const deliveryState = params.resolveDeliveryState?.();
     if (deliveryState === 'accepted') return { success: true };
-    if (!params.signal?.aborted && deliveryState !== 'retired') return null;
+    // A retired row forbids Enter, but retirement cannot take unread bytes out of the terminal.
+    // Keep the session's serialized write open until the paste is observed or the host ends.
+    if (!params.signal?.aborted && (deliveryState !== 'retired' || (waitingForStagedPaste && params.signal))) return null;
     return {
       success: false,
       reason: 'verification_failed',
@@ -93,7 +95,7 @@ export async function runTerminalPromptSubmission(params: Readonly<{
       Math.trunc(params.stagingPollIntervalMs ?? DEFAULT_PRE_SUBMIT_POLL_MS),
     );
     while (true) {
-      const settled = settledResult();
+      const settled = settledResult(true);
       if (settled) return settled;
       const remainingTimeoutMs = remainingOperationTimeoutMs();
       try {
@@ -118,7 +120,7 @@ export async function runTerminalPromptSubmission(params: Readonly<{
           submitMayHaveReachedPane: false,
         };
       }
-      const settledAfterCapture = settledResult();
+      const settledAfterCapture = settledResult(true);
       if (settledAfterCapture) return settledAfterCapture;
       if (remainingTimeoutMs === 0) {
         return {

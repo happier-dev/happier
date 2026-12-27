@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createClaudeUnifiedInputArbiter } from './createClaudeUnifiedInputArbiter';
 import { createClaudeUnifiedPendingQueuePump } from './createClaudeUnifiedPendingQueuePump';
+import { createClaudeUnifiedPromptInjector } from './createClaudeUnifiedPromptInjector';
+import { clearOwnLeftoverComposerDraft } from './ownComposerDraftGuard';
+import { createClaudeOwnComposerTextLog } from './ownComposerTextLog';
+import { resolveTerminalPromptSubmissionFailureReason, runTerminalPromptSubmission } from '@/integrations/terminalHost/promptSubmitVerification';
 import { PendingQueueMaterializationAuthError } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
 
 const createIdleSnapshot = () => ({
@@ -78,6 +82,111 @@ describe('createClaudeUnifiedPendingQueuePump', () => {
       stoppedReason: 'no_pending',
     });
     expect(drainPending).toHaveBeenCalledWith({ reason: 'unified-test' });
+  });
+
+  it('clears a dismissed paste after the terminal resumes, before pasting the next row', async () => {
+    vi.useFakeTimers();
+    const lifetime = new AbortController();
+    const ownComposerTexts = createClaudeOwnComposerTextLog();
+    const dismissed = 'dismissed prompt';
+    const next = 'next prompt';
+    const events: string[] = [];
+    const eligibility = new EventTarget();
+    let suspended = true;
+    let serverDismissed = false;
+    let reconciledDismissal = false;
+    let buffered = '';
+    let composer = '';
+    const injector = createClaudeUnifiedPromptInjector({
+      composerDraftGuard: () => clearOwnLeftoverComposerDraft({
+        captureInputState: async () => ({ currentInput: `│ > ${composer} │` }),
+        sendClearKey: async () => { events.push(`clear:${composer}`); composer = ''; },
+        ownComposerTexts,
+        wait: async () => undefined,
+      }),
+      inputInjection: {
+        hostKind: 'herdr',
+        injectUserPrompt: async input => {
+          events.push(`paste:${input.text}`);
+          ownComposerTexts.record(input.text);
+          if (suspended) buffered += input.text;
+          else composer += input.text;
+          const result = await runTerminalPromptSubmission({
+            promptText: input.text,
+            signal: lifetime.signal,
+            resolveDeliveryState: input.resolveDeliveryState,
+            verifyStagedBeforeSubmit: async () => composer === input.text,
+            submitEnter: async () => { events.push(`submit:${composer}`); composer = ''; },
+          });
+          return result.success
+            ? { status: 'injected', at: Date.now(), bytesWritten: input.text.length }
+            : {
+                status: 'failed',
+                reason: resolveTerminalPromptSubmissionFailureReason(result.reason),
+                phase: result.phase,
+                duplicateRisk: result.duplicateRisk,
+                recoverable: true,
+              };
+        },
+      },
+    });
+    const arbiter = createClaudeUnifiedInputArbiter({
+      quietPeriodMs: 0,
+      injectPrompt: injector.injectPrompt,
+      resolvePromptDeliveryState: (batch) => batch.message === dismissed && reconciledDismissal ? 'retired' : 'pending',
+    });
+    arbiter.observeLifecycle({ type: 'output' });
+    const claim = (message: string, localId: string) => {
+      events.push(`claim:${message}`);
+      return { message, mode: undefined, isolate: false, hash: localId, userMessageLocalIds: [localId] };
+    };
+    const pump = createClaudeUnifiedPendingQueuePump({
+      arbiter,
+      inputConsumer: {
+        waitForNextInput: vi.fn()
+          .mockImplementationOnce(async () => claim(dismissed, 'dismissed-row'))
+          .mockImplementationOnce(async () => claim(next, 'next-row'))
+          .mockResolvedValue(null),
+      },
+      pendingDeliveryState: {
+        waitForPendingEligibilityUpdate: async (signal) => {
+          if (signal?.aborted) return false;
+          return await new Promise<boolean>((resolve) => {
+            eligibility.addEventListener('update', () => resolve(true), { once: true, signal });
+            signal?.addEventListener('abort', () => resolve(false), { once: true });
+          });
+        },
+        reconcilePendingQueueState: async () => {
+          if (!serverDismissed || reconciledDismissal) return false;
+          events.push('reconcile:dismissal');
+          reconciledDismissal = true;
+          return true;
+        },
+      },
+    });
+
+    const running = pump.start({ abortSignal: lifetime.signal });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(events).toEqual([`claim:${dismissed}`, `paste:${dismissed}`]);
+      serverDismissed = true;
+      eligibility.dispatchEvent(new Event('update'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(events).toEqual([`claim:${dismissed}`, `paste:${dismissed}`, 'reconcile:dismissal']);
+
+      suspended = false;
+      composer = buffered;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(events).toEqual([
+        `claim:${dismissed}`, `paste:${dismissed}`, 'reconcile:dismissal',
+        `claim:${next}`, `clear:${dismissed}`, `paste:${next}`, `submit:${next}`,
+      ]);
+    } finally {
+      lifetime.abort();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await running;
+      arbiter.dispose();
+    }
   });
 
   it('does not prefetch while a newer head awaits provider acceptance alongside older terminal custody', async () => {
