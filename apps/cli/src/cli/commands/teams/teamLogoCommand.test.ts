@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 const executeCommand = vi.hoisted(() => ({
     run: vi.fn(async (_params: Readonly<{ argv: readonly string[] }>) => {}),
 }));
-vi.mock('@/cli/actions/executeCommand', () => ({ runCompiledActionCliCommand: executeCommand.run }));
+vi.mock('@/cli/actions/executeCommand', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/cli/actions/executeCommand')>(),
+    runCompiledActionCliCommand: executeCommand.run,
+}));
 
 import { tryHandleTeamLogoFileCliCommand } from './teamLogoCommand';
 import { readTeamLogoSourceFromFile } from './teamLogoFile';
@@ -58,6 +62,31 @@ describe('happier teams logo set --image-file', () => {
             argv: ['teams', 'logo', 'set', '--image-file', './a.png', '--image-json', '{}'],
             deps: { readFileFn: async () => PNG },
         })).rejects.toMatchObject({ code: 'invalid_arguments' });
+    });
+
+    it.each([
+        { readFileFn: async () => { throw Object.assign(new Error('Permission denied'), { code: 'EACCES' }); },
+            message: /Could not read .*Permission denied/u },
+        { readFileFn: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]), message: /accepted image types/u },
+    ])('reports an invalid local image in the Action JSON envelope', async ({ readFileFn, message }) => {
+        executeCommand.run.mockClear();
+        const previousExitCode = process.exitCode;
+        process.exitCode = 0;
+        const output = captureStdoutJsonOutput();
+        try {
+            await expect(tryHandleTeamLogoFileCliCommand({
+                argv: ['teams', 'logo', 'set', '--team-id', 'team-1', '--image-file', './logo.png', '--json'],
+                deps: { readFileFn },
+            })).resolves.toBe(true);
+            expect(output.json()).toEqual({
+                v: 1, ok: false, kind: 'teams_logo_set', error: { code: 'invalid_arguments', message: expect.stringMatching(message) },
+            });
+            expect(process.exitCode).toBe(1);
+            expect(executeCommand.run).not.toHaveBeenCalled();
+        } finally {
+            output.restore();
+            process.exitCode = previousExitCode;
+        }
     });
 
     it('reads the type from the bytes, not the extension', async () => {

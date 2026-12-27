@@ -2,7 +2,7 @@ import type { CompiledActionCliCommand } from '@/cli/actions/compileSingleComman
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { buildActionCliHelpModel, renderActionCliHelpModel } from '@/cli/actions/singleCommandHelp';
 import { actionCliEnvelopeKind } from '@/cli/actions/commandPresentation';
-import { type ActionCliExecutionDeps, runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
+import { type ActionCliExecutionDeps, reportActionCliInputFailure, runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { ACTION_CLI_HELP_FLAGS, ACTION_CLI_JSON_OUTPUT_FLAG } from '@/cli/actions/parseCommandInput';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 
@@ -111,9 +111,17 @@ export async function tryHandleTeamLogoFileCliCommand(params: Readonly<{
         );
     }
 
-    const image = await readTeamLogoSourceFromFile(filePath, params.deps ?? {});
+    const command = await requireTeamLogoSetCommand();
+    let image;
+    try {
+        image = await readTeamLogoSourceFromFile(filePath, params.deps ?? {});
+    } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'invalid_arguments') throw error;
+        await reportActionCliInputFailure({ command, json: jsonOutput, code: error.code, message: error.message, help: null });
+        return true;
+    }
     await runCompiledActionCliCommand({
-        command: await requireTeamLogoSetCommand(),
+        command,
         argv: [...TEAM_LOGO_SET_PATH, IMAGE_JSON_FLAG, JSON.stringify(image), ...forwarded],
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.actionExecutionDeps ? { deps: params.actionExecutionDeps } : {}),
