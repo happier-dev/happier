@@ -21521,8 +21521,13 @@ describe("external Action execution authorization", () => {
             expect(await continuationHttp('GET', `/v1/machines/${destination.id}`, undefined, tweetnacl.sign.keyPair().secretKey)).toBeNull();
             expect(await continuationHttp('POST', `/v1/machines/${destination.id}`, {})).toBeNull();
             expect(await continuationHttp('GET', `/v1/machines/${destination.id}/content-key/transition`)).toBeNull();
-            expect(await continuationHttp('GET', `/v1/machines/${destination.id}`, undefined, fixture.keyPair.secretKey,
-                root, 'session.handoff')).toBeNull();
+            // The root itself discovers its TARGET before any phase exists, and reads host facts only.
+            const rootHttp = (method: string, machineId: string, privateKey = fixture.keyPair.secretKey) =>
+                continuationHttp(method, `/v1/machines/${machineId}`, undefined, privateKey, root, 'session.handoff');
+            expect(await rootHttp('GET', destination.id)).toMatchObject({ handoffDestinationHostFacts: true });
+            expect(await rootHttp('GET', crypto.randomUUID())).toBeNull();
+            expect(await rootHttp('GET', destination.id, destinationKeys.secretKey)).toBeNull();
+            expect(await rootHttp('POST', destination.id)).toBeNull();
             const sourceBound = await auth.deriveExternalActionHandoffAuthorization(root, { kind: 'continuation',
                 machineId: fixture.machine.id, actionId, handoffId, requestEnvelopeDigest: child.binding.requestEnvelopeDigest });
             expect(await continuationHttp('GET', `/v1/machines/${destination.id}`, undefined, fixture.keyPair.secretKey,
