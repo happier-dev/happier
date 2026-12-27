@@ -4,6 +4,7 @@ import { WorkflowStarterExampleV1Schema, WorkflowStartersListResultV1Schema, Wor
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { callWorkflowAction, type WorkflowActionExecute } from './callWorkflowAction';
+import { localizeWorkflowStarterSteps } from './localizeWorkflowStarterSteps';
 
 export async function listWorkflowStarters(
     accountLifetime: ServerAccountScopeLifetime | null | undefined,
@@ -40,15 +41,15 @@ export async function listWorkflowStarters(
     }
 }
 
-export function resolveWorkflowStarter(params: Readonly<{
+export async function resolveWorkflowStarter(params: Readonly<{
     key: WorkflowStarterExampleKeyV1;
     timezone: string | null;
     session?: WorkflowStarterSessionTarget;
     accountLifetime?: ServerAccountScopeLifetime | null;
     signal?: AbortSignal;
-}>) {
+}>, options?: Readonly<{ execute?: WorkflowActionExecute }>) {
     const { key, timezone, session, accountLifetime, signal } = params;
-    return callWorkflowAction({
+    const result = await callWorkflowAction({
         actionId: 'workflow.starters.resolve',
         input: {
             key, timezone,
@@ -60,5 +61,8 @@ export function resolveWorkflowStarter(params: Readonly<{
         parseResult: WorkflowStartersResolveResultV1Schema.parse,
         accountLifetime,
         signal,
+        ...(options?.execute === undefined ? {} : { execute: options.execute }),
     });
+    if (result.status !== 'ready') return result;
+    return { ...result, example: { ...result.example, definition: localizeWorkflowStarterSteps(result.example.definition) } };
 }

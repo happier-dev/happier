@@ -41,6 +41,10 @@ const DASHBOARD_LABELS: WidgetAreaLayoutLabels = {
   get deleteLabel() { return t('projects.dashboard.deleteLabel'); },
 };
 
+function dashboardDisplayName(entry: WidgetAreaLayoutSummaryV1, stockName: string): string {
+  return entry.isDefault && entry.revision === null ? stockName : entry.name;
+}
+
 /** The route's dashboard id for a summary: omitted for the default Overview (its stable identity). */
 export function projectDashboardRouteId(
   dashboard: WidgetAreaLayoutSummaryV1,
@@ -117,12 +121,13 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
       ...scope, owner: { kind: 'project', projectId: projectKey, layoutId: props.layoutId },
     }) : null;
 
+    const stockName = t('projects.pages.overview');
     // The default Overview is always an entry, even before the inventory answers: nothing jumps on arrival.
   // A preset this viewer has made their own carries the quiet dot (lab wgsaved R).
   const options = React.useMemo((): readonly WidgetAreaLayoutOption[] => [
     ...(list.length > 0
-      ? list.map((entry) => ({ id: entry.artifactId, name: entry.name, isDefault: entry.isDefault, ...(entry.isEdited ? { edited: true } : {}) }))
-      : [{ id: 'default', name: t('projects.pages.overview'), isDefault: true }]),
+      ? list.map((entry) => ({ id: entry.artifactId, name: dashboardDisplayName(entry, stockName), isDefault: entry.isDefault, ...(entry.isEdited ? { edited: true } : {}) }))
+      : [{ id: 'default', name: stockName, isDefault: true }]),
     // Until the inventory answers, the routed dashboard is unknown, not unavailable: it keeps its tab, pending.
     ...(!selected && unavailableId ? [dashboards.state.status === 'loading'
       ? { id: unavailableId, name: t('common.loading') }
@@ -130,7 +135,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
     ...(props.attachedDashboard && !list.some(entry => entry.artifactId === props.attachedDashboard?.artifactId)
       ? [{ id: props.attachedDashboard.artifactId, name: props.sharedDashboard?.name ?? t('projects.dashboard.unavailable'),
           ...(props.sharedDashboard ? {} : { unavailable: true }) }] : []),
-  ], [list, selected, unavailableId, dashboards.state.status, props.attachedDashboard?.artifactId, props.sharedDashboard]);
+  ], [list, selected, unavailableId, dashboards.state.status, props.attachedDashboard?.artifactId, props.sharedDashboard, stockName]);
 
   const select = React.useCallback(
       async (artifactId: string) => {
@@ -262,7 +267,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
             if (!captured) return;
             const name = (
               await Modal.prompt(t('projects.dashboard.renameTitle'), undefined, {
-                defaultValue: draft ?? selected.name,
+                defaultValue: draft ?? dashboardDisplayName(selected, stockName),
                 placeholder: t('projects.dashboard.namePlaceholder'),
                 confirmText: t('common.rename'),
               })
@@ -275,7 +280,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
         ...(previous
           ? {
               moveBefore: {
-                name: previous.name,
+                name: dashboardDisplayName(previous, stockName),
                 onPress: () => {
                   const move = async (): Promise<void> => {
                     const captured = captureDestination();
@@ -291,7 +296,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
         ...(next
           ? {
               moveAfter: {
-                name: next.name,
+                name: dashboardDisplayName(next, stockName),
                 onPress: () => {
                   const move = async (): Promise<void> => {
                     const captured = captureDestination();
@@ -342,6 +347,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
       sources.controller,
       sources.state.rows,
       shared,
+      stockName,
     ]);
 
     return (

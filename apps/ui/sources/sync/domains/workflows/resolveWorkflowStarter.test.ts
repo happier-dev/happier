@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
-import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getWorkflowStarterExamplesV1, materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 
 import type { WorkflowActionExecute } from './callWorkflowAction';
-import { listWorkflowStarters } from './resolveWorkflowStarter';
+import { listWorkflowStarters, resolveWorkflowStarter } from './resolveWorkflowStarter';
 
 function createExecuteStub(
     handler: (actionId: string, input: unknown) => Promise<{ ok: true; result: unknown }>,
@@ -11,6 +12,26 @@ function createExecuteStub(
     (fn as unknown as { confirmed: WorkflowActionExecute }).confirmed = fn;
     return fn;
 }
+
+describe('resolveWorkflowStarter', () => {
+    afterEach(() => setPreferredLanguageFromSettings('en'));
+
+    it('opens a new German draft with localized step names and the original workflow references', async () => {
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!;
+        const execute = createExecuteStub(async () => ({ ok: true, result: materializeWorkflowStarterExample(starter) }));
+        const result = await resolveWorkflowStarter({ key: starter.key, timezone: null }, { execute });
+
+        expect(result).toMatchObject({
+            status: 'ready',
+            example: { definition: {
+                blocks: [{ ...starter.definition.blocks[0], name: 'Anfrage beantworten' }],
+                finalOutput: starter.definition.finalOutput,
+            } },
+        });
+    });
+});
 
 describe('listWorkflowStarters pagination safety', () => {
     it('terminates cleanly when a transport returns a non-advancing cursor instead of looping forever', async () => {

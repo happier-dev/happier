@@ -26,7 +26,7 @@ import { Typography } from '@/constants/Typography';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { Modal } from '@/modal';
 import { getPreferredLanguage, t, tLoose } from '@/text';
-import { localizeWorkflowStarterSteps } from './localizeWorkflowStarterSteps';
+import { localizeWorkflowStarterSteps } from '@/sync/domains/workflows/localizeWorkflowStarterSteps';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';

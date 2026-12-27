@@ -11,10 +11,7 @@ function readStepName(names: Readonly<Record<string, unknown>>, name: string): s
         ? pattern.replace('{step}', () => readStepName(names, name.slice(CHECK_RESULT.length))) : name;
 }
 
-/**
- * An example as its card draws it, with step names in the App's language. The Workflow made from it keeps the
- * authored names: they are stored, and Agents read them.
- */
+/** Localize the displayed names in a bundled starter before previewing it or seeding a new draft. */
 export function localizeWorkflowStarterSteps(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
     const names = getTranslationValue('workflowStarterSteps');
     if (typeof names !== 'object' || names === null) return definition;
@@ -24,7 +21,7 @@ export function localizeWorkflowStarterSteps(definition: WorkflowDefinitionV1): 
         return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key,
             key === 'name' && typeof entry === 'string' ? readStepName(names as Readonly<Record<string, unknown>>, entry) : visit(entry)]));
     };
-    // Only names change, so the drawn copy keeps the definition's shape.
+    // Step IDs and the references that use them stay intact.
     return { ...definition, ...visit({ blocks: definition.blocks, onRunFailure: definition.onRunFailure, alwaysAtEnd: definition.alwaysAtEnd }) as
         Pick<WorkflowDefinitionV1, 'blocks' | 'onRunFailure' | 'alwaysAtEnd'> };
 }

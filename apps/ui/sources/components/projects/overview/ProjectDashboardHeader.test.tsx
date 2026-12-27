@@ -109,6 +109,14 @@ async function renderReleaseSelected() {
 }
 
 describe('ProjectDashboardHeader', () => {
+    it('localizes a ready stock dashboard while keeping the name of a saved dashboard', async () => {
+        const { screen } = await renderReleaseSelected();
+        const bar = screen.findAllByType(WidgetAreaLayoutBar)[0]!;
+        expect(bar.props.layouts).toEqual(expect.arrayContaining([
+            expect.objectContaining({ name: 'projects.pages.overview', isDefault: true }),
+            expect.objectContaining({ name: 'Release', isDefault: false }),
+        ]));
+    });
     it('PF4 publishes only changed named-dashboard summaries after identical reads and a rename', async () => {
         const surface = { serverId: runtime.serverId, accountId: 'account-a', owner: { kind: 'project' as const, projectId: 'pf4-project' } };
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -401,7 +409,7 @@ describe('ProjectDashboardHeader', () => {
         const { screen, dashboard, actions } = await renderReleaseSelected();
         await act(async () => { actions.props.onSelect('moveBefore'); });
         await vi.waitFor(() => expect(screen.findAllByType(WidgetAreaLayoutBar)[0]!.props.layouts.map((option: { name: string }) => option.name))
-            .toEqual(['Release', 'Overview']));
+            .toEqual(['Release', 'projects.pages.overview']));
         expect(artifacts.read(dashboard.artifactId)?.headerVersion).toBeGreaterThan(dashboard.revision!.headerVersion);
         expect(selected).toEqual([]);
     });
@@ -455,7 +463,7 @@ describe('ProjectDashboardHeader', () => {
                 await vi.waitFor(() => expect(artifacts.read(dashboard.artifactId)).toBeNull());
             } else {
                 await vi.waitFor(() => expect(screen.findAllByType(WidgetAreaLayoutBar)[0]!.props.layouts
-                    .map((option: { name: string }) => option.name)).toEqual(['Release', 'Overview']));
+                    .map((option: { name: string }) => option.name)).toEqual(['Release', 'projects.pages.overview']));
             }
         } finally { prompt.mockRestore(); }
     });

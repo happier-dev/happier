@@ -72,7 +72,7 @@ export function projectOverviewAreaDashboard(
     addLabel: t('projects.widgets.add'),
     addTitle: t('projects.widgets.addTo', {
       dashboard:
-        layout.state.status === 'ready'
+        layout.state.status === 'ready' && layout.state.documentState === 'present'
           ? (layout.state.dashboard?.name ?? t('projects.pages.overview'))
           : t('projects.pages.overview'),
       area: t(
