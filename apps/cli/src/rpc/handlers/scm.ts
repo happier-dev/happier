@@ -319,7 +319,11 @@ export function registerScmHandlers(
                 // on this Machine as the member (SEC1116H §4b).
                 if (member) return selected.kind === 'local'
                     ? await executeAsMember(member) : await run();
-                return await runWithRequesterScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => !context.signal.aborted }), run);
+                // Shared reads get their command lifetime from the observation or scan owner.
+                const sharedRead = method === RPC_METHODS.SCM_WORKSPACE_WATCH || method === RPC_METHODS.SCM_STATUS_SNAPSHOT;
+                return await runWithRequesterScmCommandRunner(createHostScmCommandRunner({
+                    isCurrent: signal => !(sharedRead ? signal : context.signal).aborted,
+                }), run);
             }
             if (!comparisons && !hosting && !isScmMemberFolderRpcMethod(method)) return await run();
             if (identity.kind !== 'isolated') return refuseRequesterPlacement(method, 'scm.requester.identity', undefined, false);
@@ -552,7 +556,8 @@ export function registerScmHandlers(
             });
         },
     });
-    const statusSnapshotInFlight = new Map<string, Promise<ScmStatusSnapshotResponse>>();
+    type StatusSnapshotScan = { lifetime: AbortController; waiters: number; result: Promise<ScmStatusSnapshotResponse> };
+    const statusSnapshotInFlight = new Map<string, StatusSnapshotScan>();
     const statusSnapshotCache = new Map<string, { value: ScmStatusSnapshotResponse; expiresAtMs: number }>();
     let statusSnapshotCacheGeneration = 0;
     const statusSnapshotCacheTtlMs = (() => {
@@ -626,46 +631,65 @@ export function registerScmHandlers(
             invalidateStatusSnapshotCache();
         }
     };
-    const executeStatusSnapshot = async (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> =>
+    const executeStatusSnapshot = async (request: ScmStatusSnapshotRequest, signal = routeBase.signal): Promise<ScmStatusSnapshotResponse> =>
         await executeScmActionOperation({
             actionId: 'scm.status.snapshot',
             input: { ...request, detail: request.detail === 'facts' ? 'facts' : undefined, entriesPage: undefined },
             ...routeBase,
+            signal,
             rpcCompatibility: true,
         }) as ScmStatusSnapshotResponse;
-    const runStatusSnapshot = (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> => {
+    const cancelledStatus = { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED } as const;
+    const runStatusSnapshot = async (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> => {
+        const signal = routeBase.signal;
+        if (signal?.aborted) return cancelledStatus;
         // A preflight binds one launch to the checkout at this request, and what may be written depends on who asks.
         if (request.worktreeComparison || request.mayWrite) return executeStatusSnapshot(request);
         const key = statusSnapshotKey(request);
         const cached = statusSnapshotCache.get(key);
-        if (cached && cached.expiresAtMs > Date.now()) {
-            return Promise.resolve(cached.value);
+        if (cached && cached.expiresAtMs > Date.now()) return cached.value;
+
+        let scan = statusSnapshotInFlight.get(key);
+        if (!scan) {
+            const lifetime = new AbortController();
+            const cacheGeneration = statusSnapshotCacheGeneration;
+            const result = runWithWorkspaceSourceDemand(currentWorkspaceSource(), () =>
+                executeStatusSnapshot(request, lifetime.signal)).then(response => {
+                // Compute the change summary once before projecting each caller's entry page.
+                const value: ScmStatusSnapshotResponse = request.detail !== 'facts' && response.snapshot && response.snapshot.entries.length > 0 ? {
+                    ...response,
+                    snapshot: {
+                        ...response.snapshot,
+                        summary: summarizeScmChanges(response.snapshot.entries, response.snapshot.totals),
+                    },
+                } : response;
+                if (value.success && !lifetime.signal.aborted && statusSnapshotCacheTtlMs > 0
+                    && statusSnapshotCacheGeneration === cacheGeneration) {
+                    statusSnapshotCache.set(key, { value, expiresAtMs: Date.now() + statusSnapshotCacheTtlMs });
+                }
+                return value;
+            }).finally(() => {
+                if (statusSnapshotInFlight.get(key)?.lifetime === lifetime) statusSnapshotInFlight.delete(key);
+            });
+            scan = { lifetime, waiters: 0, result };
+            statusSnapshotInFlight.set(key, scan);
         }
-        const existing = statusSnapshotInFlight.get(key);
-        if (existing) return existing;
-        const cacheGeneration = statusSnapshotCacheGeneration;
-        const promise = executeStatusSnapshot(request).then((response) => {
-            // Compute the full change summary once with the cached domain result, then
-            // project only the entries demanded by each response.
-            const value: ScmStatusSnapshotResponse = request.detail !== 'facts' && response.snapshot && response.snapshot.entries.length > 0 ? {
-                ...response,
-                snapshot: {
-                    ...response.snapshot,
-                    summary: summarizeScmChanges(response.snapshot.entries, response.snapshot.totals),
-                },
-            } : response;
-            if (statusSnapshotCacheTtlMs > 0 && statusSnapshotCacheGeneration === cacheGeneration) {
-                statusSnapshotCache.set(key, { value, expiresAtMs: Date.now() + statusSnapshotCacheTtlMs });
+
+        const current = scan;
+        current.waiters++;
+        const cancelled = Promise.withResolvers<ScmStatusSnapshotResponse>();
+        const cancel = () => cancelled.resolve(cancelledStatus);
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+            if (signal?.aborted) cancel();
+            return await Promise.race([current.result, cancelled.promise]);
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+            if (--current.waiters === 0) {
+                if (statusSnapshotInFlight.get(key) === current) statusSnapshotInFlight.delete(key);
+                current.lifetime.abort();
             }
-            return value;
-        });
-        statusSnapshotInFlight.set(key, promise);
-        void promise.finally(() => {
-            if (statusSnapshotInFlight.get(key) === promise) {
-                statusSnapshotInFlight.delete(key);
-            }
-        });
-        return promise;
+        }
     };
 
     scmRpcHandlerManager.registerHandler<ScmBackendDescribeRequest, ScmBackendDescribeResponse>(

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { readFile as readHostFile } from 'node:fs/promises';
@@ -481,6 +482,8 @@ export function createHolderWorkspaceSource(input: Readonly<{
 
   const watch = (target: string, recursive: boolean, onEvent: (event: Readonly<{ path: string; kind: 'directory' | 'file' | 'unknown'; event: string }>) => void,
     onReady?: () => void, onUnavailable?: (error: Error) => void): (() => void) => {
+    // The shared channel delivers in the context of whoever opened it; a watch answers in its own.
+    const deliver = AsyncLocalStorage.snapshot();
     const release = input.hold?.();
     let client: SessionHolderChild;
     let stream: SessionHolderStreamProcess;
@@ -499,16 +502,18 @@ export function createHolderWorkspaceSource(input: Readonly<{
         const line = rest.slice(0, end);
         rest = rest.slice(end + 1);
         const parsed = JSON.parse(line) as { path: string; kind: 'directory' | 'file' | 'unknown'; event: string };
-        onEvent({ ...parsed, path: addressedPath.join(root, parsed.path) });
+        deliver(onEvent, { ...parsed, path: addressedPath.join(root, parsed.path) });
       }
     });
     const disconnected = () => {
-      if (client.holderConnectionFailed) onUnavailable?.(errno('holder_disconnected', 'Workspace observation ended with its holder channel'));
+      if (client.holderConnectionFailed) {
+        deliver(() => onUnavailable?.(errno('holder_disconnected', 'Workspace observation ended with its holder channel')));
+      }
     };
-    stream.once('spawn', () => onReady?.());
+    stream.once('spawn', () => deliver(() => onReady?.()));
     stream.once('error', (error: Error) => {
       stream.off('close', disconnected);
-      onUnavailable?.(error);
+      deliver(() => onUnavailable?.(error));
     });
     stream.once('close', disconnected);
     if (release) stream.once('close', release);

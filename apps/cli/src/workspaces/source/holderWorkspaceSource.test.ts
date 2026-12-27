@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, win32 } from 'node:path';
@@ -447,6 +448,31 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         await expect(source.lstat(join(root, 'dir'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(source.writeFile(join(root, 'escape/x'), Buffer.from('x'))).rejects.toBeTruthy();
     }, 60_000);
+
+    it('answers a watch in its own context when an earlier caller opened the shared channel', async () => {
+        const caller = new AsyncLocalStorage<string>();
+        let channel: Duplex | undefined;
+        const workspaceHolder = await caller.run('earlier caller', async () => {
+            channel = target.openChannel([holderExecutable!, 'workspace', '--root', root]);
+            return openSessionHolderWorkspaceChannel(channel);
+        });
+        const source = createHolderWorkspaceSource({ id: 'target:shared-channel', rootPath: root,
+            holder: workspaceHolder, helperPath: helperExecutable! });
+        const attached = Promise.withResolvers<string | undefined>();
+        const changed = Promise.withResolvers<string | undefined>();
+        const answer = () => changed.resolve(caller.getStore());
+        const dispose = caller.run('watcher', () => source.watchTree([{ directory: root, onStructuralChange: answer, onFileChange: answer }],
+            { onReady: () => attached.resolve(caller.getStore()) }));
+        try {
+            expect(await attached.promise).toBe('watcher');
+            await writeFile(join(root, 'shared-channel.txt'), 'changed');
+            expect(await changed.promise).toBe('watcher');
+        } finally {
+            dispose();
+            channel?.destroy();
+            await rm(join(root, 'shared-channel.txt'), { force: true });
+        }
+    });
 
     it('settles the workspace observation when its provider channel drops after readiness', async () => {
         const channel = target.openChannel([holderExecutable!, 'workspace', '--root', root]);
