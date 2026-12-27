@@ -132,12 +132,13 @@ describe('executionRunsCapability', () => {
     const result = await executionRunsCapability.detect({
       context: { cliSnapshot: makeCliSnapshot({}) },
       request: { id: 'tool.executionRuns' },
-    }) as { backends: Record<string, { available?: boolean; intents?: readonly string[]; reviewScopes?: readonly string[] }> };
+    }) as { backends: Record<string, { available?: boolean; intents?: readonly string[] }> };
 
     const targetKey = 'agent:happier.agent.custom-acp/custom-acp:definition:review-bot';
     expect(result.backends[targetKey]).toMatchObject({
-      available: true, intents: expect.arrayContaining(['review']), reviewScopes: ['worktree', 'paths'],
+      available: true, intents: expect.arrayContaining(['review']),
     });
+    expect(result.backends[targetKey]).not.toHaveProperty('reviewScopes');
     expect(result.backends['custom-acp']).toBeUndefined();
     expect(result.backends.customAcp).toBeUndefined();
 
@@ -327,7 +328,7 @@ describe('executionRunsCapability', () => {
     }) as {
       available: boolean;
       intents: readonly string[];
-      backends: Record<string, { intents: readonly string[]; reviewScopes: readonly string[]; available?: boolean; supportsVendorResume?: boolean }>;
+      backends: Record<string, { intents: readonly string[]; available?: boolean; supportsVendorResume?: boolean }>;
     };
 
     expect(res.backends.claude).toBeTruthy();
@@ -339,9 +340,8 @@ describe('executionRunsCapability', () => {
       expect(res.backends[backendId]?.intents).toContain('review');
       expect(res.backends[backendId]?.intents).toContain('plan');
     }
-    expect(res.backends.coderabbit.reviewScopes).toEqual(['worktree']);
-    for (const backendId of ['claude', 'codex', 'ohMyPi']) {
-      expect(res.backends[backendId]?.reviewScopes).toEqual(['worktree', 'paths']);
+    for (const backend of Object.values(res.backends)) {
+      expect(backend).not.toHaveProperty('reviewScopes');
     }
   });
 

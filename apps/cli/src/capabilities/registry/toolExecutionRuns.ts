@@ -69,7 +69,6 @@ export const executionRunsCapability: Capability = {
       ? activatableIntents
       : activatableIntents.filter((intent) => intent !== 'voice_agent');
     const reviewEngineAgentIds = selectReviewEngineAgentIds(cliEngineRegistry.contributions, undefined, executionRunProfileCatalog);
-    const exactPathReviewEngineAgentIds = selectReviewEngineAgentIds(cliEngineRegistry.contributions, 'paths', executionRunProfileCatalog);
     const accountSnapshot = getActiveAccountSettingsSnapshot();
     // Configured targets are best-effort discovery, not the daemon's protocol
     // authority. An unobserved ACP catalog cannot withdraw built-in Run support;
@@ -104,9 +103,6 @@ export const executionRunsCapability: Capability = {
             intents: reviewEngineAgentIds.has(backendId)
               ? intents
               : intents.filter((intent) => intent !== 'review'),
-            reviewScopes: reviewEngineAgentIds.has(backendId)
-              ? exactPathReviewEngineAgentIds.has(backendId) ? ['worktree', 'paths'] : ['worktree']
-              : [],
             supportsVendorResume: supportsVendorResumeByBackend[backendId] === true,
           },
         ] as const;
@@ -117,7 +113,6 @@ export const executionRunsCapability: Capability = {
           {
             available: backend.enabled,
             intents: backend.enabled ? intents : intents.filter((intent) => intent !== 'review'),
-            reviewScopes: backend.enabled ? ['worktree', 'paths'] : [],
             supportsVendorResume: false,
             title: backend.label,
           },

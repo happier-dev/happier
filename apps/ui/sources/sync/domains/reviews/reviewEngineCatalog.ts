@@ -10,7 +10,6 @@ import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends
 export type ExecutionRunsBackendSnapshotEntry = Readonly<{
   available?: boolean;
   intents?: readonly string[];
-  reviewScopes?: readonly string[];
   supportsVendorResume?: boolean;
   title?: string;
   label?: string;
