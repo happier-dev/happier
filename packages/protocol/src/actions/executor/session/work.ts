@@ -1,10 +1,11 @@
 import { normalizeId } from '../inputReading.js';
-import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '../../actionIds.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
 import { resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult } from '../resultProjection.js';
 import { isAgentCaller } from '../callerContext.js';
+import { parseAgentPermissionIntentV1Alias } from '../../../runtime/permissionIntentV1.js';
 import type { SessionGoalSetRequestV1 } from '../../../sessions/work/state/sessionWorkStateRpc.js';
 import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
@@ -17,7 +18,7 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' | 'data' | 'deps' | 'ctx' | 'parsed'>): Promise<ActionExecuteResult | null> {
   const { actionId, data, deps, ctx, parsed } = inv;
   const requesterContext = ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {};
-  if (actionId === 'session.wake.schedule' || actionId === 'session.wake.list' || actionId === 'session.wake.cancel') {
+  if (actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1 || actionId === 'session.wake.list' || actionId === 'session.wake.cancel') {
     const caller = ctx.actionCaller;
     if (caller?.kind !== 'session' || ctx.runtimeRunId) {
       return { ok: false, errorCode: 'not_authenticated', error: 'A current Session caller is required' };
@@ -25,9 +26,12 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
     if (!deps.sessionWakeControl) {
       return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
     }
+    const effectivePermissionCeiling = actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1 && ctx.callerPermissionMode
+      ? parseAgentPermissionIntentV1Alias(ctx.callerPermissionMode) : null;
     return completeActionResult(await deps.sessionWakeControl({ actionId, sessionId: caller.sessionId,
       input: parsed.data as import('../../actionSpecs.js').AdmittedActionInputById[typeof actionId],
       requestId: ctx.actionRequestId ?? undefined, signal: ctx.signal,
+      ...(effectivePermissionCeiling ? { effectivePermissionCeiling } : {}),
       ...(ctx.actionRequestAttributionV1 ? { actionRequestAttributionV1: ctx.actionRequestAttributionV1 } : {}) }));
   }
 

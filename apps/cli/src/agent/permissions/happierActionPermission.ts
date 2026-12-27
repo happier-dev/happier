@@ -1,4 +1,5 @@
 import type { ActionId, ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol';
+import { SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
@@ -158,7 +159,8 @@ export function createHappierActionIngressExecutor(params: Readonly<{
           }
         }
       }
-      return await params.executor.execute(actionId, input, context);
+      return await params.executor.execute(actionId, input, actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1
+        ? { ...context, callerPermissionMode: permissionMode } : context);
     },
   };
 }

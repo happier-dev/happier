@@ -269,7 +269,8 @@ export function isAccountNotificationSendActionIdV1(actionId: string): boolean {
 }
 export const SESSION_STATUS_CLEAR_ACTION_ID_V1 = 'session.status.clear' as const;
 export const SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 = 'session.status.set_progress' as const;
-export const SESSION_WAKE_ACTION_IDS_V1 = ['session.wake.schedule', 'session.wake.list', 'session.wake.cancel'] as const;
+export const SESSION_WAKE_SCHEDULE_ACTION_ID_V1 = 'session.wake.schedule' as const;
+export const SESSION_WAKE_ACTION_IDS_V1 = [SESSION_WAKE_SCHEDULE_ACTION_ID_V1, 'session.wake.list', 'session.wake.cancel'] as const;
 export type SessionWakeActionIdV1 = typeof SESSION_WAKE_ACTION_IDS_V1[number];
 
 export const SESSION_TASKS_SET_ACTION_ID_V1 = 'session.tasks.set' as const;

@@ -6,7 +6,7 @@ import { HappierMcpStructuredContentSchema } from '@/mcp/server/toolSchemas';
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
 import type { CallToolResult } from "@/mcp/sdk/server";
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { APPROVAL_REQUEST_GET_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionRolesV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -1045,7 +1045,10 @@ function createHappierMcpToolRuntime(
         ...context,
         sourceSessionEncryptionMode: client.getStoredContentEncryptionContext?.()?.mode ?? 'unknown',
         ...(actionInvocation ? { surface: toolSurface, authority: actionInvocation.authority, actionCaller: actionInvocation.caller } : {}),
-        ...(witness?.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const, callerPermissionMode: witness.callerPermissionMode ?? null } : {}),
+        ...(witness?.nativeRealtimeAdmission ? {
+          nativeRealtimeInput: true as const,
+          ...(actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1 ? {} : { callerPermissionMode: witness.callerPermissionMode ?? null }),
+        } : {}),
         ...(signal ? { signal } : {}),
         ...(policy?.sessionAgentSpawnPolicyV1 === undefined ? {} : { sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1 }),
         ...(policy && 'machineDriveReach' in policy ? { machineDriveReach: policy.machineDriveReach } : {}),

@@ -3192,6 +3192,7 @@ export type ActionExecutorDeps = Readonly<{
     requestId?: string;
     /** The scheduling turn's person; the wake belongs to them. */
     actionRequestAttributionV1?: import('../actionRequestAttributionSchemaV1.js').ActionRequestAttributionV1;
+    effectivePermissionCeiling?: import('../../runtime/permissionIntentV1.js').AgentPermissionIntentV1;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
   sessionExchangeControl?: (args: Readonly<{

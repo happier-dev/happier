@@ -89,9 +89,9 @@ it('delivers each person’s due wakes separately and names who scheduled them, 
   const delivered: Array<{ person?: string; wakes: string[] }> = [];
   while (delivered.length < 2) {
     await expect(restarted.waitForDue(signal)).resolves.toBe(true);
-    await restarted.flushDue(async ({ localId, text, actionRequestAttributionV1 }) => {
+    await restarted.flushDue(async ({ localId, text, inputAdmission }) => {
       expect(text).not.toContain('bob');
-      delivered.push({ person: actionRequestAttributionV1?.requester?.accountId,
+      delivered.push({ person: inputAdmission.request.actionRequestAttributionV1?.requester?.accountId,
         wakes: JSON.parse(text.split('\n')[1]!).map((wake: { wakeId: string }) => wake.wakeId) });
       return { status: 'accepted' as const, localId };
     }, signal);

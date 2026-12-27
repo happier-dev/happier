@@ -173,7 +173,6 @@ import { publishRunnerSkillNotice } from '@/prompts/skills/runtime/publishRunner
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { createScheduledSessionWakes } from '@/agent/runtime/session/contextOnly/scheduledSessionWakes';
-import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createAdmittedSkillReader } from '@/prompts/skills/runtime/createAdmittedSkillReader';
 import { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
@@ -2824,10 +2823,10 @@ async function runHostedSessionRuntime(
     takeContextOnlyInput: async (signal) => {
       if (startupInputRefusal) return null;
       const target = session;
-      await readScheduledWakes()?.flushDue(({ actionRequestAttributionV1, ...input }) => {
-        if (target !== session || signal.aborted) return Promise.resolve({ status: 'held', localId: input.localId, code: 'session_input_target_unavailable' });
-        return target.enqueueSessionUserMessageWithDisposition({ ...input,
-          requestedAction: { v: 1, kind: 'enqueue' }, inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, actionRequestAttributionV1),
+      await readScheduledWakes()?.flushDue(({ localId, text, inputAdmission }) => {
+        if (target !== session || signal.aborted) return Promise.resolve({ status: 'held', localId, code: 'session_input_target_unavailable' });
+        return target.enqueueSessionUserMessageWithDisposition({ localId, text, inputAdmission,
+          requestedAction: { v: 1, kind: 'enqueue' },
         });
       }, signal);
       const source = await readWorkflowInputPort()?.take(signal)
