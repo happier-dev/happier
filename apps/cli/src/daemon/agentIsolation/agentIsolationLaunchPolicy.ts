@@ -57,9 +57,12 @@ type HostAgentIsolationRefusalReason = Extract<HostRequesterExecutionIdentity, {
 function throwNativeAdmissionRefusal(error: PluginError, reason: HostAgentIsolationRefusalReason,
     launchKind?: HostAgentIsolationLaunchKind, status?: HostAgentIsolationLaunchSnapshot['status']): never {
     try {
+        const probe = status?.kind === 'unavailable' ? status.probeFailure : undefined;
         logger.warnLocalFile('[P11] Native execution admission refused', { code: error.code, reason,
             ...(status ? { status: status.kind } : {}),
             ...(status?.kind === 'applying' ? { isolationPhase: status.phase } : {}),
+            ...(probe ? { probeFailure: { check: probe.check, ...('exitCode' in probe
+                ? { exitCode: probe.exitCode } : { transportError: probe.transportError }) } } : {}),
             ...(launchKind ? { launchKind } : {}), phase: 'native_execution_admission' });
     } catch { /* File diagnostics cannot replace the original no-effect refusal. */ }
     throw error;

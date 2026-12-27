@@ -26,14 +26,22 @@ it.skipIf(process.platform !== 'linux').each([
     } finally { diagnostic.mockRestore(); }
 });
 
-it.skipIf(process.platform !== 'linux')('preserves a native probe failure as an unavailable reason', async () => {
+it.skipIf(process.platform !== 'linux')('preserves the failed native check and logs it without host identity details', async () => {
     const requesterIdentity = { kind: 'isolated' as const, separationRequired: true,
         requester: { serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation' } };
-    const snapshot = { enabled: true, status: { kind: 'unavailable', code: 'launch_probe_failed' } as const, workspaceRoots: [] };
-    const details = { reason: 'launch_probe_failed', status: 'unavailable' };
-    expect(() => assertHostRequesterExecutionAdmissionForHost({ identity: requesterIdentity, snapshot, agentLaunchKind: 'exec' }))
-        .toThrow(expect.objectContaining({ code: 'agent_isolation_unavailable', details: expect.objectContaining(details) }));
-    await expect(admitAgentIsolationLaunchForHost({ requesterIdentity, context: { read: () => snapshot },
-        cwd: process.cwd(), agentLaunchKind: 'exec' }))
-        .rejects.toMatchObject({ code: 'agent_isolation_unavailable', details });
+    const probeFailure = { check: 'groups', exitCode: 79,
+        identity: { username: 'happier-agent', uid: 997, gid: 996, home: '/private/home', cwd: '/private/workspace' } } as const;
+    const snapshot = { enabled: true, status: { kind: 'unavailable', code: 'launch_probe_failed', probeFailure } as const, workspaceRoots: [] };
+    const details = { reason: 'launch_probe_failed', status: 'unavailable', probeFailure };
+    const diagnostic = vi.spyOn(logger, 'warnLocalFile');
+    try {
+        expect(() => assertHostRequesterExecutionAdmissionForHost({ identity: requesterIdentity, snapshot, agentLaunchKind: 'managedService' }))
+            .toThrow(expect.objectContaining({ code: 'agent_isolation_unavailable', details: expect.objectContaining(details) }));
+        await expect(admitAgentIsolationLaunchForHost({ requesterIdentity, context: { read: () => snapshot },
+            cwd: process.cwd(), agentLaunchKind: 'managedService' }))
+            .rejects.toMatchObject({ code: 'agent_isolation_unavailable', details });
+        expect(diagnostic).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+            reason: 'launch_probe_failed', launchKind: 'managedService', probeFailure: { check: 'groups', exitCode: 79 },
+        }));
+    } finally { diagnostic.mockRestore(); }
 });
