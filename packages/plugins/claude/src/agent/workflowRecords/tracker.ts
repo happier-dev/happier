@@ -1,6 +1,7 @@
 import {
   isWorkflowRunSnapshotMaterialChange,
   SESSION_WORKFLOW_RUN_SNAPSHOT_PROJECTION_VERSION,
+  SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX,
   type SessionWorkflowAgentSnapshotV1,
   type SessionWorkflowAgentStatusV1,
   type SessionWorkflowPhaseSnapshotV1,
@@ -958,6 +959,19 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
       }));
   }
 
+  function projectAgentTitle(title: string): string {
+    if (title.length <= SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX) return title;
+
+    let codePoints = 0;
+    let end = 0;
+    for (const character of title) {
+      if (codePoints === SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX) return title.slice(0, end);
+      codePoints += 1;
+      end += character.length;
+    }
+    return title;
+  }
+
   function projectAgents(run: MutableRun): SessionWorkflowAgentSnapshotV1[] {
     return run.agentOrder
       .map((id) => run.agentsById.get(id))
@@ -966,7 +980,7 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
         id: agent.id,
         ...(agent.vendorRef ? { vendorRef: agent.vendorRef } : {}),
         ...(agent.sidechainId ? { sidechainId: agent.sidechainId } : {}),
-        title: agent.title,
+        title: projectAgentTitle(agent.title),
         status: agent.status,
         updatedAt: agent.updatedAt,
         ...(agent.parentId ? { parentId: agent.parentId } : {}),

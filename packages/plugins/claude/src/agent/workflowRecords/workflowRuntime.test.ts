@@ -9,12 +9,18 @@ import type {
 } from '@happier-dev/agents';
 import {
   SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY,
+  SESSION_WORKFLOW_RUN_SNAPSHOT_RESULT_PREVIEW_MAX,
+  SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX,
   type SessionActivityHeadlineBundleV1,
 } from '@happier-dev/plugin-sdk/sessions/work-state';
 import type {
   AgentTranscriptFileFollowHandle as TranscriptFileFollowHandleV1,
   AgentTranscriptFileFollowInput as TranscriptFileFollowInputV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import {
+  getSessionSystemRecordPayloadSchema,
+  getSessionSystemRecordStoredPayloadSchema,
+} from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordCatalog';
 
 import { createClaudeUnifiedWorkflowRuntime } from './workflowRuntime.js';
 
@@ -800,10 +806,11 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
     }
   });
 
-  it('hydrates unified Workflow launch results from the sidecar journal', async () => {
+  it('publishes a completed Workflow with a long message-only journal result', async () => {
     const transcriptDir = '/tmp/happier-workflow/wf_123';
     const systemRecordCalls: SystemRecordCall[] = [];
-    const journalRows = [
+    const headlines: SessionActivityHeadlineBundleV1[] = [];
+    const journalRows: unknown[] = [
       { type: 'started', key: 'lane-1', agentId: 'agent_alpha' },
       { type: 'started', key: 'lane-2', agentId: 'agent_beta' },
       {
@@ -821,12 +828,10 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
     const fileFollow = {
       follow: vi.fn(async (input: TranscriptFileFollowInputV1): Promise<TranscriptFileFollowHandleV1> => {
         followedPaths.push(input.path);
-        let drained = false;
+        let sequence = 0;
         const drainNow = async () => {
-          if (drained) return;
-          drained = true;
-          let sequence = 0;
-          for (const row of journalRows) {
+          while (sequence < journalRows.length) {
+            const row = journalRows[sequence];
             sequence += 1;
             await input.onLine({
               line: JSON.stringify(row),
@@ -851,11 +856,15 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
       getCurrentClaudeSessionId: () => 'claude-session-1',
       debounceMs: 0,
       writeSystemRecord: async (request) => {
+        const schema = getSessionSystemRecordPayloadSchema(request.namespace, request.kind);
+        expect(schema).not.toBeNull();
+        schema?.parse(request.payload);
         systemRecordCalls.push(request);
       },
-      publishHeadlines: async () => {},
+      publishHeadlines: async (bundle) => { headlines.push(bundle); },
       fileFollow,
     });
+    onTestFinished(() => runtime.dispose());
 
     runtime.observeTranscriptMessage(workflowToolUse({ id: 'wf-tool-1', name: 'Implement Feature' }));
     runtime.observeTranscriptMessage(workflowLaunchResult({ toolUseId: 'wf-tool-1', transcriptDir }));
@@ -877,7 +886,37 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
       ],
     });
     expect(JSON.stringify(lastRecord?.payload)).toContain('Alpha lane finished.');
-    runtime.dispose();
+
+    const title = `${'a'.repeat(SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX - 1)}🚀`;
+    const message = `${title}!`;
+    journalRows.push({ type: 'result', key: 'lane-2', agentId: 'agent_beta', result: { message } });
+    await runtime.flush();
+    runtime.observeTranscriptMessage(taskUpdatedCompleted({ taskId: 'workflow-task-1' }));
+    await runtime.flush();
+
+    const committed = systemRecordCalls.at(-1)!;
+    const workflowHeadline = headlines.at(-1)?.workflow;
+    const readSchema = getSessionSystemRecordStoredPayloadSchema(committed.namespace, committed.kind);
+    expect(readSchema?.parse(committed.payload)).toMatchObject({
+      runId: 'wf-tool-1',
+      status: 'complete',
+      recordRevision: workflowHeadline?.recentRuns[0]?.recordRevision,
+      completedAgents: 2,
+      agents: [
+        { id: 'agent_alpha', title: 'alpha-review', status: 'complete' },
+        {
+          id: 'agent_beta',
+          title,
+          summary: message,
+          resultPreview: message.slice(0, SESSION_WORKFLOW_RUN_SNAPSHOT_RESULT_PREVIEW_MAX),
+          status: 'complete',
+        },
+      ],
+    });
+    expect(workflowHeadline).toMatchObject({
+      activeRuns: [],
+      recentRuns: [{ runId: 'wf-tool-1', status: 'complete' }],
+    });
   });
 
   it('dates a historically replayed workflow row from the record, never from the replay clock', async () => {
