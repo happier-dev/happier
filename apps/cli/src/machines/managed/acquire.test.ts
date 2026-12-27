@@ -176,6 +176,9 @@ const machine = {
     controller, allocation: 'may-exist', creationState: 'active', desired: 'start',
     desiredWhen: 'now', intentRevision: 0, retention: input.selection.retention, wakeOnAcceptedMessage: false,
 } satisfies ManagedMachineV1;
+// OpenSSH's own reading of an address without configuration of its own; it connects to nothing.
+const sshConfigArguments = (argv: readonly string[]) => ['-e', `process.stdout.write(${JSON.stringify(
+    `hostname ${String(argv.at(-1)).split('@').at(-1)}\nport 22\n`)})`];
 const unavailableTransport = async (): Promise<never> => { throw new Error('Unexpected credential transport'); };
 const managedProviderOperationAuthority = createManagedProviderOperationAuthority({
     materializationBaseDir: tmpdir(),
@@ -1079,6 +1082,7 @@ esac
                 };
                 vi.spyOn(childProcesses, 'spawn').mockImplementation((command, argv = [], options) => {
                     if (command === 'ssh-keyscan') return spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(`${hostKeyLine}\n`)})`], options);
+                    if (command === 'ssh' && argv.includes('-G')) return spawn(process.execPath, sshConfigArguments(argv), options);
                     if (command !== 'ssh' && command !== 'scp') return spawn(command, argv, options);
                     if (command === 'scp') {
                         const destination = String(argv.at(-1)).split(':').slice(1).join(':').replace(/^'|'$/gu, '').replace(/^~(?=\/)/u, guestHome);
@@ -1431,6 +1435,7 @@ it('exposes the remote workspace acquire receipt and SSH trust question before a
     const os = await vi.importActual<typeof childProcesses>('node:child_process');
     const keyscan = vi.spyOn(childProcesses, 'spawn').mockImplementation((command, argv = [], options) => command === 'ssh-keyscan'
         ? os.spawn(process.execPath, ['-e', 'console.log("fixture.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")'], options)
+        : command === 'ssh' && argv.includes('-G') ? os.spawn(process.execPath, sshConfigArguments(argv), options)
         : os.spawn(command, argv, options));
     onTestFinished(() => keyscan.mockRestore());
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -4423,6 +4428,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 return spawn(...args);
             });
             vi.spyOn(childProcesses, 'spawn').mockImplementation((command, argv = [], options) => {
+                if (command === 'ssh' && argv.includes('-G')) return realSpawn(process.execPath, sshConfigArguments(argv), options);
                 if (command !== 'ssh-keyscan') return stopGuestTransport(argv);
                 hostTaskKeyScans++;
                 return realSpawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(`${hostKeyLine}\n`)})`], options);
