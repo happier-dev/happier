@@ -358,6 +358,10 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
         // A complete candidate answer protects offscreen originals and keeps
         // a replaced prefix from being mistaken for newly admitted sources.
         readMode: 'complete' as const,
+        // A Follow choice can only match a row whose encrypted content is open,
+        // and nothing on screen opens these rows. Without candidates the answer is
+        // every readable Session, which must not all be opened.
+        ...(candidateSupport ? { hydration: 'required' as const } : {}),
     }], [activeServer.serverId, candidateSupport, candidatesEnabled]);
     const receiverCorpus = useSessionListQueryHomeStates({ enabled: candidatesEnabled, homes: receiverHomes });
     const receiverRuleEvaluationByServerId = usePersonalReceiverEvaluation({
