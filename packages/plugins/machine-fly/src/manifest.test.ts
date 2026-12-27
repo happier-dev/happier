@@ -603,6 +603,33 @@ describe('public fly machine provisioner', () => {
     } }, runtime.context)).toMatchObject({ kind: 'rejected', code: 'invalid_request' });
     expect(runtime.requests).toEqual([]);
   });
+  it('fills region and guest from the catalog without filling app or volume or replacing custom memory', async () => {
+    const runtime = await activated(request => request.url.includes('/graphql') ? {
+      data: { platform: { regions: [{ code: 'ams', name: 'Amsterdam', deprecated: false, requiresPaidPlan: false }],
+        vmSizes: [
+          { name: 'shared-cpu-1x', cpuCores: 1, memoryMb: 256, maxMemoryMb: 2048, memoryIncrementsMb: [256] },
+          { name: 'performance-2x', cpuCores: 2, memoryMb: 4096, maxMemoryMb: 8192, memoryIncrementsMb: [256] },
+        ] } },
+    } : { total_apps: 0, apps: [] });
+    const read = async (query: Record<string, unknown>) => MachineProvisionerOptionsResultV1Schema.parse(
+      await runtime.handlers.get('options')!(query, runtime.context));
+    const choose = (query: Record<string, unknown>, row: { assignments: readonly { path: string; value: unknown }[] }) =>
+      row.assignments.reduce((draft, { path, value }) => writeInputPath(draft, path, value), query);
+    const catalog = await read({});
+    const region = choose({}, catalog.dimensions.location[0]!);
+    const sized = choose(region, (await read(region)).dimensions.size[0]!);
+    expect(sized).toEqual({ region: 'ams', guest: { cpuKind: 'shared', cpus: 1, memoryMb: 256 } });
+    const custom = writeInputPath(sized, 'guest.memoryMb', 1536);
+    const refreshed = await read(custom);
+    expect(choose(custom, refreshed.dimensions.size[1]!)).toEqual({
+      region: 'ams', guest: { cpuKind: 'performance', cpus: 2, memoryMb: 1536 },
+    });
+    const complete = { ...choose(custom, refreshed.dimensions.size[0]!),
+      app: { name: 'new-app', ownership: 'created', organizationSlug: 'selected-org' },
+      volume: { kind: 'create', sizeGb: 2 },
+    };
+    expect(projectOptions(await read(complete))).toMatchObject({ kind: 'ready', launch: complete });
+  });
   it.each(['create', 'attach'] as const)('lets the shared Action form enter a root-aligned complete reviewed launch with %s volume ownership', async kind => {
     const selected = { ...launch, app: kind === 'create'
       ? { name: 'new-app', ownership: 'created', organizationSlug: 'selected-org' }

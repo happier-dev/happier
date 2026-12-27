@@ -547,14 +547,18 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
   return { check, options, acquire, recover, inspect, power, exec, putFile, configureProcess, destroy, destroyPending, inspectCleanup, inspectPendingCleanup };
 }
 
+// These are the native catalog names in fly-go's MachineGuest.ToSize.
+export function flyGuestSizeName(cpuKind: FlyLaunchV1['guest']['cpuKind'], cpus: number): string {
+  return cpuKind === 'shared' ? `shared-cpu-${cpus}x` : `performance-${cpus}x`;
+}
+
 /** Current native catalog and scope admission, shared by review and acquisition. */
 export function isLaunchAvailable(launch: FlyLaunchV1, facts: Extract<FlyOptionsResult, { kind: 'available' }>, organizationSlug: string) {
   if (launch.app.organizationSlug !== undefined && launch.app.organizationSlug !== organizationSlug) return false;
   if (!facts.regions.some(region => region.code === launch.region && !region.deprecated)) return false;
-  // fly-go v0.9.4 MachineGuest.ToSize defines these native catalog names.
   // docs.fly.io/machines/guides-examples/machine-sizing qualifies memory as
   // multiples of 256 MB (shared) or 2048 MB (performance); range is current API.
-  const sizeName = launch.guest.cpuKind === 'shared' ? `shared-cpu-${launch.guest.cpus}x` : `performance-${launch.guest.cpus}x`;
+  const sizeName = flyGuestSizeName(launch.guest.cpuKind, launch.guest.cpus);
   const size = facts.sizes.find(value => value.name === sizeName && value.cpuCores === launch.guest.cpus);
   if (!size || launch.guest.memoryMb < size.memoryMb || launch.guest.memoryMb > size.maxMemoryMb
     || launch.guest.memoryMb % (launch.guest.cpuKind === 'shared' ? 256 : 2048) !== 0) return false;

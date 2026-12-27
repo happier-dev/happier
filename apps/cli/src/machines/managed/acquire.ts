@@ -49,7 +49,8 @@ import type { ManagedProviderOperationAuthority } from '@/daemon/connectedServic
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import type { StoredCredentials } from '@/persistence';
 import { retryHomeOperation, isRetryableHomeOperationError, REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { supportsManagedDependencyArchitectureV2 } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -1726,10 +1727,17 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 const signal = options.signal ?? new AbortController().signal;
                 // An existing machine needs its own current descriptor, not
                 // acquisition credentials for unrelated provisioners.
-                // The controller is the machine the guest is created on, so a provisioner declared
-                // for other operating systems cannot run here and is not offered.
-                const providers = (input.runtimeRegistry.contributes.machineProvisioners ?? []).filter(provider =>
-                    (provider.definition.platforms as readonly string[]).includes(process.platform));
+                // Use the controller's platform and required dependencies' declared CPU support.
+                const registry = input.runtimeRegistry.contributes;
+                const providers = (registry.machineProvisioners ?? []).filter(({ definition, pluginId }) =>
+                    (definition.platforms as readonly string[]).includes(process.platform)
+                    && definition.prerequisites.every(prerequisite => {
+                        if (prerequisite.kind !== 'managedDependency') return true;
+                        const identity = qualifyPluginContributionReferenceV1(prerequisite.id, pluginId);
+                        const dependency = registry.managedDependenciesByKey?.get(buildQualifiedPluginContributionKey(identity))?.definition;
+                        return !dependency || !('architectures' in dependency)
+                            || supportsManagedDependencyArchitectureV2(dependency.architectures, process.arch);
+                    }));
                 const entries = providers.flatMap(provider => {
                     const occurrenceId = input.runtimeRegistry.readPluginOccurrenceId?.(provider.pluginId);
                     return occurrenceId ? [{ contribution: provider.identity, occurrenceId, descriptor: provider.definition,

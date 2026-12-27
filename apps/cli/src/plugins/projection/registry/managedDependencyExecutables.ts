@@ -1,7 +1,7 @@
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables/descriptor';
 import type { InstallableDependencyDescriptor, InstallableRegistryContribution, InstallablesRegistry } from '@happier-dev/protocol/installables';
 import { resolveInstallablesRegistry } from '@happier-dev/protocol/installables/registry';
-import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
+import { PluginManagedDependencyContributionV2Schema, supportsManagedDependencyArchitectureV2 } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginManagedDependencyContributionV2 } from '@happier-dev/protocol';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -142,7 +142,7 @@ function resolveManagedDependencyProjectionGate(
         || !platform
         || !platformKey
         || (input.definition.platforms && !input.definition.platforms.includes(platform))
-        || (input.definition.architectures && !input.definition.architectures.includes(host.architecture))
+        || !supportsManagedDependencyArchitectureV2(input.definition.architectures, host.architecture)
     ) {
         return null;
     }

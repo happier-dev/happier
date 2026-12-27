@@ -9,6 +9,7 @@ import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTar
 import { ManagedMachineFullV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedEnrollmentFullCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedBootstrapCarrierV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { isMachineProvisionerAttachmentOnlyV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { readBundledPluginManifest } from '@/plugins/projection/registry/builtIn/manifestFile';
@@ -63,8 +64,6 @@ const guestFacts: Readonly<Record<string, readonly GuestFacts[]>> = {
   'happier.machine.vercel/vercel': [{ guestHome: true }],
 };
 
-type ProvisionerDefinition = ReturnType<typeof normalizePluginManifestV2>['contributes']['machineProvisioners'][number];
-
 function provisioners() {
   const manifests = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.map(locator => normalizePluginManifestV2(readBundledPluginManifest(locator)));
   // Devcontainer is a current Plan-10 child contract, but remains reservation_only
@@ -74,13 +73,7 @@ function provisioners() {
     [`${manifest.id}/${definition.id}`, definition] as const)));
 }
 
-/** Every launch of it attaches a workspace the person already has, and an attached workspace is never enrolled. */
-function onlyAttaches({ workspaceAttachment, launchSchema }: ProvisionerDefinition): boolean {
-  const when = workspaceAttachment?.when;
-  return when?.op === 'truthy' && Array.isArray(launchSchema.required) && launchSchema.required.includes(when.path);
-}
-
-const fixtures = [...provisioners()].filter(([, definition]) => !onlyAttaches(definition)).flatMap(([key, definition]) =>
+const fixtures = [...provisioners()].filter(([, definition]) => !isMachineProvisionerAttachmentOnlyV1(definition)).flatMap(([key, definition]) =>
   (guestFacts[key] ?? [{}]).map(facts => ({ ...facts, key, definition, role: definition.enrollmentRole,
     carrier: definition.bootstrapTransport?.kind ?? 'ssh' })));
 

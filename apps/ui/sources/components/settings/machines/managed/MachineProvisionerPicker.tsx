@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { readMachineProvisionerCredentialPurposeSelectorPathsV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { isMachineProvisionerAttachmentOnlyV1, readMachineProvisionerCredentialPurposeSelectorPathsV1, readMachineProvisionerSessionPlacementV1, type MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -105,11 +104,6 @@ const NO_PROVISIONERS: MachineProvisionersListResultV1['provisioners'] = [];
 const NO_ACCOUNT_TARGETS: readonly QualifiedConnectedAccountPresentationTarget[] = [];
 const NO_ACCOUNTS: ReadonlyArray<never> = [];
 
-// Discovery presents the declared offer. The configurator qualifies the actual launch choices.
-function isControllerLocalOffer({ descriptor }: MachineProvisionersListResultV1['provisioners'][number]): boolean {
-    return descriptor.sessionPlacement?.kind === 'controller-local';
-}
-
 export function MachineProvisionerPicker(props: MachineProvisionerPickerProps) {
     useServerProfilesGeneration();
     const [chosenHome, setChosenHome] = React.useState('');
@@ -147,8 +141,9 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     const provisioners = React.useMemo(() => {
         if (!readsCards) return NO_PROVISIONERS;
         const source = allCards ? catalog.provisioners : selectedCard ? [selectedCard] : NO_PROVISIONERS;
-        return props.sessionPlacement === 'controller-local'
-            ? source.filter(isControllerLocalOffer) : source;
+        return source.filter(({ descriptor }) => !isMachineProvisionerAttachmentOnlyV1(descriptor) && (
+            props.sessionPlacement !== 'controller-local' || descriptor.sessionPlacement?.kind === 'controller-local'
+        ));
     }, [readsCards, allCards, selectedCard, catalog.provisioners, props.sessionPlacement]);
     const { checks, setChecks, isCurrentFor } = catalog;
     React.useEffect(() => {
@@ -286,7 +281,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         const title = titleOf(baseTitle, kind);
         const id = buildQualifiedPluginContributionKey(provisioner.contribution);
         const isCurrent = isCurrentFor(id);
-        const local = isControllerLocalOffer(provisioner);
+        const local = readMachineProvisionerSessionPlacementV1(provisioner.descriptor, {})?.kind === 'controller-local';
         if (props.presetOnly) return [{ id, title,
             description: provisioner.descriptor.description ? localized(provisioner.contribution.pluginId, provisioner.descriptor.description) : '',
             location: local ? 'local' : 'cloud', billing: provisioner.descriptor.billing.location, enrollmentRole: provisioner.descriptor.enrollmentRole,
@@ -303,8 +298,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         const placement = readMachineProvisionerHostAvailability({ ...(accountHost && accountHost !== 'unavailable' ? accountHost : { host: 'native' as const }),
             provisioner: provisioner.descriptor, acquireExecutionTarget: provisioner.acquireExecutionTarget, controller });
         if (placement.requiresController && local) { waiting.push(title); return []; }
-        // A card the offline controller runs keeps its place and says so; its retained check returns when it is back.
-        const offline = local && controllerOffline;
+        // A kind with a controller-local variant retains its offline status in either group.
+        const offline = controllerOffline && provisioner.descriptor.sessionPlacement?.kind === 'controller-local';
         const hostPending = needsRuntimeHost(provisioner, controller) && (accountHost === null || accountHost === 'unavailable');
         const needsApp = !hostPending && !placement.available && !placement.requiresController;
         const accountSelection = catalog.accountReader?.readCurrentAccountExecution(provisioner.contribution.pluginId);

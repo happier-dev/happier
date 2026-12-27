@@ -21,7 +21,7 @@ import type { ExternalActionManagedAdmissionReceiptV1 } from '@happier-dev/proto
 import { resolveManagedAcquireReviewV1, type ManagedAcquireInputV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedProvisionerFailure, type ManagedProvisionerFailure } from './managedProvisionerClient';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { isMachineProvisionerCredentialPurposeRequiredV1, readMachineProvisionerCredentialPurposeSelectorPathsV1, readMachineProvisionerPrerequisitesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { isMachineProvisionerCredentialPurposeRequiredV1, readMachineProvisionerCredentialPurposeSelectorPathsV1, readMachineProvisionerPrerequisitesV1, readMachineProvisionerSessionPlacementV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import { type QualifiedConnectedAccountRef, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
@@ -160,8 +160,6 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
     flowHeading?: (heading: string, subtitle?: string) => void;
     /** Where Connect leads when only one of your machines can run the kind and none is connected; absent, the Connect a machine sheet. */
     onConnectMachine?: () => void;
-    /** Isolation asks the selected launch's canonical declaration for local hosting. */
-    sessionPlacement?: 'controller-local';
     /** Exact caller-supplied native query; never inferred from the viewing device's filesystem. */
     initialOptionsSelectors?: Readonly<Record<string, unknown>>;
     initialEnrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
@@ -1019,13 +1017,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const saveLaunch = props.presetOnly ? presetLaunch : facts?.launch;
     const saveTargetAvailable = pooledDraft ? !!draft?.controllerPoolId
         : !(teamId || preset?.owner.kind === 'team') || !!draft?.controller;
-    const maySave = !!saveLaunch && saveTargetAvailable
+    const isolationPlacementUnavailable = props.presetFor === 'isolation' && presetLaunch !== null
+        && (!catalogProvisioner || readMachineProvisionerSessionPlacementV1(catalogProvisioner.descriptor, presetLaunch.choices)?.kind !== 'controller-local');
+    const maySave = !!saveLaunch && saveTargetAvailable && !isolationPlacementUnavailable
         && (props.presetOnly ? catalogCurrent : draft?.optionsSelectorsEdited !== true && (draft?.optionsSelectors === undefined || selectors !== null))
         && !!activeBinding?.isCurrent() && teamWritable && !busy;
     // Why Save is off, in the words Create uses; only who may write the Preset is Save's alone.
     const authoringUnavailableReason = !props.presetOnly ? null : busy ? t('common.loading')
         : !activeBinding?.isCurrent() || !catalogCurrent ? t('common.unavailable')
         : !saveTargetAvailable ? t('managedMachines.controller.requiredUnnamed')
+        : isolationPlacementUnavailable ? t('machineDetailPage.isolation.add.notHere')
         : missingLaunchFieldReason ?? (!presetLaunch ? t('managedMachines.options.unavailable') : null);
     const saveUnavailableReason = maySave ? null : (props.presetOnly ? authoringUnavailableReason : creationUnavailableReason) ?? (teamWritable ? t('managedMachines.options.unavailable')
         : team.kind === 'bound' && team.state.kind === 'ready' ? t('machinePresets.memberCreateManagersOnly', { team: team.state.team.name })

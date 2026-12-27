@@ -89,3 +89,10 @@ export const PluginManagedDependencyContributionV2Schema = lazyZodSchema(() => z
   }
 })));
 export type PluginManagedDependencyContributionV2 = z.infer<typeof PluginManagedDependencyContributionV2Schema>;
+
+export function supportsManagedDependencyArchitectureV2(
+  architectures: readonly string[] | undefined,
+  architecture: string,
+): boolean {
+  return architectures?.includes(architecture) ?? true;
+}

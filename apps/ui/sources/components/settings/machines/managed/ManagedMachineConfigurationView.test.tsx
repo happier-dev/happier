@@ -5236,7 +5236,7 @@ describe('mounted managed configurator', () => {
     await screen.unmount();
   });
   // Like the Docker editor: one blank required field leads the form, the provider's defaults are details.
-  const arrangeImageForm = async (name: string) => {
+  const arrangeImageForm = async (name: string, sessionPlacement?: typeof provisioner.descriptor.sessionPlacement) => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://${name}.example`, serverIdentityId: `srv_${name}`,
@@ -5246,7 +5246,7 @@ describe('mounted managed configurator', () => {
       runtime: defineProtocolUnion([defineProtocolLiteral('docker'), defineProtocolLiteral('podman')]).optional(),
       folder: defineProtocolString().optional() }, { policy: 'closed' }).jsonSchema;
     const native = { ...provisioner, descriptor: { ...provisioner.descriptor, billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const },
-      launchSchema: optionsSchema } };
+      launchSchema: optionsSchema, ...(sessionPlacement ? { sessionPlacement } : {}) } };
     const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
       occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
       execution: { target: 'daemon' }, available: true, dangerLevel: 'safe',
@@ -5295,6 +5295,21 @@ describe('mounted managed configurator', () => {
     await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.audience')).not.toBeNull());
     expect(screen.getTextContent()).toContain(t('machinePresets.ownerPersonal'));
     await screen.unmount();
+  });
+  it('only lets the Isolation author save launch choices that place the preset on its controller', async () => {
+    const { serverId, ManagedMachineConfigurationView, t, props, native, optionsInputHints } = await arrangeImageForm('isolation-placement', {
+      kind: 'controller-local', when: { op: 'eq', path: 'image', value: 'local-image' },
+    });
+    await publishPresetEditorDeclaration(serverId, createMachineProvisionerEditorManifestFixture({ pluginId: native.contribution.pluginId, descriptor: native.descriptor, optionsInputHints }));
+    const screen = await renderScreen(<ManagedMachineConfigurationView {...props} presetOnly presetFor="isolation" />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.field:image')).not.toBeNull());
+      await act(async () => screen.changeTextByTestId('managed-config.field:image', 'local-image'));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).not.toBe(true));
+      await act(async () => screen.changeTextByTestId('managed-config.field:image', 'remote-image'));
+      expect.soft(screen.findByTestId('managed-config.create')?.props.disabled).toBe(true);
+      expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.add.notHere'));
+    } finally { await screen.unmount(); }
   });
   it('holds the form in place until it knows whether Start from will sit above it', async () => {
     const { serverId, ManagedMachineConfigurationView, t, props } = await arrangeImageForm('start-from-hold');

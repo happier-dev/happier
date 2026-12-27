@@ -75,10 +75,10 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
     activeAt: Date.now(), kind: 'persistent', isShared: false });
   await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [{ ...machine, metadata: { ...machine.metadata!, platform: 'linux' } }]);
   const descriptor = { id: 'ready', title: 'Ready kind', icon: 'server', resourceKind: 'Container', schemaVersion: 1,
-    launchSchema: { type: 'object', properties: {}, additionalProperties: false },
+    launchSchema: { type: 'object', properties: { local: { type: 'boolean' } }, additionalProperties: false },
     resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
     billing: { location: 'local', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['start', 'stop', 'delete'] },
-    sessionPlacement: { kind: 'controller-local' },
+    sessionPlacement: { kind: 'controller-local', when: { op: 'eq', path: 'local', value: true } },
     actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } };
   const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{
     contribution: { pluginId: 'sandbox.kinds', localId: 'ready' }, occurrenceId: 'occurrence-ready', credentialPurposes: [],
@@ -86,11 +86,12 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
   }] });
   const presetRows = [
     { id: 'team-preset', owner: { kind: 'team', teamId: 'team' } },
+    { id: 'remote-preset', owner: { kind: 'account', accountId: 'owner' } },
     { id: 'owner-preset', owner: { kind: 'account', accountId: 'owner' } },
   ].map(preset => ({ ...preset, homeId: 'srv_sandbox_new_preset', revision: 1, setupRevision: 1,
     contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
       v: 1, name: preset.id, launch: { provider: { pluginId: 'sandbox.kinds', localId: 'ready' },
-        schemaVersion: 1, name: preset.id, choices: {} },
+        schemaVersion: 1, name: preset.id, choices: { local: preset.id !== 'remote-preset' } },
     } } }));
   harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: presetRows } });
   let listReads = 0;
@@ -127,6 +128,11 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
     await waitForHomeGovernance(() => expect(screen.findByTestId('machine-isolation-add.new-preset')).not.toBeNull());
     await waitForHomeGovernance(() => expect(screen.findByTestId('machine-isolation-add.preset:owner-preset')).not.toBeNull());
     expect(screen.findByTestId('machine-isolation-add.preset:team-preset')).toBeNull();
+    const presetRow = (id: string) => screen.tree.root.findAll(node => node.props.testID === `machine-isolation-add.preset:${id}`);
+    await waitForHomeGovernance(() => {
+      expect(presetRow('remote-preset').some(row => row.props.disabled === true)).toBe(true);
+      expect(presetRow('owner-preset').some(row => row.props.accessibilityChecked === true || row.props['aria-checked'] === true)).toBe(true);
+    });
     const flatMap = Array.prototype.flatMap;
     let projectedCards = 0;
     const observe = vi.spyOn(Array.prototype, 'flatMap').mockImplementation(function (this: unknown[], project, thisArg) {

@@ -5724,6 +5724,27 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         expect(MachineProvisionersListResultV1Schema.parse(await list(foreign))).toEqual({ controller, provisioners: [] });
         expect(foreign.activations()).toBe(0);
     });
+    it.each([['x64', false], ['arm64', true]] as const)('lists Lume on darwin/%s only where its required dependency supports the architecture', async (arch, offered) => {
+        const native = nativeFixture({ fixtureManifest: normalizePluginManifestV2(LUME_PLUGIN.manifest) });
+        const { pluginId, occurrenceId } = native.custody.contribution;
+        const runtimeRegistry = { ...native.runtimeRegistry,
+            readPluginOccurrenceId: (candidate: string) => candidate === pluginId ? occurrenceId : null };
+        const reader = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home',
+            controller, runtimeRegistry, ...accountInputs });
+        const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        const archDescriptor = Object.getOwnPropertyDescriptor(process, 'arch')!;
+        try {
+            Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'darwin' });
+            Object.defineProperty(process, 'arch', { ...archDescriptor, value: arch });
+            const result = await reader.execute('machines.provisioners.list', { homeId: 'home', controller }, { requestId: 'architecture' });
+            expect(MachineProvisionersListResultV1Schema.parse(result).provisioners.map(entry => entry.contribution))
+                .toEqual(offered ? [{ pluginId: LUME_PLUGIN.manifest.id, localId: 'lume' }] : []);
+            expect(native.activations()).toBe(0);
+        } finally {
+            Object.defineProperty(process, 'platform', platformDescriptor);
+            Object.defineProperty(process, 'arch', archDescriptor);
+        }
+    });
     it('checks the requested controller provisioners with independent typed outcomes in request order', async () => {
         const native = nativeFixture({ credentialPurposes: [] });
         const reader = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home',

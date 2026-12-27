@@ -642,6 +642,12 @@ describe('provisioner picker demand', () => {
     const entries = [
       { contribution: { pluginId: 'third.party.compute', localId: 'local-template' }, descriptor },
       { contribution: { pluginId: 'third.party.compute', localId: 'unconditional' }, descriptor: { ...descriptor, id: 'unconditional', sessionPlacement: { kind: 'controller-local' } } },
+      { contribution: { pluginId: 'third.party.compute', localId: 'attachment-only' }, descriptor: {
+        ...descriptor, id: 'attachment-only',
+        bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file', stream: 'stream' },
+        launchSchema: { ...descriptor.launchSchema, required: ['local'] },
+        workspaceAttachment: { when: { op: 'truthy', path: 'local' } },
+      } },
       { contribution: { pluginId: 'third.party.compute', localId: 'remote' }, descriptor: { ...descriptor, id: 'remote', sessionPlacement: { kind: 'remote' } } },
       { contribution: { pluginId: 'third.party.compute', localId: 'undeclared' }, descriptor: { ...descriptor, id: 'undeclared', sessionPlacement: undefined,
         billing: { location: 'local', stoppedBilling: 'not-billed' } } },
@@ -662,15 +668,14 @@ describe('provisioner picker demand', () => {
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId}
       {...{ controller, sessionPlacement: 'controller-local' as const }} onSelectProvisioner={() => {}} />);
     try {
-      await waitForHomeGovernance(() => {
-        const cards = [...new Map(screen.tree.findAll(node => Array.isArray(node.props.cards))
-          .flatMap(node => node.props.cards as { id: string; location: string }[]).map(card => [card.id, card])).values()];
-        expect(cards.map(card => card.id), JSON.stringify({ text: screen.getTextContent(),
-          states: screen.tree.findAll(node => node.props.diagnosticCode).map(node => ({ code: node.props.diagnosticCode, title: node.props.title })),
-          requests: harness.requests.map(request => request.path) })).toEqual(['third.party.compute/local-template', 'third.party.compute/unconditional']);
-        expect(cards.find(card => card.id === 'third.party.compute/unconditional')?.location).toBe('local');
-        expect(checked).toEqual(['local-template', 'unconditional']);
-      });
+      const readCards = () => [...new Map(screen.tree.findAll(node => Array.isArray(node.props.cards))
+        .flatMap(node => node.props.cards as { id: string; location: string }[]).map(card => [card.id, card])).values()];
+      await waitForHomeGovernance(() => expect(checked).toContain('unconditional'));
+      const cards = readCards();
+      expect.soft(cards.map(card => card.id)).toEqual(['third.party.compute/local-template', 'third.party.compute/unconditional']);
+      expect.soft(cards.find(card => card.id === 'third.party.compute/unconditional')?.location).toBe('local');
+      expect.soft(cards.find(card => card.id === 'third.party.compute/local-template')?.location).toBe('cloud');
+      expect(checked).toEqual(['local-template', 'unconditional']);
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
     } finally { await screen.unmount(); }
   });
@@ -2304,25 +2309,31 @@ describe('provisioner picker demand', () => {
   });
 
   it.each(['page', 'flow'] as const)('keeps one kind\'s failed check on its own tile and retries only that check in the %s', async (presentation) => {
-    const homeId = 'srv_ssh_check_failure';
-    const serverId = await harness.addHome({ name: 'SSH check', serverUrl: 'https://ssh-check.example.test',
+    const homeId = 'srv_provisioner_check_failure';
+    const serverId = await harness.addHome({ name: 'Provider check', serverUrl: 'https://provider-check.example.test',
       serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
     const controller = { machineId: 'controller', installationId: 'installation' };
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createControllerMachineFixture({
       id: controller.machineId, installationId: controller.installationId, activeAt: Date.now(), kind: 'persistent',
     })]);
     await publishNoAccountProvisioners(serverId);
-    const ssh = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
-    const { REMOTE_HOST_SSH_PROVISIONER } = await import('@happier-dev/plugin-sdk/machine-provisioners/ssh');
-    const descriptor = ssh.PLUGIN_MANIFEST.contributes.machineProvisioners![0]!;
-    const sibling = { ...REMOTE_HOST_SSH_PROVISIONER, localId: 'sibling-host' };
+    const { PLUGIN_MANIFEST: coder } = await import('../../../../../../../packages/plugins/machine-coder/src/manifest');
+    const { PLUGIN_MANIFEST: ssh } = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
+    const descriptor = coder.contributes.machineProvisioners![0]!;
+    const sshDescriptor = ssh.contributes.machineProvisioners![0]!;
+    const sshProvider = { pluginId: ssh.id, localId: sshDescriptor.id };
+    const provider = { pluginId: coder.id, localId: descriptor.id };
+    const sibling = { ...provider, localId: 'sibling-host' };
     const siblingOffer = 'A healthy sibling offers access to another existing host.';
     const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{
-      contribution: REMOTE_HOST_SSH_PROVISIONER, occurrenceId: 'ssh-installation', acquireExecutionTarget: 'daemon',
+      contribution: provider, occurrenceId: 'provider-installation', acquireExecutionTarget: 'daemon',
       descriptor, credentialPurposes: [],
     }, {
-      contribution: sibling, occurrenceId: 'ssh-sibling-installation', acquireExecutionTarget: 'daemon',
+      contribution: sibling, occurrenceId: 'provider-sibling-installation', acquireExecutionTarget: 'daemon',
       descriptor: { ...descriptor, id: sibling.localId, title: 'Sibling host', description: siblingOffer }, credentialPurposes: [],
+    }, {
+      contribution: sshProvider, occurrenceId: 'ssh-installation', acquireExecutionTarget: 'daemon',
+      descriptor: sshDescriptor, credentialPurposes: [],
     }] });
     await answerExternalActionAccountForHome(harness, serverId, { ...controller,
       actionId: 'machines.provisioners.list', tokenEpoch: 0, requesterInvocation: 'optional', execute: () => list });
@@ -2332,7 +2343,7 @@ describe('provisioner picker demand', () => {
       execute: input => {
         const request = ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse(input);
         const refuses = (contribution: Parameters<typeof buildQualifiedPluginContributionKey>[0]) =>
-          failed && buildQualifiedPluginContributionKey(contribution) === buildQualifiedPluginContributionKey(REMOTE_HOST_SSH_PROVISIONER);
+          failed && buildQualifiedPluginContributionKey(contribution) === buildQualifiedPluginContributionKey(provider);
         if ('contributions' in request) {
           return { checks: request.contributions.map(contribution => refuses(contribution)
             ? { ok: false, errorCode: 'action_failed', error: 'action_failed' }
@@ -2347,11 +2358,13 @@ describe('provisioner picker demand', () => {
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const flow = presentation === 'flow' ? { setFooter: vi.fn(), onLeave: vi.fn() } : undefined;
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} flow={flow} />);
-    const id = buildQualifiedPluginContributionKey(REMOTE_HOST_SSH_PROVISIONER);
-    const card = () => screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards).find(card => card.id === id);
+    const id = buildQualifiedPluginContributionKey(provider);
+    const cards = () => screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards);
+    const card = () => cards().find(card => card.id === id);
     try {
       await waitForHomeGovernance(() => expect(card()?.action.kind).toBe('retry'));
       expect(card()?.hint).toBeTruthy();
+      expect(cards().some(card => card.id === buildQualifiedPluginContributionKey(sshProvider))).toBe(false);
       if (flow) {
         const { managedProvisionerCardBody } = await import('./managedMachineDisplay');
         const failedCard = card()!;

@@ -1,5 +1,5 @@
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables/descriptor';
-import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
+import { PluginManagedDependencyContributionV2Schema, supportsManagedDependencyArchitectureV2 } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import { PluginSourceSpecV1Schema } from '@happier-dev/protocol/plugins/source-spec';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -166,7 +166,7 @@ export function createV2ManagedDependencySourceModel(params: Readonly<{
         const declaredPlatform = platformName(params.platform);
         const availability = parsed.data.platforms && !parsed.data.platforms.includes(declaredPlatform)
             ? Object.freeze({ state: 'unavailable' as const, code: 'plugin_managed_dependency_platform_unsupported' as const })
-            : parsed.data.architectures && !parsed.data.architectures.includes(params.architecture)
+            : !supportsManagedDependencyArchitectureV2(parsed.data.architectures, params.architecture)
                 ? Object.freeze({ state: 'unavailable' as const, code: 'plugin_managed_dependency_architecture_unsupported' as const })
                 : Object.freeze({ state: 'available' as const });
         const dependency = Object.freeze({

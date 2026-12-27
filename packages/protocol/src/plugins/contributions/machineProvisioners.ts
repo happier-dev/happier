@@ -259,6 +259,14 @@ export function isMachineProvisionerWorkspaceAttachmentV1(provisioner: Pick<Mach
   return predicate !== undefined && evaluateInputPredicate(predicate, input);
 }
 
+/** A required attachment target means the provider has no separate creation offer. */
+export function isMachineProvisionerAttachmentOnlyV1(
+  { workspaceAttachment, launchSchema }: Pick<MachineProvisionerContributionV1, 'workspaceAttachment' | 'launchSchema'>,
+): boolean {
+  const when = workspaceAttachment?.when;
+  return when?.op === 'truthy' && Array.isArray(launchSchema.required) && launchSchema.required.includes(when.path);
+}
+
 /** Placement is declared by the provider, independently of billing and transport. */
 export function readMachineProvisionerSessionPlacementV1(provisioner: MachineProvisionerContributionV1, launchInput: unknown): NonNullable<MachineProvisionerContributionV1['sessionPlacement']> | null {
   const placement = provisioner.sessionPlacement;

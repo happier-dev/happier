@@ -10,7 +10,7 @@ import { observeMachineProvisionerNativeRead, defineMachineProvisionerReconcilia
   projectMachineProvisionerOptionsFailure, readMachineProvisionerCredentialRefusal, type MachineProvisionerAuthorDefinitionV1,
   type MachineProvisionerNativeCauseV1, type MachineProvisionerPowerResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { createFlyNativeClient, isLaunchAvailable, type FlyCleanup } from './machine/nativeClient.js';
+import { createFlyNativeClient, flyGuestSizeName, isLaunchAvailable, type FlyCleanup } from './machine/nativeClient.js';
 import { createFlyPreparationClient, FlyPreparationInputSchema, FlyPreparationOperationSchema, FlyPreparedArtifactSchema,
   FLY_PREPARATION_HOME, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { FLY_DEFAULT_IMAGE, FLY_GUEST_BOOT, FLY_ROLE_SCHEMAS, FlyLaunchQueryV1Schema, FlyLaunchV1Schema, FlyNativeOperationV1Schema, FlyResourceV1Schema, resolveFlyLaunchQueryCandidate, type FlyAcquireOperationV1, type FlyLaunchV1, type FlyResourceV1 } from './machine/schemas.js';
@@ -208,9 +208,19 @@ export const PLUGIN = definePlugin({
             nativeFacts: { image: { id: FLY_DEFAULT_IMAGE, title: 'Ubuntu 24.04' },
               preparationGuest: { target: { os: 'linux' as const, arch: 'x64' as const }, remoteHomeDir: FLY_PREPARATION_HOME } } }],
           location: facts.regions.map(region => ({ id: region.code, title: region.name, available: !region.deprecated,
-            assignments: [], nativeFacts: { location: { id: region.code, title: region.name } } })),
-          size: facts.sizes.map(size => ({ id: size.name, title: `${size.name} · ${size.cpuCores} CPU · ${size.memoryMb} MB`,
-            assignments: [], nativeFacts: { size: { id: size.name, title: size.name, cpuCores: size.cpuCores, memoryBytes: size.memoryMb * 1024 * 1024 } } })),
+            assignments: [{ path: 'region', value: region.code }], nativeFacts: { location: { id: region.code, title: region.name } } })),
+          size: facts.sizes.flatMap(size => {
+            const cpuKind = (['shared', 'performance'] as const).find(kind => flyGuestSizeName(kind, size.cpuCores) === size.name);
+            if (!cpuKind) return [];
+            return [{ id: size.name, title: `${size.name} · ${size.cpuCores} CPU · ${size.memoryMb} MB`,
+              assignments: [
+                { path: 'guest.cpuKind', value: cpuKind },
+                { path: 'guest.cpus', value: size.cpuCores },
+                // A preset supplies the default until the form has a memory choice of its own.
+                ...(input.guest?.memoryMb === undefined ? [{ path: 'guest.memoryMb', value: size.memoryMb }] : []),
+              ],
+              nativeFacts: { size: { id: size.name, title: size.name, cpuCores: size.cpuCores, memoryBytes: size.memoryMb * 1024 * 1024 } } }];
+          }),
         } };
       },
     },
