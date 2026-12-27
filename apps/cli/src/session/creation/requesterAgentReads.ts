@@ -5,6 +5,7 @@ import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1 } from '@ha
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { listOwnAgentSecretIdsV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -68,7 +69,7 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       throw error;
     }
   };
-  const prepareRunStartEnvironment = async (input: unknown) => {
+  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources']) => {
     const run = readRecord(input);
     const profileId = typeof run.launchProfileId === 'string' ? run.launchProfileId : undefined;
     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(run.secretReferenceOverlay).data;
@@ -96,7 +97,7 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
         signal?.throwIfAborted();
         return { reason: 'unavailable' };
       }
-    });
+    }, expectedSources);
     if (!prepared.ok) return prepared;
     return { ok: true as const, sources: prepared.sources, environment: { selection: projectRunStartEnvironmentSelectorV1(selection),
       values: prepared.environment, ...(profile ? { launchProfile: profile.launchProfile } : {}) } };

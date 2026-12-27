@@ -23,6 +23,7 @@ export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_SEND_ACTION_ID_V1 = 'execution.run.send' as const;
 export const EXECUTION_RUN_STOP_ACTION_ID_V1 = 'execution.run.stop' as const;
+export const EXECUTION_RUN_ENSURE_ACTION_ID_V1 = 'execution.run.ensure' as const;
 export const EXECUTION_RUN_GET_ACTION_ID_V1 = 'execution.run.get' as const;
 export const EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 = 'execution.run.permission.respond' as const;
 export const EXECUTION_RUN_WAIT_ACTION_ID_V1 = 'execution.run.wait' as const;
@@ -171,7 +172,12 @@ export function isReviewNewRoundRunActionV1(actionId: string, runActionId: unkno
 /** These requests can start or continue work in a background Run. */
 export function isBackgroundRunRequestV1(actionId: string): boolean {
   return actionId === EXECUTION_RUN_START_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
-    || actionId === EXECUTION_RUN_SEND_ACTION_ID_V1;
+    || isKeptRunContinuationActionIdV1(actionId);
+}
+
+export function isKeptRunContinuationActionIdV1(actionId: string): actionId is
+  typeof EXECUTION_RUN_SEND_ACTION_ID_V1 | typeof EXECUTION_RUN_ENSURE_ACTION_ID_V1 {
+  return actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 || actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1;
 }
 /** Generic Run triage moves named Review comments through the hosting Account's comment port. */
 export function isReviewTriageRunActionV1(actionId: string, runActionId: unknown): boolean {

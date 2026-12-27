@@ -87,7 +87,7 @@ export function projectExecutionRunPublicState(
  */
 export async function projectExecutionRunGetResponse(
   run: ExecutionRunState,
-  request: Readonly<{ includeStructured?: boolean; includeLatestToolResult?: boolean }>,
+  request: Readonly<{ includeStructured?: boolean; includeLatestToolResult?: boolean; includeStartEnvironmentReceipt?: boolean }>,
   owner: Readonly<{
     projectPublicState: (run: ExecutionRunState) => ExecutionRunPublicState;
     projectReviewFindings: (run: ExecutionRunState) => Promise<ReviewFindingsV2 | null>;
@@ -97,8 +97,13 @@ export async function projectExecutionRunGetResponse(
   const reviewFindings = includeStructured ? await owner.projectReviewFindings(run) : null;
   const structuredMeta = includeStructured ? run.structuredMeta ?? null : null;
   const usage = run.workflowUsage?.current();
+  const projected = owner.projectPublicState(run);
+  const receipt = run.launch?.startEnvironment?.receipt;
   return {
-    run: owner.projectPublicState(run),
+    run: projected,
+    ...(request.includeStartEnvironmentReceipt && receipt
+      && (projected.lifecycle?.state === 'recoverable' || projected.lifecycle?.state === 'recoverable_with_input')
+      ? { startEnvironmentReceipt: receipt } : {}),
     ...(Object.hasOwn(run, 'latestToolResult') && request.includeLatestToolResult !== false
       ? { latestToolResult: run.latestToolResult ?? null } : {}),
     ...(structuredMeta !== null ? { structuredMeta } : {}),

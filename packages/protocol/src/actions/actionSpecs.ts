@@ -168,7 +168,7 @@ import {
   ACTION_IDS,
   ActionIdSchema,
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
-  EXECUTION_RUN_SEND_ACTION_ID_V1,
+  isKeptRunContinuationActionIdV1,
   type ActionId,
   type PluginDevLoopActionIdV1,
   type RuntimeActionIdV1,
@@ -2318,7 +2318,7 @@ export function isActionAboutSessionV1(request: Readonly<{
 
 /**
  * May this request bring the person's sign-in to another person's Machine that runs their Sessions without it?
- * The Home must report full access. The person may start a Review or their own Run, or resume a Run from the App.
+ * The Home must report full access. The person may start a Review or their own Run, or continue their kept Run.
  */
 export function bringsPersonSignInToFullMachineV1(request: Readonly<{
   actionId: string; input: unknown; accessClass: MachineAccessClassV1 | undefined;
@@ -2331,7 +2331,7 @@ export function bringsPersonSignInToFullMachineV1(request: Readonly<{
     && isBackgroundRunRequestV1(request.actionId)
     && (readReviewRunRequestV1(request.actionId, request.input) !== null
       || startsSessionRunOnPersonsAccountV1(request.actionId, request.input)
-      || (request.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 && request.credential === 'account' && request.surface === 'ui'
+      || (isKeptRunContinuationActionIdV1(request.actionId)
         && request.input !== null && typeof request.input === 'object' && 'resume' in request.input && request.input.resume === true));
 }
 

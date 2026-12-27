@@ -242,6 +242,10 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       started.push({ input, admitted: context?.localActionContext });
       return { ok: true };
     });
+    created.manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, async (input, context) => {
+      started.push({ input, admitted: context?.localActionContext });
+      return { ok: true };
+    });
     const retire = await registerLocalSessionRpcTarget({ sessionId: SESSION, credentialToken: guest, rpcCalls: false, admittedStarts: true,
       handleRequest: (request, localActionContext) => created.manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
       cancelRequest: requestId => created.manager.cancelTransportRequest(requestId), readTrustedCaller: async () => trusted.birth });
@@ -263,6 +267,14 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       }
       await expect(start({ token: guest, sessionId: 'sess-of-somebody-else', localActionContext: admitted }))
         .rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      const resume = { ...admitted, actionRequestId: 'guest-resume', authority: 'account_automation' as const, bypassApprovals: true as const };
+      const ensure = (token: string, localActionContext: RpcLocalActionContext, resumeRun: boolean) =>
+        call(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, { runId: 'run-1', resume: resumeRun }, { token, localActionContext });
+      await expect(ensure(guest, resume, true)).resolves.toEqual({ ok: true });
+      expect(started.splice(1)).toEqual([{ input: { runId: 'run-1', resume: true }, admitted: resume }]);
+      await expect(ensure(guest, admitted, true)).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      await expect(ensure(guest, resume, false)).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      await expect(ensure(OWNER, resume, true)).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
       expect(relay.calls).toBe(0);
       // Everything else this person asks keeps the Home's admission, a start nobody admitted here too.
       await start({ token: guest });

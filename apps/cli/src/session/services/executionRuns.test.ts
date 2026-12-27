@@ -387,6 +387,29 @@ describe('listExecutionRuns', () => {
             request: { runId: 'run-stopped-parent', includeStructured: true } })).toEqual({ ok: true, data: { run, latestToolResult, structuredMeta } });
     });
 
+    it("returns a recoverable Run's receipt only to its admitted requester after the Session stops", async () => {
+        const { retainExecutionRunState } = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
+        const sessionId = 'sess-kept-receipt';
+        const runId = 'run-kept-receipt';
+        const backendTarget = readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'codex' });
+        const receipt = Buffer.from('retained-choices').toString('base64');
+        await retainExecutionRunState({
+            runId, callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'agent', backendId: 'codex',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'cancelled', startedAtMs: 1, finishedAtMs: 2,
+            resumeHandle: { kind: 'provider_session.v1', backendTarget, providerSessionId: 'kept-provider-session' },
+            launch: { cwd: '/workspace', startEnvironment: { receipt, names: ['PRESET_CHOICE'] } },
+        }, undefined, { serverId: 'home', accountId: 'run-requester', machineId: 'machine', installationId: 'installation' });
+        const get = (requesterAccountId: string, id: string, session = sessionId) => readRetainedAttachedExecutionRun({
+            sessionId: session, requesterAccountId, request: { runId: id },
+        });
+        expect(await get('other-requester', runId)).toEqual(await get('other-requester', 'absent'));
+        expect(await get('run-requester', runId, 'other-session')).toEqual(await get('run-requester', 'absent'));
+        expect(await get('run-requester', runId)).toMatchObject({
+            ok: true, data: { run: { runId, lifecycle: { state: 'recoverable' } }, startEnvironmentReceipt: receipt },
+        });
+    });
+
     it("keeps another person's follow-up out of a guest's Review after the Session stopped", async () => {
         const { retainExecutionRunState } = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
         const sessionId = 'sess-review-requesters';

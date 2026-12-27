@@ -3,7 +3,7 @@ import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
-import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -16,7 +16,7 @@ import { resolveTokenStartContext } from '../tokenStartContext';
 import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { isHomeAdmittedPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -103,6 +103,7 @@ export type CliExecutionRunFamily = Readonly<{
   actionDeps: CliExecutionRunActionDeps;
   callDetachedExecutionRunRpc: (sessionId: string | null, method: string, request: unknown, opts?: ExecutionRunActionTransportOptions) => Promise<unknown>;
   readExecutionRunTransportMachineId: (transport: ResolvedSessionTransport) => string | null;
+  reopenRunForTerminalMessage: (sessionId: string, runId: string, context: ActionExecutorContext) => Promise<ActionExecuteResult | null>;
 }>;
 export function createCliExecutionRunActionDeps(params: CliActionDepsParams, host: CliExecutionRunHost): CliExecutionRunFamily {
   const { resolveTransportForSession, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resumeInactiveSessionTransport, callMachineAction, isMachineActionServerScopeCurrent, normalizeStringValue, isExecutionRunActionAbort, executionRunActionFailure } = host;
@@ -275,29 +276,30 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       'Only the computer this Session runs on can continue this Run for the person who asked.') : { ok: true as const, localActionContext: undefined };
   };
 
-  const isPersonRunStart = (opts?: ExecutionRunActionTransportOptions) => {
+  const isPersonRunRequest = (actionId: ActionId, opts?: ExecutionRunActionTransportOptions) => {
     const runtime = opts?.runtimeAccountContext;
     return runtime && !runtime.actionRequestAttributionV1 && opts?.workDepth === undefined
-      && (isHomeAdmittedPresentUserHostInvocation(runtime, EXECUTION_RUN_START_ACTION_ID_V1)
-        || isTypedTerminalCommand(runtime, EXECUTION_RUN_START_ACTION_ID_V1));
+      && (isHomeAdmittedPresentUserHostInvocation(runtime, actionId) || isTypedTerminalCommand(runtime, actionId));
   };
 
   const readAdmittedResumeContext = (sessionId: string, opts?: ExecutionRunActionTransportOptions) => {
-    const runtime = opts?.runtimeAccountContext;
-    return runtime && !runtime.actionRequestAttributionV1 && opts?.workDepth === undefined
-      && isHomeAdmittedPresentUserHostInvocation(runtime, EXECUTION_RUN_SEND_ACTION_ID_V1)
+    const binding = opts?.externalActionExecutionAuthorization?.binding;
+    return binding && !binding.restrictedTarget && isKeptRunContinuationActionIdV1(binding.actionId)
+      && isPersonRunRequest(binding.actionId, opts)
       && isAdmittedForSessionHere(sessionId, opts)
-      ? { ...projectExecutionRunContext(opts), bypassApprovals: true as const } : undefined;
+      ? { ...projectExecutionRunContext(opts), bypassApprovals: true as const,
+        ...(binding.actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
+          ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId } } : {}) } : undefined;
   };
 
   /** An encrypted guest's Session opens only in its own process here, so what the daemon admitted to start in it goes straight there. */
   const readOwnProcessContext = async (code: string, sessionId: string, method: string, request: unknown, opts?: ExecutionRunActionTransportOptions) => {
     if (code !== 'encryption_material_unavailable' || !isAdmittedForSessionHere(sessionId, opts)) return null;
     const binding = opts?.externalActionExecutionAuthorization?.binding;
-    const admitted: LocalSessionRpcActionContext | undefined = method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND
+    const admitted: LocalSessionRpcActionContext | undefined = binding && isKeptRunContinuationActionIdV1(binding.actionId)
       ? readAdmittedResumeContext(sessionId, opts) : {
         ...projectExecutionRunContext(opts),
-        ...(method === SESSION_RPC_METHODS.EXECUTION_RUN_START && binding && isPersonRunStart(opts)
+        ...(method === SESSION_RPC_METHODS.EXECUTION_RUN_START && binding && isPersonRunRequest(EXECUTION_RUN_START_ACTION_ID_V1, opts)
           ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId } } : {}),
       };
     if (!admitted || !resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
@@ -326,7 +328,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const environments = requester.runSignIns?.startEnvironments;
     const canLend = startsEncryptedForeignRunV1(binding) && isAdmittedForSessionHere(sessionId, opts)
       && !binding.sessionActionSource && !binding.workflowActionOrigin;
-    const startEnvironment = canLend && start && isPersonRunStart(opts)
+    const startEnvironment = canLend && start && isPersonRunRequest(EXECUTION_RUN_START_ACTION_ID_V1, opts)
       ? selectRunStartEnvironmentV1(environments, {
         profileId: start.launchProfileId, secretReferenceOverlay: start.secretReferenceOverlay,
       })
@@ -673,6 +675,36 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       input: { ...request, sessionId: transport.sessionId }, context: opts.runtimeAccountContext, signal: opts.signal });
   };
 
+  const resumeForeignRun = async (transport: ResolvedSessionTransport, runId: string, opts?: ExecutionRunActionTransportOptions) => {
+    const context = opts?.runtimeAccountContext;
+    const machineId = readExecutionRunTransportMachineId(transport);
+    if (!machineId || !context || context.surface !== 'cli' || !isPresentUserHostInvocation(context)
+      || context.actionRequestAttributionV1
+      || machineId === params.machineActionDirectTargetTransport?.machineId) return null;
+    const read = await dispatchInactiveRunRead(EXECUTION_RUN_GET_ACTION_ID_V1, transport, { runId }, { ...opts,
+      runtimeAccountContext: { ...context, actionRequestId: randomUUID() } });
+    if (!read || !read.ok) return read;
+    const kept = ExecutionRunGetResponseSchema.safeParse(read.result);
+    if (!kept.success) return executionRunActionFailure('execution_run_not_found', 'Run not found.');
+    if (kept.data.run.lifecycle?.state === 'recoverable_with_input') {
+      return executionRunActionFailure('execution_run_input_required', 'This Run needs input to resume.');
+    }
+    if (kept.data.run.lifecycle?.state !== 'recoverable') {
+      return executionRunActionFailure('execution_run_not_running', 'This Run cannot resume without input or has ended.');
+    }
+    return await host.dispatchOriginalAccountMachineAction({
+      actionId: EXECUTION_RUN_ENSURE_ACTION_ID_V1, machineId,
+      input: { sessionId: transport.sessionId, runId, resume: true }, context,
+      foreignTargetOnly: 'run_content', runResumeReceipt: kept.data.startEnvironmentReceipt, signal: opts?.signal,
+      withMachineDelivery: async (_authorization, deliver) => {
+        const failure = await startRunSession(transport, EXECUTION_RUN_ENSURE_ACTION_ID_V1, opts);
+        return failure ? { ...executionRunActionFailure(failure.code, failure.message ?? failure.code),
+          effectAttempted: false,
+          ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) } : await deliver();
+      },
+    });
+  };
+
   const actionDeps: CliExecutionRunActionDeps = {
     detachedSessionDelete: async ({ input, context }) => readMachineActionRpcResult(await callMachineAction({
       machineId: input.machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, request: input,
@@ -904,14 +936,27 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       }
       const rpcAuthority = sessionRpcAuthority('execution.run.ensure', opts);
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
+      const { ensureExecutionRun } = await import("@/session/services/executionRuns");
+      const ownProcess = !transport.ok && request.resume === true
+        ? await readOwnProcessContext(transport.code, sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, request, opts) : null;
+      if (ownProcess) return await withRequesterRunStartHandover(sessionId, opts,
+        () => ensureExecutionRun({ ...ownProcess, request }), undefined, true);
       if (!transport.ok) {
         return { ok: false, code: transport.code, ...(transport.candidates ? { details: transport.candidates } : {}) };
       }
+      const admitted = request.resume === true ? readAdmittedResumeContext(transport.sessionId, opts) : undefined;
+      if (admitted && resolveLocalSessionRpcRoute({ sessionId: transport.sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE,
+        request, token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext: admitted })) {
+        return await withRequesterRunStartHandover(transport.sessionId, opts, () => ensureExecutionRun({
+          ...transport, token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext: admitted, request, signal: opts?.signal,
+        }), undefined, true);
+      }
       if (request.resume === true) {
+        const resumed = await resumeForeignRun(transport, request.runId, opts);
+        if (resumed) return resumed.ok ? { ok: true, data: resumed.result } : resumed;
         const refused = await startRunSession(transport, 'execution.run.ensure', opts);
         if (refused) return refused;
       }
-      const { ensureExecutionRun } = await import("@/session/services/executionRuns");
       return await ensureExecutionRun({
         ...transport,
         token: params.token,
@@ -1191,5 +1236,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       });
     },
   };
-  return { actionDeps, callDetachedExecutionRunRpc, readExecutionRunTransportMachineId };
+  return { actionDeps, callDetachedExecutionRunRpc, readExecutionRunTransportMachineId,
+    reopenRunForTerminalMessage: async (sessionId, runId, context) => {
+      const transport = await resolveTransportForSession(sessionId, context.signal);
+      if (!transport.ok || transport.rawSession.active !== false) return null;
+      return await resumeForeignRun(transport, runId, buildExecutionRunCallOptions(
+        context.authority, context.serverId ?? params.serverId ?? null, context.signal, undefined, undefined, undefined, undefined,
+        { ...context, actionRequestId: randomUUID() },
+      ));
+    },
+  };
 }

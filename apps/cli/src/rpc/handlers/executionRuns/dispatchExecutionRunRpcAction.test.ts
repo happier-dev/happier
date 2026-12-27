@@ -249,6 +249,21 @@ function createAgentExecutionRunStartExecutor(
 }
 
 describe('execution-run RPC Action settings provider', () => {
+  it('checks a running guest Run without needing its launch settings', async () => {
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ ensure: async () => ({ ok: true }) }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', guestSession: true,
+        readProtectedRunSettings: async () => { throw new Error('Requester Run settings are unavailable'); } },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const caller = { surface: 'rpc', authority: 'present_user' } as const;
+    await expect(executor.execute('execution.run.ensure', { sessionId: 'sess_1', runId: 'run_1' }, caller))
+      .resolves.toMatchObject({ ok: true });
+    await expect(executor.execute('execution.run.ensure', { sessionId: 'sess_1', runId: 'absent' }, caller))
+      .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+  });
+
   it('uses each protected Run start policy snapshot without reinstalling the RPC Action dependencies', async () => {
     const restricted = normalizeActionsSettingsV1({ v: 1, actions: { 'execution.run.start': { enabled: false } } });
     const permitted = normalizeActionsSettingsV1({ v: 1, actions: {} });

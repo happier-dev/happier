@@ -988,7 +988,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const transcriptDeps = createCliTranscriptActionDeps(params, { resolveServerRequestHeaders, projectHomeAdmission, withProjectHome });
   const filesystemDeps = createCliFilesystemActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, readRecord });
   const awarenessDeps = createCliAwarenessActionDeps(params, { resolveServerRequestHeaders, readServerFeaturesSnapshot, isSameActionHomeId });
-  const { actionDeps: executionRunActionDeps, callDetachedExecutionRunRpc, readExecutionRunTransportMachineId } = createCliExecutionRunActionDeps(params, {
+  const { actionDeps: executionRunActionDeps, callDetachedExecutionRunRpc, readExecutionRunTransportMachineId, reopenRunForTerminalMessage } = createCliExecutionRunActionDeps(params, {
     sessionRpcAuthority,
     resolveTransportForSession, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resumeInactiveSessionTransport, callMachineAction, isMachineActionServerScopeCurrent, normalizeStringValue, isExecutionRunActionAbort, executionRunActionFailure,
     dispatchOriginalAccountMachineAction,
@@ -1171,7 +1171,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore,
     readWidgetTitles: (...args) => widgetDeps.readWidgetTitles(...args), widgetAccountScope: () => widgetDeps.widgetAccountScope?.() ?? null,
     isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent(), projectHomeAdmission });
-  const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome });
+  const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, reopenRunForTerminalMessage, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome });
   const settingsDeps = createCliSettingsActionDeps(params, { callMachineAction,
     renewKeptWorkflowStarts: async () => (await import('@/daemon/workflows/renewKeptWorkflowAccounts')).renewKeptWorkflowStarts(params),
     tellActionChoicesElsewhere: async () => {

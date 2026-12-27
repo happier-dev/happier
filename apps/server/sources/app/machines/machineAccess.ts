@@ -1397,7 +1397,9 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         ? getActionSpec(operationAction.data).originalExecution?.machineAdmission : undefined;
     if (declaredAdmission === 'custodian_only' && !access.owned) return { kind: 'denied', code: 'custodian_only' };
     const start = input.requesterStart;
-    const backgroundRun = start?.kind === 'background_run' && input.actionId !== undefined
+    const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
+        && start.installationId === row.installationId ? start : undefined;
+    const backgroundRun = (start?.kind === 'background_run' || signedStart?.placement === 'full') && input.actionId !== undefined
         && isBackgroundRunRequestV1(input.actionId) && method === undefined && input.operationRpcMethod === undefined;
     const requesterActionIngress = declaredAdmission === 'requester_own_work' || backgroundRun
         || !method && (declaredAdmission === 'requester_use' || declaredAdmission === 'requester_manage'
@@ -1452,8 +1454,6 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } };
     }
     let requesterStart: RequesterStartAdmission['requesterStart'];
-    const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
-        && start.installationId === row.installationId ? start : undefined;
     // An Account sign-in or the person's own API key can be placed on another person's installation; a paired terminal keeps custody checks.
     const startsWithoutSignIn = start?.kind === 'session' && (start.signIn === 'api_token' || start.startsWithoutSignIn === true);
     const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startsWithoutSignIn;

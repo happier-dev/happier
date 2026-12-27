@@ -8,7 +8,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
@@ -1220,6 +1220,7 @@ export function registerExternalActionRoutes(
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
             const freshPersonStart = personRootStart && startSignIn === 'account';
             const workflowDisclosure = body.data.workflowRequesterConfirmation?.requesterDisclosure;
+            const continuesRun = isKeptRunContinuationActionIdV1(actionId.data);
             const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = personRootStart
                 && (body.data.envelope.v === 2 || body.data.startsWithoutSignIn) && (startSignIn === 'account' || startSignIn === 'terminal')
                 ? { kind: 'session' as const, signIn: startSignIn, ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}) }
@@ -1228,10 +1229,12 @@ export function registerExternalActionRoutes(
                     && workflowDisclosure?.effectiveAccessClass === 'full'
                     ? { kind: 'workflow_review' as const, custodianAccountId: workflowDisclosure.custodianAccountId }
                 // An Agent's call from inside a Session seals nothing for that computer, so it stays refused.
-                : directMachineRoot && !body.data.sessionActionOrigin && signIn !== undefined && requesterMode?.mode === 'e2ee'
+                : directMachineRoot && !body.data.sessionActionOrigin && signIn !== undefined
+                    && (requesterMode?.mode === 'e2ee' || continuesRun && requesterMode?.mode === 'plain')
                     && isBackgroundRunRequestV1(actionId.data)
-                    && (actionId.data !== EXECUTION_RUN_SEND_ACTION_ID_V1
-                        || signIn === 'account' && principal.authority === 'present_user' && !body.data.sessionActionSource)
+                    && (!continuesRun || !body.data.sessionActionSource
+                        && (signIn === 'account' && principal.authority === 'present_user'
+                            || signIn === 'terminal' && isMachineCliSignIn(request)))
                     ? { kind: 'background_run' as const }
                     : undefined;
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = handoffContinuation

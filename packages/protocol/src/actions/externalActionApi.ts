@@ -1,7 +1,7 @@
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { AutomationScheduledSocialPostIdSchema } from '../automations/automationApiV3.js';
-import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, isBackgroundRunRequestV1 } from './actionIds.js';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
@@ -2019,12 +2019,14 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.accountId !== value.custodianAccountId || value.enrolledWorkflowRunStep.creationKey !== value.requestId)) {
     context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its own sealed start on the same Account\'s Restricted Machine' });
   }
+  const placesFullForeignRun = startsEncryptedForeignRunV1(value)
+    || value.fullRequesterStart && value.accountEncryptionMode === 'plain' && isKeptRunContinuationActionIdV1(value.actionId);
   if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value)
     // The Home signs a sealed Session start for a person, or for their work on that computer (`terminal`).
-    || value.fullRequesterStart && !startsEncryptedForeignRunV1(value) && value.authentication.kind !== 'account'
+    || value.fullRequesterStart && !placesFullForeignRun && value.authentication.kind !== 'account'
     || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
     || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
-      || !startsEncryptedForeignRunV1(value) && (value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation))
+      || !placesFullForeignRun && (value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation))
     || !startsWithoutRequesterAccountKeyV1(value) || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation

@@ -114,7 +114,7 @@ function readHostExactSessionMaterial(params: CliActionDepsParams, sessionId: st
 
 export function createCliMessageActionDeps(
   params: CliActionDepsParams,
-  { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome }: Readonly<{
+  { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, reopenRunForTerminalMessage, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome }: Readonly<{
     assertProjectRequesterCurrent: (context?: ActionExecutorContext) => Promise<void>;
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     callSessionRpcForTransport: CliSessionActionTransport['callSessionRpcForTransport'];
@@ -127,6 +127,8 @@ export function createCliMessageActionDeps(
   }>) => Promise<void>;
     projectAccountAdmission: (serverId?: string, context?: ActionExecutorContext) => Promise<Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }> | null>;
     readServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined>;
+    reopenRunForTerminalMessage?: (sessionId: string, runId: string, context: ActionExecutorContext) =>
+      Promise<import('@happier-dev/protocol').ActionExecuteResult | null>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     resolveTransportForSession: CliSessionActionTransport['resolveTransportForSession'];
     resumeInactiveSessionTransport: CliSessionActionTransport['resumeInactiveSessionTransport'];
@@ -953,6 +955,14 @@ export function createCliMessageActionDeps(
       // The person's own message also brings their saved mode and Action choices to a computer that missed them.
       const bringsChoices = callerSurface === 'cli' && context?.authority === 'present_user' && !externalActionRequest
         && !sessionInputSource && (!actionCaller || actionCaller.kind === 'host');
+      if (bringsChoices && recipient?.kind === 'execution_run' && executionRunLocalId) {
+        const reopened = await reopenRunForTerminalMessage?.(sessionId, recipient.runId, context);
+        if (reopened && !reopened.ok) {
+          if (reopened.errorCode !== 'execution_run_not_running') return reopened;
+          const { refuseFinishedExecutionRunInput } = await import('@/session/services/sendSessionMessage');
+          return projectSessionMessageSendActionResult(refuseFinishedExecutionRunInput(executionRunLocalId))!;
+        }
+      }
       let choicesTold = false;
       const pinnedPendingMachineId = context?.accountPendingSessionId === sessionId
         ? params.explicitMachineId ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined)

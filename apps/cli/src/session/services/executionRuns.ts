@@ -252,7 +252,7 @@ async function getRetainedExecutionRun(
         ? { ok: false, code: 'execution_run_target_unavailable' } : executionRunNotFound();
     if (!record || record.state.sessionId !== params.sessionId) return executionRunNotFound();
     if (record.state.status === 'running') return { ok: false, code: 'execution_run_target_unavailable' };
-    const data = await projectExecutionRunGetResponse(record.state, params.request, {
+    const data = await projectExecutionRunGetResponse(record.state, { ...params.request, includeStartEnvironmentReceipt: true }, {
         projectPublicState: projectExecutionRunPublicState,
         // Later follow-up Runs of the same Session settle findings, as they do while it runs.
         projectReviewFindings: async (run) => {

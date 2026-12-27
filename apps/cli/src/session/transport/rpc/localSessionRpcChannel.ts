@@ -288,9 +288,11 @@ function isAdmittedAutomationPermissionLocalContext(
 function isAdmittedRunLaunch(method: string, request: unknown, localActionContext: LocalSessionRpcActionContext | undefined): boolean {
   return localActionContext !== undefined && (method === SESSION_RPC_METHODS.EXECUTION_RUN_START
     || method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && isReviewNewRoundRunActionV1('execution.run.action', readRecord(request).actionId)
-    || method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND && readRecord(request).resume === true
-      && localActionContext.bypassApprovals === true && localActionContext.surface === 'ui'
-      && localActionContext.authority === 'present_user' && localActionContext.actionRequestId !== undefined
+    || ((method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND && localActionContext.surface === 'ui'
+      && localActionContext.authority === 'present_user')
+      || (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE && (localActionContext.surface === 'cli' || localActionContext.surface === 'ui')))
+      && readRecord(request).resume === true && localActionContext.bypassApprovals === true
+      && localActionContext.actionRequestId !== undefined
       && !localActionContext.actionRequestAttributionV1
       && (!localActionContext.actionCaller || localActionContext.actionCaller.kind === 'host'));
 }
@@ -313,7 +315,8 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
   const sessionId = separator > 0 ? method.slice(0, separator) : '';
   const registered = current.targets.get(sessionId);
   const unscopedMethod = method.slice(separator + 1);
-  if (!registered || !registered.rpcCalls && !(registered.admittedStarts && isAdmittedRunLaunch(unscopedMethod, fields.params, localActionContext))) {
+  const admittedRunLaunch = isAdmittedRunLaunch(unscopedMethod, fields.params, localActionContext);
+  if (!registered || !registered.rpcCalls && !(registered.admittedStarts && admittedRunLaunch)) {
     return { status: 404, error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' };
   }
   const authorization = isAdmittedAutomationPermissionLocalContext(unscopedMethod, localActionContext)
@@ -323,7 +326,7 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
         actor: { kind: 'accountUser' as const, accountId: registered.accountId, relationship: 'owner' as const },
       } : null)
     : resolveSocketRpcSameAccountSessionAuthorizationV1(unscopedMethod, sessionId,
-        { admittedAgentStart: Boolean(localActionContext) });
+        { admittedAgentStart: unscopedMethod === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE ? admittedRunLaunch : Boolean(localActionContext) });
   if (!authorization) return forbidden;
   const request: SocketRpcRequestPayload = {
     method,
@@ -915,14 +918,15 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   // Hosts admit only their daemon (kernel peer identity); other processes keep the server path.
   if (!localSessionRpcCallerEnabled) return null;
   const admittedAutomationPermission = isAdmittedAutomationPermissionLocalContext(input.method, input.localActionContext);
+  const admittedRunLaunch = isAdmittedRunLaunch(input.method, input.request, input.localActionContext);
   if (!admittedAutomationPermission && !resolveSocketRpcSameAccountSessionAuthorizationV1(input.method, input.sessionId,
-    { admittedAgentStart: Boolean(input.localActionContext) })) return null;
+    { admittedAgentStart: input.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE ? admittedRunLaunch : Boolean(input.localActionContext) })) return null;
   // Only credentials whose server admission is exactly "Account + Session access" go local. Restricted
   // kinds (ephemeral Session runners, API tokens) keep the server's extra principal checks.
   const credentialKind = readCredentialKind(input.token);
   if (!credentialKind || !LOCAL_ROUTE_CREDENTIAL_KINDS.has(credentialKind)) return null;
   const descriptor = readDescriptor(input.sessionId);
-  if (!descriptor || descriptor.rpcCalls === false && !(descriptor.admittedStarts && isAdmittedRunLaunch(input.method, input.request, input.localActionContext))
+  if (!descriptor || descriptor.rpcCalls === false && !(descriptor.admittedStarts && admittedRunLaunch)
     || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
     || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission

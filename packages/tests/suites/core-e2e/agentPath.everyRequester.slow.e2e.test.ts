@@ -23,6 +23,8 @@ import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFa
 import { connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 import { bindSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
@@ -477,6 +479,109 @@ describe('one message from the person who asks to the Agent and back', () => {
       await verifySelectedKey(['execution.run.get', { sessionId, runId, includeStructured: true }], person, instructions, key);
     },
   );
+
+  it('continues a kept guest Run from the terminal after its Session stops', async () => {
+    const { askers, machine, agent } = computers.encrypted;
+    const { person, selectedKey } = askers['another person'];
+    const owner = askers.owner.person;
+    const stranger = await fixture.createAccount('kept-run-outsider', { encryptionMode: 'plain' });
+    const testDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-kept-run-${randomUUID()}`);
+    const enrolled = await fixture.enrollDaemon(person, { env: FEATURES });
+    const cli = await person.actionsFromEnrolledCli(enrolled);
+    const command = (label: string, args: string[]) => runCliJson({
+      testDir, cliHomeDir: enrolled.homeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+      env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions }, label, acceptedExitCodes: [1], timeoutMs: 120_000,
+      launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, args: [...args, '--json'],
+    });
+    const sessionId = await person.withPersonActionClient(async (execute, compose) => {
+      const started = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
+        await execute('session.spawn_new', { ...selectedKey, executionTarget: machine.target,
+          directory: { kind: 'path', path: machine.workspaceDir }, agentTarget, permissionMode: 'default',
+          approvalProfileId: null, connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' } }));
+      if (!started.ok) throw new Error(`Session start refused: ${started.errorCode}`);
+      const result = SessionSpawnNewActionResultV1Schema.parse(started.result);
+      if (result.type !== 'success') throw new Error(`Session start did not settle: ${result.type}`);
+      const initialMessage = `path-message-${randomUUID()}`;
+      await compose(result.sessionId, initialMessage);
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(initialMessage));
+      return result.sessionId;
+    });
+    const key = `${SYNTHETIC_CREDENTIAL_MARKER}${randomUUID()}`;
+    const preset = await saveBoundPreset(person, key, 'Kept Run Preset');
+    const first = `path-message-${randomUUID()}`;
+    const started = await cli.execute('execution.run.start', {
+      ...preset, sessionId, intent: 'agent', backendTarget: agentTarget, instructions: first, modelSelection: null,
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+    });
+    if (!started.ok) throw new Error(`Run start refused: ${started.errorCode}`);
+    const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+    const read: Call = ['execution.run.get', { sessionId, runId, includeStructured: true }];
+    await verifySelectedKey(read, person, first, key);
+    const active = async () => (await fetchSessionV2(fixture.server.baseUrl, person.auth.token, sessionId)).active;
+    const stop = async () => {
+      if (await active()) await accept(person, 'session.stop', { sessionId });
+      await waitFor(async () => !await active(), { context: 'the guest Session stops' });
+    };
+    const ensure = ['session', 'run', 'ensure', '--session-id', sessionId, '--run-id', runId];
+    const running = await command('running-ensure', [...ensure, '--no-resume']);
+    expect.soft(running, running.ok ? undefined : JSON.stringify(running.error)).toMatchObject({ ok: true });
+    await stop();
+    const resumed = await command('stopped-ensure', [...ensure, '--resume']);
+    expect.soft(resumed, resumed.ok ? undefined : JSON.stringify(resumed.error)).toMatchObject({ ok: true });
+    if (resumed.ok) {
+      expect.soft(ExecutionRunGetResponseSchema.parse(await accept(person, ...read)).run).toMatchObject({ runId, status: 'running' });
+      const next = `path-message-${randomUUID()}`;
+      expect(await command('send-after-ensure', ['send', sessionId, next, '--run', runId])).toMatchObject({ ok: true });
+      await verifySelectedKey(read, person, next, key);
+    }
+
+    await stop();
+    const next = `path-message-${randomUUID()}`;
+    const sent = await command('stopped-send', ['send', sessionId, next, '--run', runId]);
+    expect(sent, sent.ok ? undefined : JSON.stringify(sent.error)).toMatchObject({ ok: true });
+    await verifySelectedKey(read, person, next, key);
+
+    await accept(person, 'execution.run.stop', { sessionId, runId });
+    const agentText = `path-agent-refused-${randomUUID()}`;
+    await person.withPersonActionClient(async (execute, compose) => {
+      const sessionAgent = await bindSessionMcpAgent({ sessionId, executeAsPerson: execute, logPath: agent.logPath,
+        alreadyWarmed: true });
+      expect(await sessionAgent.execute('execution.run.send', {
+        sessionId, runId, message: agentText, delivery: 'prompt', resume: true, localInputId: randomUUID(),
+      }, async message => { await compose(sessionId, message); })).toMatchObject({ ok: false });
+    });
+    expect(JSON.stringify(await accept(person, ...read))).not.toContain(agentText);
+    await stop();
+
+    const afterRunStop = `path-message-${randomUUID()}`;
+    const continued = await command('send-to-stopped-run', ['send', sessionId, afterRunStop, '--run', runId]);
+    expect(continued).toMatchObject({ ok: true });
+    await verifySelectedKey(read, person, afterRunStop, key);
+    expect(ExecutionRunGetResponseSchema.parse(await accept(person, ...read)).run).toMatchObject({ runId });
+    await stop();
+
+    const principal = { kind: 'account' as const, accountId: accountIdOf(person) };
+    await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'restricted', principal });
+    try {
+      expect.soft(await command('restricted-ensure', [...ensure, '--resume'])).toMatchObject({ ok: false });
+      expect.soft(await command('restricted-send', ['send', sessionId, next, '--run', runId])).toMatchObject({ ok: false });
+      expect(await active()).toBe(false);
+    } finally {
+      await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal });
+    }
+    const refusal = await command('restored-full-stopped-ensure', [...ensure, '--resume']);
+    expect.soft(refusal).toMatchObject({ ok: false, error: { code: 'requester_account_material_unavailable' } });
+    expect.soft(await cli.execute('execution.run.ensure', { sessionId, runId, resume: true })).toMatchObject({
+      ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+    });
+    const outsider = await stranger.actionsFromAccountCli();
+    expect(await outsider.execute('execution.run.ensure', { sessionId, runId, resume: true })).toMatchObject({ ok: false });
+    expect(await active()).toBe(false);
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    for (const message of [next, afterRunStop]) {
+      expect(events.filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(message))).toHaveLength(1);
+    }
+  }, 600_000);
 
   it("uses the guest's selected Saved Secret for a Workflow Role's Run", async () => {
     const { askers, machine } = computers.encrypted;

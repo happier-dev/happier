@@ -389,6 +389,14 @@ function compareExecutionRunStatesForList(left: ExecutionRunState, right: Execut
   return left.runId.localeCompare(right.runId);
 }
 
+function readResumedRunEnvironment(run: ExecutionRunState | undefined, input: Readonly<{
+  resume?: boolean;
+  startEnvironment?: RunStartEnvironmentV1;
+}>): RunStartEnvironmentV1 | undefined {
+  const receipt = run?.launch?.startEnvironment?.receipt;
+  return input.resume === true && receipt && input.startEnvironment?.receipt === receipt ? input.startEnvironment : undefined;
+}
+
 function normalizeExecutionRunListLimit(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
 }
@@ -4440,9 +4448,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // With none, the Agent could ask nobody and its first question would stop the turn.
       params = { ...params, causalPermissionAuthority: readExecutionRunWorkAuthority(run, undefined) };
     }
-    const receipt = run.launch?.startEnvironment?.receipt;
-    const startEnvironment = params.resume === true && receipt && params.startEnvironment?.receipt === receipt
-      ? params.startEnvironment : undefined;
+    const startEnvironment = readResumedRunEnvironment(run, params);
     const incumbent = this.controllers.get(runId);
     if (incumbent?.kind === 'backend' && incumbent.delegatedTurn) {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
@@ -4781,12 +4787,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const accountSnapshotResolver = Object.hasOwn(params, 'resolveAccountSettingsSnapshot')
       ? params.resolveAccountSettingsSnapshot
       : this.bindInvocationAccountSettingsSnapshot(params.projectLaunchContext?.ingress);
+    const startEnvironment = readResumedRunEnvironment(retainedRun, params);
     const resolution = await this.resolveExecutionRunProfileCatalog(this.runs.get(runId)?.backendTarget, runId, true);
     const runtimeSnapshot = this.bindExecutionRunRuntimeSnapshot(
       resolution,
       (opts) => this.createResumeExecutionRunRuntime({ ...opts,
         resolveAccountSettingsSnapshot: accountSnapshotResolver,
-        ...(params.startEnvironment ? { startEnvironment: params.startEnvironment } : {}),
+        ...(startEnvironment ? { startEnvironment } : {}),
         ...(params.projectLaunchContext ? { projectLaunchContext: params.projectLaunchContext } : {}) }),
     );
     try {

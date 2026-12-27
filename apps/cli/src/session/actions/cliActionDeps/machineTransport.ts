@@ -93,6 +93,8 @@ export type CliOriginalAccountMachineActionDispatch = (input: Readonly<{
     signal?: AbortSignal;
     /** `run_content`: only a Run whose Discussion key or account goes along to somebody else's computer. */
     foreignTargetOnly?: true | 'run_content';
+    runResumeReceipt?: string;
+    withMachineDelivery?: Parameters<typeof dispatchOriginalAccountAction>[0]['withMachineDelivery'];
     /** Signed Session routes already resolved the linked Machine for transport placement. */
     sessionTarget?: Readonly<{ kind: 'session'; sessionId: string }>;
   }>) => Promise<ActionExecuteResult | null>;
@@ -277,6 +279,8 @@ export function createCliMachineActionTransport(
       credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       ...(serverIdentityId ? { serverIdentityId } : {}), authority: invocation.authority, invocation,
       ...(input.foreignTargetOnly ? { foreignTargetOnly: input.foreignTargetOnly } : {}),
+      ...(input.runResumeReceipt ? { runResumeReceipt: input.runResumeReceipt } : {}),
+      ...(input.withMachineDelivery ? { withMachineDelivery: input.withMachineDelivery } : {}),
       ...(input.signal ? { signal: input.signal } : {}) });
   };
   const callMachineAction: CliMachineActionCall = async (input) => {

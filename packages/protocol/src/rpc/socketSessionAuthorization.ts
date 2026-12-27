@@ -394,7 +394,7 @@ export function isAttachedRunObservationSessionRpc(method: string): boolean {
 export function isExecutionRunTurnSessionRpc(method: string): boolean {
   const unscoped = resolveUnscopedSocketRpcMethod(method);
   return unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_SEND || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION
-    || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START;
+    || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START;
 }
 
 export function isSignedSideQuestionSessionRpc(method: string): boolean {

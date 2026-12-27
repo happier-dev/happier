@@ -16,7 +16,7 @@ import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -33,7 +33,7 @@ import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { sealRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
+import { openRunStartChoicesReceiptV1, sealRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1076,6 +1076,8 @@ type OriginalAccountActionInput = Readonly<{
     deliver: () => Promise<ActionExecuteResult>) => Promise<ActionExecuteResult>;
   /** Host-private requester custody already disclosed to this exact installed target. */
   requesterCustody?: ExternalActionExecutionAuthorizationV1;
+  /** Opaque choices from the requester's own retained Run. */
+  runResumeReceipt?: string;
   /** Scope a host-private continuation to the exact signed Machine delivery. */
   withMachineDelivery?: (authorization: ExternalActionExecutionAuthorizationV1,
     deliver: () => Promise<ActionExecuteResult>) => Promise<ActionExecuteResult>;
@@ -1932,7 +1934,9 @@ async function prepareOriginalAccountAction(
   // Nor can it open this person's accounts, so the one a Run inside their Session uses goes along.
   const bringsAccount = foreign && !workflow && mode.mode === 'e2ee' && input.foreignTargetOnly === 'run_content'
     && startsSessionRunOnPersonsAccountV1(input.actionId, input.input);
-  if (input.foreignTargetOnly === 'run_content' && !reviewRun && !bringsAccount) return null;
+  const resumesRun = foreign && !workflow && input.foreignTargetOnly === 'run_content'
+    && isKeptRunContinuationActionIdV1(input.actionId) && readRecord(input.input).resume === true;
+  if (input.foreignTargetOnly === 'run_content' && !reviewRun && !bringsAccount && !resumesRun) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
   if ((encryptedForeignReview || reviewRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
@@ -2408,10 +2412,11 @@ async function prepareOriginalAccountAction(
       || !await isCurrent()) return fail('admission_unavailable', 'dispatch.machine_authorization');
     const writeRefusal = readRestrictedDeploymentDatabaseWriteRefusalV1(root);
     if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
+    if (resumesRun && root.restrictedTarget) return refuseActionOnSessionWithoutRequesterSignInV1();
     const { installationRecipient, ...signedAuthorization } = minted.authorization;
     if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
       || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
-      || (reviewRun !== null || bringsAccount) && !startsEncryptedForeignRunV1(root)
+      || (reviewRun !== null || bringsAccount || resumesRun && mode.mode === 'e2ee') && !startsEncryptedForeignRunV1(root)
       || !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, restrictedSpawnBeforeActionSelection)
       || restrictedSpawn && (!installationRecipient || installationRecipient.installationId !== root.installationId
         || signedAuthorization.managedFiniteWake)) return fail('admission_unavailable', 'dispatch.restricted_spawn_installation');
@@ -2461,12 +2466,31 @@ async function prepareOriginalAccountAction(
     if (encryptedForeignRun) {
       if (!startRecipient) return fail('admission_unavailable', 'dispatch.background_run_recipient');
       try {
-        // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
-        const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
-        runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
-          serverHttpBaseUrl: homeUrl, accountMode: mode.mode, isCurrent, signal: input.signal, custodianAccountId: root.custodianAccountId },
-          input.input, root.machineId));
-        if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !root.workflowActionOrigin) {
+        if (!resumesRun) {
+          // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
+          const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+          runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
+            serverHttpBaseUrl: homeUrl, accountMode: mode.mode, isCurrent, signal: input.signal, custodianAccountId: root.custodianAccountId },
+            input.input, root.machineId));
+        }
+        if (resumesRun && input.runResumeReceipt) {
+          const { runId } = readRecord(input.input);
+          const account = await phase('account_write_currentness', readAccountStorage);
+          const contentRoot = account.mode === 'e2ee' && 'contentRoot' in account.material ? account.material.contentRoot : undefined;
+          const choices = contentRoot && typeof runId === 'string'
+            ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId }, input.runResumeReceipt) : null;
+          const choice = choices?.length === 1 ? choices[0] : undefined;
+          if (!choice || !('selector' in choice)) return fail('requester_account_material_unavailable');
+          const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
+          const requesterReads = createRequesterAgentReads({ credentials: input.credentials, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal });
+          const launch = await phase('run_start_environment', () => requesterReads.prepareRunStartEnvironment({
+            launchProfileId: choice.selector.profileId, secretReferenceOverlay: choice.selector.secretReferenceOverlay,
+          }, choice.sources));
+          if (!launch) return fail('requester_account_material_unavailable');
+          if (!launch.ok) return launch;
+          runSignIns = { defaultsByAgentTargetKey: {}, accounts: [],
+            startEnvironments: [{ ...launch.environment, receipt: input.runResumeReceipt }] };
+        } else if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !root.workflowActionOrigin) {
           const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
           const launchInput = readRecord(input.input);
           const requesterReads = createRequesterAgentReads({ credentials: input.credentials,

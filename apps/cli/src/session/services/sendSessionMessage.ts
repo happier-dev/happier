@@ -737,7 +737,7 @@ function projectBlockedPromptDelivery(
 }
 
 /** A Run that has finished hands its input back: the sender hears that cause instead of only that the target is unavailable. */
-function refuseFinishedExecutionRunInput(localId: string): Extract<SendSessionMessageResult, { ok: false }> {
+export function refuseFinishedExecutionRunInput(localId: string): Extract<SendSessionMessageResult, { ok: false }> {
   const { sendResult } = projectBlockedPromptDelivery({ kind: 'blocked', reason: 'session_input_target_unavailable' }, localId);
   return { ...sendResult, admissionResult: rejectUnavailableSessionInputV1('session.message.pending_delivery', { failureCause: {
     phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode: 'execution_run_not_running', httpStatus: null,

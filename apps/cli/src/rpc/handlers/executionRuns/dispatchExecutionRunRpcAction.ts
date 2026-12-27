@@ -12,7 +12,7 @@ import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/exter
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
@@ -1096,7 +1096,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await readObservedRun(parsed.runId, sessionId, opts, false)
         : admittedRun;
       if (!run) return executionRunNotFound();
-      const projected = await projectExecutionRunGetResponse(run, parsed, params.manager);
+      const projected = await projectExecutionRunGetResponse(run, { ...parsed, includeStartEnvironmentReceipt: true }, params.manager);
       const offers = sessionId === null && parsed.includeStructured === true && projected.run.attention
         ? params.manager.projectDetachedRunOffers(run, projected.run.attention) : {};
       const caller = opts?.runtimeAccountContext;
@@ -1110,9 +1110,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...projected,
         ...offers,
         ...(usageLimitRecoveryTarget ? { usageLimitRecoveryTarget } : {}),
-        ...(run.launch?.startEnvironment?.receipt
-          && (projected.run.lifecycle?.state === 'recoverable_with_input' || projected.run.lifecycle?.state === 'recoverable')
-          ? { startEnvironmentReceipt: run.launch.startEnvironment.receipt } : {}),
       };
       if (!observedInputTurn) return response;
       const projectedTurns = response.run.inputTurns;
@@ -1212,12 +1209,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const refusal = refuseExecutionRunOutsideCallerLimits(admittedRun, actionOptions?.runtimeAccountContext);
       if (refusal) return refusal;
       const projectLaunchContext = readProjectLaunchContext(actionOptions?.runtimeAccountContext);
+      const startEnvironment = readRunInvocation(actionOptions?.runtimeAccountContext)?.heldStartEnvironment;
       const ensured = await params.manager.ensure(parsed.runId, {
         admittedRun,
         actionInvocation: readAdmittedVoiceRunActionInvocation(actionOptions, 'execution.run.ensure'),
         ...(actionOptions?.externalActionExecutionAuthorization
           ? { executionAuthorization: actionOptions.externalActionExecutionAuthorization } : {}),
         resume: parsed.resume,
+        ...(startEnvironment ? { startEnvironment } : {}),
         ...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
         ...(projectLaunchContext ? { projectLaunchContext } : {}),
         ...(actionOptions?.causalPermissionAuthority
@@ -1718,7 +1717,9 @@ export function createExecutionRunRpcActionExecutor(
         || (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !retainedRunId);
       const { readProtectedRunSettings } = params.context;
       const sessionId = params.context.sessionId;
-      const observesProtectedRun = isProtectedRunObservation(params.context, actionId);
+      const request = readRecord(input);
+      const observesProtectedRun = isProtectedRunObservation(params.context, actionId)
+        || (actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 && request.resume !== true && hasProtectedObservationScope(params.context));
       const boundAgentCaller = isBoundAgentRunCaller(sessionId, callerContext);
       const stopsProtectedRun = boundAgentCaller && !observesProtectedRun && hasProtectedObservationScope(params.context)
         && findActionSpec(actionId)?.bindings?.rpcMethod === SESSION_RPC_METHODS.EXECUTION_RUN_STOP;
@@ -1740,23 +1741,20 @@ export function createExecutionRunRpcActionExecutor(
       let heldReviewRunKey: RunInvocation['heldReviewRunKey'];
       let heldStartEnvironment: RunInvocation['heldStartEnvironment'];
       const signedStart = callerContext?.callerInputAuthorization?.binding;
-      const readsProtectedSettings = !observesProtectedRun && readProtectedRunSettings !== undefined
-        && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
       const encryptedGuestRun = signedStart !== undefined && startsEncryptedForeignRunV1(signedStart);
-      const request = readRecord(input);
       const handoverCaller = withoutSessionOwnerReceipt(params.context.sessionId, callerContext);
       // The daemon may reach the guest's Session with an automation ceiling on its local RPC.
       // The signed start it admitted has its own request ID and private file.
-      const resumesByMessage = actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 && request.resume === true;
+      const resumesKeptRun = isKeptRunContinuationActionIdV1(actionId) && request.resume === true;
       const admittedLocalStart = handoverCaller?.bypassApprovals === true
         && isPresentUserHostInvocation({ ...handoverCaller, authority: 'present_user' });
       if (params.context.sessionId !== null && handoverCaller?.actionRequestId && !handoverCaller.agentAuthoredContent
         && (admittedLocalStart || isPresentUserHostInvocation(handoverCaller) || isHomeAdmittedPresentUserHostInvocation(handoverCaller, actionId))
-        && (actionId === EXECUTION_RUN_START_ACTION_ID_V1 || resumesByMessage || readReviewRunRequestV1(actionId, request))) {
+        && (actionId === EXECUTION_RUN_START_ACTION_ID_V1 || resumesKeptRun || readReviewRunRequestV1(actionId, request))) {
         const handover = await takeRunStartHandoverForSession(handoverCaller.actionRequestId);
         heldReviewRunKey = handover?.review;
         heldStartEnvironment = handover?.startEnvironment;
-      } else if (params.context.sessionId === null && resumesByMessage && retainedRunId
+      } else if (params.context.sessionId === null && resumesKeptRun && retainedRunId
         && handoverCaller && !handoverCaller.agentAuthoredContent
         && isHomeAdmittedPresentUserHostInvocation(handoverCaller, actionId)) {
         const requester = readRequesterAccountActionTransportContext(handoverCaller.externalActionExecutionAuthorization
@@ -1764,6 +1762,13 @@ export function createExecutionRunRpcActionExecutor(
         const environments = requester?.runSignIns?.startEnvironments;
         if (Array.isArray(environments) && environments.length === 1) heldStartEnvironment = environments[0];
       }
+      const localStarter = handoverCaller?.admittedSessionRunStarter;
+      const continuesWithKeptChoices = actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
+        && resumesKeptRun && (heldStartEnvironment !== undefined
+          || admittedLocalStart && hasProtectedObservationScope(params.context)
+          && localStarter && localStarter.sessionId === sessionId && localStarter.accountId === params.context.runtimeAccountId);
+      const readsProtectedSettings = !observesProtectedRun && !continuesWithKeptChoices && readProtectedRunSettings !== undefined
+        && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
       if (readsProtectedSettings || encryptedGuestRun) {
         try {
           if (readsProtectedSettings) protectedSettings = await readProtectedRunSettings(callerContext);
@@ -1810,7 +1815,7 @@ export function createExecutionRunRpcActionExecutor(
       // Account governance precedes Project custody/preparation. A disabled
       // Action must still report its own policy result without a launch context.
       try {
-        if (!observesProtectedRun && !protectedSettings) {
+        if (!observesProtectedRun && !continuesWithKeptChoices && !protectedSettings) {
           await params.context.resolveAccountSettings?.(actionId, { allowCacheFallback });
         }
       } catch (error) {
