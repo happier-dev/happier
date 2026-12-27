@@ -160,7 +160,7 @@ function requestTargetsQualifiedConnectedAccountGroup(params: Readonly<{
   }
 }
 
-export const CLAUDE_SUBSCRIPTION_SERVICE_ID = 'claude-subscription' satisfies ConnectedServiceId;
+export const CLAUDE_SUBSCRIPTION_SERVICE_ID = 'claude-subscription' as const satisfies ConnectedServiceId;
 export const CLAUDE_CODE_E2E_OAUTH_SCOPE =
   'user:inference user:profile user:sessions:claude_code user:mcp_servers user:file_upload';
 
@@ -839,7 +839,7 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
     return {
       server: homeRequestProxy ? { ...server, stop: async () => {
         try {
-          await homeRequestProxy.stop();
+          await homeRequestProxy?.stop();
         } finally {
           await server.stop();
         }

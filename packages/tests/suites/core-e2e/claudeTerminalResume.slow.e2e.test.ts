@@ -227,7 +227,7 @@ it('answers Home input when another pool is created with the same Claude account
   const beforePrompt = await answerCount();
   await enqueue(prompt);
   await expect.soft(waitForAnswer(beforePrompt, prompt)).resolves.toBeUndefined();
-  expect.soft((await readPending()).map(({ localId, status }) => ({ localId, status }))).toEqual([]);
+  expect.soft((await readPending())?.map(({ localId, status }) => ({ localId, status }))).toEqual([]);
   expect.soft((await readTranscript()).filter(row =>
     row.includes('"type":"connected-service-account-switch-attempt"')
     && row.includes('"errorCode":"restart_disallowed_by_execution_policy"'))).toEqual([]);
