@@ -69,6 +69,7 @@ import { useSessionWorkflowRunChip } from "@/components/sessions/agents/launch/u
 import { useSessionAccessComposerChip } from "@/components/sessions/access/useSessionAccessComposerChip";
 import { openPluginContributedAction, openPluginContributedActionSessionReference } from "@/components/plugins/actions/openPluginContributedAction";
 import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { type PluginContributedActionController, type PluginContributedActionDescriptor, type PluginContributedActionOpenOutcome } from "@/components/plugins/actions/pluginContributedActionController";
 import { useSessionConnectedServicesAuthSwitch } from "@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch";
 import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabilities/useSessionCapabilitiesChip";
@@ -6528,6 +6529,13 @@ export function useSessionComposerController({
             && typeof ownerMetadata?.connectedServicesUpdatedAt === 'number'
             && ownerMetadata.connectedServicesUpdatedAt > startFailureNotice.issue.occurredAt
             ? sessionConnectedServicesAuthSwitch.nativeSourceLabel : null;
+        const lastTurnFailureText = sessionStatus.awareness.operational.reasons.includes('failed')
+            ? describeSessionLastTurnFailure(sessionRuntimeStatusSource.lastRuntimeIssue) : null;
+        const readerTurnFailureText = isReadOnly
+            && sessionRuntimeStatusSource.viewer?.follow.follows === false
+            && isSessionAwarenessContentReadableV1(sessionStatus.awareness.encryption)
+            && (sessionStatus.state !== 'failed' || !shouldShowInput || !draftsAdmitted)
+            ? lastTurnFailureText : null;
         // An announced stop and its Keep running outrank the footer's terminal and external Agent lines, which
         // return once the stop is withdrawn. Without a composer there is no status line to say it, so they stay.
         const footerYieldsToGuardStop = shouldShowInput && draftsAdmitted && guardComposerState?.kind === 'warning';
@@ -6546,8 +6554,6 @@ export function useSessionComposerController({
         React.useEffect(() => {
             if (composerNotice !== null && activeStatusBadgeKey === SESSION_WORK_STATE_STATUS_BADGE_KEY) setActiveStatusBadgeKey(null);
         }, [activeStatusBadgeKey, composerNotice]);
-        const lastTurnFailureText = sessionStatus.awareness.operational.reasons.includes('failed')
-            ? describeSessionLastTurnFailure(sessionRuntimeStatusSource.lastRuntimeIssue) : null;
         const { notice: homeNotice, reportUnanswered: reportHomeUnanswered } = useSessionHomeUnusableNotice(sessionRouteServerId);
         reportHomeUnansweredRef.current = reportHomeUnanswered;
         const homeNoticeText = homeNotice?.line ?? null;
@@ -6595,7 +6601,7 @@ export function useSessionComposerController({
             sessionStatusState: sessionStatus.state,
             sessionStatusText: sessionStatus.statusText,
             waitingForRunSetupAnswer: sessionStatus.waitingForRunSetupAnswer,
-            lastTurnFailureText,
+            lastTurnFailureText: readerTurnFailureText ? null : lastTurnFailureText,
             sessionStatusColor: sessionStatus.statusColor,
             sessionStatusDotColor: sessionStatus.statusDotColor,
             sessionStatusPulsing: sessionStatus.isPulsing === true,
@@ -6685,6 +6691,7 @@ export function useSessionComposerController({
             sessionStatus.statusText,
             sessionStatus.waitingForRunSetupAnswer,
             lastTurnFailureText,
+            readerTurnFailureText,
         ]);
         // A Session in trouble offers one contextual Ask Happier beside its status (D33); the
         // visible screen travels as safe context, and nothing starts before Send.
@@ -7379,6 +7386,12 @@ export function useSessionComposerController({
             machineId={agentCatalogMachineId} modelId={routingHintModelId} serverId={sessionRouteServerId ?? undefined} accountScope={sessionAccountScope} />
         : undefined, [currentSessionAgentCatalogEntry, boundConnectedServices, agentCatalogMachineId, routingHintModelId, sessionRouteServerId, sessionAccountScope]);
     const hasComposerInput = shouldShowInput && draftsAdmitted;
+    const inactiveFooterNotice = shouldShowInput || (sessionMachineAccessRemoved && inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn')
+        ? null : bottomNotice;
+    const chatFooterNotice = readerTurnFailureText
+        ? { title: readerTurnFailureText, body: inactiveFooterNotice
+            ? [inactiveFooterNotice.title, inactiveFooterNotice.body].filter(Boolean).join('\n') : '' }
+        : inactiveFooterNotice;
     const placeSideQuestionInFooter = !hasComposerInput && ownsComposerSeat && !isEncryptedSessionLocked && sideQuestionEntryScope !== null;
     const sideQuestionOpen = sideQuestion?.open === true;
     const footerSideQuestion = React.useMemo(() => placeSideQuestionInFooter && sideQuestionBadge ? (
@@ -9849,8 +9862,7 @@ export function useSessionComposerController({
         machineName,
         inactiveUi,
         isLocallyAttached,
-        shouldShowInput,
-        bottomNotice,
+        chatFooterNotice,
         followBottomIntentSeq,
         handleEditPendingMessage,
         readVisibleComposerText,

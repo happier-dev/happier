@@ -3294,6 +3294,27 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen).props).toMatchObject({ isSendDisabled: true, submitDisabledReason: 'session.sharing.viewOnlyMode' });
   });
 
+  it.each(['running', 'stopped'] as const)('shows the failed turn when an unfollowed view-only collaborator opens the %s Session', async state => {
+    const now = Date.now();
+    featureEnabledState['execution.runs'] = true;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      accessLevel: 'view',
+      access: createSessionAccessFixture('view'),
+      active: state === 'running',
+      activeAt: now,
+      presence: state === 'running' ? 'online' : now,
+      metadata: state === 'running' ? storageState.sessions.s1.metadata : null,
+      latestTurnStatus: 'failed',
+      latestTurnStatusObservedAt: now,
+      viewer: createSessionViewerFixture(),
+    };
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    expect(findAgentInput(screen)?.props.isSendDisabled ?? null).toBe(state === 'running' ? true : null);
+    expect(screen.getTextContent()).toContain('status.lastTurnFailed');
+  });
+
   it('dismisses the stale-runner notice when restart reports already current', async () => {
     installStaleSessionRunnerStatus();
     restartStaleSessionRunnerSpy.mockResolvedValueOnce({ ok: true, status: 'already_current', sessionId: 's1' });

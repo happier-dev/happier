@@ -2390,8 +2390,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     machineName,
     inactiveUi,
     isLocallyAttached,
-    shouldShowInput,
-    bottomNotice,
+    chatFooterNotice,
     followBottomIntentSeq,
     handleEditPendingMessage,
     readVisibleComposerText,
@@ -2720,9 +2719,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
               {footerYieldsToGuardStop ? null : (
                   <SessionChatFooter
                       sessionId={sessionId}
-                      // With a composer on screen its status line states this cause once; the notice
-                      // speaks only where no composer does (a Session that cannot take input).
-                      bottomNotice={shouldShowInput || (sessionMachineAccessRemoved && inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn') ? null : bottomNotice}
+                      bottomNotice={chatFooterNotice}
                       controlledByUserOverride={isLocallyAttached}
                       controlSwitchTo={controlSwitchTo}
                       onRequestSwitchToRemote={isHiddenSystemSessionSession || session.historicalContentReadOnly || !canReleaseLocalControl ? undefined : handleRequestSwitchToRemote}
