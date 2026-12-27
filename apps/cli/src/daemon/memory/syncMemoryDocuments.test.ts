@@ -69,6 +69,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   setSessionDetailUnavailable: (unavailable: boolean) => void;
   setInventoryState: (state: 'paged' | 'incomplete' | 'unreadable' | 'archived') => void;
   setSessionCount: (count: number) => void;
+  setRecipientSessionIndex: (index: number) => void;
   setSessionProject: (index: number, projectKey: string) => void;
   publishSessionProjects: () => void;
   setProjectSelectionSupported: (supported: boolean) => void;
@@ -130,6 +131,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   let sessionDetailUnavailable = false;
   let inventoryState: 'paged' | 'incomplete' | 'unreadable' | 'archived' | undefined;
   let sessionCount = 1;
+  let recipientSessionIndex: number | undefined;
   let publishedSessionProjects = false;
   let projectSelectionSupported = true;
   const fetchProjectFeatures = vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({
@@ -158,6 +160,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
         : { storedContentMode: 'plain' } as const),
       agentState: null, metadata: { ...createTestMetadata({ machineId: 'session-machine', path: '/container/checkout',
       sessionWorkspaceLocationV1: { v: 1, machineId: 'session-machine', agentPath: '/container/checkout', machinePath: '/remote/repo' } }),
+      ...(memory && index === 0 ? { bot: { kind: 'bot' } as const, createdAsBot: true as const } : {}),
       workspaceId: sessionProjects.has(index) ? `checkout-${sessionProjects.get(index)}` : 'checkout',
       projectId: sessionProjects.get(index) ?? 'project',
       ...((sessionWorks.get(index) ?? sessionWork) ? { work: sessionWorks.get(index) ?? sessionWork } : {}) } });
@@ -171,6 +174,11 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
         ownerMetadata: fields.ownerMetadataValue, randomBytes: length => new Uint8Array(length).fill(3),
       }) : fields.ownerMetadata, agentState: fields.agentState, agentStateVersion: 0 };
+    if (index === recipientSessionIndex) {
+      const { ownerMetadata: _ownerMetadata, ...sharedRecord } = record;
+      return { ...sharedRecord, agentState: null,
+        share: { accessLevel: 'view' as const, canApprovePermissions: false } };
+    }
     if (!legacySessionProjection) return record;
     const { ownerMetadata: _ownerMetadata, metadataLayoutVersion: _metadataLayoutVersion, ...legacyRecord } = record;
     return { ...legacyRecord, ...legacySessionProjection };
@@ -313,6 +321,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
       setSessionDetailUnavailable: unavailable => { sessionDetailUnavailable = unavailable; },
       setInventoryState: state => { inventoryState = state; },
       setSessionCount: count => { sessionCount = count; },
+      setRecipientSessionIndex: index => { recipientSessionIndex = index; },
       setSessionProject: (index, projectKey) => { sessionProjects.set(index, projectKey); },
       publishSessionProjects: () => { publishedSessionProjects = true; },
       setProjectSelectionSupported: supported => { projectSelectionSupported = supported; resetServerFeaturesClientForTests(); },
@@ -633,6 +642,20 @@ it.each([false, true])('admits readable owner context independently of unavailab
       .toHaveLength(1);
     if (memory && scope.state === 'ready') expect(scope.preparation?.[0]?.loadedFactIds).toEqual(['key']);
   }, 'daemon-machine', memory);
+});
+
+it('finds an owned Bot Memory document globally alongside a layout-1 recipient Session', async () => {
+  await withCurrentDocumentFixture(async ({ dbPath, prepare, setSessionCount, setRecipientSessionIndex }) => {
+    const { searchTier2Memory } = await import('./searchMemory');
+    const search = () => searchTier2Memory({ dbPath,
+      query: { v: 1, query: 'Topic-only', scope: { type: 'global' }, mode: 'deep', corpora: ['documents'] },
+      previewChars: 200, resolveDocuments: scope => prepare({ scope }) });
+    const expected = { ok: true, documents: { state: 'ready' }, hits: [expect.objectContaining({ type: 'artifact', summary: 'Topic-only fact' })] };
+    expect(await search()).toMatchObject(expected);
+    setSessionCount(2);
+    setRecipientSessionIndex(1);
+    expect(await search()).toMatchObject(expected);
+  }, 'session-machine', true);
 });
 
 it.each(['incomplete', 'unreadable'] as const)('retains prior documents without publishing %s Session inventory as complete coverage', async state => {

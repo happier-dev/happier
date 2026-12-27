@@ -159,7 +159,8 @@ export async function syncMemoryDocuments(params: Readonly<{
         let profileCatalogRefreshed = false;
         const admit = async (session?: RawSessionRecord) => {
           const sessionId = session?.id;
-          const ownsSession = !!session && readSessionAccessProjectionRoleV1(session) === 'owner'
+          const role = session && readSessionAccessProjectionRoleV1(session);
+          const ownsSession = !!session && role === 'owner'
             && (session.ownerAccountId === undefined || session.ownerAccountId === home.accountId);
           nextPhase('session_metadata');
           currentSessionId = sessionId;
@@ -167,6 +168,9 @@ export async function syncMemoryDocuments(params: Readonly<{
           let machineId = params.machineId;
           if (session) {
             if (!params.includeArchivedSessions && session.archivedAt != null) return;
+            // Layout-1 recipient projections intentionally omit Account-owned context.
+            if (params.scope.type === 'global' && role === 'recipient'
+              && session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) return;
             if (project && projectScope) {
               // The Home's accepted key is independent of owner metadata availability.
               const published = matchSessionProjectScopeV1(null, project.serverId, projectScope, undefined,
