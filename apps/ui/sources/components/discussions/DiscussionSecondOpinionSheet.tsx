@@ -41,6 +41,8 @@ import { executableParticipantOptionId } from './useExecutableParticipantSection
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
+import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
@@ -720,6 +722,7 @@ export function SecondOpinionNotice(props: Readonly<{
       title={t('session.collaboration.discussion.secondOpinion.previewChanged')} /></View>;
   }
   const { errorCode } = failure;
+  const accessRefusal = SessionAccessErrorCodeV1Schema.safeParse(errorCode);
   const start = readSessionSpawnNewFailure(failure);
   const agentId = start && 'agentId' in start && typeof start.agentId === 'string' ? start.agentId : null;
   const machineName = getMachineSentenceName(machine);
@@ -729,6 +732,7 @@ export function SecondOpinionNotice(props: Readonly<{
         agentTitle: resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title, machineName })
     // The question may already stand in the Discussion; without a known cause that is what the person needs to hear.
     : resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)
+        : accessRefusal.success ? presentSessionAccessReason(accessRefusal.data).message
         : pending && (pending.stage === 'ask' || pending.stage === 'workflow' || errorCode === 'outcome_unknown')
           ? t('session.collaboration.discussion.secondOpinion.pending') : t('session.collaboration.discussion.secondOpinion.failed'),
       { machine: { displayName: machineName } });

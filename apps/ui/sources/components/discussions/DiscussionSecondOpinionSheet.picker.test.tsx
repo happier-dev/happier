@@ -1113,13 +1113,15 @@ it.each([
     () => `${t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'Review computer' })} ${t('machineAgents.signInOrSwitchMachine', { agent: 'Claude' })}`, true],
   ['target_unavailable', { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
     details: { reason: 'machine_installation_missing', requiredFact: 'machine_installation', remedy: 'register_machine' } }, null, false],
+  ['session_access_external_sharing_disabled', undefined,
+    () => `${t('teams.settings.externalSharingSection')}: ${t('teams.policy.externalSharingDisabled')}`, false],
 ] as const)('words the refusal of a reviewer that could not start (%s) and leads to its repair', async (errorCode, failure, words, signIn) => {
   await setUpBoundary();
   const { SecondOpinionNotice } = await import('./DiscussionSecondOpinionSheet');
   const serverId = boundary.serverIds[1]!;
   storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [createMachineFixture({ id: 'review-machine',
     metadata: { ...createMachineFixture().metadata!, displayName: 'Review computer' } })] } });
-  const outcome = { kind: 'succeeded' as const, value: { status: 'pending' as const, stage: 'invite' as const, errorCode, failure, grantedAccountIds: [] } };
+  const outcome = { kind: 'succeeded' as const, value: { status: 'pending' as const, stage: 'invite' as const, errorCode, ...(failure ? { failure } : {}), grantedAccountIds: [] } };
   const screen = await renderScreen(<SecondOpinionNotice serverId={serverId} working={false} result={{ operation: 'second_opinion', outcome }}
     reviewers={[{ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work', presetName: 'Code' },
       placement: { executionTarget: { serverId, machineId: 'review-machine' }, directory: { kind: 'managed' } } }]} />);
