@@ -1,5 +1,6 @@
 import type { ActionExecutorDeps, ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { ActionExecuteFailureSchema, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionDeleteResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
@@ -16,6 +17,7 @@ const failure = (errorCode: string): ActionExecuteResult => ({ ok: false, errorC
 
 /** Consumes the original admitted deletion; Account authority is never reconstructed after DELETE. */
 export function createNativeSessionDeleteAction(input: Readonly<{
+    machineId: string;
     ingress: RpcHandlerContext;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     isSessionActive(sessionId: string): Promise<boolean>;
@@ -55,15 +57,36 @@ export function createNativeSessionDeleteAction(input: Readonly<{
                 // Home can report active once more; never replay prepared teardown.
                 return undefined;
             }, request.sessionMetadata);
-            if (result.ok && prepared) for (const directory of prepared.directories) {
-                // A link that couldn't be ended here stays visible in its Project; the folder still goes in one step.
-                await input.stopLinksOfFolder?.(directory).catch(error => {
-                    logger.warn('[SESSION DELETE] Could not end the sync of the deleted Session folder', { sessionId: request.input.sessionId, error });
-                });
+            if (!result.ok) return result;
+            const deleted = SessionDeleteResultSchema.safeParse(result.result);
+            if (!deleted.success) return result; // A Stop approval can still be pending.
+
+            if (prepared) {
+                for (const directory of prepared.directories) {
+                    // A link that couldn't be ended here stays visible in its Project; the folder still goes in one step.
+                    await input.stopLinksOfFolder?.(directory).catch(error => {
+                        logger.warn('[SESSION DELETE] Could not end the sync of the deleted Session folder', { sessionId: request.input.sessionId, error });
+                    });
+                }
+                let removals;
+                try { removals = await prepared.remove(); }
+                catch (error) {
+                    logger.warn('[SESSION DELETE] Could not remove the deleted Session folder', { sessionId: request.input.sessionId, error });
+                    return { ...result, result: { ...deleted.data, filesNotRemoved: { machineId: input.machineId } } };
+                }
+                for (const removal of removals) {
+                    try { removal.settle('deleted'); }
+                    catch (error) {
+                        logger.warn('[SESSION DELETE] Could not settle the removed Session folder', { sessionId: request.input.sessionId, error });
+                    }
+                }
             }
-            if (result.ok && prepared) for (const removal of await prepared.remove()) removal.settle('deleted');
-            if (result.ok && !await input.retireRequesterCustody(request.input.sessionId)) {
-                return failure('requester_session_custody_unavailable');
+            try {
+                if (!await input.retireRequesterCustody(request.input.sessionId)) {
+                    logger.warn('[SESSION DELETE] Could not retire requester custody', { sessionId: request.input.sessionId });
+                }
+            } catch (error) {
+                logger.warn('[SESSION DELETE] Could not retire requester custody', { sessionId: request.input.sessionId, error });
             }
             return result;
         } catch (error) {
@@ -72,6 +95,10 @@ export function createNativeSessionDeleteAction(input: Readonly<{
             const parsed = ActionExecuteFailureSchema.safeParse({ ok: false, errorCode, error: errorCode,
                 ...(details === undefined ? {} : { details }) });
             return parsed.success ? parsed.data : failure(errorCode);
-        } finally { await prepared?.dispose(); }
+        } finally {
+            await prepared?.dispose().catch(error => {
+                logger.warn('[SESSION DELETE] Could not dispose of prepared Session directory removal', { sessionId: request.input.sessionId, error });
+            });
+        }
     };
 }

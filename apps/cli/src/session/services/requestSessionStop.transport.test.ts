@@ -650,7 +650,7 @@ describe('requestSessionStop machine transport', () => {
     const settings = variant === 'stop-require' ? requiringStop : normalizeActionsSettingsV1({ v: 1 });
     const operations = createHostActionOperationRuntime({ machineId: 'owning-machine',
       resolveAccountId: async () => 'delete-owner' });
-    const nativeDelete = createNativeSessionDeleteAction({ ingress: { signal: new AbortController().signal },
+    const nativeDelete = createNativeSessionDeleteAction({ machineId: 'owning-machine', ingress: { signal: new AbortController().signal },
       // This Session has no managed directory or member process to retire.
       resolveRuntime: async () => { throw new Error('Unexpected Project runtime for an unmanaged Session'); },
       isSessionActive: async () => active,

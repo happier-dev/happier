@@ -4132,7 +4132,7 @@ export class ApiMachineClient {
             return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         }
         const { createNativeSessionDeleteAction } = await import('@/daemon/sessions/sessionDeleteAction');
-        return createNativeSessionDeleteAction({ ingress,
+        return createNativeSessionDeleteAction({ machineId: this.machine.id, ingress,
             resolveRuntime: context => this.resolveProjectFiniteRuntime(context),
             isSessionActive: registration.isSessionActive,
             stopLinksOfFolder: async directory => this.lifecycleDependencies.workspaceSync?.stopLinksOfFolder?.(directory, ingress),

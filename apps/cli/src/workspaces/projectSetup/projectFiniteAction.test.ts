@@ -3,6 +3,7 @@ import axios from 'axios';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { mkdtemp, mkdir, rm, writeFile, readFile, access, cp, chmod, realpath } from 'node:fs/promises';
+import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -4011,7 +4012,7 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
     });
 
-    it.each(['removed', 'home-refused', 'cleanup-refused'] as const)('retains native Session bytes through Home refusal and settles only removal (%s)', async outcome => {
+    it.each(['removed', 'home-refused', 'cleanup-refused', 'removal-refused'] as const)('settles native Session deletion and directory removal (%s)', async outcome => {
         const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
         const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
         const home = await mkdtemp(join(tmpdir(), 'finite-session-removal-'));
@@ -4021,6 +4022,13 @@ describe('authenticated finite Project Action owner', () => {
         const directories = createManagedSessionDirectories({});
         const allocation = await directories.materializeForFreshSpawn({ sessionCreationTag: 'native-session-remove' });
         await directories.bind({ allocationId: allocation.allocationId, sessionId: 'managed-session' });
+        const rename = fs.rename;
+        const renameBoundary = vi.spyOn(fs, 'rename').mockImplementation(async (source, destination) => {
+            if (outcome === 'removal-refused' && source === allocation.directory) {
+                throw Object.assign(new Error('Directory is locked'), { code: 'EACCES' });
+            }
+            return rename(source, destination);
+        });
         await cp(join(h.root, '.happier'), join(allocation.directory, '.happier'), { recursive: true });
         await writeFile(join(allocation.directory, 'kept'), 'private-session-bytes');
         h.workspaceRefs[0]!.rootPath = allocation.directory;
@@ -4039,7 +4047,7 @@ describe('authenticated finite Project Action owner', () => {
         let custodyRetired = false;
         let receiverResult: unknown;
         const executor = createActionExecutor({
-            sessionDelete: createNativeSessionDeleteAction({ ingress: h.context,
+            sessionDelete: createNativeSessionDeleteAction({ machineId: h.runtime.machineId, ingress: h.context,
                 resolveRuntime: async () => ({ ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({
                     rpcContext: h.context, hostHomeServerIdentityId: 'home' }) }),
                 isSessionActive: async () => false,
@@ -4099,6 +4107,14 @@ describe('authenticated finite Project Action owner', () => {
                     operationId: 'operation', workspace: { workspaceId: 'accepted', rootPath: allocation.directory },
                     removalKind: 'deleted', outcome: 'removed',
                 } } });
+            } else if (outcome === 'removal-refused') {
+                expect(receiverResult).toEqual({ ok: true, result: { success: true, filesNotRemoved: { machineId: scope.machineId } } });
+                expect(homePresent).toBe(false);
+                expect(homeDeletes).toBe(1);
+                expect(custodyRetired).toBe(false);
+                expect(await readFile(join(allocation.directory, 'kept'), 'utf8')).toBe('private-session-bytes');
+                expect(await directories.listRecords()).toMatchObject([{ sessionId: 'managed-session' }]);
+                expect(facts).toEqual([]);
             } else {
                 expect(receiverResult).toMatchObject({ ok: false,
                     errorCode: outcome === 'home-refused' ? 'credential_scope_denied' : 'project_setup_step_failed' });
@@ -4111,6 +4127,7 @@ describe('authenticated finite Project Action owner', () => {
                 expect(facts).toEqual([]);
             }
         } finally {
+            renameBoundary.mockRestore();
             await subscription.dispose();
             await h.operationRuntime.runner.retireProjectFiniteOperations();
             environment.restore(); reloadConfiguration();

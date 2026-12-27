@@ -1,5 +1,5 @@
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
-import { chmod, lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { connect } from 'node:net';
 import { once } from 'node:events';
@@ -28,6 +28,17 @@ import { RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnel, WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { runNativeConfinedWorkspaceSyncApply } from '@/workspaces/sync/workspaceSyncNativeConfinedFileSystem';
+import { createActionExecutor, type ActionExecuteResult } from '@happier-dev/protocol/actions';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { reloadConfiguration } from '@/configuration';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
+import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { logger } from '@/ui/logger';
+
+let refusedRetirement: Error | undefined;
 
 // Genuine filesystem/process boundaries only. The parent authorizer, framed
 // launch, supervisor, duplex bridge, child and canonical materializer stay real.
@@ -35,7 +46,15 @@ vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const { workspaceCheckoutFilesystemBoundary } = await import('./workspaceCheckoutNative.testkit');
   const filesystem = workspaceCheckoutFilesystemBoundary(actual);
-  return { ...filesystem, readdir: (...args: Parameters<typeof actual.readdir>) => {
+  return { ...filesystem, async open(path: Parameters<typeof actual.open>[0], ...args: [Parameters<typeof actual.open>[1], Parameters<typeof actual.open>[2]]) {
+    const pinned = String(path).match(/^(\/proc\/\d+\/fd\/\d+)\/([^/]+)$/);
+    if (pinned && boundary.mounts.length) {
+      const parent = await actual.readlink(pinned[1]);
+      const mount = boundary.mounts.find(entry => entry.path === join(parent, pinned[2]));
+      if (mount) return actual.open(mount.backing, ...args);
+    }
+    return filesystem.open(path, ...args);
+  }, readdir: (...args: Parameters<typeof actual.readdir>) => {
     if (String(args[0]).endsWith('/workspace-sync/resolution')) {
       expect(boundary.identity.getStore()).toBe('member');
       boundary.phases.push('resolution-member');
@@ -318,6 +337,7 @@ vi.mock('@happier-dev/cli-common/process', async importOriginal => {
     if (cwd) return cwd;
     const frame = await readAgentLaunchFrame(Readable.from([input[2].inputBytes], { objectMode: false }), undefined, true);
     expect(frame).toMatchObject({ action: 'retire_operation' });
+    if (refusedRetirement) throw refusedRetirement;
     return { stdout: '', stderr: '' };
   } };
 });
@@ -326,7 +346,82 @@ afterEach(() => {
   const stalled = boundary.phases.length > 0 && !boundary.completed;
   const phases = boundary.phases.join(',');
   boundary.reset();
+  refusedRetirement = undefined;
   if (stalled) throw new Error(`Private checkout fixture did not settle; closed phases: ${phases}`);
+});
+
+it.skipIf(process.platform !== 'linux')('reports member teardown refusal after deleting the Session and its directory', async () => {
+  await withTempDir('member-session-delete-', async home => {
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+    env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'home' });
+    reloadConfiguration();
+    const requesterIdentity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: 'home',
+      requester: { serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation' } };
+    const member = { ...deriveAgentIsolationMemberIdentity(requesterIdentity),
+      agentUid: process.getuid!(), agentGid: process.getgid!() };
+    const { workspaceRoot } = member;
+    const workspaceBacking = join(home, workspaceRoot.slice('/srv/happier'.length));
+    await mkdir(workspaceBacking, { recursive: true });
+    boundary.mounts.push(
+      { path: member.home, backing: home, uid: member.agentUid, gid: member.agentGid, mode: 0o40700 },
+      { path: workspaceRoot, backing: workspaceBacking, uid: member.agentUid, gid: member.agentGid, mode: 0o42770 },
+      { path: '/srv/happier', backing: home, uid: member.agentUid, gid: member.agentGid, mode: 0o40700 },
+    );
+    const snapshot = { enabled: true, status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [workspaceRoot] };
+    const scope = { accountId: 'member', machineId: 'machine' };
+    const operations = createHostActionOperationRuntime({ machineId: scope.machineId,
+      custodyBinding: { serverId: 'home', installationId: 'installation' }, resolveAccountId: async () => scope.accountId });
+    const diagnostic = vi.spyOn(logger, 'warn');
+    try {
+      const directories = createManagedSessionDirectories({ payloadPlacement: { root: workspaceRoot, agentUid: member.agentUid } });
+      const allocation = await directories.materializeForFreshSpawn({ sessionCreationTag: 'member-delete' });
+      await directories.bind({ allocationId: allocation.allocationId, sessionId: 'member-session' });
+      const payloadPath = join(workspaceRoot, 'trash-payload');
+      await directories.retireToTrash({ allocationId: allocation.allocationId, payloadPath });
+      boundary.launch = async (input, output) => {
+        await readAgentLaunchFrame(input);
+        await runWorkspaceEffectWorker([], { input, output, signal: new AbortController().signal, currentDirectory: () => workspaceRoot });
+      };
+      refusedRetirement = Object.assign(new Error('Member teardown unavailable'), { code: 'EACCES' });
+      let homeDeleted = false;
+      let result: ActionExecuteResult | undefined;
+      const executor = createActionExecutor({
+        homeDomainAction: async () => { homeDeleted = true; return { success: true }; },
+        sessionDelete: createNativeSessionDeleteAction({ machineId: scope.machineId, ingress: { signal: new AbortController().signal },
+          resolveRuntime: async () => { throw new Error('Already in Trash'); }, isSessionActive: async () => false,
+          retireRequesterCustody: async () => true,
+          nativeOperationRuntime: { readMemberFolderOwner: async () => requesterIdentity,
+            prepareNativeOperation: input => prepareRequesterNativeOperation({ ...input,
+              preparedIdentity: { kind: 'member', requesterIdentity, snapshot, identity: member } }, {
+              machine: { managedHappierBinaryPath: '/opt/happier/cli/current/happier', read: () => snapshot },
+              homeServerIdentityId: 'home', machineId: scope.machineId, installationId: 'installation',
+            }) },
+        }),
+      });
+      const session = { sessionId: 'member-session' };
+      await operations.observeExecution({ actionId: 'session.delete', input: session, actionRequestId: 'member-delete', response: 'admission',
+        execute: async operation => {
+          result = await executor.execute('session.delete', session, { ...operation, authority: 'present_user',
+            actionCaller: { kind: 'host' }, surface: 'rpc', serverId: 'home', presentUserConfirmation: { actionId: 'session.delete' },
+            actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
+          return result;
+        } });
+      const operation = operations.store.list(scope).items[0]!;
+      const terminal = await operations.runner.waitForTerminal(scope, operation.operationId);
+      expect(homeDeleted, JSON.stringify({ result, terminal, child: boundary.childFailure })).toBe(true);
+      await expect(access(payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await directories.listRecords({ includeTrashed: true })).toEqual([]);
+      expect(result).toMatchObject({ ok: true, result: { success: true } });
+      expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('Could not dispose'), expect.objectContaining({ sessionId: 'member-session' }));
+      expect(boundary.childFailure).toBeUndefined();
+    } finally {
+      boundary.completed = true;
+      diagnostic.mockRestore();
+      await operations.runner.retireProjectFiniteOperations();
+      env.restore();
+      reloadConfiguration();
+    }
+  });
 });
 
 it.skipIf(process.platform !== 'linux')('creates and reopens a worktree from the accepted member checkout without daemon filesystem traversal', async () => {
