@@ -1,7 +1,7 @@
 import { resolveManualUnreadCursorBoundary } from '@happier-dev/protocol/sessions/control/readCursor';
 
 export type SessionReadCursorOperation =
-    | { kind: "advance"; lastViewedSessionSeq: number }
+    | { kind: "advance"; lastViewedSessionSeq: number; startTracking?: true }
     | { kind: "mark-read" }
     | { kind: "mark-unread" };
 

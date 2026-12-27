@@ -11,7 +11,7 @@ import {
     shutdownDbClient,
 } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { createSessionMessage } from "@/app/session/sessionWriteService";
+import { applySessionReadCursorOperation, createSessionMessage } from "@/app/session/sessionWriteService";
 import {
     buildSessionAccessWhere,
     resolveEffectiveSessionAccessWhere,
@@ -325,6 +325,20 @@ describe("Session access persistence provider contract", () => {
                 authentication: presentUserAuthentication,
             })).resolves.toMatchObject({ level: "view" });
 
+            await expect(applySessionReadCursorOperation({ actorUserId: collaborator.id, sessionId: session.id,
+                operation: { kind: "advance", lastViewedSessionSeq: 0, startTracking: true },
+                authentication: presentUserAuthentication,
+            })).resolves.toMatchObject({ ok: true, lastViewedSessionSeq: 0 });
+            await expect(createSessionMessage({
+                actorUserId: owner.id,
+                sessionId: session.id,
+                content: { t: "plain", v: { role: "user", content: { type: "text", text: "hosted input" } } },
+                inputAdmission: "authenticatedAccount",
+                authentication: presentUserAuthentication,
+            })).resolves.toMatchObject({ ok: true });
+            await expect(db.accountSessionReadState.findUnique({
+                where: { accountId_sessionId: { accountId: collaborator.id, sessionId: session.id } },
+            })).resolves.toMatchObject({ lastViewedSessionSeq: 0, unreadSince: expect.any(Date) });
             const directRemoval = await inTx(tx => deleteSessionAccessGrantInTx(tx, {
                 actorAccountId: owner.id,
                 sessionId: session.id,
@@ -337,6 +351,9 @@ describe("Session access persistence provider contract", () => {
                 sessionId: session.id,
                 authentication: presentUserAuthentication,
             })).resolves.toBeNull();
+            await expect(db.accountSessionReadState.count({
+                where: { accountId: collaborator.id, sessionId: session.id },
+            })).resolves.toBe(0);
 
             await db.teamMembership.update({
                 where: { id: collaboratorMembership.id },

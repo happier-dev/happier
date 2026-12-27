@@ -77,6 +77,8 @@ import { lendAccountEncryptionObservation, readAccountEncryptionObservationBindi
     type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { getConcurrentAccountEncryptionObservationBinding } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { createConfiguredSocketRequest } from '@/sync/engine/socket/configuredSocketTransport';
+import { readActivityFollowRuleStoreFacts } from '@/activity/source/createActivityAttentionStoreSourceSelector';
+import { readActivitySessionRuleMatches, type ActivitySessionRuleMatchSource } from '@/activity/source/readActivitySessionRulePolicies';
 import { emitSessionReadCursorUpdateWithServerScope, type SessionReadCursorUpdateAck } from '@/sync/api/session/emitSessionReadCursorUpdateWithServerScope';
 import { ensureSessionRuntimeForPendingInput } from '@/sync/ops';
 import {
@@ -5182,7 +5184,32 @@ class Sync {
         serverId: string,
         sessionId: string,
         suppliedCurrentnessSource?: ReturnType<typeof createOperationAccountCurrentnessSource>,
+        fresh?: boolean,
     ): Promise<void> => {
+        if (!this.isAppliedTransportServer(serverId)) {
+            const authority = await captureServerRequestAuthorityForServerAccountScope({
+                serverId, activeRequest: this.requestViaConfiguredSocket,
+            });
+            try {
+                await refreshSessionListProjection({
+                    serverId, sessionId, accountId: authority.scope.accountId, fresh,
+                    read: {
+                        authority,
+                        activeCredentials: authority.context.credentials!,
+                        activeEncryption: authority.context.encryption,
+                        activeRequest: authority.request,
+                        sessionDataKeys: this.sessionDataKeys,
+                        sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes,
+                        applySessions: this.applySessions,
+                    },
+                    pendingReads: this.sessionByIdHydrationInFlight,
+                    isScopeCurrent: () => this.readSessionAtAddress({ serverId, sessionId }) !== null,
+                    retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope }),
+                    deferHydration: () => this.markSessionStateHydrationDeferred(sessionId),
+                });
+            } finally { await authority.release(); }
+            return;
+        }
         const target = this.getAppliedTransportTarget();
         const credentials = this.credentials;
         const encryption = this.encryption;
@@ -5191,7 +5218,7 @@ class Sync {
             throw new Error('Session projection AccountChange scope is unavailable');
         }
         await refreshSessionListProjection({
-            serverId, sessionId, accountId: this.serverID,
+            serverId, sessionId, accountId: this.serverID, fresh,
             read: {
                 activeCredentials: credentials,
                 activeEncryption: encryption,
@@ -7018,12 +7045,24 @@ class Sync {
         }]);
     }
 
-    async markSessionViewed(addressInput: SessionAddress, opts?: { sessionSeq?: number; pendingActivityAt?: number }): Promise<void> {
+    async markSessionViewed(addressInput: SessionAddress, opts?: {
+        sessionSeq?: number;
+        pendingActivityAt?: number;
+        personalFollowRulesByServerId?: ActivitySessionRuleMatchSource['personalFollowRulesByServerId'];
+    }): Promise<void> {
         const address = normalizeSessionAddress(addressInput.serverId, addressInput.sessionId);
         if (!address) return;
         const { serverId, sessionId } = address;
         const session = this.readSessionAtAddress(address);
-        if (!session || !isSessionPersonallyTrackedForViewer(session)) return;
+        if (!session) return;
+        const tracked = isSessionPersonallyTrackedForViewer(session);
+        const followsByRule = !tracked && session.viewer !== undefined && opts?.personalFollowRulesByServerId !== undefined
+            && readActivitySessionRuleMatches({
+                ...readActivityFollowRuleStoreFacts(storage.getState()),
+                personalFollowRulesByServerId: opts.personalFollowRulesByServerId,
+            }, address, session, Date.now()).length > 0;
+        if (!tracked && !followsByRule) return;
+        const startTracking = followsByRule && session.viewer?.readState.state === 'not_started';
         const usedActiveSession = this.isAppliedTransportServer(serverId);
         const activeCredentials = this.credentials;
 
@@ -7033,8 +7072,8 @@ class Sync {
             : typeof session.lastViewedSessionSeq === 'number' && Number.isFinite(session.lastViewedSessionSeq)
                 ? Math.max(0, Math.trunc(session.lastViewedSessionSeq))
                 : 0;
-        const nextAuthoritativeSeq = Math.max(existingAuthoritativeSeq, sessionSeq);
-        if (nextAuthoritativeSeq > existingAuthoritativeSeq) {
+        const nextAuthoritativeSeq = startTracking ? sessionSeq : Math.max(existingAuthoritativeSeq, sessionSeq);
+        if (startTracking || nextAuthoritativeSeq > existingAuthoritativeSeq) {
             // Pre-viewer Homes retain their released optimistic scalar behavior.
             // Current Homes return the canonical private attention with the ACK.
             if (!session.viewer) this.applyLocalReadCursor(address, nextAuthoritativeSeq);
@@ -7046,11 +7085,12 @@ class Sync {
                 // the applied-Home check, so a Home switch cannot retarget it. Other Homes keep the exact path.
                 const result = this.isAppliedTransportServer(serverId)
                     ? await this.messageTransport.emitWithAck<SessionReadCursorUpdateAck>('update-read-cursor',
-                        { sid: sessionId, lastViewedSessionSeq: nextAuthoritativeSeq }, { timeoutMs: null })
-                    : await emitSessionReadCursorUpdateWithServerScope(address, nextAuthoritativeSeq);
+                        { sid: sessionId, lastViewedSessionSeq: nextAuthoritativeSeq, ...(startTracking ? { startTracking } : {}) },
+                        { timeoutMs: null })
+                    : await emitSessionReadCursorUpdateWithServerScope(address, nextAuthoritativeSeq, ...(startTracking ? [true] as const : []));
                 if (usedActiveSession && this.credentials !== activeCredentials) return;
                 const current = this.readSessionAtAddress(address);
-                if (!current || !isSessionPersonallyTrackedForViewer(current)) return;
+                if (!current || (!followsByRule && !isSessionPersonallyTrackedForViewer(current))) return;
                 const viewer = SessionViewerProjectionV1Schema.safeParse(result.viewer);
                 if (viewer.success) {
                     this.retireSessionListSnapshot(serverId);
@@ -7078,8 +7118,14 @@ class Sync {
                         ? Math.max(0, Math.trunc(result.lastViewedSessionSeq))
                         : nextAuthoritativeSeq;
                     this.applyLocalReadCursor(address, acknowledgedSeq);
-                } else {
-                    this.sessionsSync.invalidate();
+                } else if (result.result === 'success') {
+                    this.retireSessionListSnapshot(serverId);
+                    const loaded = storage.getState().sessions[sessionId];
+                    if (loaded && areServerProfileIdentifiersEquivalent(loaded.serverId, serverId)) {
+                        await this.ensureSessionVisibleForMessageRoute(sessionId, { serverId, fresh: true, hydrateMessages: false });
+                    } else {
+                        await this.refreshSessionListRowProjection(serverId, sessionId, undefined, true);
+                    }
                 }
             } catch {
                 // A failed observation publish is retried by subsequent viewing/sync.

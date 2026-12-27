@@ -259,6 +259,18 @@ export async function initializeSessionOwnerReadStateInTx(
     });
 }
 
+/** Access loss ends the recipient's private observation of that Session. */
+export async function removeRevokedViewerReadStatesInTx(
+    tx: Tx,
+    accountIdsBySession: ReadonlyMap<string, readonly string[]>,
+): Promise<void> {
+    const recipients = [...accountIdsBySession].flatMap(([sessionId, accountIds]) =>
+        accountIds.map(accountId => ({ sessionId, accountId })));
+    for (const chunk of portableQueryChunks({ values: recipients, bindingsPerValue: 2 })) {
+        await tx.accountSessionReadState.deleteMany({ where: { OR: [...chunk] } });
+    }
+}
+
 /**
  * Seeds a fresh baseline from the Session snapshot held by the tracking or
  * cursor admission owner.
@@ -507,10 +519,26 @@ export async function advanceCaughtUpViewerReadCursorsInTx(
 export async function stampViewerUnreadEntryInTx(
     tx: ReadStateClient & SessionReader,
     params: Readonly<{ sessionId: string; visibleSessionSeq: number; at: Date; ownerAccountId?: string;
-        activelyFollowingAccountIds?: readonly string[] }>,
+        activelyFollowingAccountIds?: readonly string[]; openedReaders?: Readonly<{ ownerAccountId: string }> }>,
 ): Promise<number> {
     const visible = normalizeReadSeq(params.visibleSessionSeq) ?? 0;
     if (visible <= 0) return 0;
+    if (params.openedReaders) {
+        const { count } = await tx.accountSessionReadState.updateMany({
+            where: {
+                sessionId: params.sessionId,
+                unreadSince: null,
+                lastViewedSessionSeq: { lt: visible },
+                account: { status: "active" },
+                OR: [
+                    { accountId: params.openedReaders.ownerAccountId },
+                    { account: { sessionFollows: { none: { sessionId: params.sessionId, following: false } } } },
+                ],
+            },
+            data: { unreadSince: params.at },
+        });
+        return count;
+    }
     const accountIds = [...await listRelevantAccountIdsForSessionBadgeRefreshInTx(tx, params)];
     if (accountIds.length === 0) return 0;
     const pgTx = getPostgresExecuteRawTx(tx);
@@ -851,10 +879,9 @@ async function admitViewerReadCursorOperation(
  * its own frontier. An explicit human mark-read/mark-unread is that reader's
  * own enrolment: for a reader with no frontier yet it seeds only that Account's
  * row at the current ceiling (the same fresh baseline Follow entry uses) before
- * applying the operation. Automatic viewport advances never create a frontier,
- * and owner-or-active-Follow is still what admits automatic stamping, badge
- * refresh, attention and delivery, so no cursor write can enroll an Account in
- * somebody else's unread state and no broad recipient fanout is reachable here.
+ * applying the operation. A first rule-matched opening can seed the same
+ * private frontier at its observed sequence. It uses the advance operation
+ * and leaves Follow Once delivery alone.
  */
 export async function applyViewerReadCursorOperation(params: Readonly<{
     accountId: string;
@@ -942,8 +969,12 @@ async function applyReadCursorOperationInTx(
     const { session, tracked } = admission;
     const visibleSessionSeq = resolveVisibleSessionSeq(session);
     let { current } = admission;
-    if (current === null && params.explicitActorAction && operation.kind !== "advance") {
-        current = await seedViewerReadStateAtCeilingInTx(tx, { accountId, sessionId, lastViewedSessionSeq: visibleSessionSeq });
+    const seeded = current === null && params.explicitActorAction === true && (operation.kind !== "advance" || operation.startTracking);
+    if (seeded) {
+        const lastViewedSessionSeq = operation.kind === "advance"
+            ? resolveSessionReadCursorOperation({ sessionSeq: visibleSessionSeq, currentLastViewedSessionSeq: 0, operation }).nextLastViewedSessionSeq ?? 0
+            : visibleSessionSeq;
+        current = await seedViewerReadStateAtCeilingInTx(tx, { accountId, sessionId, lastViewedSessionSeq });
     }
     if (current === null) return { ok: false, error: tracked ? "internal" : "session-not-tracked" };
 
@@ -1000,14 +1031,23 @@ async function applyReadCursorOperationInTx(
     };
 
     if (!resolved.didChange || typeof nextCursor !== "number") {
-        return buildResult(current, onceCleared);
+        // A first opening is news for the person's other devices; a first manual mark stays as quiet as before.
+        const opened = seeded && operation.kind === "advance";
+        return buildResult(current, opened || onceCleared, opened ? await markActorChanged(current.lastViewedSessionSeq) : undefined);
     }
 
-    const unreadSince = nextCursor >= visibleSessionSeq
-        ? null
-        : operation.kind === "mark-unread"
-            ? new Date()
-            : current.unreadSince ?? new Date();
+    let unreadSince = nextCursor >= visibleSessionSeq ? null : current.unreadSince;
+    if (operation.kind === "mark-unread") {
+        unreadSince = new Date();
+    } else if (operation.kind === "advance" && nextCursor < visibleSessionSeq) {
+        if (tracked) {
+            unreadSince ??= new Date();
+        } else if (unreadSince !== null && await findLatestUnreadAffectingMainTranscriptMessageSeq(
+            sessionId, session, { afterSeq: nextCursor, reader: tx },
+        ) === null) {
+            unreadSince = null;
+        }
+    }
 
     const { count } = await tx.accountSessionReadState.updateMany({
         where: operation.kind === "mark-unread"

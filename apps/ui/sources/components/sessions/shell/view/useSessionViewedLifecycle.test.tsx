@@ -14,7 +14,14 @@ vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => (
     applySessionOrganizationBatch: api.applySessionOrganizationBatch,
 }));
 
-afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
+const followRules = vi.hoisted((): { current: Record<string, unknown> } => ({ current: {} }));
+// The App-wide provider reads these rules over HTTP; only its published value matters here.
+vi.mock('@/activity/source/activityPersonalSessionMembership', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/activity/source/activityPersonalSessionMembership')>(),
+    useActivityFollowRulesByServerId: () => followRules.current,
+}));
+
+afterEach(() => { followRules.current = {}; standardCleanup(); vi.restoreAllMocks(); });
 describe('session viewed reminder lifecycle', () => {
     it('clears the due reminder on focused opening without a read cursor and preserves Keep in Needs attention', async () => {
         const profile = await upsertServerProfile({ serverUrl: 'https://reminder-lifecycle.example' });
@@ -59,6 +66,31 @@ describe('session viewed reminder lifecycle', () => {
         holdManualUnreadForActivation({ sessionId: address.sessionId, sessionSeq: 0,
             activationId: getCurrentSessionViewingActivationId(address.sessionId) });
         await hook.rerender(at('answer-1'));
+        await new Promise(resolve => setTimeout(resolve, 400));
+        expect(viewed).toHaveBeenCalledTimes(2);
+        await hook.unmount();
+    });
+
+    it('keeps a Session marked unread when the Follow rules change, and marks it once when they load late', async () => {
+        await loadSyncSingletonForTests();
+        const { sync } = await import('@/sync/sync');
+        const { holdManualUnreadForActivation, getCurrentSessionViewingActivationId } = await import('@/sync/domains/session/readState/sessionManualUnreadHold');
+        const viewed = vi.spyOn(sync, 'markSessionViewed').mockResolvedValue();
+        const address = { serverId: 'srv_lifecycle', sessionId: 'rule-session' };
+        const input: UseSessionViewedLifecycleInput = { address, surfaceFocused: true, visibleReadSeq: 3 };
+        const publish = () => { followRules.current = { [address.serverId]: { status: 'ready', serverId: address.serverId, accountId: 'account-a', rules: [] } }; };
+        const hook = await renderHook((props: UseSessionViewedLifecycleInput) => useSessionViewedLifecycle(props), { initialProps: input });
+        await vi.waitFor(() => expect(viewed).toHaveBeenCalledTimes(1));
+
+        publish();
+        await hook.rerender({ ...input });
+        await vi.waitFor(() => expect(viewed).toHaveBeenCalledTimes(2));
+        expect(viewed).toHaveBeenLastCalledWith(address, { sessionSeq: 3, personalFollowRulesByServerId: followRules.current });
+
+        holdManualUnreadForActivation({ sessionId: address.sessionId, sessionSeq: 3,
+            activationId: getCurrentSessionViewingActivationId(address.sessionId) });
+        publish();
+        await hook.rerender({ ...input });
         await new Promise(resolve => setTimeout(resolve, 400));
         expect(viewed).toHaveBeenCalledTimes(2);
         await hook.unmount();

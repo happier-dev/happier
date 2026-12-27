@@ -200,10 +200,12 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
     const lifecycle = source?.lifecycle ?? session;
     const runtimeInput = buildPreViewerRuntimeInput(session, nowMs, messages, source, statesCache);
     const runtime = projectUiSessionRuntimeAwareness(runtimeInput);
+    const accessible = session.access?.capabilities.readTranscript === true;
+    const contentAvailable = (source?.metadataLayoutVersion ?? session.metadataLayoutVersion) !== 1 || metadata != null;
+    const readableSeq = resolveSessionListReadableSeq(lifecycle, { latestCommittedMessageSeq: null, latestCommittedMessageCreatedAt: null });
     const project = (readState: ViewerReadStateV1) => resolveSessionPersonalAttentionV1({
-        tracked: true, accessible: session.access?.capabilities.readTranscript === true, accountSuspended: false,
-        contentAvailable: (source?.metadataLayoutVersion ?? session.metadataLayoutVersion) !== 1 || metadata != null,
-        visibleSessionSeq: resolveSessionListReadableSeq(lifecycle, undefined), readState,
+        tracked: true, accessible, accountSuspended: false, contentAvailable,
+        visibleSessionSeq: readableSeq, readState,
         latestReadyEventSeq: lifecycle.latestReadyEventSeq ?? null,
         latestFailureSeq: viewer.latestFailureSeq ?? null,
         hasPrimarySessionFailure: runtime.operational.reasons.includes('failed'),
@@ -216,22 +218,36 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
         discussion: { hasUnread: false, hasMention: false }, attentionStanding: 'none', reminderDue: false,
     });
     const selected = new Set<SessionPersonalAttentionProjectionV1['reasons'][number]>();
-    const select = (projected: SessionPersonalAttentionProjectionV1, readState: ViewerReadStateV1, routePolicies: readonly FollowPolicyV1[]) => projected.reasons.forEach(reason => {
+    const select = (projected: SessionPersonalAttentionProjectionV1, readState: ViewerReadStateV1,
+        routePolicies: readonly FollowPolicyV1[], defaultUnread = false) => projected.reasons.forEach(reason => {
         let event: FollowEventV1 | null = null;
         if (reason === 'failed' || reason === 'permission_required' || reason === 'user_action_required') event = resolveSessionPersonalFollowEventV1(reason);
         else if (reason === 'pending_blocked') event = { kind: 'needs_you', type: 'blocked' };
         else if (reason === 'ready_after_read') event = resolveSessionPersonalFollowEventV1('ready');
         else if (reason === 'unread') {
             const readyAfterRead = readState.state === 'tracking' && (lifecycle.latestReadyEventSeq ?? 0) > readState.lastViewedSessionSeq;
+            // The built-in default carries private unread after opening. Message push and
+            // authored-rule delivery still use their own event policy.
+            if (defaultUnread && !readyAfterRead) {
+                selected.add(reason);
+                return;
+            }
             event = resolveSessionPersonalFollowEventV1(readyAfterRead ? 'ready' : 'message');
         }
         if (event !== null && resolveFollowDeliveryV1({ policies: routePolicies, event }).person.inbox) selected.add(reason);
     });
-    // Authored rules consume only their exact Home projection. Built-in defaults
-    // retain incumbent read-state behavior and have no stored rule identity.
-    const baseline = project(viewer.readState);
-    const baselinePolicies = matches.length ? matches.filter(match => !match.rule).map(match => match.policy) : policies;
-    if (baselinePolicies.length) select(baseline, viewer.readState, baselinePolicies);
+    // The Home stamps the private cursor when a readable main-transcript message arrives.
+    // Turn finishes and failures already have their own committed anchors.
+    const projectOpened = (readState: ViewerReadStateV1) => {
+        const attention = project(readState);
+        return accessible && readState.state === 'tracking' && readState.unreadSince !== null
+            ? addSessionPersonalAttentionReasonV1({ ...attention, presentation: contentAvailable ? 'full' : 'status_only' }, 'unread')
+            : attention;
+    };
+    const defaultPolicies = matches.filter(match => !match.rule).map(match => match.policy);
+    const baseline = projectOpened(viewer.readState);
+    const baselinePolicies = matches.length ? defaultPolicies : policies;
+    if (baselinePolicies.length) select(baseline, viewer.readState, baselinePolicies, defaultPolicies.length > 0);
     if (matches.length) {
         // Live requests retain their incumbent capability checks even when a
         // Home cannot yet provide an original-history boundary for this rule.
@@ -243,7 +259,14 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
             for (const match of matches) {
                 if (!match.rule) continue;
                 const projection = projections.get(match.rule.ruleId);
-                if (projection?.ruleVersion === match.rule.ruleVersion) select(project(projection.readState), projection.readState, [match.policy]);
+                if (projection?.ruleVersion === match.rule.ruleVersion) {
+                    const ruleReadState = projection.readState;
+                    // The inception projection can also carry a date inferred from publication lag.
+                    // Only the matching private stamp represents a readable message.
+                    const hasReadableUnread = viewer.readState.state === 'tracking' && ruleReadState.state === 'tracking'
+                        && viewer.readState.unreadSince !== null && ruleReadState.unreadSince === viewer.readState.unreadSince;
+                    select(hasReadableUnread ? projectOpened(ruleReadState) : project(ruleReadState), ruleReadState, [match.policy]);
+                }
             }
         }
     }

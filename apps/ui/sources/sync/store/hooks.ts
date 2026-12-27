@@ -2788,12 +2788,13 @@ export function useSessionReadyActivity(sessionId: string): {
 export function useSessionVisibleReadSeq(
   sessionId: string,
   params: Readonly<{
+    serverId: string;
     sessionSeq: number | null;
     latestTurnStatus: PrimaryTurnStatusV1 | null | undefined;
   }>,
 ): number | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
+  const serverId = normalizeTrimmedString(params.serverId);
   const { sessionSeq, latestTurnStatus } = params;
   const selector = React.useMemo(() => {
     let previousSessionMessages: StorageState['sessionMessages'][string] | null | undefined;
@@ -2806,7 +2807,7 @@ export function useSessionVisibleReadSeq(
       const session = state.sessions[normalizedSessionId];
       const renderable = readSessionListRowForServerId(
         state.sessionListRowsByServerId,
-        activeServerId,
+        serverId,
         normalizedSessionId,
       );
       if (
@@ -2821,6 +2822,10 @@ export function useSessionVisibleReadSeq(
       previousSession = session;
       previousRenderable = renderable;
 
+      if (session?.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) {
+        previousResult = null;
+        return previousResult;
+      }
       if (!sessionMessages || sessionMessages.isLoaded !== true) {
         previousResult = null;
         return previousResult;
@@ -2855,7 +2860,7 @@ export function useSessionVisibleReadSeq(
       }
       return previousResult;
     };
-  }, [activeServerId, latestTurnStatus, normalizedSessionId, sessionSeq]);
+  }, [serverId, latestTurnStatus, normalizedSessionId, sessionSeq]);
 
   return useStorage(selector, { sessionMessages: [normalizedSessionId] });
 }

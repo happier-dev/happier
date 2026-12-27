@@ -195,6 +195,7 @@ describe('useSessionMessages', () => {
             const hook = await renderHook(() => {
                 renderCount += 1;
                 return useSessionVisibleReadSeq('s-visible', {
+                    serverId: 'server-1',
                     sessionSeq: 12,
                     latestTurnStatus: 'in_progress',
                 });
@@ -271,6 +272,7 @@ describe('useSessionMessages', () => {
             }));
 
             const hook = await renderHook(() => useSessionVisibleReadSeq('s-visible-cache', {
+                serverId: 'server-1',
                 sessionSeq: 12,
                 latestTurnStatus: 'in_progress',
             }), {
@@ -317,6 +319,7 @@ describe('useSessionMessages', () => {
             }));
 
             const hook = await renderHook(() => useSessionVisibleReadSeq('s-empty-visible', {
+                serverId: 'server-1',
                 sessionSeq: 12,
                 latestTurnStatus: 'in_progress',
             }), {
@@ -343,6 +346,7 @@ describe('useSessionMessages', () => {
             storage.getState().applyMessagesLoaded(sessionId);
 
             const hook = await renderHook(() => useSessionVisibleReadSeq(sessionId, {
+                serverId: 'server-1',
                 sessionSeq: storage.getState().sessions[sessionId].seq,
                 latestTurnStatus: storage.getState().sessions[sessionId].latestTurnStatus,
             }), {
@@ -381,6 +385,7 @@ describe('useSessionMessages', () => {
             storage.getState().applySessions([createSessionFixture({ id: sessionId, seq: 14, latestTurnStatus: 'failed' })]);
             storage.getState().applyMessagesLoaded(sessionId);
             const hook = await renderHook(() => useSessionVisibleReadSeq(sessionId, {
+                serverId: 'server-1',
                 sessionSeq: 14, latestTurnStatus: 'failed',
             }), { flushOptions: { cycles: 1, turns: 4 } });
             try {

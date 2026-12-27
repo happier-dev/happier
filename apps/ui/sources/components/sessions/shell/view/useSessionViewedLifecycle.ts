@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { useActivityFollowRulesByServerId } from '@/activity/source/activityPersonalSessionMembership';
+import { readActivityPersonalRuleSnapshot } from '@/activity/source/readActivitySessionRulePolicies';
 import { beginSessionReminderViewing } from '@/sync/ops/sessionOrganization/sessionReminderViewing';
 
 import {
@@ -32,6 +34,14 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
     const address = normalizeSessionAddress(input.address.serverId, input.address.sessionId);
     const serverId = address?.serverId ?? '';
     const sessionId = address?.sessionId ?? '';
+    const personalFollowRulesByServerId = useActivityFollowRulesByServerId();
+    const ruleSnapshot = readActivityPersonalRuleSnapshot({ personalFollowRulesByServerId }, serverId);
+    const readyRuleSnapshot = ruleSnapshot?.status === 'ready' ? ruleSnapshot : undefined;
+    // The snapshot also changes with every accepted event, which must not end this viewing.
+    const readyRuleSnapshotRef = React.useRef(readyRuleSnapshot);
+    readyRuleSnapshotRef.current = readyRuleSnapshot;
+    const rulesReady = readyRuleSnapshot !== undefined;
+    const openedWithRulesRef = React.useRef(false);
     const markViewedTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastMarkedRef = React.useRef<{ sessionSeq: number } | null>(null);
     const pendingMarkRef = React.useRef<{ sessionSeq: number } | null>(null);
@@ -69,8 +79,12 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
         })) {
             return;
         }
+        const rules = readyRuleSnapshotRef.current;
         fireAndForget(
-            sync.markSessionViewed({ serverId, sessionId }, { sessionSeq }).then(() => {
+            sync.markSessionViewed({ serverId, sessionId }, {
+                sessionSeq,
+                ...(rules ? { personalFollowRulesByServerId: { [serverId]: rules } } : {}),
+            }).then(() => {
                 clearManualUnreadHold({ sessionId, activationId: opts.activationId });
             }),
             { tag: 'SessionView.markSessionViewed' },
@@ -101,6 +115,7 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
         lastMarkedRef.current = initialVisibleSeq === null ? null : { sessionSeq: initialVisibleSeq };
         // Opening marks what is there already; only a later answer needs its own mark.
         openedWithProgressRef.current = initialVisibleSeq === null ? null : unseenProgressRef.current;
+        openedWithRulesRef.current = readyRuleSnapshotRef.current !== undefined;
         const cancelMarkViewed = initialVisibleSeq === null
             ? () => {}
             : runAfterInteractionsWithFallback(() => {
@@ -173,6 +188,13 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
         if (!input.surfaceFocused || unseenProgress === null || openedWithProgressRef.current === unseenProgress) return;
         markSessionViewed({ sessionSeq: visibleReadSeqRef.current ?? 0, activationId: activationIdRef.current });
     }, [input.surfaceFocused, markSessionViewed, unseenProgress]);
+
+    React.useEffect(() => {
+        // Rules that load after the opening can be what makes this Session tracked.
+        if (!input.surfaceFocused || !rulesReady || openedWithRulesRef.current || visibleReadSeqRef.current === null) return;
+        openedWithRulesRef.current = true;
+        markSessionViewed({ sessionSeq: visibleReadSeqRef.current, activationId: activationIdRef.current });
+    }, [input.surfaceFocused, markSessionViewed, rulesReady]);
 
     React.useEffect(() => {
         if (!input.surfaceFocused) return;

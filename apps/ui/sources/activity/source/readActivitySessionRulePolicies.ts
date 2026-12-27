@@ -93,8 +93,12 @@ export function readActivityPersonalRuleSnapshot(source: Pick<ActivityAttentionS
     return undefined;
 }
 
-/** Presentation only: no enrollment, viewer mutation, event dispatch or second filter semantics. */
-export function readActivitySessionRuleMatches(source: ActivityAttentionSource, address: SessionAddress, session: SessionPresentationRecord, nowMs: number,
+export type ActivitySessionRuleMatchSource = Pick<ActivityAttentionSource,
+    'personalFollowRulesByServerId' | 'followRuleWorkspaceRefsV1' | 'followRuleTagAssignmentsBySessionKey'
+    | 'followRuleFolderAssignmentsBySessionKey'>;
+
+/** Shared by attention and foreground read observation. */
+export function readActivitySessionRuleMatches(source: ActivitySessionRuleMatchSource, address: SessionAddress, session: SessionPresentationRecord, nowMs: number,
     presentationSource?: SessionListPresentationSource): readonly SessionPersonalRuleMatch[] {
     const ownerMetadata = presentationSource ? readSessionListPresentationOwnerMetadata(presentationSource)
         : 'agentState' in session ? readSessionOwnerMetadataView(session) : readSessionListRenderableOwnerMetadataView(session);

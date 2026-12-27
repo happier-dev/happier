@@ -442,6 +442,82 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
         expect(storage.getState().sessionListRowsByServerId[homeB.id]?.[sessionId]?.lastViewedSessionSeq).toBe(2);
     });
 
+    it.each(['team-default', 'authored', 'access-only', 'unfollowed'] as const)(
+        'observes an open Session using the exact Home rule match (%s)', async (mode) => {
+            const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
+            const { sync } = await import('./sync');
+            const address = activeAddress('shared-rule-session');
+            const viewer = createSessionViewerFixture({
+                follow: { follows: false, notificationLevel: mode === 'unfollowed' ? 'none' : null,
+                    defaultRelationships: { assigned: false, direct: false, team: true, group: false } },
+                readState: { state: 'not_started' },
+            });
+            const shared = { ...createPlainSession({ sessionId: address.sessionId }),
+                ownerAccountId: 'other-person', access: createSessionAccessFixture('edit'), viewer };
+            storage.getState().applySessions([shared]);
+            const options = { sessionSeq: 3, personalFollowRulesByServerId: {
+                [address.serverId]: { status: 'ready' as const, accountId: 'account-a',
+                    defaultPreferences: { assigned: false, direct: false, team: mode !== 'access-only' && mode !== 'authored', group: false },
+                    rules: mode === 'authored' ? [{ ruleId: 'shared-by-anyone', version: 1, receiver: { kind: 'account' as const },
+                        definition: { v: 1 as const, enabled: true, policy: { preset: 'everything' as const },
+                            filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: [address.serverId],
+                                startedBy: ['you', 'other_account', 'triggers', 'agents'] }) } }] : [],
+                },
+            } };
+            const cursorPayloads = () => emitWithAckMock.mock.calls.filter(([event]) => event === 'update-read-cursor').map(([, payload]) => payload);
+
+            await sync.markSessionViewed(address, options);
+            if (mode === 'access-only' || mode === 'unfollowed') {
+                expect(cursorPayloads()).toEqual([]);
+                return;
+            }
+            expect(cursorPayloads()).toEqual([{ sid: address.sessionId, lastViewedSessionSeq: 3, startTracking: true }]);
+            storage.getState().applySessions([{ ...shared, seq: 4, lastViewedSessionSeq: 3, viewer: {
+                ...viewer, readState: { state: 'tracking', lastViewedSessionSeq: 3, unreadSince: 1 },
+            } }]);
+            await sync.markSessionViewed(address, { ...options, sessionSeq: 4 });
+            expect(cursorPayloads()).toHaveLength(2);
+            expect(cursorPayloads()[1]).toEqual({ sid: address.sessionId, lastViewedSessionSeq: 4 });
+        },
+    );
+
+    it.each(['row', 'loaded'] as const)('recovers a saved read cursor on the exact inactive Home (%s)', async (carrier) => {
+        const sessionId = 'recover-b';
+        const homeB = await boundary.addHome('https://read-cursor-b.example.test', 'account-a');
+        const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const before = createSessionViewerFixture({
+            readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: 1 },
+            attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' },
+        });
+        const after = createSessionViewerFixture({
+            readState: { state: 'tracking', lastViewedSessionSeq: 3, unreadSince: null },
+        });
+        const row = { ...createPlainSession({ sessionId }), serverId: homeB.id, viewer: before, lastViewedSessionSeq: 0 };
+        if (carrier === 'loaded') storage.getState().applySessions([row]);
+        storage.getState().applyServerScopedSessionListRows(homeB.id, [createSessionListRenderableSessionFixture(row)], {
+            source: 'rowOnly', mode: 'replace',
+        });
+        const exactRead = vi.fn();
+        requestMock.mockImplementation(async (path: string) => {
+            if (path === `/v2/sessions/${sessionId}`) {
+                exactRead();
+                const detail = createPlainSessionByIdResponseFixture({ ...row, lastViewedSessionSeq: 3 });
+                return Response.json({ ...detail, session: { ...detail.session, viewer: after } });
+            }
+            return undefined;
+        });
+        emitReadCursorWithServerScopeMock.mockResolvedValueOnce({ result: 'success', lastViewedSessionSeq: 3 });
+        const { sync } = await import('./sync');
+        await sync.markSessionViewed({ serverId: homeB.id, sessionId }, { sessionSeq: 3 });
+
+        expect(emitReadCursorWithServerScopeMock).toHaveBeenCalledWith({ serverId: homeB.id, sessionId }, 3);
+        expect(exactRead).toHaveBeenCalledTimes(1);
+        expect(storage.getState().sessionListRowsByServerId[homeB.id]?.[sessionId]?.viewer).toEqual(after);
+        if (carrier === 'loaded') expect(storage.getState().sessions[sessionId]?.viewer).toEqual(after);
+        expect(requestMock.mock.calls.map(([path]) => path)).not.toContain('/v2/sessions');
+    });
+
     it('marks the session locally viewed even when the cursor publish fails', async () => {
         const sessionId = 's_read_hint_local_failure';
         storage.getState().applySessions([createPlainSession({ sessionId })]);

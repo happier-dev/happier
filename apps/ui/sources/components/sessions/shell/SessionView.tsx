@@ -438,6 +438,7 @@ const SessionTranscriptViewedLifecycle = React.memo(function SessionTranscriptVi
     const sessionSeq = useSessionViewShellSessionSeq(sessionId);
     const latestTurnStatus = useSessionViewLatestTurnStatus(sessionId);
     const visibleReadSeq = useSessionVisibleReadSeq(sessionId, {
+        serverId,
         sessionSeq,
         latestTurnStatus,
     });
@@ -446,7 +447,7 @@ const SessionTranscriptViewedLifecycle = React.memo(function SessionTranscriptVi
     useSessionViewedLifecycle({
         address: { serverId, sessionId },
         surfaceFocused,
-        visibleReadSeq,
+        visibleReadSeq: visibleReadSeq ?? (isLoaded ? 0 : null),
         unseenProgress: isLoaded ? unseenProgress : null,
     });
     return null;

@@ -403,6 +403,38 @@ describe('SessionView read cursor on blur', () => {
         await hook.unmount();
     });
 
+    it('sends the opened Home ready position when the active Home has the same Session id', async () => {
+        const sessionId = 'same-session';
+        storage.getState().applyServerScopedSessionListRows(account.home.id, [
+            createSessionListRenderableSessionFixture({ id: sessionId, seq: 9, latestReadyEventSeq: 9 }),
+        ], { source: 'rowOnly', mode: 'append' });
+        storage.getState().applyServerScopedSessionListRows('home-b', [
+            createSessionListRenderableSessionFixture({ id: sessionId, seq: 2, latestReadyEventSeq: 2 }),
+        ], { source: 'rowOnly', mode: 'append' });
+        storage.getState().applyMessagesLoaded(sessionId);
+        const { useSessionVisibleReadSeq } = await import('@/sync/domains/state/storage');
+        const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
+        const address = { serverId: 'home-b', sessionId };
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: account.home.id, seq: 9, latestReadyEventSeq: 9 })]);
+        const hook = await renderHook(() => {
+            const params = { serverId: address.serverId, sessionSeq: 2, latestTurnStatus: null };
+            const visibleReadSeq = useSessionVisibleReadSeq(sessionId, params);
+            useSessionViewedLifecycle({ address, visibleReadSeq, surfaceFocused: true });
+        });
+        try {
+            await act(async () => {});
+            expect(readCursorRequests).toEqual([]);
+            await act(async () => storage.getState().applySessions([
+                createSessionFixture({ id: sessionId, serverId: 'home-b', seq: 2, latestReadyEventSeq: 2 }),
+            ]));
+            await waitForHomeGovernance(() => expect(readCursorRequests).toEqual([
+                { homeUrl: 'https://home-b', input: { sid: sessionId, lastViewedSessionSeq: 2 } },
+            ]));
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('does not mark a raw session seq before the visible seq is ready', async () => {
         applyVisibleFixtureSeq(10);
 

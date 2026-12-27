@@ -951,17 +951,17 @@ existing server path. `submitSessionActivityRemoteAlerts` remains Session-only.
 Account holding `readTranscript` — a direct-share recipient with `view` access included — and
 seeds that Account's own read-state row through the single tracking-entry seam
 (`beginViewerReadTrackingOnFollowEntryInTx`). It writes no Follow relation: choosing to mark a
-Session unread is not choosing to follow it. Automatic tracking keeps the older rule: an
-`advance` or a composed acknowledgement without an existing frontier is refused with
-`session-not-tracked`, because a composed request must never fabricate a baseline. The tracked
-predicate itself is owner-or-active-Follow, resolved through a narrow Follow-fact port, and
-cursor presence is deliberately kept out of it.
+Session unread is not choosing to follow it. An ordinary `advance` or a composed acknowledgement
+without an existing frontier is refused with `session-not-tracked`. Home-side Follow tracking
+still depends on ownership or an active Follow.
 
-Relationship attention defaults are normalized into the Account's default Follow rules; assignment and
-access transactions do not enroll per-Session follows. Current rule matching uses the canonical
-filter and delivery policy, without creating an explicit relation or a read-state baseline.
-Explicit Follow remains a separate choice, and an existing opt-out or retained read frontier
-is not replaced when defaults change. Owner tracking remains implicit.
+Relationship attention defaults are normalized into the Account's default Follow rules. Assignment
+and access changes can make a Session match. The App uses the same canonical rule matcher for
+Activity and foreground viewing. On first open, a current match uses the existing read-cursor
+advance to start at the sequence the App observed, bounded by the Home's publication ceiling.
+Later opens advance that position. The automatic advance leaves Follow Once receipts intact.
+Unfollow takes precedence, and loss of transcript access retires the recipient's read position.
+A re-granted default starts again on first open. Owner tracking remains implicit.
 
 Activity on a Home advertising Account Follow candidates pages through readable
 Sessions with retained Account Changes since rule inception or possible open

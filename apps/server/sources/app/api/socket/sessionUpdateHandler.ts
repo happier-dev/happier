@@ -1640,7 +1640,7 @@ export function sessionUpdateHandler(
                 if (typeof lastViewedSessionSeq !== "number") {
                     return null;
                 }
-                return { kind: "advance" as const, lastViewedSessionSeq };
+                return { kind: "advance" as const, lastViewedSessionSeq, ...(data?.startTracking === true ? { startTracking: true as const } : {}) };
             })();
             if (!operation) {
                 callback?.({ result: 'error' });

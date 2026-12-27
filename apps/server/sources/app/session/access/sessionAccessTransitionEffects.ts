@@ -4,6 +4,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { notifySessionHumanPresenceAccessChanged } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { markAccountProjectionChanges, markSessionAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx, type SessionAccountCursorLockOptions } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { removeRevokedViewerReadStatesInTx } from "@/app/session/personal/readState";
 import { removeRevokedAccountSessionFollowsInTx } from "@/app/session/follow/accountFollowService";
 import { readUnsafeSessionFollowAccessEdgesInTx } from "@/app/session/follow/sessionFollowAccessEdges";
 import { removeUnsafeSessionFollowEdgesInTx } from "@/app/session/follow/sessionFollowEdgeService";
@@ -127,6 +128,7 @@ export async function applySessionAccessTransitionsEffectsInTx(tx: Tx, transitio
     const effectsBySession = new Map(transitions.map(transition => [transition.sessionId, describeSessionAccessTransition(transition)]));
     const changedBySession = new Map<string, readonly string[]>();
     const revokedBySession = new Map<string, readonly string[]>();
+    const revokedRecipientsBySession = new Map<string, readonly string[]>();
     const audienceChanges: string[] = [];
     const unfencedSessionIds: string[] = [];
     const unfencedAccountIds = new Set<string>();
@@ -135,7 +137,11 @@ export async function applySessionAccessTransitionsEffectsInTx(tx: Tx, transitio
         const effects = effectsBySession.get(sessionId)!;
         if (effects.changedAccountIds.length === 0) continue;
         changedBySession.set(sessionId, effects.changedAccountIds);
-        if (effects.revokedAccountIds.length > 0) revokedBySession.set(sessionId, effects.revokedAccountIds);
+        if (effects.revokedAccountIds.length > 0) {
+            revokedBySession.set(sessionId, effects.revokedAccountIds);
+            const recipients = effects.revokedAccountIds.filter(accountId => transition.before.get(accountId)?.level !== "owner");
+            if (recipients.length > 0) revokedRecipientsBySession.set(sessionId, recipients);
+        }
         if (effects.anyEffectiveAccessChanged) audienceChanges.push(sessionId);
         if (effects.anyAccessProjectionChanged) {
             afterTx(tx, () => notifySessionHumanPresenceAccessChanged({ sessionId }));
@@ -192,6 +198,7 @@ export async function applySessionAccessTransitionsEffectsInTx(tx: Tx, transitio
     // Unsent text stays its author's own: hidden while they have no access, back when they regain it.
     for (const publication of await markSessionAccountsChanged(tx, changedBySession)) publications.push(publication);
     await removeRevokedAccountSessionFollowsInTx(tx, revokedBySession);
+    await removeRevokedViewerReadStatesInTx(tx, revokedRecipientsBySession);
 
     // A changed Session may be either side of a Follow edge. Re-evaluate the
     // complete pair after the mutation: source-access loss by any destination

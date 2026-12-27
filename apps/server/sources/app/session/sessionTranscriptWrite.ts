@@ -389,7 +389,7 @@ function assertValidSessionTranscriptUsageTiming(usageTiming: UsageTimingBoundsV
 async function applyHostedTranscriptAttentionInTx(
     tx: Tx,
     session: Readonly<{ tag: string; accountId: string; seq: number }>,
-    message: Pick<SessionTranscriptMessageWriteParams, 'sessionId' | 'content' | 'localId' | 'attentionImpact' | 'activelyFollowingAccountIds'>,
+    message: Pick<SessionTranscriptMessageWriteParams, 'sessionId' | 'content' | 'localId' | 'sidechainId' | 'attentionImpact' | 'activelyFollowingAccountIds'>,
     createdAt: Date,
 ): Promise<void> {
     const voiceHistory = session.tag === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG;
@@ -398,7 +398,7 @@ async function applyHostedTranscriptAttentionInTx(
         localId: message.localId,
         explicitAttentionImpact: message.attentionImpact,
     });
-    if (voiceHistory || !impact.affectsUnread) {
+    if (voiceHistory || message.sidechainId !== null || !impact.affectsUnread) {
         await advanceCaughtUpViewerReadCursorsInTx(tx, {
             sessionId: message.sessionId,
             // Voice history is the existing system-Session exception: it never creates unread.
@@ -412,8 +412,7 @@ async function applyHostedTranscriptAttentionInTx(
             sessionId: message.sessionId,
             visibleSessionSeq: session.seq,
             at: createdAt,
-            ownerAccountId: session.accountId,
-            activelyFollowingAccountIds: message.activelyFollowingAccountIds,
+            openedReaders: { ownerAccountId: session.accountId },
         });
     }
 }
@@ -495,7 +494,10 @@ read_state_stamp AS (
     WHERE allocated."tag" <> $6
       AND r."sessionId" = allocated."id"
       AND r."unreadSince" IS NULL
-      AND (r."accountId" = allocated."accountId" OR r."accountId" = ANY($5::text[]))
+      AND (r."accountId" = allocated."accountId" OR NOT EXISTS (
+          SELECT 1 FROM "AccountSessionFollow" AS f
+          WHERE f."accountId" = r."accountId" AND f."sessionId" = r."sessionId" AND NOT f."following"
+      ))
       AND r."lastViewedSessionSeq" < allocated."seq"
       AND a."id" = r."accountId"
       AND a."status" = 'active'
@@ -612,7 +614,7 @@ async function tryAllocateInsertHostedMessageAndApplyAttentionPostgresInTx(
         content: params.content,
         localId: params.localId,
     });
-    const sql = impact.affectsUnread
+    const sql = params.sidechainId === null && impact.affectsUnread
         ? POSTGRES_ALLOCATE_INSERT_HOSTED_AND_STAMP_UNREAD_SQL
         : POSTGRES_ALLOCATE_INSERT_HOSTED_AND_ADVANCE_CAUGHT_UP_SQL;
     const storedContent = encodeSessionMessageContentForStorage(params.content);

@@ -27,8 +27,8 @@ export function sessionFollowPresetLabel(preset: SessionFollowHeaderPreset): str
 /**
  * The personal Follow level the header chip shows, from the synced viewer facts through the Home's own
  * owners: owner-or-active-Follow tracking, then the effective policy (an owner without a stored
- * choice is Important), then the Account's built-in Follow for assigned or shared work, which the
- * Home delivers without a stored choice. A malformed current projection is unknown (null), never a claimed level.
+ * choice is Important), then the Account's built-in Follow for assigned or shared work, evaluated
+ * from the Home's relationship facts. A malformed current projection is unknown (null), never a claimed level.
  */
 export function readSessionFollowHeaderPreset(
   session: Parameters<typeof normalizeSessionViewerCompatibility>[0] & Readonly<{ archivedAt?: number | null }>,

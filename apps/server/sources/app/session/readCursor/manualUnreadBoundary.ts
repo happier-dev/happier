@@ -46,19 +46,21 @@ export function isTerminalPrimaryTurnStatus(status: PrimaryTurnStatusV1 | null):
 export async function findLatestUnreadAffectingMainTranscriptMessageSeq(
     sessionId: string,
     publication: SessionTranscriptPublicationFields,
+    options?: Readonly<{ afterSeq: number; reader: Pick<typeof db, "sessionMessage"> }>,
 ): Promise<number | null> {
+    const reader = options?.reader ?? db;
     const maxMetadataPageSize = 100;
     const maxContentBatchSize = 100;
     let metadataPageSize = 16;
     let contentBatchSize = 1;
     let beforeSeq: number | null = null;
     for (;;) {
-        const metadataRows = await db.sessionMessage.findMany({
+        const metadataRows = await reader.sessionMessage.findMany({
             where: buildSessionMessagePublicationWhere({
                 where: {
                     sessionId,
                     sidechainId: null,
-                    ...(beforeSeq === null ? {} : { seq: { lt: beforeSeq } }),
+                    seq: { gt: options?.afterSeq, lt: beforeSeq ?? undefined },
                 },
                 publication,
             }),
@@ -82,7 +84,7 @@ export async function findLatestUnreadAffectingMainTranscriptMessageSeq(
             const batch = contentRequiredRows.slice(offset, offset + contentBatchSize);
             offset += batch.length;
             contentBatchSize = Math.min(maxContentBatchSize, contentBatchSize === 1 ? 8 : contentBatchSize * 4);
-            const contentRows = await db.sessionMessage.findMany({
+            const contentRows = await reader.sessionMessage.findMany({
                 where: buildSessionMessagePublicationWhere({
                     where: {
                         sessionId,

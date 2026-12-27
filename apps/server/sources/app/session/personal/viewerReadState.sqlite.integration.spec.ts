@@ -7,7 +7,7 @@ import { db } from "@/storage/db";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { applySessionReadCursorOperation, applySessionTurnMutation, updateSessionAgentState, updateSessionMetadata } from "@/app/session/sessionWriteService";
+import { applySessionReadCursorOperation, applySessionTurnMutation, updateSessionAgentState, updateSessionMessageActivityProjection, updateSessionMetadata } from "@/app/session/sessionWriteService";
 import { createLegacyLayout0SessionInTx } from "@/app/session/create/createLegacyLayout0Session";
 import { writeSessionTranscriptMessageInTx } from "@/app/session/sessionTranscriptWrite";
 import { registerSessionReadStateRoutes } from "@/app/api/routes/session/registerSessionReadStateRoutes";
@@ -30,7 +30,11 @@ import { listSessionsForAccount } from "@/app/session/listing/service";
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { decodeBase64 } from "privacy-kit";
+import { PersistedPersonalFollowOnceV1Schema } from "@happier-dev/protocol/sessions/follow/accountFollow";
+import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from "@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1";
 import { setAccountFollowRule } from "@/app/session/follow/accountFollowRuleService";
+import { setSessionAutoFollowPreferences } from "@/app/session/follow/accountFollowService";
+import { deleteSessionAccessGrantInTx, putSessionAccessGrantInTx } from "@/app/session/access/sessionAccessGrantService";
 import { normalizeSessionListFilterV1 } from "@happier-dev/protocol/sessions/listFilter/sessionListFilterV1";
 import { readSessionDetail } from "@/app/api/routes/session/registerSessionListingRoutes";
 import { evaluateAccountStoredContentCompatibility } from "@/app/clientCompatibility/accountStoredContentCompatibility";
@@ -484,6 +488,159 @@ describe("private viewer read state (SQLite integration)", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it("retires the Team default viewer's private read cursor on access loss", async () => {
+        const { owner, collaborator, session } = await createSharedSession({ seq: 5 });
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode: "plain", metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }) } });
+        await db.sessionGrant.deleteMany({ where: { sessionId: session.id } });
+        const team = await db.team.create({ data: { name: crypto.randomUUID() } });
+        try {
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: "owner" },
+                { teamId: team.id, accountId: collaborator.id, role: "member" },
+            ] });
+            const grant = { actorAccountId: owner.id, sessionId: session.id, authentication,
+                subject: { kind: "team" as const, teamId: team.id }, grant: { accessLevel: "view" as const } };
+            const addAccess = () => inTx(tx => putSessionAccessGrantInTx(tx, grant));
+            const input = { accountId: collaborator.id, sessionId: session.id };
+            const read = () => loadSessionViewerProjection({ ...input, authentication });
+            expect(await addAccess()).toMatchObject({ ok: true });
+            expect(await setSessionAutoFollowPreferences({ accountId: collaborator.id,
+                preferences: { assigned: false, direct: false, team: true, group: false } })).toMatchObject({ ok: true });
+            expect(await read()).toMatchObject({ readState: { state: "not_started" }, follow: {
+                follows: false, notificationLevel: null, defaultRelationships: { team: true },
+            } });
+            const socket = createAuthenticatedFakeSocket();
+            const transport = socket as unknown as Socket;
+            sessionUpdateHandler(collaborator.id, transport, { connectionType: "user-scoped", socket: transport, userId: collaborator.id });
+            const open = async (lastViewedSessionSeq: number, startTracking = false) => {
+                const ack = vi.fn();
+                await getSocketHandler(socket, "update-read-cursor")({ sid: session.id, lastViewedSessionSeq, startTracking }, ack);
+                return ack.mock.calls[0]?.[0];
+            };
+            expect(await open(3, true)).toMatchObject({ result: "success",
+                viewer: { readState: { state: "tracking", lastViewedSessionSeq: 3, unreadSince: null } } });
+            expect(await open(5)).toMatchObject({ result: "success",
+                viewer: { readState: { state: "tracking", lastViewedSessionSeq: 5, unreadSince: null } } });
+            expect(await db.accountSessionFollow.count({ where: input })).toBe(0);
+            let lastOpened = 5;
+            await withAuthenticatedTestApp(registerSessionReadBatchRoute, async secondDevice => {
+                const reopened = async () => {
+                    const response = await secondDevice.inject({ method: "POST", url: "/v2/sessions/read-batch",
+                        headers: { "x-test-user-id": collaborator.id, "x-happier-account-stored-content-protocol": "4" },
+                        payload: { sessionIds: [session.id], accessProjectionVersion: 1, includeSnapshot: true,
+                            includeTurns: false, includeMessages: false } });
+                    expect(response.statusCode).toBe(200);
+                    return SessionReadBatchResponseV1Schema.parse(response.json()).results[0]?.detail;
+                };
+                const addMessage = (kind: "message" | "silent" | "sidechain" | "internal") =>
+                    inTx(tx => writeSessionTranscriptMessageInTx(tx, {
+                        sessionId: session.id, writeAuthority: "hosted", sessionEncryptionMode: "plain", storagePolicy: "optional",
+                        content: { t: "plain", v: kind === "silent" || kind === "internal"
+                            ? { role: "agent", content: { type: "event", id: kind, data: kind === "silent"
+                                ? { type: "context-compaction", phase: "completed", trigger: "idle" }
+                                : { type: "agent-state-sharing-degraded", serviceId: "test", code: "test" } } }
+                            : { role: "user", content: { type: "text", text: "A new message" } } },
+                        localId: crypto.randomUUID(), sidechainId: kind === "sidechain" ? "branch" : null,
+                        messageRole: kind === "silent" || kind === "internal" ? "event" : "user", createdAt: new Date(),
+                    }));
+                for (const kind of ["silent", "sidechain", "internal"] as const) {
+                    const written = await addMessage(kind);
+                    if (!written.ok) throw new Error("Missing transcript row");
+                    expect(await read(), kind).toMatchObject({ readState: { state: "tracking", unreadSince: null } });
+                }
+                for (const event of ["message", "finished", "failed"] as const) {
+                    if (event === "message") {
+                        expect(await addMessage("message")).toMatchObject({ ok: true });
+                        expect(await read()).toMatchObject({ readState: { state: "tracking", unreadSince: expect.any(Number) } });
+                        expect(await addMessage("silent")).toMatchObject({ ok: true });
+                    } else {
+                        const turn = { v: 1 as const, sessionId: session.id, turnId: crypto.randomUUID() };
+                        const beginAt = Date.now();
+                        expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication,
+                            mutation: { ...turn, action: "begin", mutationId: crypto.randomUUID(), observedAt: beginAt },
+                        })).toMatchObject({ ok: true, didApply: true });
+                        const marker = await inTx(tx => writeSessionTranscriptMessageInTx(tx, {
+                            sessionId: session.id, writeAuthority: "hosted", sessionEncryptionMode: "plain", storagePolicy: "optional",
+                            content: { t: "plain", v: { role: "agent", content: { type: "acp", agentId: "codex",
+                                data: { type: event === "finished" ? "task_complete" : "turn_failed", id: turn.turnId } } } },
+                            localId: crypto.randomUUID(), sidechainId: null, messageRole: "event", createdAt: new Date(beginAt + 1),
+                        }));
+                        if (!marker.ok) throw new Error("Missing turn marker");
+                        const seq = marker.message.seq;
+                        if (event === "finished") {
+                            await inTx(tx => updateSessionMessageActivityProjection(tx, {
+                                sessionId: session.id, created: marker.message, trustedSessionEventType: "ready",
+                            }));
+                        }
+                        expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication,
+                            mutation: { ...turn, action: "append_transcript_anchors", mutationId: crypto.randomUUID(), observedAt: beginAt + 2,
+                                transcriptAnchors: { startSeqInclusive: seq, endSeqInclusive: seq, finalAssistantMessageSeq: null } },
+                        })).toMatchObject({ ok: true, didApply: true });
+                        const end = { ...turn, mutationId: crypto.randomUUID(), observedAt: beginAt + 3 };
+                        expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication,
+                            mutation: event === "finished" ? { ...end, action: "complete" } : { ...end, action: "fail",
+                                issue: { v: 1, scope: "primary_session", status: "failed", code: "test_failure",
+                                    source: "unknown", occurredAt: end.observedAt } },
+                        })).toMatchObject({ ok: true, didApply: true });
+                    }
+                    const detail = await reopened();
+                    expect(detail).toMatchObject({ status: 200, body: { session: { viewer: {
+                        readState: { state: "tracking", lastViewedSessionSeq: lastOpened },
+                    } } } });
+                    if (detail?.status !== 200 || !detail.body.session) throw new Error("Missing Session detail");
+                    const nextSeq = detail.body.session.seq - (event === "message" ? 1 : 0);
+                    expect(nextSeq).toBeGreaterThan(lastOpened);
+                    if (event === "finished") expect(detail.body.session.latestReadyEventSeq).toBeGreaterThan(lastOpened);
+                    if (event === "failed") expect(SessionViewerProjectionV1Schema.parse(detail.body.session.viewer).latestFailureSeq)
+                        .toBeGreaterThan(lastOpened);
+                    expect(await open(nextSeq)).toMatchObject({ result: "success",
+                        viewer: { readState: { state: "tracking", lastViewedSessionSeq: nextSeq, unreadSince: null } } });
+                    expect(await reopened()).toMatchObject({ status: 200, body: { session: { viewer: {
+                        readState: { state: "tracking", lastViewedSessionSeq: nextSeq, unreadSince: null },
+                    } } } });
+                    lastOpened = nextSeq;
+                }
+            });
+            expect(await inTx(tx => deleteSessionAccessGrantInTx(tx, grant))).toMatchObject({
+                ok: true, effects: { revokedAccountIds: [collaborator.id] },
+            });
+            expect(await db.accountSessionReadState.count({ where: input })).toBe(0);
+            expect(await open(lastOpened, true)).toMatchObject({ result: "forbidden" });
+            expect(await addAccess()).toMatchObject({ ok: true });
+            const regrantedSeq = lastOpened + 4;
+            await db.session.update({ where: { id: session.id }, data: { seq: regrantedSeq } });
+            expect(await read()).toMatchObject({ readState: { state: "not_started" } });
+            expect(await open(regrantedSeq, true)).toMatchObject({ result: "success",
+                viewer: { readState: { state: "tracking", lastViewedSessionSeq: regrantedSeq, unreadSince: null } } });
+        } finally {
+            await db.sessionGrant.deleteMany({ where: { teamId: team.id } });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id } });
+            await db.team.delete({ where: { id: team.id } });
+        }
+    });
+
+    it("keeps a fulfilled Follow Once when an automatic opening starts the private cursor", async () => {
+        const { collaborator, session } = await createSharedSession({ seq: 5 });
+        const follow = { accountId: collaborator.id, sessionId: session.id };
+        const notifyOnce = JSON.stringify(PersistedPersonalFollowOnceV1Schema.parse({
+            v: 1, state: "fulfilled", once: { kind: "turn_finished", sourceTurnId: "turn" },
+            baseline: SESSION_FOLLOW_ZERO_FRONTIER_V1, occurrence: { event: "ready", agentStateVersion: 1, turnId: "turn" },
+        }));
+        await db.accountSessionFollow.create({ data: { ...follow, hasPersistentFollow: false, notifyOnce } });
+        const socket = createAuthenticatedFakeSocket();
+        const transport = socket as unknown as Socket;
+        sessionUpdateHandler(collaborator.id, transport, { connectionType: "user-scoped", socket: transport, userId: collaborator.id });
+        const update = getSocketHandler(socket, "update-read-cursor");
+        const ack = vi.fn();
+        await update({ sid: session.id, lastViewedSessionSeq: 2, startTracking: true }, ack);
+        expect(ack).toHaveBeenLastCalledWith(expect.objectContaining({ result: "success", lastViewedSessionSeq: 2 }));
+        expect(await db.accountSessionFollow.findUnique({ where: { accountId_sessionId: follow } })).toMatchObject({ notifyOnce });
+
+        await update({ sid: session.id, operation: "mark-read" }, ack);
+        expect(await db.accountSessionFollow.findUnique({ where: { accountId_sessionId: follow } })).toMatchObject({ notifyOnce: null });
     });
 
     it("returns private viewer socket acknowledgements for advance and deliberate read operations", async () => {

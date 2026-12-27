@@ -480,6 +480,14 @@ function buildConcurrentCacheSignature(
     }));
 }
 
+export function readActivityFollowRuleStoreFacts(state: StorageState) {
+    return {
+        followRuleWorkspaceRefsV1: readProjectAccountWorkspaceRefs(state),
+        followRuleTagAssignmentsBySessionKey: state.sessionOrganizationTagAssignmentsBySessionKey,
+        followRuleFolderAssignmentsBySessionKey: state.sessionOrganizationFolderAssignmentsBySessionKey,
+    };
+}
+
 export function readActivityAttentionStoreSource(
     state: StorageState,
     includeSessionMessages: boolean,
@@ -495,9 +503,7 @@ export function readActivityAttentionStoreSource(
             state.concurrentSessionListCacheByServerId ?? EMPTY_CONCURRENT_CACHE_BY_SERVER_ID,
         ...(includeSessionMessages ? { sessionMessagesById: state.sessionMessages } : {}),
         workspaceRefsV1: readProjectWorkspaceRefs(state),
-        ...(includeFollowRuleFacts ? { followRuleWorkspaceRefsV1: readProjectAccountWorkspaceRefs(state),
-            followRuleTagAssignmentsBySessionKey: state.sessionOrganizationTagAssignmentsBySessionKey,
-            followRuleFolderAssignmentsBySessionKey: state.sessionOrganizationFolderAssignmentsBySessionKey } : {}),
+        ...(includeFollowRuleFacts ? readActivityFollowRuleStoreFacts(state) : {}),
         workspacePathDisplayModeV1: 'name',
     };
 }

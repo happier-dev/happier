@@ -400,6 +400,62 @@ describe('buildActivityOverviewFromSource', () => {
         } }) };
         expect(readActivitySessionRulePolicies(source, { serverId: 'server-a', sessionId: session.id }, quiet, 1_000)).toEqual([]);
     });
+    it.each(['message', 'finished', 'failed'] as const)(
+        'shows %s in Activity and Inbox for an opened Team default Session', (event) => {
+            const reason = event === 'failed' ? 'failed' : 'unread';
+            const session = createSessionFixture({ id: 'team-rule', serverId: 'server-a', ownerAccountId: 'bob',
+                seq: 2, updatedAt: 950, active: false, activeAt: 950, access: createSessionAccessFixture('edit'),
+                latestTurnStatus: event === 'failed' ? 'failed' : event === 'finished' ? 'completed' : null,
+                latestReadyEventSeq: event === 'finished' ? 2 : null,
+                viewer: createSessionViewerFixture({
+                    follow: { follows: false, notificationLevel: null,
+                        defaultRelationships: { assigned: false, direct: false, team: true, group: false } },
+                    latestFailureSeq: reason === 'failed' ? 2 : null,
+                    readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: 950 },
+                }),
+            });
+            const sourceFor = (value: typeof session): ActivityAttentionSource => ({
+                ...createSource({ sessions: [value] }), sessionsById: {}, personalFollowRulesByServerId: {
+                    'server-a': { status: 'ready', accountId: 'alice', rules: [],
+                        defaultPreferences: { assigned: false, direct: false, team: true, group: false } },
+                },
+            });
+            const project = (value: typeof session) => buildActivityOverviewFromSource({ nowMs: 1_000, source: sourceFor(value) });
+            const overview = project(session);
+            expect(buildActivityOverviewSummaryFromSource({ source: sourceFor(session), nowMs: 1_000 }).inboxContentCount).toBe(1);
+            expect(overview.candidates[0]?.personalAttention.reasons).toContain(reason);
+            const inbox = buildInboxSessionPresentation({ overview });
+            expect([...inbox.readySessions, ...inbox.sessionsNeedingAttention.map(entry => entry.candidate)]
+                .map(entry => entry.sessionId)).toContain(session.id);
+            for (const readState of [{ state: 'not_started' }, { state: 'tracking', lastViewedSessionSeq: 2, unreadSince: null }] as const) {
+                expect(project({ ...session, viewer: { ...session.viewer!, readState } }).candidates[0]?.personalAttention.reasons ?? [])
+                    .not.toContain(reason);
+            }
+            expect(project({ ...session, viewer: { ...session.viewer!, follow: { ...session.viewer!.follow, notificationLevel: 'none' } } })
+                .candidates[0]?.personalAttention.reasons ?? []).not.toContain(reason);
+        },
+    );
+
+    it('keeps publication without readable activity out of the Team Inbox and badge', () => {
+        const session = createSessionFixture({ id: 'quiet-publication', serverId: 'server-a', ownerAccountId: 'bob',
+            seq: 3, updatedAt: 950, active: false, activeAt: 950, access: createSessionAccessFixture('edit'),
+            latestTurnStatus: 'completed', latestReadyEventSeq: 2,
+            viewer: createSessionViewerFixture({
+                follow: { follows: false, notificationLevel: null,
+                    defaultRelationships: { assigned: false, direct: false, team: true, group: false } },
+                readState: { state: 'tracking', lastViewedSessionSeq: 2, unreadSince: null },
+            }),
+        });
+        const source = { ...createSource({ sessions: [session] }), personalFollowRulesByServerId: {
+            'server-a': { status: 'ready' as const, accountId: 'alice', rules: [],
+                defaultPreferences: { assigned: false, direct: false, team: true, group: false } },
+        } };
+        const overview = buildActivityOverviewFromSource({ source, nowMs: 1_000 });
+        expect(overview.candidates[0]?.personalAttention.reasons ?? []).not.toContain('unread');
+        expect(buildInboxSessionPresentation({ overview }).readySessions).toHaveLength(0);
+        expect(buildActivityOverviewSummaryFromSource({ source, nowMs: 1_000 }).inboxContentCount).toBe(0);
+    });
+
     it('matches only explicit loaded tag assignments and refreshes after a tag-only edit', () => {
         const session = createSessionFixture({ id: 'tagged', serverId: 'server-a', active: true, activeAt: 950, updatedAt: 950,
             access: createSessionAccessFixture('edit'), viewer: createSessionViewerFixture(), agentState: pendingAgentState('user_action') });

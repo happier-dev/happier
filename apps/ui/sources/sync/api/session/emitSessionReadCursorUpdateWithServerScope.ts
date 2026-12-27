@@ -19,6 +19,7 @@ export type SessionReadCursorUpdateAck = Readonly<{
 export async function emitSessionReadCursorUpdateWithServerScope(
     address: SessionAddress,
     lastViewedSessionSeq: number,
+    startTracking?: true,
 ): Promise<SessionReadCursorUpdateAck> {
     return await runWithHomeCredentialRequestSignal(address.serverId, async (signal) => {
         let context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>> | null = null;
@@ -47,6 +48,7 @@ export async function emitSessionReadCursorUpdateWithServerScope(
                 payload: {
                     sid: address.sessionId,
                     lastViewedSessionSeq,
+                    ...(startTracking ? { startTracking } : {}),
                 },
                 signal,
             });
