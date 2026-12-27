@@ -22,6 +22,7 @@ import {
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
+import { homeAdministrationFeaturesPath } from './homeAdministrationRoutes';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,6 +32,8 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
     return createReactNavigationNativeMock();
 });
 
+const routerPush = vi.hoisted(() => vi.fn());
+
 installSettingsViewCommonModuleMocks({
     storage: 'real',
     modal: async () => {
@@ -38,7 +41,7 @@ installSettingsViewCommonModuleMocks({
         return createModalModuleMock({ confirmResult: true }).module;
     },
     router: async () => ({
-        useRouter: () => ({ push: vi.fn(), back: vi.fn(), setParams: vi.fn() }),
+        useRouter: () => ({ push: routerPush, back: vi.fn(), setParams: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn(), addListener: vi.fn(() => () => {}) }),
         useLocalSearchParams: () => ({}),
     }),
@@ -164,6 +167,23 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
+    it('leads a search for a feature\'s limit to Features, where it is set', async () => {
+        const home = await addHome();
+        const limit = homeSettingEntryFixture('HAPPIER_TEAMS__MAX_MEMBERS', {
+            value: 3, source: 'home', declaration: { type: 'int', section: 'features', family: 'teams', bounds: { min: 1 } },
+        });
+        harness.answer(home, SETTINGS_GET, { body: serverProjection({ entries: [...serverProjection().entries, limit] }) });
+        const screen = await renderServerSettings(home);
+        const row = `home-server-settings-feature:${limit.key}`;
+        expect(screen.findByTestId(row)).toBeNull();
+        await act(async () => { screen.findByTestId('home-server-settings-search')?.props.onChangeText(limit.key.toLowerCase()); });
+
+        expect(textUnder(screen.findByTestId(row))).toContain(`homeFeatures.keys.${limit.key}.title`);
+        expect(screen.findByTestId('home-server-settings-empty')).toBeNull();
+        await act(async () => { screen.pressByTestId(row); });
+        expect(routerPush).toHaveBeenLastCalledWith(homeAdministrationFeaturesPath(home));
+    });
+
     it('omits the deployment certificate mode from Server settings', async () => {
         const home = await addHome();
         const key = 'HAPPIER_FEATURE_AUTH_MTLS__MODE';

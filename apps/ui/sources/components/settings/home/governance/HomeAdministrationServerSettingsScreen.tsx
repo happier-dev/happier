@@ -28,6 +28,8 @@ import { useHomeSettings } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
 
 import { homeSignInPlatformForKeys, homeSignInPlatformHref } from '../signInProviders/homeSignInPlatforms';
+import { homeFeatureSettingTitleKey } from './homeFeatureLabels';
+import { findHomeFeatureLimits, homeFeatureKeyHref } from './homeFeatureSettings';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
@@ -318,6 +320,11 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
         () => (layout ? filterHomeServerSettings(layout, { query, changedOnly }) : null),
         [layout, query, changedOnly],
     );
+    // A feature's limits are set on Features; a search here leads there instead of saying there is none.
+    const featureLimits = React.useMemo(
+        () => (settings && !changedOnly ? findHomeFeatureLimits(settings, query) : []),
+        [settings, query, changedOnly],
+    );
     const setError = React.useCallback((key: string, message: string | null) => {
         setErrors((current) => (message === null ? omitKey(current, key) : { ...current, [key]: message }));
     }, []);
@@ -429,7 +436,7 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
     const firstIgnored = layout.ignored[0];
     const searching = query.trim().length > 0 || changedOnly;
     const empty = shown.primary.length === 0 && shown.more.length === 0
-        && shown.readOnly.length === 0 && shown.readOnlyUnset.length === 0;
+        && shown.readOnly.length === 0 && shown.readOnlyUnset.length === 0 && featureLimits.length === 0;
     const rowsProps = { drafts, secretDrafts, errors, readOnly, disabled, handlers } as const;
     // The one filter chip (funnel, value, popover), as in every other filtered list.
     const changedFilter: SelectionListFilter = {
@@ -525,6 +532,25 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
                             {...rowsProps}
                         />
                     ))}
+                </ItemGroup>
+            ) : null}
+
+            {featureLimits.length > 0 ? (
+                <ItemGroup title={t('homeGovernance.features.title')}>
+                    {featureLimits.map((entry, index) => {
+                        const titleKey = homeFeatureSettingTitleKey(entry.key);
+                        const href = homeFeatureKeyHref(context.scope.serverId, settings, entry.key);
+                        return titleKey && href ? (
+                            <Item
+                                key={entry.key}
+                                testID={`home-server-settings-feature:${entry.key}`}
+                                title={t(titleKey)}
+                                detail={homeSettingShownValue(entry) ?? t('homeSettings.row.notSet')}
+                                onPress={() => router.push(href as never)}
+                                showDivider={index < featureLimits.length - 1}
+                            />
+                        ) : null;
+                    })}
                 </ItemGroup>
             ) : null}
 

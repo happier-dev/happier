@@ -1,5 +1,5 @@
 import { FEATURE_IDS, getCanonicalFeatureId, type FeatureId } from '@happier-dev/protocol/features/catalog';
-import type { HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeSettingEntryV1, HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
 
 import {
     buildSettingHref,
@@ -10,8 +10,10 @@ import {
     type SettingsSectionDeclaration,
 } from '@/components/settings/catalog/settingDeclarations';
 import { identitySettingHomeId } from '@/components/settings/identity/identitySettingsRoutes';
+import { t } from '@/text';
 
 import { homeAdministrationFeaturesPath } from './homeAdministrationRoutes';
+import { homeFeatureSettingTitleKey } from './homeFeatureLabels';
 import { HOME_CLOUD_FEATURE_FAMILY, HOME_COMMON_FEATURE_IDS, familyOf, selectHomeFeatureRows } from './homeFeatureRows';
 
 const COMMON = new Set<FeatureId>(HOME_COMMON_FEATURE_IDS);
@@ -45,6 +47,16 @@ export const HOME_FEATURE_SETTINGS = defineSettingsPage({
     },
     sections,
 });
+
+/** The limits Features sets whose name or environment key holds the search, for a search made on another page. */
+export function findHomeFeatureLimits(settings: HomeSettingsProjectionV1, search: string): readonly HomeSettingEntryV1[] {
+    const query = search.trim().toLowerCase();
+    if (!query) return [];
+    return selectHomeFeatureRows(settings).advanced.flatMap((family) => family.limits).filter((entry) => {
+        const titleKey = homeFeatureSettingTitleKey(entry.key);
+        return titleKey !== null && (entry.key.toLowerCase().includes(query) || t(titleKey).toLowerCase().includes(query));
+    });
+}
 
 /**
  * Where Features sets `key`, for a sentence elsewhere that says a feature option is off (DR-03): the
