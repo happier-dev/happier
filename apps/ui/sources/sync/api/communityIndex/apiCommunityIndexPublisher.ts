@@ -83,7 +83,7 @@ export function storePublishDestinationForListing(
 export function readStorePublishDestinationIndexUrl(destination: StorePublishDestination): string | undefined {
   if (destination.kind === 'account_service') return destination.endpoint;
   const home = getServerProfileById(destination.scope.serverId);
-  return home && readHomeCommunityIndexUrl(home);
+  return home ? readHomeCommunityIndexUrl(home) ?? undefined : undefined;
 }
 
 export function storePublishDestinationForSource(
