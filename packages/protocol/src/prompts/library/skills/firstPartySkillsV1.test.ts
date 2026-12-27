@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FIRST_PARTY_SKILLS_V1, buildFirstPartySkillSeedRuleV1 } from './firstPartySkillsV1.js';
 import { computePromptBundleDigestV1 } from '../promptLibraryDigests.js';
@@ -19,6 +23,22 @@ describe('first-party bundled skills', () => {
       'scripts/validate_atlas.py', 'references/codex-pet-contract.md', 'agents/openai.yaml',
     ]));
     expect(content?.digest).toBe(computePromptBundleDigestV1(content!.body));
+  });
+  it.skipIf(process.platform === 'win32')('keeps the pet job list when marking a job complete fails', () => {
+    const entry = readReadOnlySkillContentV1('happier:hatch-pet')!.body.entries.find(row => row.path === 'SKILL.md')!;
+    const text = new TextDecoder().decode(decodeBase64(entry.contentBase64));
+    const step = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]!).find(block => block.includes('TMP_MANIFEST'))!;
+    const directory = mkdtempSync(join(tmpdir(), 'hatch-pet-'));
+    try {
+      const manifest = join(directory, 'imagegen-jobs.json');
+      writeFileSync(manifest, '{"jobs":[]}');
+      const run = spawnSync('/bin/sh', ['-c', `jq() { return 5; }\n${step}`],
+        { env: { ...process.env, RUN_DIR: directory, JOB_ID: 'base', SOURCE: 'source.png', TMPDIR: directory } });
+      expect(run.status).toBe(5);
+      expect(readFileSync(manifest, 'utf8')).toBe('{"jobs":[]}');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
   const context = { machineId: 'machine', machinePlatform: 'posix' as const, directory: null, projectKey: null, agentId: 'claude' };
   it('projects the same implicit defaults and explicit off on Windows and POSIX Machines for the UI', () => {
