@@ -1617,6 +1617,7 @@ export const it: TranslationStructure = {
         readyTitle: 'L’esportazione è pronta',
         readySubtitle: 'Creata su questo dispositivo. Il server non l’ha mai vista in chiaro.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 sessione non è stata esportata.' : `${count} sessioni non sono state esportate.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 sessione esterna non è inclusa: i suoi messaggi restano sul suo computer.' : `${count} sessioni esterne non sono incluse: i loro messaggi restano sui loro computer.`),
         errorLine: ({ message }: { message: string }) => `L’esportazione si è fermata: ${message}`,
     },
     supporterAsk: {

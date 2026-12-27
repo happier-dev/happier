@@ -1618,6 +1618,7 @@ export const es: TranslationStructure = {
         readyTitle: 'Tu exportación está lista',
         readySubtitle: 'Hecha en este dispositivo. El servidor nunca la vio sin cifrar.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 sesión no se pudo exportar.' : `${count} sesiones no se pudieron exportar.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 sesión externa no se incluye: sus mensajes se quedan en su ordenador.' : `${count} sesiones externas no se incluyen: sus mensajes se quedan en sus ordenadores.`),
         errorLine: ({ message }: { message: string }) => `La exportación se detuvo: ${message}`,
     },
     supporterAsk: {

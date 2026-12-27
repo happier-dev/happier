@@ -1618,6 +1618,7 @@ export const zhHans: TranslationStructure = {
         readyTitle: '导出已完成',
         readySubtitle: '在此设备上生成。服务器从未看到未加密的内容。',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '有 1 个会话无法导出。' : `有 ${count} 个会话无法导出。`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '未包含 1 个外部会话：其消息保留在所在的计算机上。' : `未包含 ${count} 个外部会话：其消息保留在各自的计算机上。`),
         errorLine: ({ message }: { message: string }) => `导出已停止：${message}`,
     },
     supporterAsk: {

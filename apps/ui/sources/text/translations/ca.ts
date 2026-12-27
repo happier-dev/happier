@@ -1584,6 +1584,7 @@ export const ca: TranslationStructure = {
         readyTitle: 'L’exportació és a punt',
         readySubtitle: 'Fet en aquest dispositiu. El servidor no l’ha vist mai sense xifrar.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 sessió no s’ha pogut exportar.' : `${count} sessions no s’han pogut exportar.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 sessió externa no s’hi inclou: els seus missatges es queden al seu ordinador.' : `${count} sessions externes no s’hi inclouen: els seus missatges es queden als seus ordinadors.`),
         errorLine: ({ message }: { message: string }) => `L’exportació s’ha aturat: ${message}`,
     },
     supporterAsk: {

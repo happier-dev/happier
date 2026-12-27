@@ -303,6 +303,28 @@ describe('ExportSheet', () => {
       { timeout: 5_000 });
   });
 
+  it.each(['known on this device', 'only known to the Home'])('never offers or silently drops the whole transcript of an External Session (%s)', async (known) => {
+    const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://export-external.test',
+      accountId: 'export-owner', currentAccount: true, accountEncryptionMode: 'plain' });
+    const external = createSessionFixture({ id: 'external', serverId, encryptionMode: 'plain', currentStorageState: 'machine_only' });
+    homes.answer(serverId, 'GET /v2/sessions/external', { body: { session: {
+      ...createPlainSessionByIdResponseFixture(external).session, currentStorageState: 'machine_only' } } });
+    if (known === 'known on this device') storage.getState().applySessions([external]);
+    const { t } = await import('@/text');
+    const { ExportSheet } = await import('./ExportSheet');
+    const screen = await renderScreen(<ExportSheet onClose={() => {}} initialScope="selection" serverId={serverId} sessionId="external"
+      selectedMessages={[{ id: 'one', kind: 'user-text', localId: null, createdAt: 2, seq: 2, text: 'Keep this message' }]} />);
+    if (known === 'known on this device') {
+      expect(screen.findByTestId('export-scope:selection')).not.toBeNull();
+      expect(screen.findByTestId('export-scope:session')).toBeNull();
+      return;
+    }
+    await screen.pressByTestIdAsync('export-scope:session');
+    await screen.pressByTestIdAsync('export-sheet-start');
+    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-error')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('transcriptExport.externalLeftOut', { count: 1 }));
+  });
+
   it('saves the named sessions, then only the one that failed when asked again', async () => {
     const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://export-sheet.test',
       accountId: 'export-owner', currentAccount: true, accountEncryptionMode: 'plain' });

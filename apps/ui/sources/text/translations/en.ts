@@ -26833,6 +26833,7 @@ const enTranscriptExport = {
         readyTitle: 'Your export is ready',
         readySubtitle: 'Made on this device. The server never saw it unencrypted.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 session couldn’t be exported.' : `${count} sessions couldn’t be exported.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 external Session isn’t included: its messages stay on its computer.' : `${count} external Sessions aren’t included: their messages stay on their computers.`),
         errorLine: ({ message }: { message: string }) => `The export stopped: ${message}`,
     };
 

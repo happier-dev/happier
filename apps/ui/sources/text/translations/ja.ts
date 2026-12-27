@@ -1602,6 +1602,7 @@ export const ja: TranslationStructure = {
         readyTitle: '書き出しが完了しました',
         readySubtitle: 'このデバイスで作成しました。サーバーが暗号化されていない内容を見ることはありません。',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 件のセッションを書き出せませんでした。' : `${count} 件のセッションを書き出せませんでした。`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '外部セッション 1 件は含まれません。メッセージはそのコンピューターに残っています。' : `外部セッション ${count} 件は含まれません。メッセージはそれぞれのコンピューターに残っています。`),
         errorLine: ({ message }: { message: string }) => `書き出しが停止しました: ${message}`,
     },
     supporterAsk: {

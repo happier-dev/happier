@@ -1387,6 +1387,7 @@ export const de: TranslationStructure = {
         readyTitle: 'Dein Export ist fertig',
         readySubtitle: 'Auf diesem Gerät erstellt. Der Server hat ihn nie unverschlüsselt gesehen.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 Session konnte nicht exportiert werden.' : `${count} Sessions konnten nicht exportiert werden.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 externe Session ist nicht dabei: Ihre Nachrichten bleiben auf ihrem Rechner.' : `${count} externe Sessions sind nicht dabei: Ihre Nachrichten bleiben auf ihren Rechnern.`),
         errorLine: ({ message }: { message: string }) => `Der Export wurde angehalten: ${message}`,
     },
     supporterAsk: {

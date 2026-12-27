@@ -18,6 +18,8 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { TranscriptExportFormat } from '@/sync/api/session/serializeTranscript';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -133,15 +135,17 @@ export function ExportSheet(props: ExportSheetProps) {
   const { theme } = useUnistyles();
   const selectedMessages = props.selectedMessages ?? null;
   const sessionIds = props.sessionIds ?? null;
+  // The Home has no transcript of an External Session; what is loaded on screen can still be exported.
+  const hosted = useSessionSelector(props.sessionId ?? '', props.serverId, getSessionStorageKind) === 'persisted';
   const scopes = React.useMemo<readonly ScopeKind[]>(() => {
     if (sessionIds) return ['sessions'];
     const available: ScopeKind[] = [];
     if (props.sessionId && selectedMessages && selectedMessages.length > 0)
       available.push('selection');
-    if (props.sessionId) available.push('session');
+    if (props.sessionId && hosted) available.push('session');
     available.push('everything');
     return available;
-  }, [props.sessionId, selectedMessages, sessionIds]);
+  }, [hosted, props.sessionId, selectedMessages, sessionIds]);
   const [scope, setScope] = React.useState<ScopeKind>(
     scopes.includes(props.initialScope) ? props.initialScope : scopes[0]!,
   );
@@ -204,6 +208,10 @@ export function ExportSheet(props: ExportSheetProps) {
       run.then(
           (result) => {
             if (controller.signal.aborted) return;
+            if (!result.saved && result.skippedExternalCount) {
+              setPhase({ kind: 'error', message: t('transcriptExport.externalLeftOut', { count: result.skippedExternalCount }) });
+              return;
+            }
             // The person closed the save dialog: nothing was written, so they are back where they started.
             if (!result.saved && !result.fileName) {
               setPhase(CHOOSE);
@@ -312,6 +320,11 @@ export function ExportSheet(props: ExportSheetProps) {
         {isArchive(scope) ? (
           <Text variant="meta" style={styles.caption}>
             {t('transcriptExport.progressCount', { count: phase.exported })}
+          </Text>
+        ) : null}
+        {phase.result.skippedExternalCount ? (
+          <Text variant="meta" style={styles.caption}>
+            {t('transcriptExport.externalLeftOut', { count: phase.result.skippedExternalCount })}
           </Text>
         ) : null}
         {failedIds.length > 0 ? (

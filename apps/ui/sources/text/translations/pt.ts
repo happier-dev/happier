@@ -1652,6 +1652,7 @@ export const pt: TranslationStructure = {
         readyTitle: 'Sua exportação está pronta',
         readySubtitle: 'Feita neste dispositivo. O servidor nunca a viu sem criptografia.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 sessão não pôde ser exportada.' : `${count} sessões não puderam ser exportadas.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 sessão externa não está incluída: as mensagens dela ficam no computador dela.' : `${count} sessões externas não estão incluídas: as mensagens delas ficam nos computadores delas.`),
         errorLine: ({ message }: { message: string }) => `A exportação parou: ${message}`,
     },
     supporterAsk: {

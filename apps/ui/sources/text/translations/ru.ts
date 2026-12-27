@@ -1632,6 +1632,7 @@ export const ru: TranslationStructure = {
         readyTitle: 'Экспорт готов',
         readySubtitle: 'Создан на этом устройстве. Сервер никогда не видел его в открытом виде.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? 'Не удалось экспортировать 1 сессию.' : `Не удалось экспортировать сессий: ${count}.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 внешняя сессия не включена: её сообщения остаются на её компьютере.' : `Не включено внешних сессий: ${count}. Их сообщения остаются на их компьютерах.`),
         errorLine: ({ message }: { message: string }) => `Экспорт остановлен: ${message}`,
     },
     supporterAsk: {

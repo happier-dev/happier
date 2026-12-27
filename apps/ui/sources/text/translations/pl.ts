@@ -1631,6 +1631,7 @@ export const pl: TranslationStructure = {
         readyTitle: 'Eksport jest gotowy',
         readySubtitle: 'Utworzony na tym urządzeniu. Serwer nigdy nie widział go w postaci niezaszyfrowanej.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? 'Nie udało się wyeksportować 1 sesji.' : `Nie udało się wyeksportować sesji: ${count}.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 zewnętrzna sesja nie jest uwzględniona: jej wiadomości zostają na jej komputerze.' : `Nieuwzględnione sesje zewnętrzne: ${count}. Ich wiadomości zostają na ich komputerach.`),
         errorLine: ({ message }: { message: string }) => `Eksport został przerwany: ${message}`,
     },
     supporterAsk: {

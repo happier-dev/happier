@@ -1597,6 +1597,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         readyTitle: '匯出已完成',
         readySubtitle: '在此裝置上產生。伺服器從未看到未加密的內容。',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '有 1 個工作階段無法匯出。' : `有 ${count} 個工作階段無法匯出。`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '未包含 1 個外部工作階段：其訊息保留在所在的電腦上。' : `未包含 ${count} 個外部工作階段：其訊息保留在各自的電腦上。`),
         errorLine: ({ message }: { message: string }) => `匯出已停止：${message}`,
     },
     supporterAsk: {

@@ -1565,6 +1565,7 @@ export const fr: TranslationStructure = {
         readyTitle: 'Ton export est prêt',
         readySubtitle: 'Créé sur cet appareil. Le serveur ne l’a jamais vu en clair.',
         failedSummary: ({ count }: { count: number }) => (count === 1 ? '1 session n’a pas pu être exportée.' : `${count} sessions n’ont pas pu être exportées.`),
+        externalLeftOut: ({ count }: { count: number }) => (count === 1 ? '1 session externe n’est pas incluse : ses messages restent sur son ordinateur.' : `${count} sessions externes ne sont pas incluses : leurs messages restent sur leurs ordinateurs.`),
         errorLine: ({ message }: { message: string }) => `L’export s’est arrêté : ${message}`,
     },
     supporterAsk: {
