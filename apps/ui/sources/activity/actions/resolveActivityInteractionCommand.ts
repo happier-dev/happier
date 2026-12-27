@@ -7,7 +7,7 @@ import { machinePageHref, machineResourceAlertTab } from '@/components/machines/
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunUpdateRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import type { buildSessionPermissionChoiceActionAnswer } from '@/sync/ops/sessionPermissionChoices';
 
 import type { ParsedActivityInteraction } from './activityActionTypes';
@@ -446,7 +446,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
             runId: parsed.workflowRun.runId,
             serverId: target.serverId,
             serverUrl: target.serverUrl ?? parsed.serverUrl ?? null,
-            route: createWorkflowRunRoute(parsed.workflowRun.runId, target.serverId),
+            route: createWorkflowRunUpdateRoute(parsed.workflowRun.runId, parsed.workflowRun.updateKind, target.serverId),
         };
     }
 

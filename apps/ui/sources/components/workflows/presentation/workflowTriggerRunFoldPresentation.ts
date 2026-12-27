@@ -2,9 +2,11 @@ import {
   getBuiltinWorkflowCatalogV1,
   type BuiltinWorkflowIconV1,
 } from '@happier-dev/protocol/workflows/builtins/catalog';
-import type {
-  WorkflowRunStateV1,
-  WorkflowRunSummaryV1,
+import {
+  WorkflowLoopOutcomeV1Schema,
+  type WorkflowLoopOutcomeV1,
+  type WorkflowRunStateV1,
+  type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { t, tLoose } from '@/text';
@@ -51,18 +53,15 @@ export type WorkflowTriggerRunFoldPresentation = Readonly<{
   runState: WorkflowRunStatePresentation | null;
 }>;
 
-type LoopOutcome =
-  | Readonly<{ kind: 'stop_condition'; arm: number }>
-  | Readonly<{ kind: 'exhausted'; rounds: number }>;
+export function readWorkflowFinalLoopOutcome(value: unknown): WorkflowLoopOutcomeV1 | null {
+  const outcome = WorkflowLoopOutcomeV1Schema.safeParse(value);
+  return outcome.success ? outcome.data : null;
+}
 
-function readLoopOutcome(value: unknown): LoopOutcome | null {
-  if (value === null || typeof value !== 'object') return null;
-  const record = value as Record<string, unknown>;
-  if (record.kind === 'stop_condition' && typeof record.arm === 'number')
-    return { kind: 'stop_condition', arm: record.arm };
-  if (record.kind === 'exhausted' && typeof record.rounds === 'number')
-    return { kind: 'exhausted', rounds: record.rounds };
-  return null;
+export function formatWorkflowLoopExhaustion(rounds: number, catalogRef?: string | null): string {
+  return t(catalogRef === REVIEW_AND_CONVERGE_CATALOG_REF
+    ? 'workflows.triggerRunFold.reviewDidNotConverge'
+    : 'workflows.triggerRunFold.stoppedAfterRounds', { count: rounds });
 }
 
 function readCount(
@@ -109,8 +108,11 @@ export function describeWorkflowTriggerRunFold(
     workflowName && trigger
       ? t('workflows.triggerRunFold.meta', { workflow: workflowName, trigger })
       : workflowName;
-  const outcome =
-    input.run?.state === 'succeeded' ? readLoopOutcome(input.result) : null;
+  const finalLoopOutcome =
+    input.run?.state === 'succeeded' ? readWorkflowFinalLoopOutcome(input.result) : null;
+  const outcome = finalLoopOutcome?.kind === 'exhausted'
+    || (finalLoopOutcome?.kind === 'stop_condition' && finalLoopOutcome.arm !== undefined)
+    ? finalLoopOutcome : null;
   const runState = input.run
     ? describeWorkflowRunState(input.run.state, {
         workflowCustodyState: input.run.workflowCustodyState,
@@ -128,9 +130,8 @@ export function describeWorkflowTriggerRunFold(
       outcome === null
         ? stateWord
         : outcome.kind === 'exhausted'
-          ? t('workflows.triggerRunFold.stoppedAfterRounds', {
-              count: outcome.rounds,
-            })
+          ? formatWorkflowLoopExhaustion(outcome.rounds, input.catalogRef)
+          : outcome.kind !== 'stop_condition' ? stateWord
           : outcome.arm === 0
             ? input.secondOpinionDisagreed === null
               ? stateWord
@@ -161,9 +162,8 @@ export function describeWorkflowTriggerRunFold(
     // Its origin-session turns are the "Verify in this session" steps, which run before every round but the first.
     const said =
       outcome.kind === 'exhausted'
-        ? t('workflows.triggerRunFold.reviewDidNotConverge', {
-            count: outcome.rounds,
-          })
+        ? formatWorkflowLoopExhaustion(outcome.rounds, input.catalogRef)
+        : outcome.kind !== 'stop_condition' ? stateWord
         : outcome.arm === 0
           ? t('workflows.triggerRunFold.convergedInRounds', {
               count: input.turnCount + 1,

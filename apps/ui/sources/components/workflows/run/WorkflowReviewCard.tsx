@@ -17,6 +17,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { StringListField } from '@/components/ui/forms/StringListField';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { VirtualizedList, type VirtualizedListProps } from '@/components/ui/lists/virtualized';
 import { Item } from '@/components/ui/lists/Item';
@@ -536,6 +537,24 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 const label = schema.title || workflowInputTitle(field.definition);
                 const id = `${prefix}-field-${field.definition.name}`;
                 const fieldError = fieldErrorOf(field);
+                const contractField = projection.kind === 'fields' ? projection.fields.find(entry => entry.name === field.definition.name) : undefined;
+                const listValue = valueObject[field.definition.name];
+                if (contractField?.itemType === 'text' && (listValue === undefined
+                    || (Array.isArray(listValue) && listValue.every((value): value is string => typeof value === 'string')))) {
+                    return <Item key={field.definition.name} title={label} subtitle={fieldError ?? schema.description} showChevron={false}
+                        accessoryLayout="stacked" rightElement={<StringListField testID={id}
+                            values={listValue ?? []}
+                            onChange={values => changeField(field.definition.name, values)}
+                            itemLabel={position => `${label} ${position}`}
+                            addLabel={t('common.add')}
+                            removeLabel={position => `${t('common.remove')} · ${label} ${position}`}
+                            disabled={blocked}
+                            reorder={{
+                                upLabel: t('workflows.editor.moveUp'),
+                                downLabel: t('workflows.editor.moveDown'),
+                                positionLabel: (position, total) => t('workflows.run.stepIo.position', { position, total }),
+                            }} />} />;
+                }
                 if (field.definition.valueType === 'boolean') return <SegmentedChoiceItem key={field.definition.name}
                     title={label} subtitle={fieldError ?? schema.description} disabled={blocked}
                     value={typeof field.value === 'boolean' ? String(field.value) : 'unset'} testIDPrefix={id}

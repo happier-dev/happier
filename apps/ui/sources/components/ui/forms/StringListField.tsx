@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -25,6 +26,12 @@ export const StringListField = React.memo(function StringListField(props: Readon
     itemLabel: (position: number) => string;
     removeLabel: (position: number) => string;
     addLabel: string;
+    /** Ordered fields can opt into moving a value with keyboard and touch controls. */
+    reorder?: Readonly<{
+        upLabel: string;
+        downLabel: string;
+        positionLabel: (position: number, total: number) => string;
+    }>;
     itemPlaceholder?: string;
     monospace?: boolean;
     /** A value was committed: a field lost focus or an entry was removed (lists that save in place). */
@@ -37,13 +44,21 @@ export const StringListField = React.memo(function StringListField(props: Readon
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const { values, onChange } = props;
+    const { values, onChange, reorder } = props;
     // Stable keys per value so removing one keeps the others' focus and cursor.
     const keysRef = React.useRef<string[]>([]);
     if (keysRef.current.length !== values.length) {
         keysRef.current = values.map((_, index) => keysRef.current[index] ?? createItemKey());
     }
     const [focusKey, setFocusKey] = React.useState<string | null>(null);
+    type Direction = 'up' | 'down';
+    const moveControls = React.useRef(new Map<string, { focus: () => void }>());
+    const movedControl = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (movedControl.current === null) return;
+        moveControls.current.get(movedControl.current)?.focus();
+        movedControl.current = null;
+    }, [values]);
 
     const add = React.useCallback(() => {
         const key = createItemKey();
@@ -58,6 +73,22 @@ export const StringListField = React.memo(function StringListField(props: Readon
     };
     const update = (index: number, text: string) => {
         onChange(values.map((value, position) => (position === index ? text : value)));
+    };
+
+    const move = (index: number, next: number, direction: Direction) => {
+        if (!reorder || props.disabled || next < 0 || next >= values.length) return;
+        const valuesInOrder = [...values];
+        const keysInOrder = [...keysRef.current];
+        const [value] = valuesInOrder.splice(index, 1);
+        const [key] = keysInOrder.splice(index, 1);
+        valuesInOrder.splice(next, 0, value!);
+        keysInOrder.splice(next, 0, key!);
+        keysRef.current = keysInOrder;
+        const focusDirection = next === 0 ? 'down' : next === values.length - 1 ? 'up' : direction;
+        movedControl.current = `${key}.${focusDirection}`;
+        onChange(valuesInOrder);
+        props.onCommit?.();
+        announceAccessibilityMessage(reorder.positionLabel(next + 1, values.length));
     };
 
     return (
@@ -82,6 +113,25 @@ export const StringListField = React.memo(function StringListField(props: Readon
                             onSubmitEditing={last && value.trim().length > 0 ? add : undefined}
                             style={styles.field}
                         />
+                        {reorder && (['up', 'down'] as const).map(direction => {
+                            const up = direction === 'up';
+                            const label = up ? reorder.upLabel : reorder.downLabel;
+                            const controlId = `${key}.${direction}`;
+                            return <IconButton
+                                key={direction}
+                                testID={`${props.testID}.${direction}.${index}`}
+                                iconName={up ? 'arrow-up' : 'arrow-down'}
+                                variant="plain"
+                                accessibilityLabel={`${label} · ${props.itemLabel(index + 1)}`}
+                                tooltip={label}
+                                disabled={props.disabled || (up ? index === 0 : last)}
+                                controlRef={(control) => {
+                                    if (control) moveControls.current.set(controlId, control);
+                                    else moveControls.current.delete(controlId);
+                                }}
+                                onPress={() => move(index, index + (up ? -1 : 1), direction)}
+                            />;
+                        })}
                         <IconButton
                             testID={`${props.testID}.remove.${index}`}
                             iconName="x"

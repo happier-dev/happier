@@ -1921,3 +1921,13 @@ describe('failure remedies', () => {
             machineHomeDirectory: null }).remedy).toBeNull();
     });
 });
+
+it('uses the fold wording for an exhausted Run and its Map', () => {
+    const run = createWorkflowRunSummaryFixture({ state: 'succeeded' });
+    const coverage = summarizeWorkflowInvocationCoverage([], { historyComplete: true, runState: run.state });
+    const loopOutcome = { kind: 'exhausted', rounds: 2 } as const;
+    const expected = t('workflows.triggerRunFold.reviewDidNotConverge', { count: 2 });
+    const params = { coverage, loopOutcome, catalogRef: 'builtin:review-and-converge' };
+    expect(formatWorkflowRunOutcomeSentence({ ...params, run })).toBe(expected);
+    expect(formatWorkflowRunOutcomeLabel({ ...params, state: run.state })).toBe(expected);
+});

@@ -74,6 +74,39 @@ export function formatWorkflowOccurrenceLabel(
     return parts.length === 0 ? undefined : parts.join(' · ');
 }
 
+/** Orders and groups the held index once for both Needs you and a Review link. */
+export function projectWorkflowAttentionIndexRows(
+    attentionRows: readonly WorkflowRunInvocationIndexV1[],
+    structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>,
+    permissionInvocationId: string | undefined,
+) {
+    type IndexRow = { invocation: WorkflowRunInvocationIndexV1; members: WorkflowRunInvocationIndexV1[] };
+    const rows: IndexRow[] = [];
+    const byNode = new Map<string, IndexRow>();
+    const occurrenceOf = (invocation: WorkflowRunInvocationIndexV1) => structure.get(invocation.id)?.occurrence ?? [];
+    for (const invocation of attentionRows) {
+        if (invocation.id === permissionInvocationId) continue;
+        const nodeId = structure.get(invocation.id)?.nodeId ?? null;
+        const repeated = occurrenceOf(invocation).some((coordinate) => coordinate.kind === 'item' || coordinate.kind === 'iteration');
+        // Each held approval has its own decision, even while the request is loading.
+        const repeatedNodeId = repeated && invocation.lifecycle !== 'waiting_for_approval' ? nodeId : null;
+        const existing = repeatedNodeId === null ? undefined : byNode.get(repeatedNodeId);
+        if (existing) {
+            existing.members.push(invocation);
+            continue;
+        }
+        const row: IndexRow = { invocation, members: [invocation] };
+        rows.push(row);
+        if (repeatedNodeId !== null) byNode.set(repeatedNodeId, row);
+    }
+    for (const row of rows) {
+        if (row.members.length < 2) continue;
+        row.members.sort((a, b) => compareWorkflowOccurrences(occurrenceOf(a), occurrenceOf(b)));
+        row.invocation = row.members[0] ?? row.invocation;
+    }
+    return rows;
+}
+
 export type WorkflowInvocationStructureEntry = Readonly<{
     invocationId: string;
     /**

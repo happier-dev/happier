@@ -184,7 +184,7 @@ const startResponse = vi.hoisted(() => vi.fn());
 const sourceAccessResponse = vi.hoisted(() => vi.fn());
 const catalogResponse = vi.hoisted(() => vi.fn());
 const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
-const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
+const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string; review?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
 const workspaceRoute = vi.hoisted(() => ({ pathname: '/' }));
 const platformViewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 // Per-Action transport replies. The real detail client still parses every reply.
@@ -1912,6 +1912,70 @@ describe('WorkflowRunScreen', () => {
             params: expect.objectContaining({ id: definitionId, debugRunSeedId: expect.any(String) }) }));
         await screen.unmount();
     });
+    it.each([390, 1440])('opens the first actionable review in Needs you order (%s)', async width => {
+        Object.assign(platformViewport, { width, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, heldCount: 2,
+            invocationAttentionRequired: true });
+        const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'loop', id: 'items',
+            repetition: { kind: 'items', items: { kind: 'literal', value: ['Cedar', 'Maple'] },
+                execution: 'parallel', failurePolicy: 'collect_outcomes' },
+            body: [{ kind: 'wait', id: 'review', document: { text: 'Review the tree', references: [], attachments: [] }, result: { kind: 'text' } }],
+        }] });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', runId: run.id, lifecycle: 'running' });
+        const loop = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444', runId: run.id,
+            parentRecordId: root.id, sequence: '1', lifecycle: 'running' });
+        const heldOccurrence = (id: string, index: number, sequence: string) => {
+            const held = createWorkflowInvocationIndexFixture({ id, runId: run.id, parentRecordId: loop.id,
+                sequence, lifecycle: 'waiting_for_review' });
+            return { index: held, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: held.attempt,
+                logicalInvocationRecordId: held.id, invocationPath: { blockId: 'review', scope: [{ kind: 'iteration', blockId: 'items', index }] },
+                result: 'Ready to review', resultContract: { kind: 'text' },
+            }) };
+        };
+        const second = heldOccurrence('55555555-5555-4555-8555-555555555555', 1, '2');
+        const first = heldOccurrence('66666666-6666-4666-8666-666666666666', 0, '3');
+        const push = vi.fn();
+        const setParams = vi.fn();
+        routeState.review = '1';
+        const render = () => renderRunScreen({ run, definition, invocations: [root, loop, second.index, first.index],
+            attentionInvocations: [second.index, first.index], invocationDetails: [second, first], wrap: body =>
+                <DestinationInstanceHost tabId="review-intent" ref={{ kind: 'workflowRun', params: { runId: run.id, review: routeState.review } }}
+                    pathname={`/workflows/runs/${run.id}`} focused visible phone={width === 390} navigation={{ ...routerSpy, push, setParams }}>
+                    {body}
+                </DestinationInstanceHost> });
+        try {
+            const screen = await render();
+            if (width === 390) {
+                await vi.waitFor(() => expect(push).toHaveBeenCalledWith(expect.stringContaining(`invocationId=${first.index.id}`)));
+                expect(push).toHaveBeenCalledTimes(1);
+                expect(setParams).toHaveBeenCalledWith({ review: undefined });
+                await screen.unmount();
+                delete routeState.review;
+                const overview = await render();
+                expect(readContentProps()?.selectedInvocationId).toBeNull();
+                expect(push).toHaveBeenCalledTimes(1);
+                await overview.unmount();
+            } else {
+                await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(first.index.id));
+                expect(push).not.toHaveBeenCalled();
+                await screen.unmount();
+            }
+        } finally {
+            delete routeState.review;
+        }
+    });
+
+    it('shows Team visibility and the starter for a viewer without Run controls', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', visibleTeamId: 'team-qa', ownerAccountId: 'colleague',
+            startedBy: 'user', availability: { cancel: true } });
+        const screen = await renderRunScreen({ run, canEdit: false });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-team')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-starter')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-access')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-cancel')).toBeNull();
+    });
+
     it('opens the exact off-page failed step in the editor when History requests it on a phone', async () => {
         Object.assign(platformViewport, { width: 390, height: 844 });
         const definitionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

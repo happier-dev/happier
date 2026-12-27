@@ -5,7 +5,7 @@ import { GuardStopWarningPushDataV1Schema, WorkflowRunUpdateNotificationV1Schema
 import { normalizeServerUrl } from '@/sync/domains/server/activeServerSwitch';
 import { coerceRelativeRoute } from '@/utils/path/routeUtils';
 
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunUpdateRoute } from '@/sync/domains/workflows/workflowRunRoute';
 
 import type { ActivityWorkflowRunTarget, ParsedActivityInteraction } from './activityActionTypes';
 import { createActivitySurfaceSessionRoute, parseActivitySurfaceSessionTarget } from './activitySurfaceTargets';
@@ -62,7 +62,7 @@ function readWorkflowRunTarget(data: unknown): ActivityWorkflowRunTarget | null 
         updateKind: data.updateKind,
         ...(data.reason === undefined ? {} : { reason: data.reason }),
     });
-    return parsed.success ? { runId: parsed.data.runId } : null;
+    return parsed.success ? { runId: parsed.data.runId, updateKind: parsed.data.updateKind } : null;
 }
 
 function resolveRoute(data: unknown): string | null {
@@ -155,7 +155,7 @@ export function parseActivityInteraction(params: Readonly<{
     // A workflow Run is addressed by identity, so its route is derived here and
     // deliberately takes precedence over any `url` the payload carries.
     const route = workflowRun
-        ? createWorkflowRunRoute(workflowRun.runId, readServerId(params.data))
+        ? createWorkflowRunUpdateRoute(workflowRun.runId, workflowRun.updateKind, readServerId(params.data))
         : activitySurfaceRoute ?? resolveRoute(params.data);
     const resolvedPermissionAction =
         permissionAction && sessionId && requestId

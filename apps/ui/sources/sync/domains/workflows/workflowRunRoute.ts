@@ -43,6 +43,16 @@ export function createWorkflowFailedStepEditRoute(target: Extract<WorkflowRunRou
     return `${createWorkflowRunRoute(target, serverId)}&editFailedStep=1`;
 }
 
+export function createWorkflowRunUpdateRoute(runId: string, updateKind: string | undefined, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
+    const route = createWorkflowRunRoute(runId, serverId);
+    if (updateKind !== 'review_required') return route;
+    return `${route}${route.includes('?') ? '&' : '?'}review=1`;
+}
+
+export function readWorkflowReviewIntent(params: Readonly<Record<string, unknown>>): boolean {
+    return routeParam(params.review) === '1';
+}
+
 export function readWorkflowFailedStepEditIntent(params: Readonly<Record<string, unknown>>): boolean {
     return routeParam(params.editFailedStep) === '1';
 }

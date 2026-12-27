@@ -1,3 +1,7 @@
+import type { WorkflowLoopOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+
+import { formatWorkflowLoopExhaustion } from '../presentation/workflowTriggerRunFoldPresentation';
+
 import type {
     WorkflowAuthoredInputV1,
     WorkflowInvocationRecoveryV1,
@@ -843,6 +847,8 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
     finishedSteps?: number;
     /** What the Run's Setup steps installed, when the Run is a Machine setup. */
     setup?: WorkflowSetupOutcome | null;
+    loopOutcome?: WorkflowLoopOutcomeV1 | null;
+    catalogRef?: string | null;
 }>): string {
     const { run, coverage } = params;
     if (run.state === 'cancelled' && run.errorCode === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1) {
@@ -891,6 +897,9 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
             : t('workflows.run.interruptedSentence');
     }
     if (run.state === 'succeeded') {
+        if (!coverage.knownFailure && params.loopOutcome?.kind === 'exhausted') {
+            return formatWorkflowLoopExhaustion(params.loopOutcome.rounds, params.catalogRef);
+        }
         // A loaded page is not necessarily complete history. Until the cursor is
         // exhausted, neither the success count nor the absence of failures is
         // authoritative, so keep terminal copy deliberately neutral.
@@ -1036,10 +1045,15 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
      * step: the Run is then waiting for you, not for your review.
      */
     waitingOnlyForYou?: boolean;
+    loopOutcome?: WorkflowLoopOutcomeV1 | null;
+    catalogRef?: string | null;
 }>): string {
     if (isWorkflowRunStopPending(params)) return describeWorkflowRunState(params.state, params).label;
     if (params.state === 'succeeded' && params.coverage.knownFailure) {
         return t('workflows.runState.completed_with_failures');
+    }
+    if (params.state === 'succeeded' && params.loopOutcome?.kind === 'exhausted') {
+        return formatWorkflowLoopExhaustion(params.loopOutcome.rounds, params.catalogRef);
     }
     if (params.state === 'running' && params.coverage.approvalOnly === true) {
         return describeWorkflowRunState(params.state, { approvalOnly: true }).label;

@@ -25880,7 +25880,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         pausePending: 'Завершает текущую работу, затем приостанавливается.',
         paused: 'Новая работа не начнётся, пока вы не продолжите.',
         resume: 'Продолжить',
-        runAgain: 'Запустить снова',
+        runAgain: 'Запустить рабочий процесс снова',
         runAgainAnyway: 'Всё равно запустить снова',
         retryStep: 'Повторить шаг',
         attempt: ({ attempt }) => `Попытка ${attempt}`,

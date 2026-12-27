@@ -1,3 +1,5 @@
+import type { WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
+
 export type ActivityPermissionAction = Readonly<{
     action: 'allow' | 'deny';
     sessionId: string;
@@ -12,6 +14,7 @@ export type ActivityPermissionAction = Readonly<{
  */
 export type ActivityWorkflowRunTarget = Readonly<{
     runId: string;
+    updateKind: WorkflowRunUpdateNotificationV1['updateKind'];
 }>;
 
 export type ParsedActivityInteraction = Readonly<{

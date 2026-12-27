@@ -25777,7 +25777,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         pausePending: '現在の作業を終えてから一時停止します。',
         paused: '再開するまで新しい作業は始まりません。',
         resume: '再開',
-        runAgain: 'もう一度実行',
+        runAgain: 'ワークフローをもう一度実行',
         runAgainAnyway: 'それでももう一度実行',
         retryStep: 'ステップを再実行',
         attempt: ({ attempt }) => `試行 ${attempt}`,

@@ -23,7 +23,7 @@ afterEach(async () => {
     setReducedMotionPreferenceOverride(null);
 });
 
-type Props = Readonly<{ state: WorkflowRunStateV1 | null; observing?: boolean; identity?: string }>;
+type Props = Readonly<{ state: WorkflowRunStateV1 | null; observing?: boolean; identity?: string; outcome?: "pending" | "quiet" | "clean" }>;
 
 async function renderMoment(initialProps: Props) {
     const { useWorkflowCompletionMoment } = await import('./useWorkflowCompletionMoment');
@@ -32,6 +32,7 @@ async function renderMoment(initialProps: Props) {
             state: props.state,
             observing: props.observing ?? true,
             identity: props.identity ?? 'run-a',
+            outcome: props.outcome ?? 'clean',
         }),
         { initialProps },
     );
@@ -50,6 +51,15 @@ describe('useWorkflowCompletionMoment', () => {
         // second completion.
         await moment.rerender({ state: 'succeeded' });
         expect(haptics.light).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['quiet', 'clean'] as const)('waits for the late outcome before celebrating only a clean Run (%s)', async (outcome) => {
+        const moment = await renderMoment({ state: 'running', outcome: 'pending' });
+        expect(await moment.rerender({ state: 'succeeded', outcome: 'pending' })).toBe(false);
+        expect(haptics.light).not.toHaveBeenCalled();
+        expect(await moment.rerender({ state: 'succeeded', outcome })).toBe(outcome === 'clean');
+        await moment.rerender({ state: 'succeeded', outcome });
+        expect(haptics.light).toHaveBeenCalledTimes(outcome === 'clean' ? 1 : 0);
     });
 
     it('stays quiet when a finished Run is opened or remounted', async () => {

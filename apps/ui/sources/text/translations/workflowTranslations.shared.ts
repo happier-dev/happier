@@ -983,7 +983,7 @@ export const en = {
         pausePending: 'Finishing current work, then pausing.',
         paused: 'No new work starts until you resume.',
         resume: 'Resume',
-        runAgain: 'Run again',
+        runAgain: 'Run workflow again',
         runAgainAnyway: 'Run again anyway',
         retryStep: 'Retry step',
         attempt: ({ attempt }: { attempt: string }) => `Attempt ${attempt}`,

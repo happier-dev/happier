@@ -25826,7 +25826,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         pausePending: 'Terminando o trabalho atual e depois pausando.',
         paused: 'Nenhum trabalho novo começa até retomar.',
         resume: 'Retomar',
-        runAgain: 'Executar novamente',
+        runAgain: 'Executar o fluxo de trabalho novamente',
         runAgainAnyway: 'Executar novamente mesmo assim',
         retryStep: 'Repetir a etapa',
         attempt: ({ attempt }) => `Tentativa ${attempt}`,

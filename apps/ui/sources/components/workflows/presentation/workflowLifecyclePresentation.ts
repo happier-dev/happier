@@ -32,8 +32,7 @@ export function canResumeWorkflowRunBoundary(params: Readonly<{
     return params.canEdit && params.run.availability.resumeBoundary;
 }
 
-/** The full Run page and inline band offer the same accepted replay. */
-export function canStartWorkflowRunAgain(params: Readonly<{
+type WorkflowRunReplayAvailability = Readonly<{
     run: WorkflowRunSummaryV1;
     canEdit: boolean;
     hasAcceptedContext: boolean;
@@ -43,10 +42,22 @@ export function canStartWorkflowRunAgain(params: Readonly<{
      * the replay would fail the same way: the page's one next step is its reconnect, not a second button.
      */
     machineReachable?: boolean;
-}>): boolean {
+}>;
+
+function canReplayWorkflowRun(params: WorkflowRunReplayAvailability): boolean {
     return params.run.machineId !== null && params.machineReachable !== false
-        && params.canEdit && params.hasAcceptedContext && isTerminalWorkflowRunState(params.run.state)
+        && params.canEdit && params.hasAcceptedContext
         && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
+}
+
+/** The full Run page and inline band offer the same accepted replay. */
+export function canStartWorkflowRunAgain(params: WorkflowRunReplayAvailability): boolean {
+    return isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params);
+}
+
+/** A Run in progress offers a replay only in its menu. */
+export function canStartRunningWorkflowRunAgain(params: WorkflowRunReplayAvailability): boolean {
+    return params.run.state === 'running' && canReplayWorkflowRun(params);
 }
 
 /**

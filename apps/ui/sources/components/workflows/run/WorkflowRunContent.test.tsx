@@ -139,6 +139,15 @@ vi.mock('@/utils/web/radixCjs', async () => {
     await import('@/dev/testkit/mocks/radixCjs');
   return createRadixCjsModuleMock();
 });
+const firstAnimationFrame = vi.hoisted(() => ({ active: false }));
+vi.mock('react-native-reanimated', async () => {
+  const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+  const native = createReanimatedModuleMock();
+  return {
+    ...native,
+    withSequence: <T,>(first: T, ...rest: T[]) => firstAnimationFrame.active ? first : native.withSequence(first, ...rest),
+  };
+});
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () =>
   (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
@@ -4881,6 +4890,8 @@ describe('WorkflowRunContent', () => {
   });
 
   it('gives the completion haptic a visible twin on the outcome region', async () => {
+    firstAnimationFrame.active = true;
+    onTestFinished(() => { firstAnimationFrame.active = false; });
     const emphasised = await renderContent({
       run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'succeeded' }),
       completionEmphasis: true,
@@ -4910,6 +4921,24 @@ describe('WorkflowRunContent', () => {
     expect(emphasisedLayer.backgroundColor).toBeDefined();
     expect(emphasisedLayer.opacity).toBe(1);
     expect(quietLayer.opacity).toBe(0);
+  });
+
+  it('offers active replay only in the overflow beside the existing Stop action', async () => {
+    await withPopoverWebGlobals(async () => {
+      const replay = vi.fn();
+      const screen = await renderContent({
+        run: createWorkflowRunSummaryFixture({ state: 'running', availability: { cancel: true } }),
+        onCancel: vi.fn(),
+        onRunAgainFromMenu: replay,
+      });
+      expect(screen.findByTestId('workflow-run-cancel')).not.toBeNull();
+      expect(screen.findByTestId('workflow-run-run-again')).toBeNull();
+      expect(screen.findByTestId('workflow-run-another-round')).toBeNull();
+      await screen.pressByTestIdAsync('workflow-run-overflow');
+      await layoutPopoverContent(screen);
+      await screen.pressByTestIdAsync('workflow-run-run-again');
+      expect(replay).toHaveBeenCalledOnce();
+    });
   });
 
   it('keeps Delete history in the destructive overflow instead of beside normal actions', async () => {

@@ -24,7 +24,7 @@ describe('workflow_run_update notification interaction', () => {
             data: { topic: 'workflow_run_update', runId: 'run-42', updateKind: 'interrupted' },
         });
 
-        expect(parsed?.workflowRun).toEqual({ runId: 'run-42' });
+        expect(parsed?.workflowRun).toEqual({ runId: 'run-42', updateKind: 'interrupted' });
         expect(parsed?.route).toBe('/workflows/runs/run-42');
         expect(parsed?.isOpenAction).toBe(true);
     });
@@ -59,6 +59,11 @@ describe('workflow_run_update notification interaction', () => {
         expect(parseActivityInteraction({ actionIdentifier: DEFAULT_ACTION, defaultActionIdentifier: DEFAULT_ACTION,
             data: { topic: 'workflow_run_update', runId: 'run-42', updateKind: 'completed', serverId: 'server-1' } })?.route)
             .toBe('/workflows/runs/run-42?serverId=server-1');
+    });
+
+    it('carries a review notification as intent on the Run address', () => {
+        expect(tap({ topic: 'workflow_run_update', runId: 'run-42', updateKind: 'review_required', serverId: 'home' }))
+            .toMatchObject({ route: '/workflows/runs/run-42?serverId=home&review=1' });
     });
 
     it('never routes to a caller-supplied url for a workflow update', () => {

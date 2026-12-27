@@ -77,7 +77,7 @@ import {
     type WorkflowFailureRemedy,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { t } from '@/text';
-import { projectWorkflowFlow, resolveWorkflowFlowScopedNodeId } from '@/components/workflows/flow/workflowFlowProjection';
+import { projectWorkflowFlow, resolveWorkflowFlowScopedNodeId, type WorkflowFlowProjection } from '@/components/workflows/flow/workflowFlowProjection';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
@@ -113,7 +113,7 @@ import { WorkflowInvocationList, WorkflowInvocationLoading } from './WorkflowInv
 import { WorkflowRunSteps } from './WorkflowRunSteps';
 import { WorkflowAcceptedRunRoles } from './WorkflowRunRoles';
 import {
-    compareWorkflowOccurrences,
+    projectWorkflowAttentionIndexRows,
     projectWorkflowFlowRunStates,
     formatWorkflowOccurrenceLabel,
     createWorkflowInvocationStructureProjector,
@@ -207,6 +207,9 @@ export type WorkflowRunContentProps = Readonly<{
     titlePending?: boolean;
     /** The frozen Machine's display name, as the machine owner resolves it; absent keeps the exact id. */
     machineName?: string | null;
+    teamLabel?: string | null;
+    starterLabel?: string | null;
+    teamAccessLabel?: string | null;
     machineNamePending?: boolean;
     /** Frozen placement opened by the Run read owner; absence makes no compute-placement claim. */
     sessionPlacement?: NonNullable<WorkflowRunSummaryV1['where']>['sessionPlacement'] | null;
@@ -329,6 +332,9 @@ export type WorkflowRunContentProps = Readonly<{
      * second mapping.
      */
     invocationStructure?: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
+    flowProjection?: WorkflowFlowProjection | null;
+    loopOutcome?: import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowLoopOutcomeV1 | null;
+    catalogRef?: string | null;
     invocationStructureProjector?: ReturnType<typeof createWorkflowInvocationStructureProjector>;
     onOpenSession?: (sessionId: string) => void;
     onOpenExecutionRun?: (runId: string) => void;
@@ -371,6 +377,7 @@ export type WorkflowRunContentProps = Readonly<{
     onRestoreWorkspace?: () => void;
     onDelete?: () => void;
     onRunAgain?: () => void;
+    onRunAgainFromMenu?: () => void;
     /** Opens the Run's Machine at the page its failure's remedy names (administrator access, or its setup). */
     onOpenMachineRemedy?: (remedy: WorkflowFailureRemedy) => void;
     /** Opens the workflow this Run came from to fix the selected failed step and re-run from it (Plan D `UD4`). */
@@ -707,8 +714,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         });
     }, [props.view]);
     const flowProjection = React.useMemo(
-        () => (props.definition === null ? null : projectWorkflowFlow(props.definition, props.frozenChildren, undefined, { presentation: 'run' })),
-        [props.definition, props.frozenChildren],
+        () => props.flowProjection !== undefined ? props.flowProjection
+            : props.definition === null ? null : projectWorkflowFlow(props.definition, props.frozenChildren, undefined, { presentation: 'run' }),
+        [props.definition, props.flowProjection, props.frozenChildren],
     );
     const structureProgressById = React.useMemo(() => {
         if (props.selectedInvocationId === null || props.selectedInvocationProgress == null) return props.invocationProgressById;
@@ -745,35 +753,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         requests: props.publicationRequests ?? [], waitingInvocations: attentionRows,
         progressByInvocationId: structureProgressById,
     }), [props.publicationRequests, attentionRows, structureProgressById]);
-    // The index draws one row per held step: a For-each's held items share it, ordered as the items
-    // are (item 1 first, whatever order they were dispatched in), and its Review opens the first.
-    const attentionIndexRows = React.useMemo(() => {
-        type IndexRow = { invocation: WorkflowRunInvocationIndexV1; members: WorkflowRunInvocationIndexV1[] };
-        const rows: IndexRow[] = [];
-        const byNode = new Map<string, IndexRow>();
-        const occurrenceOf = (invocation: WorkflowRunInvocationIndexV1) => derivedStructure.get(invocation.id)?.occurrence ?? [];
-        for (const invocation of attentionRows) {
-            if (invocation.id === permissionHold?.invocationId) continue;
-            const nodeId = derivedStructure.get(invocation.id)?.nodeId ?? null;
-            const repeated = occurrenceOf(invocation).some((coordinate) => coordinate.kind === 'item' || coordinate.kind === 'iteration');
-            // Each held approval has its own decision, even while the request is loading.
-            const repeatedNodeId = repeated && invocation.lifecycle !== 'waiting_for_approval' ? nodeId : null;
-            const existing = repeatedNodeId === null ? undefined : byNode.get(repeatedNodeId);
-            if (existing) {
-                existing.members.push(invocation);
-                continue;
-            }
-            const row: IndexRow = { invocation, members: [invocation] };
-            rows.push(row);
-            if (repeatedNodeId !== null) byNode.set(repeatedNodeId, row);
-        }
-        for (const row of rows) {
-            if (row.members.length < 2) continue;
-            row.members.sort((a, b) => compareWorkflowOccurrences(occurrenceOf(a), occurrenceOf(b)));
-            row.invocation = row.members[0] ?? row.invocation;
-        }
-        return rows;
-    }, [attentionRows, derivedStructure, permissionHold?.invocationId]);
+    const attentionIndexRows = React.useMemo(
+        () => projectWorkflowAttentionIndexRows(attentionRows, derivedStructure, permissionHold?.invocationId),
+        [attentionRows, derivedStructure, permissionHold?.invocationId],
+    );
     const [waitKindSelection, setWaitKindSelection] = React.useState<{ runId: string; kind: string | null } | null>(null);
     const attentionByKind = React.useMemo(() => {
         const counts = new Map<string, number>();
@@ -1120,6 +1103,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         { reachable: props.machineReachable, name: props.machineName ?? props.run.machineId,
             namePending: props.machineNamePending, start: props.computerStart }, props.run.startWaitReason);
     const outcomeWord = formatWorkflowRunOutcomeLabel({
+        loopOutcome: props.loopOutcome,
+        catalogRef: props.catalogRef,
         state: props.run.state,
         startWaitReason: props.run.startWaitReason,
         workflowCustodyState: props.run.workflowCustodyState,
@@ -1160,7 +1145,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         approvalOnly: props.run.state === 'running' && coverage.approvalOnly,
         // A live Run whose own outcome is not a hold keeps its calm mark even when a separate item asks for attention.
         inAttentionWindow: isTerminalWorkflowRunState(props.run.state) ? props.run.attentionRequired : outcomeIsAttention,
-        outcome: props.run.state === 'succeeded' && coverage.knownFailure ? 'completed_with_failures' : undefined,
+        outcome: props.run.state !== 'succeeded' ? undefined
+            : coverage.knownFailure ? 'completed_with_failures'
+            : props.loopOutcome?.kind === 'exhausted' ? 'exhausted' : undefined,
     });
     // A Run made only of Machine setup steps says what they installed instead of counting steps.
     const runSetupOutcome = React.useMemo(() => {
@@ -1187,6 +1174,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const outcomeLine = formatWorkflowRunOutcomeLine({
         word: outcomeWord,
         sentence: holdNamedBelow || machineWaitIsWhole ? outcomeWord : formatWorkflowRunOutcomeSentence({
+            loopOutcome: props.loopOutcome,
+            catalogRef: props.catalogRef,
             run: props.run,
             cancelRequested: props.cancelRequested,
             coverage,
@@ -1284,7 +1273,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ? [{ key: 'time', text: t('workflows.run.timeRange', { start: formatAsOfTime(startedAtMs), end: formatAsOfTime(finishedAtMs, startedAtMs) }) }]
             : [{ key: 'time', text: t('workflows.run.startedAt', { time: formatAsOfTime(startedAtMs) }) }]),
         ...(props.rolesChangedForRun ? [{ key: 'roles', text: t('workflows.run.rolesChangedForRun') }] : []),
-    ], [finishedAtMs, isReplay, openReplaySource, openOrigin, originLabel, props.machineName, props.machineNamePending, props.rolesChangedForRun, startedAtMs, testIDPrefix]);
+        ...(props.teamLabel ? [{ key: 'team', text: props.teamLabel, icon: 'users' as const,
+            testID: `${testIDPrefix}-team` }] : []),
+        ...(props.starterLabel ? [{ key: 'starter', text: `${t('workflows.destination.display.startedBy')} ${props.starterLabel}`,
+            icon: 'user-circle' as const, testID: `${testIDPrefix}-starter` }] : []),
+    ], [finishedAtMs, isReplay, openReplaySource, openOrigin, originLabel, props.machineName, props.machineNamePending,
+        props.rolesChangedForRun, props.starterLabel, props.teamLabel, startedAtMs, testIDPrefix]);
     const embeddedHeaderMeta = React.useMemo(
         () => headerMeta.filter(fact => !fact.pending).map((fact) => ({ key: fact.key, text: fact.text, ...(fact.testID === undefined ? {} : { testID: fact.testID }) })),
         [headerMeta],
@@ -1487,9 +1481,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const stopInReview = stopAvailable && props.reviewOffersRunStop === true;
     const stopLabel = props.pendingControl === 'cancel' ? t('workflows.run.stopping')
         : props.cancelRequested === true ? t('workflows.run.stopAgain') : t('workflows.run.stop');
+    const menuReplay = runAgainFolded ? onRunAgain : props.onRunAgainFromMenu;
     const stateMenuActions: ItemAction[] = [
-        ...(runAgainFolded && onRunAgain ? [{ id: `${testIDPrefix}-run-again`, title: t('workflows.run.runAgain'),
-            icon: 'play' as const, onPress: onRunAgain }] : []),
+        ...(menuReplay ? [{ id: `${testIDPrefix}-run-again`, title: t('workflows.run.runAgain'),
+            icon: 'play' as const, onPress: menuReplay }] : []),
         ...(anotherRoundFolded && onAnotherRound ? [{ id: `${testIDPrefix}-another-round`, title: t('workflows.start.anotherRound'),
             icon: 'arrows-clockwise' as const, disabled: operationPending, onPress: onAnotherRound }] : []),
         ...(stopInReview && props.onCancel ? [{ id: `${testIDPrefix}-cancel`, title: stopLabel, icon: 'stop' as const,
@@ -1633,6 +1628,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     </Text>
                     </WordCrossFade>
                 </View>
+                {props.teamAccessLabel ? <Text testID={`${testIDPrefix}-access`} style={[styles.provenance, styles.outcomeDetail]}>
+                    {props.teamAccessLabel}
+                </Text> : null}
                 {props.waitingMachine?.reason ? <Text testID={`${testIDPrefix}-machine-reason`} style={[styles.provenance, styles.outcomeDetail]}>
                     {props.waitingMachine.reason}
                 </Text> : null}

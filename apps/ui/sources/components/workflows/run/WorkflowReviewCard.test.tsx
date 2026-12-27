@@ -131,11 +131,17 @@ describe('WorkflowReviewCard', () => {
         const { screen, onComplete } = await mount({ waitForYou: true, progress: progress({ result: { names: [], approved: false } }),
             contract: { kind: 'json', schema: { type: 'object', properties: { names: { type: 'array', items: { type: 'string' }, title: 'Names' }, approved: { type: 'boolean' } }, required: ['names', 'approved'] } } });
         expect(screen.findByTestId('review-editor')).toBeNull();
-        expect(screen.findByTestId('review-field-names')?.props.accessibilityLabel).toBe('Names');
-        await changeText(screen, 'review-field-names', '["Cedar","Maple"]');
+        expect(screen.findByTestId('review-field-names.add')).not.toBeNull();
+        await screen.pressByTestIdAsync('review-field-names.add');
+        await changeText(screen, 'review-field-names.item.0', 'Cedar');
+        await screen.pressByTestIdAsync('review-field-names.add');
+        await changeText(screen, 'review-field-names.item.1', 'Maple');
+        expect(screen.findByTestId('review-field-names.up.0')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('review-field-names.down.1')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('review-field-names.up.1');
         await screen.pressByTestIdAsync('review-field-approved:true');
         await screen.pressByTestIdAsync('review-use');
-        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7', value: { names: ['Cedar', 'Maple'], approved: true } });
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7', value: { names: ['Maple', 'Cedar'], approved: true } });
     });
     it('reads a for-each result as one row per item, never as raw JSON with internal keys', async () => {
         const value = [
