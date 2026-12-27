@@ -271,20 +271,19 @@ function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyM
     const localId = readEngineRowLocalId(row);
     if (localId) durable.set(localId, row);
   }
-  return [
-    ...written.filter(row => {
-      const localId = readEngineRowLocalId(row);
-      return localId === null || durable.get(localId) === row;
-    }),
-    ...[...drafts].flatMap(([localId, row]) => durable.has(localId) ? [] : [row]),
-  ].flatMap(normalizeEngineTranscriptRow);
+  // Rows keep their place when a later revision replaces an earlier one.
+  return [...written, ...[...drafts].flatMap(([localId, row]) => durable.has(localId) ? [] : [row])].flatMap((row, index) => {
+    const localId = readEngineRowLocalId(row);
+    return localId !== null && durable.has(localId) && durable.get(localId) !== row ? [] : normalizeEngineTranscriptRow(row, index);
+  });
 }
 
 function normalizeEngineTranscriptRow(row: unknown, index: number): NormalizedMessage[] {
   if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];
   const body: Record<string, unknown> = row[1];
   const sidechainId = typeof body.sidechainId === 'string' ? body.sidechainId : undefined;
-  const normalized = normalizeRawMessage(`row-${index}`, null, index + 1,
+  const localId = readEngineRowLocalId(row);
+  const normalized = normalizeRawMessage(localId ?? `row-${index}`, localId, index + 1,
     { role: 'agent', content: { type: 'acp', agentId: row[0], data: body }, meta: row[2]?.meta },
     { seq: index + 1, sidechainId });
   return normalized ? [normalized] : [];

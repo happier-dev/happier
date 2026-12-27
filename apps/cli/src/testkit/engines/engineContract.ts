@@ -135,12 +135,14 @@ type ReducerAgentState = Parameters<typeof reducer>[2];
 function observeAppRows(conversation: EngineConversation) {
   const live = createReducer();
   const liveMessages = new Map<string, Message>();
-  let consumed = 0;
+  const received = new Map<string, string>();
   return {
     live() {
       const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
-      const { messages } = reducer(live, rows.slice(consumed), agentState as ReducerAgentState);
-      consumed = rows.length;
+      // A streamed answer keeps its row and grows, so the App also gets rows that changed.
+      const changed = rows.filter(row => received.get(row.id) !== JSON.stringify(row));
+      for (const row of changed) received.set(row.id, JSON.stringify(row));
+      const { messages } = reducer(live, changed, agentState as ReducerAgentState);
       for (const message of messages) liveMessages.set(message.id, message);
       return readAppRows(sidechainId ? projectSidechainMessages(live, sidechainId) : liveMessages.values());
     },
