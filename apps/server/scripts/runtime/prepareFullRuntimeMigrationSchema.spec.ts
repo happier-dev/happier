@@ -20,6 +20,11 @@ describe('withPackagedMigrationDatasourceUrl', () => {
         expect(staged.replace(/\n\s*url\s*= env\("DATABASE_URL"\)/, '')).toBe(source);
     });
 
+    it('accepts a schema that Git checked out with Windows line endings', () => {
+        expect(withPackagedMigrationDatasourceUrl('datasource db {\r\n    provider = "postgresql"\r\n}\r\n'))
+            .toMatch(/provider = "postgresql"\r\n {4}url\s+= env\("DATABASE_URL"\)\n\}/);
+    });
+
     it('refuses a schema whose datasource it cannot place the URL in', () => {
         expect(() => withPackagedMigrationDatasourceUrl('model A { id Int @id }\n')).toThrow(/datasource/);
         expect(() => withPackagedMigrationDatasourceUrl(

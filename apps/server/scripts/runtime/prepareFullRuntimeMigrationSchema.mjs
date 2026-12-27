@@ -1,4 +1,4 @@
-const DATASOURCE_BLOCK = /^(datasource db \{\n(\s*)provider\s*=\s*"[^"]+"\n)(\})/m;
+const DATASOURCE_BLOCK = /^(datasource db \{\r?\n(\s*)provider\s*=\s*"[^"]+"\r?\n)(\})/m;
 
 /**
  * The packaged `prisma-migrate` is the Prisma 6.19.2 CLI (see apps/server/scripts/prismaInstallLayout.mjs),
