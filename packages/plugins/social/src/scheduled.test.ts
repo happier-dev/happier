@@ -91,6 +91,7 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
             }
             const value = scheduledPosts.schema.parse(_options?.cloudSocialPost?.value);
             if (activeCloudRun) throw new PluginError({ code: 'scheduled_post_active' });
+            if (value.outcome !== null && current.value.outcome !== null) throw new PluginError({ code: 'scheduled_post_outcome_forbidden' });
             cloudPosts.set(scheduledPostId, { value, revision: current.revision + 1 });
             return { scheduledPostId, revision: current.revision + 1 };
         }
@@ -921,6 +922,46 @@ describe('Social scheduled publication', () => {
             .resolves.toMatchObject({ status: 'published' });
         expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toMatchObject({ status: 'published' });
         expect(fixture.calls).toHaveLength(1);
+    });
+
+    it('reschedules the rest of a Cloud group after one account has published', async () => {
+        const fixture = harness();
+        const other = { ...account, accountId: 'bob' };
+        const scheduled = await social.actions['post-schedule'].run({ project, scheduledAt: 2000, siteId: 'site-1', targets: [
+            { account: other, parts: [{ text: 'Bob' }], cloudCredential },
+            { account, parts: [{ text: 'Alice' }], cloudCredential },
+        ] }, fixture.context(1000)) as { targets: { outcome: { scheduledPostId: string } }[] };
+        const [bob, alice] = scheduled.targets.map(target => target.outcome);
+        const [{ automationId }] = [...fixture.automations.values()] as [{ automationId: string }];
+        const execution = (invokedAtMs: number) => ({
+            signal: new AbortController().signal, invokedAtMs,
+            store: {
+                read: async (id: string) => {
+                    const row = fixture.cloudPosts.get(id);
+                    return row ? { rowId: id, ...row } : null;
+                },
+                put: async (value: ReturnType<typeof scheduledPosts.schema.parse>, revision: number) => {
+                    fixture.cloudPosts.set(value.id, { value, revision: revision + 1 });
+                    return { revision: revision + 1 };
+                },
+            },
+            prepareParts: async (parts: readonly { text: string }[]) => parts.map(part => ({ text: part.text })),
+            acquireProvider: (selected: typeof account) => provider(fixture.context(1500, true), selected),
+        });
+        await expect(executeHostedScheduledPost({ scheduledPostId: bob!.scheduledPostId, automationId, siteId: 'site-1',
+            scheduledFor: 2000, occurrenceKey: 'manual-1', teamId: null, manual: true }, execution(1500)))
+            .resolves.toMatchObject({ status: 'published' });
+
+        await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({ account, scheduledPostId: alice!.scheduledPostId,
+            scheduledAt: 3000 }, fixture.context(1600));
+        const triggerRevision = fixture.automations.get(automationId)!.triggers[0]!.revision;
+        const fire = (scheduledPostId: string) => executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1',
+            scheduledFor: 3000, occurrenceKey: 'due-1', teamId: null, triggerRevision, readSettledOutcome: true }, execution(3000));
+        const published = fixture.cloudPosts.get(bob!.scheduledPostId)?.value.outcome;
+        await expect(fire(bob!.scheduledPostId)).resolves.toMatchObject({ status: 'published' });
+        await expect(fire(alice!.scheduledPostId)).resolves.toMatchObject({ status: 'published' });
+        expect(fixture.cloudPosts.get(bob!.scheduledPostId)?.value.outcome).toEqual(published);
+        expect(fixture.calls).toHaveLength(2);
     });
 
     it('skips a Cloud occurrence after the post is cancelled even when its schedule is still enabled', async () => {

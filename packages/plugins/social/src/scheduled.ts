@@ -516,6 +516,16 @@ async function sendSaved(
     }
 }
 
+/** What one account of a group already settled to; a failure is thrown as the group's typed cause. */
+function readSettledOutcome(value: ReturnType<typeof selectedScheduledOutcome>) {
+    const outcome = asObject(value);
+    if (outcome.status === 'published') return { status: 'published' as const, posts: recordedPosts(outcome) };
+    if (outcome.status === 'failed') throw refusal(typeof outcome.code === 'string' ? outcome.code : 'action_failed');
+    if (outcome.status === 'partial') throw refusal('social_partial');
+    if (outcome.status === 'outcome_unknown' && !retainedScheduledPublication(value)) throw refusal('cloud_effect_outcome_unknown');
+    return undefined;
+}
+
 /** Execute an admitted due occurrence using the same saved-row claim and receipt as the local Action. */
 export async function executeHostedScheduledPost(
     due: ScheduledOccurrence,
@@ -531,19 +541,19 @@ export async function executeHostedScheduledPost(
         return { status: 'cancelled' as const };
     }
     const approvedDraft = due.triggerRevision === undefined ? null : selectedScheduledDraft(row, due.triggerRevision);
-    if (due.triggerRevision !== undefined && !approvedDraft) throw refusal('scheduled_occurrence_mismatch');
+    const missingDraft = due.triggerRevision !== undefined && !approvedDraft;
+    if (due.readSettledOutcome) {
+        // Rescheduling the rest of a group leaves an already settled account at its earlier draft and time.
+        const settled = readSettledOutcome(missingDraft ? row.outcome : selectedScheduledOutcome(row, due.triggerRevision));
+        if (settled) return settled;
+    }
+    if (missingDraft) throw refusal('scheduled_occurrence_mismatch');
     const selected = approvedDraft ?? row;
     if (!due.manual && execution.invokedAtMs < selected.scheduledAt) throw refusal('not_due');
     const selectedOutcome = selectedScheduledOutcome(row, due.triggerRevision);
     const resume = retainedScheduledPublication(selectedOutcome);
     const outcome = asObject(selectedOutcome);
     if (due.scheduledFor !== selected.scheduledAt) throw refusal('scheduled_occurrence_mismatch');
-    if (due.readSettledOutcome) {
-        if (outcome.status === 'published') return { status: 'published' as const, posts: recordedPosts(outcome) };
-        if (outcome.status === 'failed') throw refusal(typeof outcome.code === 'string' ? outcome.code : 'action_failed');
-        if (outcome.status === 'partial') throw refusal('social_partial');
-        if (outcome.status === 'outcome_unknown' && !resume) throw refusal('cloud_effect_outcome_unknown');
-    }
     const canPublishRest = due.manual && (outcome.status === 'partial' || outcome.status === 'failed')
         && !isReconciledFailure(outcome);
     if ((selectedOutcome != null || due.recoveryOnly) && !resume && !canPublishRest) throw refusal('already_settled');
@@ -900,7 +910,10 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
         const nextTriggerRevision = trigger.revision + 1;
         const boundTargets = automation.context?.inputs?.targets;
         const rows = await scheduleRows(boundTargets, saved, context);
-        const drafts = rows.filter(({ value }) => asObject(value.outcome).status !== 'cancelled').map(previous => {
+        // Home keeps a settled Cloud row as it is; the group reads its result when it runs.
+        const drafts = rows.filter(({ rowId, value: { outcome } }) => asObject(outcome).status !== 'cancelled'
+            && (row.siteId === undefined || rowId === saved.rowId || outcome === null
+                || asObject(outcome).code === scheduledPublicationClaim.code)).map(previous => {
             const value = previous.value;
             const currentDraft = selectedScheduledDraft(value, trigger.revision);
             if (!currentDraft) throw refusal('scheduled_post_revision_conflict');
