@@ -517,7 +517,7 @@ async function isAccountActionTransportCiphertextAllowed(
     }
     if (isPlainDeploymentReadInvocationTransportV1(authorization.binding)) {
         return authorization.invocationTransportKey?.installationId === authorization.binding.installationId
-            && isExternalActionInvocationTransportFrameV2(ciphertext, 'current');
+            && isExternalActionInvocationTransportFrameV2(ciphertext);
     }
     return await inTx(async tx => {
         const { binding, requesterAccountContext, invocationTransportKey } = authorization;
