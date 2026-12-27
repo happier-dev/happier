@@ -38,9 +38,15 @@ export async function captureWorkflowDefinitionV1(input: unknown, context: Actio
     messages.set(message.id, message);
   }
   const selected = [...messages.values()].sort((a, b) => a.seq - b.seq);
-  const runIds = new Set(selected.flatMap(message => message.producerV1?.kind === 'workflow' ? [message.producerV1.runId]
-    : message.producerV1?.kind === 'agent' && message.producerV1.replyReturn?.workflow ? [message.producerV1.replyReturn.workflow.runId] : []));
   const captured = captureWorkflowDiscussionV1(request, selected);
+  const firstKeptMessageByRun = new Map<string, string>();
+  for (const step of captured.steps) {
+    if (step.role === 'exclude') continue;
+    const producer = messages.get(step.messageId)?.producerV1;
+    const runId = producer?.kind === 'workflow' ? producer.runId
+      : producer?.kind === 'agent' ? producer.replyReturn?.workflow?.runId : undefined;
+    if (runId && !firstKeptMessageByRun.has(runId)) firstKeptMessageByRun.set(runId, step.messageId);
+  }
   const attachmentMessageIds = new Set(selected.filter(message => message.content
     && readDiscussionAttachmentPayloadsV1(message.content).length > 0).map(message => message.id));
   // Accepted-run restoration can bypass narrative graph reconstruction, but
@@ -50,8 +56,8 @@ export async function captureWorkflowDefinitionV1(input: unknown, context: Actio
   let draft;
   if (unsupportedAttachments) {
     draft = captured;
-  } else if (runIds.size === 1) {
-    const runId = [...runIds][0]!;
+  } else if (firstKeptMessageByRun.size === 1) {
+    const runId = firstKeptMessageByRun.keys().next().value!;
     const raw = await deps.workflowAction({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context,
       ...(context.signal ? { signal: context.signal } : {}) });
     const failure = readActionFailureEnvelope(raw);
@@ -74,14 +80,12 @@ export async function captureWorkflowDefinitionV1(input: unknown, context: Actio
       definition: run.data.authoredDefinition, steps: captured.steps,
       inputs: Object.fromEntries(run.data.authoredDefinition.inputs.flatMap(input =>
         run.data.acceptedContext.inputs[input.name] === undefined ? [] : [[input.name, run.data.acceptedContext.inputs[input.name]]])), unresolved: [],
-      provenance: { discussion: request.discussion, messages: selected.map(message => ({ source: message.messageRef,
-        authorAccountId: message.authorAccountId, ...(message.producerV1?.kind === 'agent' ? { participantSessionId: message.producerV1.sessionId } : {}) })),
-        workflow: { runId, source: provenanceSource } },
+      provenance: { ...captured.provenance, workflow: { runId, source: provenanceSource } },
     };
   } else {
     draft = captured;
-    if (runIds.size > 1) draft = { ...draft, status: 'needs_review', definition: null,
-      unresolved: [{ messageId: selected[0]!.id, reason: 'ambiguous_workflow' }] };
+    if (firstKeptMessageByRun.size > 1) draft = { ...draft, status: 'needs_review', definition: null,
+      unresolved: [{ messageId: firstKeptMessageByRun.values().next().value!, reason: 'ambiguous_workflow' }] };
   }
   if (draft.definition && !validateWorkflowDefinition(draft.definition).valid) return unavailable();
   context.signal?.throwIfAborted();

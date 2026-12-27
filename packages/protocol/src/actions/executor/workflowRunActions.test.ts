@@ -66,8 +66,8 @@ import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/a
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { captureWorkflowDefinitionV1 } from './workflowDefinitionCapture.js';
-import { WorkflowDefinitionCaptureResultV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
-import { DiscussionOpenedMessageV1Schema } from '../../discussions/actions.js';
+import { WorkflowDefinitionCaptureResultV1Schema, type WorkflowDefinitionCaptureRequestV1 } from '../../workflows/workflowDiscussionCaptureV1.js';
+import { DiscussionOpenedMessageV1Schema, DiscussionReadInputV1Schema } from '../../discussions/actions.js';
 import { createInMemoryReviewRecordPortV1 } from '../../reviews/reviewArtifactV1.testkit.js';
 import type { ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
 import type { ScmComparisonCaptureOutput } from '../../scm/diffSummary.js';
@@ -1542,18 +1542,45 @@ definition:
     expect(replay.acceptedContext.source).toEqual(detail.acceptedContext.source);
     expect(fileReads).toBe(1);
     if (fromDiscussion) {
-      const message = DiscussionOpenedMessageV1Schema.parse({ id: 'answer', seq: 2, discussionId: discussion.discussionId,
-        localId: null, authorAccountId: null, accountActor: null, producerV1: { v: 1, kind: 'workflow', runId,
+      const otherRunId = '33333333-3333-4333-8333-333333333333';
+      const otherDefinition = { ...detail.authoredDefinition, blocks: [{ kind: 'wait' as const, id: 'other-answer',
+        document: { text: 'Other work', references: [], attachments: [] } }] };
+      await expect(owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({
+        runId: otherRunId, source: { kind: 'inline', definition: otherDefinition },
+        origin: { kind: 'discussion', discussion, addressingMessageId: 'question' },
+      }), context })).resolves.toMatchObject({ admission: 'created' });
+      const answer = (id: string, seq: number, producerRunId: string) => DiscussionOpenedMessageV1Schema.parse({
+        id, seq, discussionId: discussion.discussionId, localId: null, authorAccountId: null, accountActor: null,
+        producerV1: { v: 1, kind: 'workflow', runId: producerRunId,
           invocationRecordId: 'invocation', invocationAttempt: '0', execution: { kind: 'action', actionId: 'plugin:external/check' }, outcome: 'answer' },
-        content: { v: 1, parts: [{ t: 'text', text: 'Result from the repository workflow' }] }, mentionedAccountIds: [], createdAt: 2,
-        messageRef: { kind: 'discussion', discussion, messageId: 'answer' } });
-      const captured = WorkflowDefinitionCaptureResultV1Schema.parse(await captureWorkflowDefinitionV1({ discussion, messageIds: ['answer'] }, context, {
-        discussionAction: async () => ({ v: 1, serverId: 'home', discussionId: discussion.discussionId,
-          messages: [message], hasMoreOlder: false, messageSeq: 2, incomplete: false }),
-        workflowAction: async () => await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context }),
-      }));
-      expect(captured.status).toBe('ready');
-      expect(captured.provenance.workflow?.source).toEqual({ kind: 'repo', ref: workflow });
+        content: { v: 1, parts: [{ t: 'text', text: 'Workflow result' }] }, mentionedAccountIds: [], createdAt: seq,
+        messageRef: { kind: 'discussion', discussion, messageId: id } });
+      const omitted = answer('omitted-answer', 2, otherRunId);
+      const kept = answer('repository-answer', 3, runId);
+      const other = answer('other-answer', 4, otherRunId);
+      const messages = [omitted, kept, other];
+      const choices = [{ messageId: omitted.id, role: 'exclude' as const }];
+      const capture = async (messageIds: WorkflowDefinitionCaptureRequestV1['messageIds']) =>
+        WorkflowDefinitionCaptureResultV1Schema.parse(await captureWorkflowDefinitionV1({ discussion, messageIds, choices }, context, {
+          discussionAction: async ({ input }) => {
+            const { messageId } = DiscussionReadInputV1Schema.parse(input);
+            return { v: 1, serverId: 'home', discussionId: discussion.discussionId,
+              messages: messages.filter(message => message.id === messageId), hasMoreOlder: false, messageSeq: other.seq, incomplete: false };
+          },
+          workflowAction: async ({ input, context }) => owner.execute({ actionId: 'workflow.run.get',
+            input: WorkflowRunGetRequestV1Schema.parse(input), context }),
+        }));
+      const captured = await capture([omitted.id, kept.id]);
+      expect.soft(captured).toMatchObject({ status: 'ready', definition: detail.authoredDefinition,
+        provenance: { workflow: { runId, source: { kind: 'repo', ref: workflow } } } });
+      expect.soft(captured.provenance.messages.map(message => message.source)).toEqual([omitted.messageRef, kept.messageRef]);
+      const excluded = await capture([omitted.id]);
+      expect.soft(excluded).toMatchObject({ status: 'needs_review', definition: null,
+        unresolved: [{ messageId: omitted.id, reason: 'no_steps' }] });
+      expect.soft(excluded.provenance.workflow).toBeUndefined();
+      const ambiguous = await capture([omitted.id, kept.id, other.id]);
+      expect.soft(ambiguous).toMatchObject({ status: 'needs_review', definition: null,
+        unresolved: [{ messageId: kept.id, reason: 'ambiguous_workflow' }] });
     }
   });
 
