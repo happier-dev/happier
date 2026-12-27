@@ -6959,6 +6959,7 @@ export function useSessionComposerController({
                 icon: (tint: string) => <Icon name="desktop" size={14} color={tint} />,
                 renderPopover: ({ open, anchorRef, onRequestClose }) => <ManagedWakePopover open={open} anchorRef={anchorRef}
                     onRequestClose={onRequestClose} projection={pendingActivationPresentation.managedWakeProjection!}
+                    recordedStart={{ target: managedWakeAuthorization?.managedWakeTargetV1, machine: managedPendingMachine }}
                     {...managedWakeNames} busy={pendingActivationActionBusy || pendingRecoveryApproval.approvalPending}
                     controllerPresence={managedWakeController ? describeMachinePresenceLine(managedWakeController, undefined, undefined, sessionAccountScope).label : t('status.unknown')}
                     onOpenMachine={() => { const target = managedWakeAuthorization?.managedWakeTargetV1;

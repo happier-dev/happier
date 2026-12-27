@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { Item } from '@/components/ui/lists/Item';
@@ -9,13 +11,31 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
 
 type WakeNames = Readonly<{ controllerName: string; machineName: string; homeName: string; agentName: string }>;
+type RecordedStart = Readonly<{
+    target: ManagedWakeTargetV1 | null | undefined;
+    machine: Pick<ManagedMachineV1, 'homeId' | 'id' | 'enrolledMachineId' | 'desired' | 'intentRevision' | 'startRefusal'> | null;
+}>;
+
+function describeRecordedStartRefusal(recordedStart: RecordedStart | undefined): string | null {
+    const target = recordedStart?.target;
+    const machine = recordedStart?.machine;
+    if (!target || target.controller || target.origin.kind !== 'session-input' || !machine?.startRefusal
+        || machine.homeId !== target.homeId || machine.id !== target.managedId
+        || machine.enrolledMachineId !== target.enrolledMachineId || machine.desired !== 'stop') return null;
+
+    // The Home can join the admitted Start or create its next revision. Withdrawing it advances one more revision.
+    const revisionDelta = machine.intentRevision - target.expectedIntentRevision;
+    if (revisionDelta !== 1 && revisionDelta !== 2) return null;
+    return describeManagedAcquisitionRefusal(machine.startRefusal);
+}
 
 /** Copy only: native stages and pending custody remain the projection owner's facts. */
-export function describeManagedWakeLabel(projection: ManagedWakeProjection, names: WakeNames): string {
+export function describeManagedWakeLabel(projection: ManagedWakeProjection, names: WakeNames, recordedStart?: RecordedStart): string {
     switch (projection.kind) {
         case 'loading': return t('common.loading');
         case 'waiting': return t('managedWake.waiting', { machine: names.machineName });
@@ -26,19 +46,19 @@ export function describeManagedWakeLabel(projection: ManagedWakeProjection, name
         case 'storageLost': return t('managedPower.volumeLost');
         case 'unknown': return t('managedWake.unknown', { machine: names.machineName });
         case 'deliveryUnknown': return t('managedWake.deliveryUnknown');
-        case 'agentStartFailed': return describeStartFailure(projection, names);
+        case 'agentStartFailed': return describeStartFailure(projection, names, recordedStart);
         case 'unavailable': return t(projection.inputCustody === 'queued' ? 'managedWake.unavailable' : 'managedWake.deliveryUnknown');
     }
 }
 
 /** Which start failed: starting the machine (and why) is never reported as the Agent failing, or the reverse. */
-function describeStartFailure(projection: ManagedWakeProjection, names: WakeNames): string {
+function describeStartFailure(projection: ManagedWakeProjection, names: WakeNames, recordedStart?: RecordedStart): string {
     const machine = names.machineName;
     switch (projection.failureCode) {
         case 'managed_start_refused': return t('managedWake.startRefused', { machine });
         case 'managed_start_denied': return t('managedWake.startDenied', { machine });
         case 'managed_start_expired': return t('managedWake.startExpired', { machine });
-        case 'managed_start_failed': return t('managedWake.startFailed', { machine });
+        case 'managed_start_failed': return describeRecordedStartRefusal(recordedStart) ?? t('managedWake.startFailed', { machine });
         case 'runtime_start_failed': return projection.canRetryAgentStart
             ? t('managedWake.agentStartFailed', { machine, agent: names.agentName })
             : t('managedWake.agentFailed', { agent: names.agentName });
@@ -54,6 +74,7 @@ export function ManagedWakePopover(props: WakeNames & Readonly<{
     open: boolean;
     anchorRef: React.RefObject<React.ComponentRef<typeof View> | null>;
     projection: ManagedWakeProjection;
+    recordedStart?: RecordedStart;
     controllerPresence: string;
     busy: boolean;
     onRequestClose: () => void;
@@ -72,7 +93,7 @@ export function ManagedWakePopover(props: WakeNames & Readonly<{
                     testID="session.managedWake.machine" onPress={() => { props.onRequestClose(); props.onOpenMachine(); }} />
                 <Item title={props.controllerName} subtitle={props.controllerPresence} icon={<Icon name="desktop" />}
                     testID="session.managedWake.controller" onPress={() => { props.onRequestClose(); props.onOpenController(); }} />
-                <Item title={describeManagedWakeLabel(props.projection, props)} titleLines={0} mode="info" showChevron={false}
+                <Item title={describeManagedWakeLabel(props.projection, props, props.recordedStart)} titleLines={0} mode="info" showChevron={false}
                     testID={`session.managedWake.${props.projection.kind}.stage`}
                     subtitle={props.projection.observedAt === undefined ? undefined
                         : t('surfaceState.asOf', { time: formatAsOfTime(props.projection.observedAt) })}
