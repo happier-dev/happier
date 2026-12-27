@@ -122,7 +122,9 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       ...(input.repository.providerId ? { providerId: input.repository.providerId } : {}),
       ...(input.repository.providerBaseUrl ? { providerBaseUrl: input.repository.providerBaseUrl } : {}),
       owner: input.repository.owner, repositoryName: input.repository.name, visibility: input.repository.visibility,
-      remoteName: 'origin', remoteUrlKind: 'https', remoteConflictStrategy: 'set-url', pushCurrentBranch: !scratch });
+      remoteName: 'origin', remoteUrlKind: 'https', remoteConflictStrategy: 'set-url', pushCurrentBranch: !scratch,
+      // Only a continued Create may meet the repository its earlier attempt made.
+      ...(input.resume ? {} : { requireNewRepository: true }) });
     if (!published.ok) return failed(published.errorCode);
     const publish = ScmHostingRepositoryPublishResponseSchema.parse(published.result);
     if (!publish.success) {
@@ -132,6 +134,9 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
         repositoryUrl = repository.data.webUrl;
         const selector = projectSourceRepositorySelectorFromHostingSummaryV1(repository.data, 'https');
         resume = { ...checkout, repositoryUrl, repository: selector, publishPending: true };
+      } else if (!input.resume && publish.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_ALREADY_EXISTS) {
+        // The name belongs to somebody's existing repository: a continuation would adopt it.
+        resume = undefined;
       }
       return failed(publish.errorCode ?? 'publish_failed', publish.remediation);
     }

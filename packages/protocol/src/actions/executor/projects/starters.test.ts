@@ -454,6 +454,38 @@ it.each(['source', 'project'] as const)('resumes the exact created repository an
   expect(opened.at(-1)).toMatchObject({ source: { kind: 'source', id: source.id, selector: { repository: { nameWithOwner: 'alice/bakery' } } } });
 });
 
+it.each(['starter', 'scratch'] as const)('refuses a first %s Create whose repository name is taken, without a continuation that would adopt it', async kind => {
+  const publications: unknown[] = [];
+  const executor = createActionExecutor({
+    registryActionExecute,
+    filesystemActionExecute: async ({ actionId }) => actionId === 'daemon.filesystem.browseDirectory'
+      ? { ok: false, error: 'Absent', errorCode: 'ENOENT' } : { success: true },
+    scmActionExecute: async ({ actionId, input: value }) => {
+      if (actionId === 'scm.hostingRepository.resolveAddress') return resolvedStarterAddress;
+      if (actionId === 'scm.hostingRepository.describePublishTargets') return { success: true,
+        auth: { state: 'authenticated', profileKind: 'connected_account' }, defaultRepositoryName: 'bakery', targets: [] };
+      if (actionId === 'scm.repository.init') return { success: true, alreadyInitialized: false };
+      if (actionId === 'scm.repository.clone') return { success: true, destinationPath: '/projects/bakery', cloneProtocol: 'https',
+        cloneUrl: starter.repository, repository: { provider: starterSelector.provider, nameWithOwner: 'mdn/beginner-html-site-styled',
+          visibility: 'public', webUrl: starter.repository, cloneUrl: starter.repository }, snapshot };
+      expect(actionId).toBe('scm.hostingRepository.publish');
+      publications.push(value);
+      return { success: false, errorCode: 'REMOTE_ALREADY_EXISTS', error: 'A repository with this name already exists.' };
+    },
+    projectSourcesCreate: async () => { throw new Error('must not register the existing repository'); },
+    projectsOpen: async () => { throw new Error('must not open the existing repository'); },
+  });
+  const { starterId: _starterId, ...rest } = input;
+  const refused = await startFromUi(executor, kind === 'scratch' ? { ...rest, source: { kind: 'scratch' } } : input);
+  expect(publications).toEqual([expect.objectContaining({ repositoryName: 'bakery', requireNewRepository: true })]);
+  expect(refused).toMatchObject({ ok: true, result: { phase: 'publish', code: 'REMOTE_ALREADY_EXISTS' } });
+  if (!refused.ok) throw new Error('Expected refusal');
+  expect(refused.result).not.toHaveProperty('resume');
+  // A continued Create may meet the repository its own interrupted attempt created.
+  await startFromUi(executor, { ...input, resume: { directory: '/projects/bakery', publishPending: true } });
+  expect(publications[1]).not.toHaveProperty('requireNewRepository');
+});
+
 it.each(['REMOTE_REJECTED', 'COMMAND_OUTCOME_UNKNOWN'] as const)('continues the checkout after publication reports %s', async code => {
   const repository = { provider: starterSelector.provider, nameWithOwner: 'alice/bakery', visibility: 'private',
     webUrl: 'https://github.com/alice/bakery', cloneUrl: 'https://github.com/alice/bakery.git' };

@@ -317,6 +317,26 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             rmSync(bareRemote, { recursive: true, force: true });
         }
     });
+    it('refuses an existing repository when a new one is required, before any remote change', async () => {
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-publish-new-only-'));
+        const cloneUrl = 'https://github.com/happier-dev/project.git';
+        try {
+            git(workspace, ['init', '-b', 'main']);
+            const forge = createGithubForgeHttpFixture({ nameWithOwner: 'happier-dev/project', cloneUrl, repositoryVisibility: 'private' });
+            const operation = createGitHostingRepositoryPublishOperation({ registry: forge.hosting, runtimeServices: {} });
+            const response = await publishWithRealGitRuntime(operation, {
+                context: { ...context, cwd: workspace, detection: { ...context.detection, rootPath: workspace } },
+                request: publishRequest({ cwd: workspace, visibility: 'private', requireNewRepository: true }),
+            });
+            expect(response).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_ALREADY_EXISTS });
+            // Naming the repository here would let a caller continue with it.
+            expect(response).not.toHaveProperty('repository');
+            expect(git(workspace, ['remote'])).toBe('');
+            expect(forge.httpRequests).toEqual([{ method: 'GET', path: '/repos/happier-dev/project' }]);
+        } finally {
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    });
     it('retains the exact reconciliation ref when the published branch reaches the remote before transport fails', async () => {
         const root = mkdtempSync(join(tmpdir(), 'happier-hosted-publish-uncertain-'));
         const bareRemote = join(root, 'remote.git');

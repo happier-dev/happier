@@ -561,6 +561,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       )
     : null;
 
+  const submittedRepository = submittedInput.current?.repository;
+  // The refusal stands while the draft still names the taken repository; another name or owner answers it.
+  const takenRepository = create?.kind === 'needsAnotherName' && submittedRepository
+    && submittedRepository.name === input?.repository.name && submittedRepository.owner === input.repository.owner
+    ? `${submittedRepository.owner}/${submittedRepository.name}` : null;
+
   // Leaving without going anywhere: the modal host closes; as its own page, New app goes back.
   const close = React.useCallback(() => {
     if (props.onClose) props.onClose();
@@ -744,7 +750,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       if (settled.kind === 'needsScmAccount') {
         forge.markNeedsAccount();
         setStep('describe');
-      }
+      } else if (settled.kind === 'needsAnotherName') setStep('describe');
       return;
     }
     let outcome: StarterCreateOutcome;
@@ -774,6 +780,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       setStep('describe');
       return;
     }
+    if (outcome.kind === 'needsAnotherName') setStep('describe');
     if (outcome.kind === 'created') settleCreated(outcome, await startSession(outcome, lifetime));
   }, [create, forge.markNeedsAccount, input, lifetime, scope, settleCreated, startSession, suggestion]);
 
@@ -1279,6 +1286,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               />
             }
           />
+          {takenRepository ? (
+            <AttentionBanner testID="newApp.nameTaken" tone="warning" announce="status"
+              title={t('newApp.nameTaken', { repository: takenRepository })} />
+          ) : null}
           <Item
             testID="newApp.repository"
             title={t('newApp.codeLivesOn')}

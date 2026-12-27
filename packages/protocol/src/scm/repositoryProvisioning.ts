@@ -221,6 +221,8 @@ export const ScmHostingRepositoryPublishRequestSchema = lazyZodSchema(() => (<T 
   remoteName: ScmOptionalRemoteManagementNameSchema,
   remoteUrlKind: z.optional(ScmHostingRepositoryRemoteUrlKindSchema),
   remoteConflictStrategy: z.optional(ScmHostingRepositoryRemoteConflictStrategySchema),
+  /** Refuse with REMOTE_ALREADY_EXISTS instead of publishing to a repository that already has this name. */
+  requireNewRepository: z.optional(z.boolean()),
   pushCurrentBranch: z.optional(z.boolean()),
 })));
 export type ScmHostingRepositoryPublishRequest =

@@ -72,6 +72,7 @@ async function openDescribeWithTargets(
   targets: readonly (typeof PERSONAL_TARGET | typeof ORG_TARGET)[],
   starter: Readonly<{ itemId: string; sourceId?: string; version?: string }> = { itemId: 'static-website' },
   focusedHomeTargets = targets,
+  createResult: Readonly<Record<string, unknown>> = { kind: 'failed', code: 'stopped_in_test' },
 ) {
   const catalog = JSON.parse(
     readFileSync(
@@ -122,7 +123,7 @@ async function openDescribeWithTargets(
     (async (actionId: string, input: unknown) => {
       if (actionId === 'projects.starters.create') {
         createdInputs.push(input as Record<string, unknown>);
-        return { kind: 'failed', code: 'stopped_in_test' };
+        return createResult;
       }
       return { ok: false, errorCode: 'unexpected_action' };
     }) as ReturnType<typeof actionFrontDoor.createFrontDoorUiActionExecutor>,
@@ -176,6 +177,31 @@ it('uses the starter Home’s forge owners and submits the selected organization
       owner: 'acme-org',
       name: 'rye-orders',
     });
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('returns to the name when the repository already exists and creates with the new name', async () => {
+  const { fixture, screen, createdInputs, repositoryRow } = await openDescribeWithTargets(
+    'https://new-app-name-taken.test', [PERSONAL_TARGET], undefined, undefined,
+    { kind: 'partial', phase: 'publish', code: 'REMOTE_ALREADY_EXISTS', directory: '/home/alice/src/rye-orders' },
+  );
+  try {
+    await waitForHomeGovernance(() => expect(repositoryRow()?.props.subtitle).toContain('alice/rye-orders'));
+    await screen.pressByTestIdAsync('newApp.create');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.nameTaken')).toBeTruthy());
+    expect(screen.findByTestId('newApp.retry')).toBeNull();
+    expect(screen.findByTestId('newApp.nameField')?.props.value).toBe('Rye orders');
+
+    await act(async () => { screen.changeTextByTestId('newApp.nameField', 'Rye orders two'); });
+    expect(screen.findByTestId('newApp.nameTaken')).toBeNull();
+    await screen.pressByTestIdAsync('newApp.create');
+    await waitForHomeGovernance(() => expect(createdInputs).toHaveLength(2));
+    expect(createdInputs[1]).toMatchObject({ destinationDirectoryName: 'rye-orders-two', repository: { name: 'rye-orders-two' } });
+    expect(createdInputs[1]).not.toHaveProperty('resume');
+    expect(createdInputs[1]?.requestKey).not.toBe(createdInputs[0]?.requestKey);
   } finally {
     await screen.unmount();
     await fixture.dispose();

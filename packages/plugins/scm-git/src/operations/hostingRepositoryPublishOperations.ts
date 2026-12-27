@@ -254,6 +254,11 @@ async function createOrReuseRepository(input: Readonly<{
     };
     const existing = await input.adapter.getRepository(getInput);
     if (existing) {
+        if (input.request.requireNewRepository) {
+            throw Object.assign(new Error('A repository with this name already exists. Choose another name.'), {
+                errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_ALREADY_EXISTS,
+            });
+        }
         if (existing.visibility !== input.request.visibility) {
             throw Object.assign(new Error('The existing repository visibility does not match the requested visibility.'), {
                 errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,

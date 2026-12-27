@@ -966,6 +966,7 @@ export type ScmHostingRepositoryPublishRequest = {
     remoteName?: string;
     remoteUrlKind?: ScmHostingRepositoryRemoteUrlKind;
     remoteConflictStrategy?: 'fail' | 'set-url';
+    requireNewRepository?: boolean;
     pushCurrentBranch?: boolean;
 };
 

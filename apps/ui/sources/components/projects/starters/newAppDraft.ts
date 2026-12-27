@@ -24,6 +24,8 @@ export type StarterCreateOutcome =
       handoff: StarterSessionHandoff;
     }>
   | Readonly<{ kind: 'needsScmAccount' }>
+  /** The repository name is taken; only another name creates one. */
+  | Readonly<{ kind: 'needsAnotherName' }>
   | Readonly<{ kind: 'outcomeUnknown'; repositoryUrl: string | null; resume?: ProjectStarterCreateResumeV1 }>
   | Readonly<{
       kind: 'failed';
@@ -146,6 +148,7 @@ export function readStarterCreateOutcome(
     const resume = (value.resume as ProjectStarterCreateResumeV1 | undefined) ?? previousResume;
     const code = text(value.code) ?? 'starter_create_failed';
     if (code === 'scm_account_required') return { kind: 'needsScmAccount' };
+    if (code === SCM_OPERATION_ERROR_CODES.REMOTE_ALREADY_EXISTS && !resume) return { kind: 'needsAnotherName' };
     const outcome = ScmOperationOutcomeSchema.safeParse(value.outcome);
     const outcomeUnknown = (outcome.success && outcome.data.kind === 'outcome_unknown')
       || isActionOutcomeUnknownErrorCodeV1(code) || code === SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN;

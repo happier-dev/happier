@@ -108,6 +108,7 @@ type Copy = Readonly<{
   describeLabel: string;
   name: string;
   namePlaceholder: string;
+  nameTaken: (p: Readonly<{ repository: string }>) => string;
   codeLivesOn: string;
   privateRepository: string;
   builtBy: string;
@@ -487,6 +488,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'What your app should do',
     name: 'Name',
     namePlaceholder: 'My app',
+    nameTaken: ({ repository }) => `${repository} already exists. Choose another name.`,
     codeLivesOn: 'Code lives on',
     privateRepository: 'Private',
     builtBy: 'Built on',
@@ -835,6 +837,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'Què ha de fer la teva aplicació',
     name: 'Nom',
     namePlaceholder: 'La meva aplicació',
+    nameTaken: ({ repository }) => `${repository} ja existeix. Tria un altre nom.`,
     codeLivesOn: 'El codi viu a',
     privateRepository: 'Privat',
     builtBy: 'Construït a',
@@ -1183,6 +1186,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'Was deine App tun soll',
     name: 'Name',
     namePlaceholder: 'Meine App',
+    nameTaken: ({ repository }) => `${repository} gibt es schon. Wähle einen anderen Namen.`,
     codeLivesOn: 'Code liegt in',
     privateRepository: 'Privat',
     builtBy: 'Gebaut auf',
@@ -1531,6 +1535,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'Qué debe hacer tu app',
     name: 'Nombre',
     namePlaceholder: 'Mi app',
+    nameTaken: ({ repository }) => `${repository} ya existe. Elige otro nombre.`,
     codeLivesOn: 'El código vive en',
     privateRepository: 'Privado',
     builtBy: 'Creada en',
@@ -1879,6 +1884,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'Ce que votre app doit faire',
     name: 'Nom',
     namePlaceholder: 'Mon app',
+    nameTaken: ({ repository }) => `${repository} existe déjà. Choisissez un autre nom.`,
     codeLivesOn: 'Le code est dans',
     privateRepository: 'Privé',
     builtBy: 'Construite sur',
@@ -2227,6 +2233,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'Cosa deve fare la tua app',
     name: 'Nome',
     namePlaceholder: 'La mia app',
+    nameTaken: ({ repository }) => `${repository} esiste già. Scegli un altro nome.`,
     codeLivesOn: 'Il codice vive in',
     privateRepository: 'Privato',
     builtBy: 'Costruita su',
@@ -2575,6 +2582,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'アプリでできること',
     name: '名前',
     namePlaceholder: 'マイアプリ',
+    nameTaken: ({ repository }) => `${repository} はすでに存在します。別の名前を選んでください。`,
     codeLivesOn: 'コードの保存先',
     privateRepository: '非公開',
     builtBy: '作成場所',
@@ -2923,6 +2931,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'Co ma robić twoja aplikacja',
     name: 'Nazwa',
     namePlaceholder: 'Moja aplikacja',
+    nameTaken: ({ repository }) => `${repository} już istnieje. Wybierz inną nazwę.`,
     codeLivesOn: 'Kod jest w',
     privateRepository: 'Prywatne',
     builtBy: 'Budowana na',
@@ -3271,6 +3280,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'O que seu app deve fazer',
     name: 'Nome',
     namePlaceholder: 'Meu app',
+    nameTaken: ({ repository }) => `${repository} já existe. Escolha outro nome.`,
     codeLivesOn: 'O código fica em',
     privateRepository: 'Privado',
     builtBy: 'Criado em',
@@ -3619,6 +3629,7 @@ export const newAppTranslations: Readonly<
     describeLabel: 'Что должно делать приложение',
     name: 'Название',
     namePlaceholder: 'Моё приложение',
+    nameTaken: ({ repository }) => `${repository} уже существует. Выберите другое название.`,
     codeLivesOn: 'Код хранится в',
     privateRepository: 'Приватный',
     builtBy: 'Создаётся на',
@@ -3966,6 +3977,7 @@ export const newAppTranslations: Readonly<
     describeLabel: '你的应用要做什么',
     name: '名称',
     namePlaceholder: '我的应用',
+    nameTaken: ({ repository }) => `${repository} 已存在。请换一个名称。`,
     codeLivesOn: '代码存放于',
     privateRepository: '私有',
     builtBy: '构建于',
@@ -4310,6 +4322,7 @@ export const newAppTranslations: Readonly<
     describeLabel: '你的應用程式要做什麼',
     name: '名稱',
     namePlaceholder: '我的應用程式',
+    nameTaken: ({ repository }) => `${repository} 已存在。請換一個名稱。`,
     codeLivesOn: '程式碼存放於',
     privateRepository: '私人',
     builtBy: '建構於',
