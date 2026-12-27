@@ -107,6 +107,7 @@ type SystemCard = Readonly<{
   provenance: string;
   face: DesignSystemFace;
   blocks: readonly DesignBlockV1[];
+  componentModes: DesignSystemFace['modes'];
   /** The checkout revision a repo-made system was extracted at; absent when no source is the Project's repo. */
   repoRevision?: string;
 }>;
@@ -684,13 +685,14 @@ export function ProjectDesignPage({
         revision: { bodyVersion: attachment.revision.bodyVersion },
       };
       try {
-        const { title, system: parsed } = await readDesignSystemDocument(
-          execute,
-          artifactBinary,
-          attachment.ref.artifactId,
-          { projectSourceId: current.id },
-          { signal: request.signal },
+        const options = { signal: request.signal };
+        const library = await readDesignSystemDocument(
+          execute, artifactBinary, attachment.ref.artifactId, { projectSourceId: current.id }, options,
         );
+        const published = library.revision.bodyVersion === scope.revision.bodyVersion
+          ? library
+          : await readDesignSystemDocument(execute, artifactBinary, attachment.ref.artifactId, scope, options);
+        const face = designSystemFace(published.system);
         if (sourceReady) await sourceReady;
         if (request.signal.aborted) return;
         setSystem({
@@ -698,11 +700,12 @@ export function ProjectDesignPage({
           card: {
             artifactId: attachment.ref.artifactId,
             scope,
-            title,
-            provenance: provenanceOf(parsed, project.name),
-            face: designSystemFace(parsed),
-            blocks: parsed.blocks ?? [],
-            ...repoRevisionOf(parsed.provenance, project.checkout),
+            title: published.title,
+            provenance: provenanceOf(published.system, project.name),
+            face,
+            blocks: library.system.blocks ?? [],
+            componentModes: published === library ? face.modes : designSystemFace(library.system).modes,
+            ...repoRevisionOf(library.system.provenance, project.checkout),
           },
         });
       } catch (error) {
@@ -923,7 +926,7 @@ export function ProjectDesignPage({
         {system.state === 'ready' ? (
           <ProjectDesignComponents
             blocks={system.card.blocks}
-            modes={system.card.face.modes}
+            modes={system.card.componentModes}
             onOpen={() => go(designStudioSystemPath(system.card.artifactId), { ...launch, systemTab: 'components' })}
           />
         ) : null}

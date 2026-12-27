@@ -252,7 +252,7 @@ const header = (
 
 /** What `artifact.get` returns for a Work saved as a Design package: a reference to its bytes. */
 const packagedBody = { blobId: '00000000-0000-4000-8000-000000000000', mime: DESIGN_PACKAGE_MIME_V1, sizeBytes: 2048, sha256: '0'.repeat(64) };
-const artifactDoc = (artifactId: string, kind: string, title: string, body: unknown) => ({
+const artifactDoc = (artifactId: string, kind: string, title: string, body: unknown, bodyVersion = 1) => ({
   artifact: {
     artifactId,
     header: { kind, title },
@@ -262,7 +262,7 @@ const artifactDoc = (artifactId: string, kind: string, title: string, body: unkn
     seq: 1,
     createdAt: 1,
     updatedAt: 1,
-    revision: { headerVersion: 1, bodyVersion: 1 },
+    revision: { headerVersion: 1, bodyVersion },
   },
 });
 const redesignUrl = () => document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
@@ -1725,41 +1725,57 @@ describe('Project Design tab (native)', () => {
       throw new Error(id);
     };
 
-  it('summarizes the same current library that block insertion and refresh use', async () => {
+  it('shows the published files and the current component library until the Project republishes', async () => {
     const base = respond();
+    const library = {
+      ...system,
+      designMarkdown: '# Northstar\n\n## New guidance',
+      tokenModes: [{
+        ...system.tokenModes[0]!,
+        tokens: { ...system.tokenModes[0]!.tokens, '--sc-accent': '#2B43AA' },
+      }],
+      blocks: [{
+        id: 'notice', title: 'Release notice', revision: 1,
+        layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: 'Ready' } } },
+      }],
+    };
     const view = await mount(renderProject, respond({
       'artifact.get': input => {
-        const { artifact } = base('artifact.get', input) as { artifact: Record<string, unknown> };
-        return input.revision ? { artifact } : { artifact: {
-          ...artifact, revision: { headerVersion: 2, bodyVersion: 3 },
-          header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Northstar library update' },
-        } };
+        if (input.artifactId !== 'northstar' || input.revision) return base('artifact.get', input);
+        const { artifact } = artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', library);
+        return { artifact: { ...artifact, revision: { headerVersion: 1, bodyVersion: 3 } } };
       },
     }), { target });
-    expect(view.text()).toContain('Northstar library update');
-    expect(view.text()).toContain('3 tokens');
-    // Every token a native view can paint (the oklch primary is left out, never guessed at).
-    expect(testIds('design.project.specimen.swatch.')).toHaveLength(2);
-    expect(document.querySelector('[data-testid="design.project.specimen"]')?.textContent).toContain('Aa');
     expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 1 section');
     expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('tokens.css · 3 tokens');
-    expect(
-      view.calls.find((call) => call.id === 'artifact.get')?.input,
-    ).toEqual({
-      artifactId: 'northstar',
-      projectSourceId: 'landing-source',
-    });
-    expect(
-      view.calls.find((call) => call.id === 'artifact.list')?.input,
-    ).toMatchObject({
-      kind: DESIGN_WORK_ARTIFACT_KIND_V1,
-      projectKey: 'landing',
-    });
+    expect(document.querySelector('[data-testid="design.project.components"]')?.textContent).toContain('Release notice');
+    await view.press('Open preview');
+    await view.press('Open component library in Studio');
+    expect(view.opened).toEqual([
+      studio('system/northstar/landing-source/2', LAUNCH),
+      studio('system/northstar', { ...LAUNCH, systemTab: 'components' }),
+    ]);
+
+    const republished = {
+      ...source, revision: 4, attachments: [{
+        ...source.attachments[0]!, revision: { kind: 'published', bodyVersion: 3 },
+      }],
+    } satisfies ProjectSourceV1;
+    await act(async () => view.page.updateSurface(createSurfaceContextFixture({
+      colorScheme: 'light', accountScope: { serverId: 'home', accountId: 'person' },
+      target: { ...target, source: { serverId: 'home', source: republished } },
+    })));
+    await view.settle();
+    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 2 sections');
+    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('tokens.css · 4 tokens');
+    await view.press('Open preview');
+    expect(view.opened.at(-1)).toEqual(studio('system/northstar/landing-source/3', LAUNCH));
   });
 
   it('opens the current Project System package and drops the previous Project’s late picture package', async () => {
     const currentSource = { ...source, id: 'alpine-source', name: '/tmp/happier/alpine', attachments: [{
       ...source.attachments[0]!, ref: { kind: 'design_system', artifactId: 'alpine' },
+      revision: { kind: 'published', bodyVersion: 6 },
     }] } satisfies ProjectSourceV1;
     const picture = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
     const packageFor = (id: string, title: string) => encodeDesignPackageV1({
@@ -1778,7 +1794,7 @@ describe('Project Design tab (native)', () => {
     const previousPackage = packageFor('northstar-picture', 'Northstar picture');
     const currentPackage = packageFor('alpine-picture', 'Alpine picture');
     const previousRead = Promise.withResolvers<Uint8Array>();
-    const previousRevision = { headerVersion: 3, bodyVersion: 5 };
+    const previousRevision = { headerVersion: 3, bodyVersion: 2 };
     const currentRevision = { headerVersion: 4, bodyVersion: 6 };
     const read = vi.fn<NonNullable<PluginUiDataClient['artifactBinary']>['read']>(
       async ({ artifactId }) => artifactId === 'northstar' ? previousRead.promise : currentPackage,
@@ -1826,7 +1842,7 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).toContain('Alpine picture');
     expect(view.text()).not.toContain('Northstar picture');
     await view.press('Open preview');
-    expect(view.opened[0]).toMatchObject({ subPath: 'system/alpine/alpine-source/2' });
+    expect(view.opened[0]).toMatchObject({ subPath: 'system/alpine/alpine-source/6' });
   });
 
   it('browses the attached System’s component categories and opens it in Studio without a second library read', async () => {
@@ -1843,7 +1859,7 @@ describe('Project Design tab (native)', () => {
                 parameters: [{ key: 'label', kind: 'text', label: 'Label' }] },
               { id: 'hero', title: 'Feature banner', revision: 2, category: 'Cards', layerTree },
             ],
-          })
+          }, 2)
         : artifactDoc('hero', DESIGN_WORK_ARTIFACT_KIND_V1, 'Hero', createPricingWork()),
     }), { target });
 
@@ -2045,7 +2061,7 @@ describe('Project Design tab (native)', () => {
       return { artifact: { ...artifact, access: 'view', revision: { headerVersion: 3, bodyVersion: isPublished ? 2 : 3 } } };
     };
     const view = await mount(renderProject, respond({ 'artifact.get': readSystem }), { target });
-    expect(view.text()).toContain('DESIGN.md · 3 sections');
+    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 2 sections');
     await view.press('Open preview');
     const opened = view.opened.at(-1);
     expect(opened?.view).toBe(DESIGN_STUDIO_ID);
@@ -2553,6 +2569,7 @@ describe('Project Design tab (native)', () => {
       DESIGN_SYSTEM_ARTIFACT_KIND_V1,
       'Southstar',
       { ...system, designMarkdown: '# Southstar' },
+      3,
     )));
     await view.settle();
 
