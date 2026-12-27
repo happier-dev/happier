@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { waitFor } from '../../src/testkit/timing';
+import { API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS } from '../../../../apps/server/sources/app/api/utils/apiRateLimitDefaults';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 describe('testkit: timing.waitFor', () => {
   it('supports fail-fast mode for deterministic predicate errors', async () => {
@@ -28,5 +29,26 @@ describe('testkit: timing.waitFor', () => {
         { timeoutMs: 25, intervalMs: 1 },
       ),
     ).rejects.toThrow('still-initializing');
+  });
+});
+
+describe('testkit: waiting for an API read', () => {
+  it('leaves room for Machine reads by the daemon while the fixture waits', async () => {
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      const machineBudget = API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS.machines.defaultMax;
+      const readyAt = Date.now() + 60_000;
+      const waiting = waitForApi(() => {
+        reads++;
+        return Date.now() >= readyAt;
+      }, { timeoutMs: 65_000 });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waiting;
+      expect(reads).toBeLessThan(machineBudget);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

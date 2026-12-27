@@ -10,7 +10,7 @@ import { createSessionWithCiphertexts, fetchSessionV2, patchSessionMetadataWithR
 import { repoRootDir } from '../../src/testkit/paths';
 import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
 import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
 import { pnpmCommand } from '../../src/testkit/process/commands';
@@ -212,7 +212,7 @@ await connection.closed;
 
       // Wait until the CLI has attached and started publishing agentState/keepalive updates,
       // so the posted UI message is routed through the pending queue the CLI consumes.
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const snap: any = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
         return snap.active === true || (typeof snap.agentStateVersion === 'number' && snap.agentStateVersion > baselineAgentStateVersion);
       }, { timeoutMs: 45_000 });

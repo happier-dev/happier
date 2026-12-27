@@ -13,7 +13,7 @@ import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/proce
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { decryptLegacyBase64Normalized } from '../../src/testkit/decryptLegacyBase64Normalized';
 import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
 import { ensureCliSharedDepsBuilt } from '../../src/testkit/process/cliDist';
@@ -164,12 +164,12 @@ setInterval(() => {}, 1000);
     try {
       const baseline = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
       const baselineAgentStateVersion = baseline.agentStateVersion;
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
         return snap.active === true || (typeof snap.agentStateVersion === 'number' && snap.agentStateVersion > baselineAgentStateVersion);
       }, { timeoutMs: 45_000 });
 
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
         const agentState = snap.agentState ? (decryptLegacyBase64Normalized(snap.agentState, secret) as any) : null;
         return agentState?.controlledByUser === true;
@@ -188,7 +188,7 @@ setInterval(() => {}, 1000);
         });
       }, { timeoutMs: 30_000 });
 
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
         const metadata = decryptLegacyBase64Normalized(snap.metadata, secret) as any;
         return metadata?.codexSessionId === codexSessionId;

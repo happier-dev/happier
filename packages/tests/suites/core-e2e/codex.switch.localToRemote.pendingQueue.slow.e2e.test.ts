@@ -12,7 +12,7 @@ import { repoRootDir } from '../../src/testkit/paths';
 import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { decryptLegacyBase64Normalized } from '../../src/testkit/decryptLegacyBase64Normalized';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
 import { pnpmCommand } from '../../src/testkit/process/commands';
@@ -254,7 +254,7 @@ setInterval(() => {}, 1000);
     await waitFor(() => ui?.isConnected() === true, { timeoutMs: 20_000 });
 
     // Wait for local-control to come up and publish the Codex session id + controlledByUser.
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
       const metadata = readMetadata(decryptLegacyBase64Normalized(snap.metadata, secret));
       if (!metadata) return false;
@@ -290,7 +290,7 @@ setInterval(() => {}, 1000);
     });
     expect(enqueue.status).toBe(200);
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const pending = await listPendingQueueV2({ baseUrl: serverBaseUrl, token: auth.token, sessionId, timeoutMs: 20_000 });
       return (
         pending.status === 200 &&
@@ -325,13 +325,13 @@ setInterval(() => {}, 1000);
       await expect(requestSessionSwitchRpc({ ui, sessionId, to: 'remote', secret, timeoutMs: 25_000 })).resolves.toBe(true);
     }
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
       const agentState = snap.agentState ? readAgentState(decryptLegacyBase64Normalized(snap.agentState, secret)) : null;
       return agentState?.controlledByUser === false;
     }, { timeoutMs: 60_000 });
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const pending = await listPendingQueueV2({ baseUrl: serverBaseUrl, token: auth.token, sessionId, timeoutMs: 20_000 });
       return (
         pending.status === 200 &&
@@ -341,7 +341,7 @@ setInterval(() => {}, 1000);
     }, { timeoutMs: 60_000 });
 
     if (params.remoteBackend === 'acp') {
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const rows = await fetchMessagesSince({
           baseUrl: serverBaseUrl,
           token: auth.token,
@@ -379,7 +379,7 @@ setInterval(() => {}, 1000);
       return;
     }
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const rows = await fetchMessagesSince({
         baseUrl: serverBaseUrl,
         token: auth.token,

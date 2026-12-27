@@ -2,15 +2,17 @@ export async function sleep(ms: number): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
 }
 
+type WaitOptions = {
+  timeoutMs?: number;
+  intervalMs?: number;
+  failFast?: boolean;
+  shouldRetryOnError?: (error: unknown) => boolean;
+  context?: string;
+};
+
 export async function waitFor(
   predicate: () => boolean | Promise<boolean>,
-  opts?: {
-    timeoutMs?: number;
-    intervalMs?: number;
-    failFast?: boolean;
-    shouldRetryOnError?: (error: unknown) => boolean;
-    context?: string;
-  },
+  opts?: WaitOptions,
 ): Promise<void> {
   const timeoutMs = opts?.timeoutMs ?? 15_000;
   const intervalMs = opts?.intervalMs ?? 50;
@@ -46,4 +48,14 @@ export async function waitFor(
     throw new Error(`Timed out waiting for condition${contextSuffix}; last error: ${describeError(lastError)}`);
   }
   throw new Error(`Timed out waiting for condition${contextSuffix}`);
+}
+
+// A single read per iteration uses about 120 requests/minute, leaving room for
+// the real clients on the same Account under the Machine (300/minute) and
+// Session (600/minute) route limits.
+export function waitForApi(
+  predicate: () => boolean | Promise<boolean>,
+  opts?: Omit<WaitOptions, 'intervalMs'>,
+): Promise<void> {
+  return waitFor(predicate, { ...opts, intervalMs: 500 });
 }

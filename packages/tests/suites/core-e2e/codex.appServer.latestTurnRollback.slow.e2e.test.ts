@@ -18,7 +18,7 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2, type SessionMessageRow } from '../../src/testkit/sessions';
 import { callLegacyEncryptedSessionRpc } from '../../src/testkit/sessionRpc';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -105,13 +105,13 @@ async function waitForRuntimeTurnIndex(params: Readonly<{
   predicate: (index: Record<string, unknown>) => boolean;
 }>): Promise<Record<string, unknown>> {
   let matched: Record<string, unknown> | null = null;
-  await waitFor(async () => {
+  await waitForApi(async () => {
     const metadata = await readDecryptedSessionMetadata(params);
     const index = readRuntimeTurnIndex(metadata);
     if (!index || !params.predicate(index)) return false;
     matched = index;
     return true;
-  }, { timeoutMs: 45_000, intervalMs: 250, context: params.context });
+  }, { timeoutMs: 45_000, context: params.context });
 
   if (!matched) {
     throw new Error(`Missing runtime turn index after wait: ${params.context}`);
@@ -174,7 +174,7 @@ async function waitForPromptTranscript(params: Readonly<{
   let latestRows: SessionMessageRow[] = [];
   let latestSessionSeq = params.afterSeq;
 
-  await waitFor(async () => {
+  await waitForApi(async () => {
     latestRows = await fetchMessagesSince({
       baseUrl: params.baseUrl,
       token: params.token,
@@ -293,7 +293,7 @@ describe('core e2e: Codex app-server latest-turn rollback', () => {
         throw new Error('Expected rollback to return an app-server thread id');
       }
 
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
         const metadata = decryptLegacyBase64Normalized(snap.metadata, secret) as Record<string, unknown> | null;
         const rollbackRanges = readSessionRollbackRangesV1FromMetadata(metadata);
@@ -411,7 +411,7 @@ describe('core e2e: Codex app-server latest-turn rollback', () => {
         throw new Error('Expected point rollback to return an app-server thread id');
       }
 
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const metadata = await readDecryptedSessionMetadata({ baseUrl: serverBaseUrl, token: auth.token, sessionId, secret });
         const rollbackRanges = readSessionRollbackRangesV1FromMetadata(metadata);
         const pointRange = rollbackRanges?.ranges.at(-1) ?? null;

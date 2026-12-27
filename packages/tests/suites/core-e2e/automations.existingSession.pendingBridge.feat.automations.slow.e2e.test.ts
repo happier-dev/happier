@@ -9,7 +9,7 @@ import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/da
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { fakeClaudeFixturePath, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { waitFor } from '../../src/testkit/timing';
+import { waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -114,14 +114,14 @@ describe('core e2e: existing_session automation target', () => {
       },
     });
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const machine = await requestJson<{ id: string }>({
         baseUrl: server!.baseUrl,
         token: auth.token,
         path: `/v1/machines/${encodeURIComponent(daemonAuth.machineId)}`,
       });
       return machine.id === daemonAuth.machineId;
-    }, { timeoutMs: 60_000, intervalMs: 100, context: 'Automation daemon machine registration' });
+    }, { timeoutMs: 60_000, context: 'Automation daemon machine registration' });
 
     const controlToken = (daemon.state as { controlToken?: string }).controlToken;
     const spawnRes = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
@@ -205,7 +205,7 @@ describe('core e2e: existing_session automation target', () => {
     });
     expect(runNow.run.state).toBe('queued');
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const current = await requestJson<AutomationRunResponse>({
         baseUrl: server!.baseUrl,
         token: auth.token,
@@ -215,7 +215,7 @@ describe('core e2e: existing_session automation target', () => {
         return false;
       }
       return true;
-    }, { timeoutMs: 90_000, intervalMs: 100, context: 'Automation Run terminal settlement' });
+    }, { timeoutMs: 90_000, context: 'Automation Run terminal settlement' });
 
     const terminal = await requestJson<AutomationRunResponse>({
       baseUrl: server.baseUrl,
@@ -233,14 +233,14 @@ describe('core e2e: existing_session automation target', () => {
     );
 
     const expectedLocalId = `automation:run:${runNow.run.id}`;
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const messages = await requestJson<SessionMessagesResponse>({
         baseUrl: server!.baseUrl,
         token: auth.token,
         path: `/v1/sessions/${encodeURIComponent(sessionId)}/messages?limit=100`,
       });
       return messages.messages.some((message) => message.localId === expectedLocalId);
-    }, { timeoutMs: 90_000, intervalMs: 100, context: 'Automation Session input materialization' });
+    }, { timeoutMs: 90_000, context: 'Automation Session input materialization' });
 
     const messages = await requestJson<SessionMessagesResponse>({
       baseUrl: server.baseUrl,

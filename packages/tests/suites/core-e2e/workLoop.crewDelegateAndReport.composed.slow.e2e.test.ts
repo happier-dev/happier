@@ -36,7 +36,7 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 const turnWaitMs = 60_000;
@@ -155,7 +155,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
   async function nativeAction(sessionId: string, actionId: ActionId, input: unknown, author = owner) {
     const previous = await fetchSessionV2(fixture.server.baseUrl, author.auth.token, sessionId);
     const result = await fixture.executeSessionMcpAction(author, { sessionId, logPath: nativeLog }, actionId, input);
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const current = await fetchSessionV2(fixture.server.baseUrl, author.auth.token, sessionId);
       return current.latestTurnId !== previous.latestTurnId && current.latestTurnStatus === 'completed';
     }, { context: `${actionId} native caller turn completes`, timeoutMs: turnWaitMs });
@@ -173,7 +173,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect(await owner.executeAsPerson('session.message.send', { sessionId, message: prompt, reply: 'none' }))
       .toMatchObject({ ok: true, result: { status: 'accepted' } });
     await waitForFakeClaudeUserText(nativeLog, text => text.includes(prompt), { timeoutMs: turnWaitMs });
-    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId))
+    await waitForApi(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId))
       .latestTurnStatus === 'completed', { context: 'ordinary native turn settles', timeoutMs: turnWaitMs });
   });
 
@@ -398,7 +398,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     const leadInvocation = (await readFakeClaudeLogEvents(nativeLog)).find(event =>
       event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(leadPrompt))?.invocationId;
     if (typeof leadInvocation !== 'string') throw new Error('The control turn did not identify the lead Agent');
-    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, requester.auth.token, leadId)).latestTurnStatus === 'completed',
+    await waitForApi(async () => (await fetchSessionV2(fixture.server.baseUrl, requester.auth.token, leadId)).latestTurnStatus === 'completed',
       { context: 'the lead finishes its control turn', timeoutMs: turnWaitMs });
     expect(await readFakeClaudeLogEvents(nativeLog)).toContainEqual(expect.objectContaining({
       type: 'startup_instructions', text: expect.stringContaining('subagents.delegate.start {"crewRowId":"builder"}'),
@@ -452,7 +452,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect(report.summary).toContain('FAKE_DELEGATE_SUMMARY_');
     await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes(report.summary),
       { invocationId: leadInvocation, timeoutMs: turnWaitMs });
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const session = await fetchSessionV2(fixture.server.baseUrl, requester.auth.token, leadId);
       return session.latestTurnId !== leadTurnId && session.latestTurnStatus === 'completed';
     }, { context: 'the lead finishes handling the Builder report', timeoutMs: turnWaitMs });
@@ -531,7 +531,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       const prompt = (await readFakeClaudeLogEvents(nativeLog)).find(event => event.type === 'startup_instructions'
         && typeof event.text === 'string' && event.text.includes(leadInstructions))?.text;
       if (typeof prompt !== 'string') throw new Error('The guest’s lead did not receive startup instructions');
-      await waitFor(async () => (await readLead()).latestTurnStatus === 'completed',
+      await waitForApi(async () => (await readLead()).latestTurnStatus === 'completed',
         { context: 'the guest lead finishes its first turn', timeoutMs: turnWaitMs });
 
       const starts = [];
@@ -547,7 +547,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
             && event.userText.includes('SESSION_MCP_ACTION_JSON:') && event.userText.includes(`"crewRowId":"${rowId}"`));
           throw new Error(`Crew row ${rowId} did not return an Action result (request reached Agent: ${reachedAgent})`, { cause: error });
         }
-        await waitFor(async () => {
+        await waitForApi(async () => {
           const current = await readLead();
           return current.latestTurnId !== previous.latestTurnId && current.latestTurnStatus === 'completed';
         }, { context: `the guest lead completes the turn for Crew row ${rowId}`, timeoutMs: turnWaitMs });
@@ -625,7 +625,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     // The member's own first turn may already be complete, so wait for this prompt before its turn's end.
     await waitFor(async () => (await readFakeCodexAppServerRequestLog(codexLog)).some(row => row.method === 'turn/start'
       && JSON.stringify(row.params?.input ?? []).includes(prompt)), { context: 'the reviewer\'s native Codex receives the prompt', timeoutMs: turnWaitMs });
-    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, reviewerId))
+    await waitForApi(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, reviewerId))
       .latestTurnStatus === 'completed', { context: 'the reviewer finishes its native Codex turn', timeoutMs: turnWaitMs });
     expect(presetReads(fixture.takeRequestObservations())).toEqual([]);
     const requests = await readFakeCodexAppServerRequestLog(codexLog);

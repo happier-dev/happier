@@ -10,7 +10,7 @@ import { createSessionWithCiphertexts, fetchSessionV2 } from '../../src/testkit/
 import { repoRootDir } from '../../src/testkit/paths';
 import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
 import { pnpmCommand } from '../../src/testkit/process/commands';
@@ -194,7 +194,7 @@ connectAcpTestAgentApp({
       const baseline = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
       const baselineAgentStateVersion = baseline.agentStateVersion;
 
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const snap: any = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
         return snap.active === true || (typeof snap.agentStateVersion === 'number' && snap.agentStateVersion > baselineAgentStateVersion);
       }, { timeoutMs: 45_000 });

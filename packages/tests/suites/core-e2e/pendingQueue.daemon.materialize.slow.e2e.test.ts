@@ -12,7 +12,7 @@ import { writeTestManifestForServer } from '../../src/testkit/manifestForServer'
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import { waitFor } from '../../src/testkit/timing';
+import { waitForApi } from '../../src/testkit/timing';
 import { FailureArtifacts } from '../../src/testkit/failureArtifacts';
 import { envFlag } from '../../src/testkit/env';
 import { enqueuePendingQueueV2, listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
@@ -136,7 +136,7 @@ describe('core e2e: pending queue v2 daemon materializes into transcript', () =>
 
     let passed = false;
     try {
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const messages = await fetchAllMessages(serverBaseUrl, authToken, sessionId);
         const present = new Set(expectedOrder);
         const matched = messages.filter((m) => typeof m.localId === 'string' && present.has(m.localId)).length;
@@ -151,7 +151,7 @@ describe('core e2e: pending queue v2 daemon materializes into transcript', () =>
       expect(observed).toEqual(expectedOrder);
 
       // Confirm queue drained.
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const pending = await listPendingQueueV2({ baseUrl: serverBaseUrl, token: authToken, sessionId });
         return pending.status === 200 && Array.isArray(pending.data?.pending) && pending.data.pending.length === 0;
       }, { timeoutMs: 60_000 });
