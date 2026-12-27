@@ -1,5 +1,6 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { FollowReceiverRefV1Schema } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { evaluateFollowRulePreviewV1, type FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1';
 import { projectSessionListFilterAfterHomeQueryV1, projectSessionListFilterHomeQueriesV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterQueryV1';
 import { SESSION_LIST_PAGE_MAX_LIMIT, supportsSessionListProjectSelectionV1 } from '@happier-dev/protocol/sessions/listing/query';
@@ -59,6 +60,7 @@ export function createSessionFollowPreview(params: Readonly<{
         exclude: input.filter.projects.exclude.map(row => ({ ...row, serverId: homes.get(row.serverId)! })),
       } } : {}),
     };
+    const receiver = FollowReceiverRefV1Schema.parse(input.receiver);
     const candidates: FollowRulePreviewCandidateV1[] = [];
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
     const isAccountCurrent = () => requester ? requester.isCurrent() : params.isCredentialCurrent?.() ?? true;
@@ -68,7 +70,7 @@ export function createSessionFollowPreview(params: Readonly<{
     const unservedHome = !sourceSessionId && filter.homeServerIds.some(home => home !== homeServerId);
     let coverage: 'complete' | 'partial' | 'unavailable' = unservedHome || filter.show.some(kind => kind !== 'sessions')
       || context.sessionListAccess === 'current_session' ? 'partial' : 'complete';
-    if (!filter.show.includes('sessions')) return evaluateFollowRulePreviewV1({ filter, candidates, coverage: filter.show.length ? 'unavailable' : 'complete' });
+    if (!filter.show.includes('sessions')) return evaluateFollowRulePreviewV1({ filter, receiver, candidates, coverage: filter.show.length ? 'unavailable' : 'complete' });
     let projectFacet: 'query' | 'local' = 'local';
     const needsProjectFeatures = Boolean(!sourceSessionId && context.sessionListAccess !== 'current_session'
       && (filter.projects?.include.length || filter.projects?.exclude.length));
@@ -116,7 +118,7 @@ export function createSessionFollowPreview(params: Readonly<{
       if (failure) return failure;
       if (!await isAccountCurrent()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       signal?.throwIfAborted();
-      return evaluateFollowRulePreviewV1({ filter, candidates, coverage: context.sessionListAccess === 'current_session'
+      return evaluateFollowRulePreviewV1({ filter, receiver, candidates, coverage: context.sessionListAccess === 'current_session'
         && context.defaultSessionId !== sourceSessionId ? 'unavailable' : 'complete' });
     }
     const queryOutcomes = await Promise.allSettled(queries.map(async (home) => {
@@ -137,7 +139,7 @@ export function createSessionFollowPreview(params: Readonly<{
     }
     if (!await isAccountCurrent()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
     signal?.throwIfAborted();
-    return evaluateFollowRulePreviewV1({ filter: projectSessionListFilterAfterHomeQueryV1(filter, homeServerId), candidates,
+    return evaluateFollowRulePreviewV1({ filter: projectSessionListFilterAfterHomeQueryV1(filter, homeServerId), receiver, candidates,
       coverage: queries.length === 0 && unservedHome ? 'unavailable' : coverage });
   }
   return input => {

@@ -15,6 +15,24 @@ describe('Follow rule preview', () => {
         }] })).toMatchObject({ coverage: 'partial', matches: [], matchCount: 0,
             unavailable: [{ serverId: 'home', source: { kind: 'session', sessionId: 'source' } }] });
     });
+    it('excludes the receiving Session while keeping Account previews receiver-neutral', () => {
+        const input = {
+            filter: normalizeSessionListFilterV1({ startedBy: ['you'], scope: 'all_accessible', homeServerIds: ['home'] }),
+            coverage: 'complete' as const,
+            candidates: ['receiver', 'another'].map(sessionId => ({
+                source: { kind: 'session' as const, sessionId },
+                facts: { serverId: 'home', kind: 'session' as const, startedBy: 'you' as const },
+            })),
+        };
+        const sessionInput = { ...input, receiver: { kind: 'session' as const, sessionId: 'receiver' } };
+        const accountInput = { ...input, receiver: { kind: 'account' as const } };
+        const sources = input.candidates.map(({ source }) => ({ serverId: 'home', source }));
+        expect(evaluateFollowRulePreviewV1(accountInput).matches).toEqual(sources);
+        expect(evaluateFollowRulePreviewV1(sessionInput)).toMatchObject({
+            coverage: 'complete', matchCount: 1, matches: sources.slice(1), unavailable: [],
+        });
+    });
+
     it('does not enroll an attention Run that the rule starter facet excludes', () => {
         const result = evaluateFollowRulePreviewV1({ filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you'] }),
             coverage: 'complete', candidates: [{ source: { kind: 'workflow_run', runId: 'trigger' },

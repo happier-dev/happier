@@ -7,7 +7,7 @@ import { SessionAwarenessPresentationStateV1Schema } from '../awareness/presenta
 import { matchSessionListFilterV1, type SessionListFilterFactsV1 } from '../listFilter/sessionListFilterV1.js';
 import { FollowEventV1Schema, isMessageBackedFollowEventV1, resolveFollowDeliveryV1, type FollowDeliveryDecisionV1, type FollowPolicyV1 } from './sessionFollowPolicyV1.js';
 import type { FollowReceiverRefV1 } from './sessionDeliveryMuteV1.js';
-import { equalFollowRuleReceiverV1 } from './sessionFollowRuleV1.js';
+import { canFollowRuleReceiveSessionV1, equalFollowRuleReceiverV1 } from './sessionFollowRuleV1.js';
 import type { OpenedSessionFollowRuleV1 } from './actions.js';
 export type { OpenedSessionFollowRuleV1 } from './actions.js';
 import { SessionMetadataPublisherPreconditionV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
@@ -95,7 +95,7 @@ function readEvaluableSessionFollowRulesV1(input: Pick<SessionFollowRuleOccurren
   | 'sourceSessionId'>): readonly OpenedSessionFollowRuleV1[] {
   return input.rules.filter(rule => rule.definition.enabled
     && !(rule.receiver.kind === 'account' && input.personalFollowSuppressed)
-    && !(rule.receiver.kind === 'session' && rule.receiver.sessionId === input.sourceSessionId));
+    && canFollowRuleReceiveSessionV1(rule.receiver, input.sourceSessionId));
 }
 
 function readSessionFollowDefaultRulesForEvaluationV1(input: Pick<SessionFollowRuleOccurrenceEvaluationInputV1, 'defaults'

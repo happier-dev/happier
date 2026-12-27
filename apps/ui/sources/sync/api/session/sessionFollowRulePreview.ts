@@ -133,7 +133,7 @@ export async function previewSessionFollowRule(input: Readonly<{
     }
     input.assertCurrent();
     return evaluateFollowRulePreviewV1({ filter: filter.show.length === 1 && filter.show.includes('sessions') && !input.sourceSession
-        ? projectSessionListFilterAfterHomeQueryV1(filter, input.serverId) : filter, candidates,
+        ? projectSessionListFilterAfterHomeQueryV1(filter, input.serverId) : filter, receiver, candidates,
         coverage, otherRules: input.sourceSession || rules.status !== 'ready' ? [] : rules.rules
             .filter(rule => rule.receiver.kind === 'session' && !equalFollowRuleReceiverV1(rule.receiver, receiver))
             .map(rule => ({ ruleId: rule.ruleId, enabled: rule.definition.enabled, filter: rule.definition.filter })),

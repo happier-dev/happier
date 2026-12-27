@@ -132,7 +132,7 @@ async function matching(
   // This host port reads the authorized corpus to completion and uses the
   // shared tri-state filter. Its visible preview page is never a target set.
   const preview = FollowRulePreviewResultV1Schema.safeParse(await deps.sessionFollowPreview({
-    context, input: { receiver: base ? { kind: 'session', sessionId: base.sessionId } : { kind: 'account' },
+    context, input: { receiver: { kind: 'account' },
       filter: { ...target.filter, show: ['sessions'] } },
     ...(sourceSessionId ? { sourceSessionId } : {}),
     ...(base ? { serverId: base.serverId } : context.serverId ? { serverId: context.serverId } : {}),
