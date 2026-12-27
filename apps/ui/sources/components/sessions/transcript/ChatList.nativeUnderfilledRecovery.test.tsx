@@ -133,6 +133,7 @@ describe('ChatList native transcript that shrinks below one viewport after openi
     it('counts the composer only once when Legend pads a collapsed group to the viewport', async () => {
         const list = await openNativeChatList(1_200);
         const inset = list.screen.findByTestId('transcript-composer-keyboard-inset');
+        if (!inset) throw new Error('Expected the transcript composer inset to render.');
         await act(async () => {
             inset.props.onHeightChange(181);
         });
