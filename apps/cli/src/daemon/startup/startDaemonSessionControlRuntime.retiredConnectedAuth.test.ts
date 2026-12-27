@@ -117,7 +117,7 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
         const diagnostics = vi.spyOn(logger, 'debug');
         await expect(runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator.applyCredentialUpdate({
             sessionId: activeSessionId, serviceId: 'happier.agent.codex/openai-codex', profileId: 'unrelated',
-            reason: 'account_changed', executionAuthority: 'runtime_recovery',
+            executionAuthority: 'runtime_recovery',
         })).resolves.toEqual({ status: 'unchanged' });
         expect(accountReads).not.toHaveBeenCalled();
         active.spawnOptions = { directory: home, connectedServices: { v: 2, bindingsByServiceId: {
@@ -125,7 +125,7 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
         } } };
         await expect(runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator.applyCredentialUpdate({
             sessionId: activeSessionId, serviceId: 'happier.agent.codex/openai-codex', profileId: 'other-member',
-            reason: 'account_changed', executionAuthority: 'runtime_recovery',
+            executionAuthority: 'runtime_recovery',
         })).resolves.toEqual({ status: 'unchanged' });
         expect(accountReads).not.toHaveBeenCalled();
         delete active.spawnOptions;

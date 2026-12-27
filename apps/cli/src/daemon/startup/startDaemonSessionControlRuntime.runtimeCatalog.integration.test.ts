@@ -9552,7 +9552,6 @@ describe('startDaemonSessionControlRuntime', () => {
                         sessionId: tracked.happySessionId ?? 'sess-qualified-apply-credential',
                         serviceId: 'openai-codex',
                         profileId: 'primary',
-                        reason: 'account_changed',
                         executionAuthority: 'runtime_recovery',
                     }),
             ).resolves.toEqual({ status: 'failed', errorCode: 'group_missing' });
@@ -20482,7 +20481,6 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId: 'sess-quota-switch',
             serviceId: 'openai-codex',
             profileId: 'primary',
-            reason: 'account_changed',
             executionAuthority: 'runtime_recovery',
         })).resolves.toEqual({ status: 'hot_applied' });
         expect(applyConnectedServiceAuthGenerationToTrackedSessionMock).toHaveBeenCalledWith(

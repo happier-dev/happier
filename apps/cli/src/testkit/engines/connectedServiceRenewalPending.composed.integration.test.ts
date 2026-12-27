@@ -4,6 +4,9 @@ import { createConnectedServiceSessionAuthSwitchCore } from '@/daemon/connectedS
 import { createConnectedServiceSwitchDeferralQueue } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { applyConnectedServiceCredentialUpdate } from '@/daemon/connectedServices/sessionAuthSwitch/credentialApplicationState';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
+import { adoptSessionsFromMarkers } from '@/daemon/reattach';
+import { hashProcessCommand, readSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -13,18 +16,22 @@ import { withDroidEngine, withGrokEngine } from './acp';
 import { openSession } from './host';
 
 it.each([
-  { name: 'Grok', serviceId: 'happier.agent.grok/xai', withEngine: withGrokEngine },
-  { name: 'Droid', serviceId: 'happier.agent.droid/factory-cloud', withEngine: withDroidEngine },
-])('resumes $name with the undispatched follow-up in queue order after renewal', ({ serviceId, withEngine }) => withEngine(async engine => {
+  { name: 'Grok', serviceId: 'happier.agent.grok/xai', withEngine: withGrokEngine, serviceRestarted: false },
+  { name: 'Droid', serviceId: 'happier.agent.droid/factory-cloud', withEngine: withDroidEngine, serviceRestarted: true },
+])('silently renews $name for the first time (service restarted: $serviceRestarted) and preserves Pending order', ({ serviceId, withEngine, serviceRestarted }) => withEngine(async engine => {
   const followUpClaimed = createDeferred();
   const releaseClaim = createDeferred();
   const applyingRenewal = createDeferred();
   const home = await createProtectedFirstInputHomeHarness();
   try {
     let followUpId: string | undefined;
+    const profileId = 'same-profile';
+    const connectedServices = {
+      v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId } },
+    } as const;
     const fixture = await home.createSession('First message', {
       enqueueViaAccountHttp: true,
-      metadata: { path: engine.cwd },
+      metadata: { path: engine.cwd, connectedServices },
       async deliverSocketReply({ event, response }) {
         if (event === 'pending-materialize-next' && followUpId
           && (response as { message?: { localId?: string } } | undefined)?.message?.localId === followUpId) {
@@ -35,6 +42,29 @@ it.each([
       },
     });
     try {
+      const { sessionId } = fixture;
+      const pid = 4242;
+      const trackingKey = legacyPidSessionTrackingKey(pid);
+      const command = 'happier session fixture';
+      const identity = { pid, command, processStartTimeMs: 1 };
+      const tracked = serviceRestarted
+        ? await withConfiguredDaemonTestHome({ prefix: 'connected-renewal-reattach-' }, async () => {
+          await writeSessionMarker({ trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
+            processStartTimeMs: identity.processStartTimeMs, processCommandHash: hashProcessCommand(command),
+            metadata: fixture.metadata });
+          const marker = await readSessionMarker(trackingKey);
+          if (!marker) throw new Error('Expected the original runner marker');
+          const restored = new Map<typeof trackingKey, TrackedSession>();
+          await adoptSessionsFromMarkers({ markers: [marker], trackedSessionsByKey: restored,
+            happyProcesses: [{ pid, command, type: 'daemon-spawned-session' }],
+            processIdentityByPid: new Map([[pid, identity]]) });
+          const session = restored.get(trackingKey);
+          if (!session) throw new Error('Expected the original runner to reattach');
+          return session;
+        })
+        : { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
+          processCommandHash: hashProcessCommand(command), processStartTimeMs: identity.processStartTimeMs,
+          spawnOptions: { directory: engine.cwd, connectedServices } } satisfies TrackedSession;
       const first = await openSession(engine, null, undefined, undefined, fixture);
       const retired = vi.spyOn(fixture.client, 'retireUndispatchedProviderInput');
       let closing: Promise<void> | undefined;
@@ -47,15 +77,6 @@ it.each([
             expect.objectContaining({ status: 'in_progress' }),
           ]);
         }, { timeout: 5_000 });
-        const { sessionId } = fixture;
-        const profileId = 'same-profile';
-        const tracked: TrackedSession = {
-          trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242, happySessionId: sessionId, startedBy: 'daemon',
-          processCommandHash: 'first-runner', processStartTimeMs: 1,
-          spawnOptions: { directory: engine.cwd, connectedServices: {
-            v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId } },
-          } },
-        };
         const events: unknown[] = [];
         const deferral = createConnectedServiceSwitchDeferralQueue({
           disableDeferral: false,
@@ -65,11 +86,11 @@ it.each([
         const renewal = applyConnectedServiceCredentialUpdate({
           sessionId, serviceId, profileId, core: createConnectedServiceSessionAuthSwitchCore(),
           getTrackedSession: () => tracked,
-          applyGeneration: async ({ groupId, activeProfileId }) => {
-            expect(groupId).toBeNull();
-            expect(activeProfileId).toBe(profileId);
+          applyGeneration: async request => {
+            expect(request.groupId).toBeNull();
+            expect(request.activeProfileId).toBe(profileId);
             const restart = requestPlannedRunnerRestart({
-              sessionId, tracked, reason: 'credential_renewed',
+              sessionId, tracked, reason: request.reason,
               deferral: { kind: 'connected_service_switch', source: 'automatic', policy: 'defer_until_turn_boundary',
                 target: { serviceId, profileId, groupId: '', generation: 0 }, turnDeferralQueue: deferral },
               restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),

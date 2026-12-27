@@ -545,7 +545,6 @@ export async function startDaemonConnectedServiceRuntime(
             sessionId,
             serviceId: event.binding.serviceId,
             profileId: event.binding.profileId,
-            reason: event.renewal ? 'credential_renewed' : 'account_changed',
             ...(event.renewal ? { renewal: event.renewal } : {}),
             executionAuthority: event.executionAuthority,
             signal: event.signal,

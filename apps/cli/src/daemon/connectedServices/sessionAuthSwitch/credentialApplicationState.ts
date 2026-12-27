@@ -50,6 +50,7 @@ export async function applyConnectedServiceCredentialUpdate(input: Readonly<{
     groupId: string | null;
     activeProfileId: string;
     generation: number | null;
+    reason: 'credential_renewed';
   }>): Promise<Readonly<{ ok: true; action?: string }> | Readonly<{ ok: false; errorCode: string; diagnostics?: unknown }>>;
   runtimeOwnsRefreshedCredential?(tracked: TrackedSession, serviceId: ConnectedAccountServiceKey):
     Promise<'self_managed' | 'hot_applied' | 'restart'>;
@@ -75,7 +76,8 @@ export async function applyConnectedServiceCredentialUpdate(input: Readonly<{
     const runtime = await input.runtimeOwnsRefreshedCredential?.(tracked, state.serviceId);
     if (runtime === 'self_managed') return { status: 'unchanged' };
     if (runtime === 'hot_applied') return { status: 'hot_applied' };
-    const result = await input.applyGeneration({ sessionId, serviceId: state.serviceId,
+    // Admission matched the runner's selected account. A renewal descriptor is only needed for hot apply.
+    const result = await input.applyGeneration({ sessionId, serviceId: state.serviceId, reason: 'credential_renewed',
       groupId: selection?.kind === 'group' ? selection.groupId : null,
       activeProfileId: input.profileId,
       generation: selection?.kind === 'group' ? selection.generation : null });

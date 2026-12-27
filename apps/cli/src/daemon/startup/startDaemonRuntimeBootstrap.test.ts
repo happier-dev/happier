@@ -656,7 +656,6 @@ describe('startDaemonRuntimeBootstrap', () => {
       sessionId: 'session-42',
       serviceId: 'openai-codex',
       profileId: 'work',
-      reason: renewal ? 'credential_renewed' : 'account_changed',
       ...(renewal ? { renewal } : {}),
       signal: undefined,
       executionAuthority: 'runtime_recovery',

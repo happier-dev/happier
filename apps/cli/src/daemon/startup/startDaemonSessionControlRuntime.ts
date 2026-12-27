@@ -1659,7 +1659,6 @@ export async function startDaemonSessionControlRuntime(
           sessionId: string;
           serviceId: Parameters<typeof readConnectedServiceCredentialApplicationState>[0]['serviceId'];
           profileId: string;
-          reason: 'account_changed' | 'auth_expired' | 'credential_renewed';
           renewal?: ConnectedServiceSettledRenewal;
           executionAuthority: ConnectedServiceExecutionAuthorityV1;
         }>,
@@ -7540,7 +7539,6 @@ export async function startDaemonSessionControlRuntime(
         sessionId: string;
         serviceId: Parameters<typeof readConnectedServiceCredentialApplicationState>[0]['serviceId'];
         profileId: string;
-        reason: 'account_changed' | 'auth_expired' | 'credential_renewed';
         renewal?: ConnectedServiceSettledRenewal;
         executionAuthority: ConnectedServiceExecutionAuthorityV1;
       }>,
@@ -7574,9 +7572,9 @@ export async function startDaemonSessionControlRuntime(
           }
         } : undefined,
         applyGeneration: request => buildConnectedServiceAuthApplicationSession({
-          sessionId: request.sessionId, restartReason: input.reason, commitAccountSwitchEvents: false,
+          sessionId: request.sessionId, restartReason: request.reason, commitAccountSwitchEvents: false,
           allowRestart: input.executionAuthority !== 'passive_projection', executionAuthority: input.executionAuthority,
-        })({ ...request, reason: input.reason }),
+        })(request),
       });
     },
   };
