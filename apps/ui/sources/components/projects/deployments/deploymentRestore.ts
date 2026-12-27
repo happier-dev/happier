@@ -221,8 +221,8 @@ export function deploymentCopyLatestBackupServices(source: Pick<DeploymentEnviro
     .filter(service => backup.sources.some(saved => saved.kind === 'dump' && saved.service === service));
 }
 
-/** Opens Restore; the caller passes the last successful backup it already shows. */
-export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null) => void;
+/** Opens Restore; the caller passes the last successful backup it already shows, and whether earlier settings made others. */
+export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null, madeEarlier?: boolean) => void;
 
 /**
  * The last successful backup the page already holds from history, as a restore choice before the inventory answers.

@@ -22622,6 +22622,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action} abgebrochen`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${count === 1 ? "1 Snapshot" : `${count} Snapshots`}`,
       databaseHistoryEmpty: "Noch keine Backups aufgezeichnet",
+      databaseBackupsLeftBehind: "Frühere Backups liegen nicht an diesem Ziel. Wenn du es geändert hast, wechsle zurück, um sie wiederherzustellen.",
+      databaseHistoryEarlierSettings: "Mit früheren Backup-Einstellungen erstellt",
       databaseHistoryUnavailable: "Der Backup-Verlauf ist gerade nicht verfügbar",
       databaseRestoreNone: "Noch nichts wiederherzustellen. Ein Deploy behält vor jeder Migration ein Backup.",
       databaseMissedTitle: "Ein geplantes Backup lief nicht",

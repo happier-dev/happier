@@ -177,7 +177,7 @@ import type { PlatformInspectOutcome } from './platformTargetLink';
 import { managedDataTargets } from './managedData';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import type { DeploymentRestoreChoice, DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
-import { deploymentDataTargetOperands, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
+import { deploymentDataTargetOperands, isDeploymentBackupInSavedPlaceV1, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
 import { deploymentBackupCaptureChoices, deploymentCopyLatestBackupServices, deploymentLastBackupChoice, type DeploymentCopyBackupRequest, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
@@ -1268,7 +1268,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         target: restoreTarget, deploymentId: activeId, sourceIds: 'all', service: retainedBackup?.service ?? '',
         database: retainedBackup?.database ?? '', backupSources, retainedChoice,
       }) : null;
-    const openRestore: DeploymentRestoreOpen | null = canDeploy && restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? async (lastBackup) => {
+    const openRestore: DeploymentRestoreOpen | null = canDeploy && restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? async (lastBackup, madeEarlier) => {
       const knownChoice = restoreTarget && activeId && backupConfigRevision !== null ? deploymentLastBackupChoice({
         lastBackup, configRevision: backupConfigRevision, target: restoreTarget, deploymentId: activeId, backupSources }) ?? retainedChoice : retainedChoice;
       const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
@@ -1278,6 +1278,8 @@ export const DeploymentEnvironmentDetail = React.memo(
         targetLinks: detail.targetLinks,
         machine: machineName(restoreOperands?.machineId ?? uploadTarget?.operands.machineId ?? restoreTarget!.machineId),
         ...(loadRestoreChoices ? { loadChoices: loadRestoreChoices, ...(knownChoice ? { fallbackChoice: knownChoice } : {}) } : {}),
+        backupsElsewhere: madeEarlier === true || (backupSummary.result.value
+          ? !isDeploymentBackupInSavedPlaceV1(backupSummary.result.value.capture.configuration, environmentContent.backup) : false),
         ...(retainedBackup && restoreOperands ? { backup: retainedBackup, operands: restoreOperands } : {}),
         ...(uploadTarget ? { uploadTarget } : {}),
         restore: (input, operation) => restoreAction(input, operation),

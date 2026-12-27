@@ -17,10 +17,18 @@ export type DeploymentBackupFacts =
   | Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'ready'; history: DeploymentBackupHistoryResult | null; missed: readonly MissedSchedule[];
       /** The history of the sources asked for: a run made before they joined the backups holds nothing of them. */
-      entries: readonly BackupHistoryEntry[] }>
+      entries: readonly BackupHistoryEntry[];
+      /** Backups made with earlier settings exist and this destination holds none of them. Known only beside its inventory. */
+      backupsElsewhere?: boolean }>
   | Readonly<{ status: 'unavailable' }>;
 const LOADING_FACTS: DeploymentBackupFacts = Object.freeze({ status: 'loading' });
 const NO_MISSED: readonly MissedSchedule[] = Object.freeze([]);
+
+/** Kept backups made with earlier backup settings, which may lie in an earlier destination. */
+export function deploymentBackupsMadeEarlier(entries: readonly BackupHistoryEntry[], configRevision: number | undefined) {
+  return entries.filter(entry => entry.action === 'backup' && entry.state === 'succeeded' && entry.snapshotIds.length > 0
+    && configRevision !== undefined && entry.configRevision !== configRevision);
+}
 
 /** Read the existing Action owners on presentation and explicit reload, without timers or polling.
  * Pass source IDs only where a kept restore-point count is presented; Settings needs receipts alone. */
@@ -104,7 +112,12 @@ export function useDeploymentBackupFacts(
     const kept = new Set(currentInventory?.result?.snapshots.flatMap(row =>
       row.source && sources.has(row.source.sourceId) ? [row.snapshot.snapshotId] : []));
     // Runs of the saved setup copy these sources; an earlier one is known to by a copy that is still kept.
+    const inDestination = currentInventory?.result
+      ? new Set(currentInventory.result.snapshots.map(row => row.snapshot.snapshotId)) : null;
+    const earlier = currentHistory.status === 'ready' ? deploymentBackupsMadeEarlier(currentHistory.entries, configRevision) : [];
     const facts = currentHistory.status === 'ready' ? { ...currentHistory,
+      backupsElsewhere: inDestination !== null && earlier.length > 0
+        && earlier.every(entry => !entry.snapshotIds.some(snapshotId => inDestination.has(snapshotId))),
       entries: currentHistory.entries.filter(entry => entry.action !== 'backup' || entry.configRevision === configRevision
         || entry.snapshotIds.some(snapshotId => kept.has(snapshotId))),
     } : currentHistory;

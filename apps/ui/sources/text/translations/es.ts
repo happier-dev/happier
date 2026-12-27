@@ -22511,6 +22511,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action} cancelada`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${count === 1 ? "1 instantánea" : `${count} instantáneas`}`,
       databaseHistoryEmpty: "Aún no hay copias registradas",
+      databaseBackupsLeftBehind: "Las copias anteriores no están en este destino. Si lo cambiaste, vuelve al anterior para restaurarlas.",
+      databaseHistoryEarlierSettings: "Hecha con ajustes de copia anteriores",
       databaseHistoryUnavailable: "El historial de copias no está disponible ahora",
       databaseRestoreNone: "Nada que restaurar todavía. Un despliegue guarda una copia antes de cada migración.",
       databaseMissedTitle: "Una copia programada no se ejecutó",

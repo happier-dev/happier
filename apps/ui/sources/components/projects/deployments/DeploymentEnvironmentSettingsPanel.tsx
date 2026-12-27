@@ -80,6 +80,7 @@ import {
   DeploymentBackupCredentialRows,
   DeploymentBackupScheduleRow,
   deploymentBackupAttention,
+  deploymentBackupsMadeEarlier,
   useDeploymentBackupFacts,
 } from './DeploymentBackupControls';
 import { createDeploymentDumpBackupSourceV1, deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1,
@@ -976,7 +977,8 @@ function BackupRows(props: SectionProps) {
   const attention = deploymentBackupAttention(backupFacts.facts);
   const { onRestore } = props;
   // Restore opens with the last backup named below, not with an empty list until the repository answers.
-  const openRestore = onRestore ? () => onRestore(attention.lastGood) : null;
+  const openRestore = onRestore ? () => onRestore(attention.lastGood,
+    deploymentBackupsMadeEarlier(attention.entries, configured?.configRevision).length > 0) : null;
   const retentionChange = useDeploymentChangePress(editing?.review ?? null, noop);
   const [retentionResult, setRetentionResult] = React.useState<DeploymentBackupConfigureResultV1 | null>(null);
   const saveRetention = React.useMemo(() => editing && configured && actions

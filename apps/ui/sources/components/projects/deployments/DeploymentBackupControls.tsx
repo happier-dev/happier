@@ -218,6 +218,7 @@ export function DeploymentBackupControls(props: Readonly<{
   const { banner } = operations.change;
   const controller = openSetup && banner.openRecovery ? { ...banner,
     openRecovery: (...at: Parameters<NonNullable<typeof banner.openRecovery>>) => at[0] === 'backupSetup' ? openSetup() : banner.openRecovery?.(...at) } : banner;
+  const elsewhereRecovery = ready?.backupsElsewhere ? readDeploymentRefusalRecovery('backup_destination_changed') : null;
   // The rows part by the section's own row rule even though this component, not the section, lists them.
   return withItemGroupDividers(
     <>
@@ -232,7 +233,10 @@ export function DeploymentBackupControls(props: Readonly<{
       ) : !ready ? (
         <SurfaceStateCard testID={`${props.testID}.history.loading`} size="line" kind="loading" title={t('common.loading')} />
       ) : backups.length === 0 ? (
-        <SurfaceStateCard testID={`${props.testID}.history.empty`} size="line" kind="empty" title={t('projects.deployments.databaseHistoryEmpty')} />
+        <SurfaceStateCard testID={`${props.testID}.history.empty`} size="line" kind="empty"
+          title={t(ready.backupsElsewhere ? 'projects.deployments.databaseBackupsLeftBehind' : 'projects.deployments.databaseHistoryEmpty')}
+          action={elsewhereRecovery && controller.openRecovery ? { label: elsewhereRecovery.nextAction.label,
+            onPress: () => controller.openRecovery?.('backupSetup') } : undefined} />
       ) : backups.map((entry, index) => (
         <BackupRow key={entry.operationId} entry={entry} operations={operations} latest={index === 0}
           verified={verification?.backupOperationId === entry.operationId && verification.result === 'verified'}
@@ -275,6 +279,9 @@ function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: Depl
         : entry.state === 'cancelled' ? t('projects.deployments.databaseHistoryCancelled', { action: backup })
         : [t('projects.deployments.databaseHistorySnapshots', { count: entry.snapshotIds.length }),
           ...(props.verified ? [t('projects.deployments.databaseBackupVerified')] : []),
+          // With nothing newer, this says why "Last good backup" is empty beside a finished run.
+          ...(props.latest && operations.configRevision !== null && entry.configRevision !== operations.configRevision
+            ? [t('projects.deployments.databaseHistoryEarlierSettings')] : []),
           ...(excludedSchemas ? [excludedSchemas] : []), ...(missing ? [missing] : [])].join(' · ')}
       subtitleLines={excludedSchemas || reason || missing ? 0 : undefined}
       detail={formatElapsedDuration(entry.completedAt - entry.startedAt)}
@@ -294,7 +301,7 @@ function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: Depl
 
 type Retention = DeploymentBackupConfigurationV1['retention'];
 
-export { useDeploymentBackupFacts, deploymentBackupAttention, type DeploymentBackupFacts } from './useDeploymentBackupFacts';
+export { useDeploymentBackupFacts, deploymentBackupAttention, deploymentBackupsMadeEarlier, type DeploymentBackupFacts } from './useDeploymentBackupFacts';
 type ActionsFactory = ReturnType<typeof createDeploymentActions>;
 
 function testOutcome(result: DeploymentBackupTestResultV1): Readonly<{ ok: boolean; line: string }> {

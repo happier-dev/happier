@@ -24934,6 +24934,8 @@ const enProjects = {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action} cancelled`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${count === 1 ? "1 snapshot" : `${count} snapshots`}`,
       databaseHistoryEmpty: "No backups recorded yet",
+      databaseBackupsLeftBehind: "Earlier backups aren't in this destination. If you changed it, change it back to restore them.",
+      databaseHistoryEarlierSettings: "Made with earlier backup settings",
       databaseHistoryUnavailable: "Backup history isn’t available right now",
       databaseRestoreNone: "Nothing to restore yet. A deploy keeps a backup before each migration.",
       databaseMissedTitle: "A scheduled backup didn’t run",

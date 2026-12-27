@@ -22611,6 +22611,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action} cancelado`,
       databaseHistorySnapshots: ({ count }: { count: number }) => count===1?'1 snapshot':`${count} snapshots`,
       databaseHistoryEmpty: "Ainda não há backups registados",
+      databaseBackupsLeftBehind: "Os backups anteriores não estão neste destino. Se o alterou, volte ao anterior para os restaurar.",
+      databaseHistoryEarlierSettings: "Feito com definições de backup anteriores",
       databaseHistoryUnavailable: "O histórico de backups não está disponível agora",
       databaseRestoreNone: "Nada para restaurar ainda. Um deploy guarda um backup antes de cada migração.",
       databaseMissedTitle: "Um backup agendado não correu",

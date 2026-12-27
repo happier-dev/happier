@@ -455,6 +455,24 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.getTextContent()).not.toContain(' on orders');
   });
 
+  it('says where earlier backups are, and leads to the backup settings, when this destination has none', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
+    const onOpenRecovery = vi.fn();
+    const open = (backupsElsewhere: boolean) => act(async () => showDeploymentRestoreSheet({
+      serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Server', loadChoices: async () => [], backupsElsewhere,
+      onApproval() {}, onOpenRecovery, restore: async () => { throw new Error('Not pressed'); },
+    }));
+    await open(true);
+    expect(screen.getTextContent()).toContain(t('projects.deployments.databaseBackupsLeftBehind'));
+    expect(screen.getTextContent()).not.toContain(t('projects.deployments.databaseRestoreNone'));
+    await screen.pressByTestIdAsync('project-deployments.restore.choices.empty.action');
+    expect(onOpenRecovery).toHaveBeenCalledWith('backupSetup');
+    await open(false);
+    expect(screen.getTextContent()).toContain(t('projects.deployments.databaseRestoreNone'));
+  });
+
   it('offers the backup the page already knows while the full list is still being read', async () => {
     const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);

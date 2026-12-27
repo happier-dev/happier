@@ -22140,6 +22140,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action}已取消`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${`${count} 个快照`}`,
       databaseHistoryEmpty: "尚无备份记录",
+      databaseBackupsLeftBehind: "之前的备份不在此备份目标中。如果你更改过目标，改回原来的目标即可恢复它们。",
+      databaseHistoryEarlierSettings: "使用之前的备份设置创建",
       databaseHistoryUnavailable: "备份历史暂时不可用",
       databaseRestoreNone: "暂无可恢复内容。每次迁移前，部署会保留一份备份。",
       databaseMissedTitle: "计划的备份未运行",

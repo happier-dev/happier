@@ -86,7 +86,7 @@ import {
 } from './deploymentRestore';
 import {
   deploymentDataTargetOperands, deploymentManagedPostgresqlBackupTargetOperands,
-  isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
+  isCurrentManagedDataLinkV1, isDeploymentBackupInSavedPlaceV1, isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
 } from '@happier-dev/deployments';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import { showDeploymentDispositionSheet } from './DeploymentDispositionSheet';
@@ -472,6 +472,8 @@ export function DeploymentDatabasePage(
       ? retainedBackupFromSummary(retained.result.value, null, detail.content?.backup)
       : null;
   const retainedBackup = retainedCopy?.service === backupServiceId ? retainedCopy : null;
+  const backupCopyLeftBehind = retained.result.value?.capture.target.service === backupServiceId
+    && !isDeploymentBackupInSavedPlaceV1(retained.result.value.capture.configuration, detail.content?.backup);
   const restoreOperands = retainedBackup
     ? deploymentRestoreOperands(detail, retainedBackup)
     : null;
@@ -515,6 +517,7 @@ export function DeploymentDatabasePage(
       machine: machineName(restoreMachineId),
       loadChoices,
       ...(retainedChoice ? { fallbackChoice: retainedChoice } : {}),
+      backupsElsewhere: backupCopyLeftBehind || backup.facts?.status === 'ready' && backup.facts.backupsElsewhere === true,
       ...(uploadTarget ? { uploadTarget } : {}),
       restore: restoreAction,
       onApproval: props.review.request,

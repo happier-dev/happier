@@ -87,6 +87,8 @@ export type DeploymentRestoreSheetInput = Readonly<{
   loadChoices?: (signal: AbortSignal) => Promise<readonly DeploymentRestoreChoice[]>;
   /** A backup the page already knows: offered at once while the inventory is read, and still when it can't be read. */
   fallbackChoice?: DeploymentRestoreChoice;
+  /** Backups were made with earlier settings: an empty list then says so instead of "nothing yet". */
+  backupsElsewhere?: boolean;
 }>;
 
 /** One backup the person can pick; `restore` is null when the restore Action can't restore it yet. */
@@ -473,6 +475,8 @@ function DeploymentRestoreSheet(
   if (step.kind === 'choose') {
     const loadFailure = choices.status === 'failed' ? choices.failure : null;
     const loadRecovery = openableRecovery(loadFailure);
+    const { onOpenRecovery } = props;
+    const elsewhereRecovery = readDeploymentRefusalRecovery('backup_destination_changed');
     const availableChoices = choices.status === 'ready' ? choices.choices
       : props.fallbackChoice ? [props.fallbackChoice] : [];
     return (
@@ -489,7 +493,10 @@ function DeploymentRestoreSheet(
                 action={loadRecovery?.action ?? { label: t('common.retry'), onPress: () => setChoicesGeneration((value) => value + 1) }} />
             ) : choices.status === 'ready' && availableChoices.length === 0 ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.empty" size="line" kind="empty"
-                title={t('projects.deployments.databaseRestoreNone')} />
+                title={t(props.backupsElsewhere ? 'projects.deployments.databaseBackupsLeftBehind' : 'projects.deployments.databaseRestoreNone')}
+                action={props.backupsElsewhere && elsewhereRecovery && onOpenRecovery ? { label: elsewhereRecovery.nextAction.label,
+                  testID: 'project-deployments.restore.choices.empty.action',
+                  onPress: () => { onClose(); onOpenRecovery('backupSetup'); } } : undefined} />
             ) : null}
             {availableChoices.map((choice) => {
               const kind = choice.kind === 'beforeMigration' ? t('projects.deployments.restorePointBeforeMigration')

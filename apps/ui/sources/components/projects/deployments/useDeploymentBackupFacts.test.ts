@@ -126,9 +126,34 @@ it('lists for one database only the backups that hold it, not those made before 
   try {
     await vi.waitFor(() => expect(listed()).toEqual(['now', 'kept']));
     expect(deploymentBackupAttention(hook.getCurrent().facts).failed).toBeNull();
+    // Every earlier copy is still in this destination, so none waits at an earlier one.
+    expect(hook.getCurrent().facts).toMatchObject({ backupsElsewhere: false });
     // Settings lists the whole Environment's.
     await hook.rerender(null);
     await vi.waitFor(() => expect(listed()).toEqual(['before-failed', 'now', 'kept', 'before']));
+  } finally { await hook.unmount(); account.dispose(); }
+});
+
+it('knows that earlier backups stayed behind when this destination holds none of them', async () => {
+  const serverId = await homes.addHome({ name: 'Moved backups', serverUrl: 'https://moved-backups.test',
+    serverIdentityId: 'srv_moved_backups', accountId: 'owner', currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_moved_backups' });
+  homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
+  const input = { environmentId: environment.id, expectedRevision: 1, machineId: environment.controllerMachineId,
+    installationId: 'installation-a', targetLinkId: 'target-link', deploymentId: 'deployment-a', configRevision: 2 };
+  const answer = (actionId: 'deployments.backups.inventory' | 'deployments.backups.history', result: unknown) =>
+    answerExternalActionAccountForHome(homes, serverId, { machineId: input.machineId, installationId: input.installationId,
+      actionId, tokenEpoch: 0, execute: () => result as never });
+  await answer('deployments.backups.inventory', { kind: 'inventory', environmentId: input.environmentId, configRevision: 2,
+    repositoryId: 'e'.repeat(64), snapshots: [] });
+  await answer('deployments.backups.history', { kind: 'history', environmentId: input.environmentId, configRevision: 2,
+    history: { entries: [{ operationId: 'earlier', action: 'backup', state: 'succeeded', configRevision: 1, startedAt: 1, completedAt: 2,
+      snapshotIds: ['a'.repeat(64)] }] } });
+  const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+  const hook = await renderHook(() => useDeploymentBackupFacts(actions, input, true, ['database'], { includeMissedSchedules: false }));
+  try {
+    await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ status: 'ready', entries: [], backupsElsewhere: true }));
   } finally { await hook.unmount(); account.dispose(); }
 });
 

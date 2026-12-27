@@ -22393,6 +22393,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action} annulée`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${count === 1 ? "1 instantané" : `${count} instantanés`}`,
       databaseHistoryEmpty: "Aucune sauvegarde enregistrée",
+      databaseBackupsLeftBehind: "Les sauvegardes précédentes ne sont pas à cette destination. Si tu l’as changée, reviens à l’ancienne pour les restaurer.",
+      databaseHistoryEarlierSettings: "Faite avec d’anciens réglages de sauvegarde",
       databaseHistoryUnavailable: "L’historique des sauvegardes n’est pas disponible pour l’instant",
       databaseRestoreNone: "Rien à restaurer pour l’instant. Un déploiement garde une sauvegarde avant chaque migration.",
       databaseMissedTitle: "Une sauvegarde planifiée n’a pas eu lieu",

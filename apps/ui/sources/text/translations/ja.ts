@@ -22429,6 +22429,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action}をキャンセルしました`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${`${count} 件のスナップショット`}`,
       databaseHistoryEmpty: "記録されたバックアップはまだありません",
+      databaseBackupsLeftBehind: "以前のバックアップはこの保存先にはありません。保存先を変更した場合は、元に戻すと復元できます。",
+      databaseHistoryEarlierSettings: "以前のバックアップ設定で作成",
       databaseHistoryUnavailable: "バックアップ履歴は現在利用できません",
       databaseRestoreNone: "まだ復元できるものはありません。デプロイは各マイグレーションの前にバックアップを残します。",
       databaseMissedTitle: "予定されたバックアップが実行されませんでした",

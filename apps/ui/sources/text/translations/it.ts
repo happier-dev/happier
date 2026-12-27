@@ -22516,6 +22516,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action} annullato`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${count} snapshot`,
       databaseHistoryEmpty: "Nessun backup registrato",
+      databaseBackupsLeftBehind: "I backup precedenti non sono in questa destinazione. Se l’hai cambiata, torna a quella di prima per ripristinarli.",
+      databaseHistoryEarlierSettings: "Creato con impostazioni di backup precedenti",
       databaseHistoryUnavailable: "La cronologia dei backup non è disponibile ora",
       databaseRestoreNone: "Niente da ripristinare per ora. Un deploy conserva un backup prima di ogni migrazione.",
       databaseMissedTitle: "Un backup pianificato non è stato eseguito",

@@ -22459,6 +22459,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action}: отменено`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${`снимков: ${count}`}`,
       databaseHistoryEmpty: "Копий пока нет",
+      databaseBackupsLeftBehind: "Прежних копий нет в этом месте назначения. Если вы его меняли, верните прежнее, чтобы восстановить их.",
+      databaseHistoryEarlierSettings: "Создана с прежними настройками копирования",
       databaseHistoryUnavailable: "История копий сейчас недоступна",
       databaseRestoreNone: "Восстанавливать пока нечего. Развёртывание сохраняет копию перед каждой миграцией.",
       databaseMissedTitle: "Запланированная копия не выполнилась",

@@ -22329,6 +22329,8 @@ settingsSession: {
       databaseHistoryCancelled: ({ action }: { action: string }) => `${action} anulowane`,
       databaseHistorySnapshots: ({ count }: { count: number }) => `${count === 1 ? "1 migawka" : `migawki: ${count}`}`,
       databaseHistoryEmpty: "Brak zapisanych kopii",
+      databaseBackupsLeftBehind: "Wcześniejszych kopii nie ma w tym miejscu docelowym. Jeśli zostało zmienione, wróć do poprzedniego, aby je przywrócić.",
+      databaseHistoryEarlierSettings: "Utworzona z wcześniejszymi ustawieniami kopii",
       databaseHistoryUnavailable: "Historia kopii jest teraz niedostępna",
       databaseRestoreNone: "Nie ma jeszcze czego przywrócić. Wdrożenie zachowuje kopię przed każdą migracją.",
       databaseMissedTitle: "Zaplanowana kopia się nie wykonała",
