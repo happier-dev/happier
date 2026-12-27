@@ -217,9 +217,9 @@ export type DesignEditorMountInput = Readonly<{
     onInvalidated: (messageSeqs?: readonly number[]) => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
-  /** Follow the Work's Discussions, so a proposal or comment made elsewhere arrives while the Work is open. */
+  /** Follow Account Discussion changes for the Work and its Home preview reviews. */
   watchDiscussions?(
-    artifactId: string,
+    artifactId: string | undefined,
     onInvalidated: () => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
@@ -617,7 +617,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let changedAgain = false;
   /** Read the newest page again. Threads that are already here keep what they show. */
   async function readChangedDiscussions() {
-    if (!artifact || !root || observationSignal.aborted) return;
+    if (!root || observationSignal.aborted || (!artifact && !linkReviewReading && !linkReview.length)) return;
     if (readingChanges) { changedAgain = true; return; }
     readingChanges = true;
     try {
@@ -625,7 +625,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (linkReviewReading) linkReviewInvalidated = true;
       await Promise.all(linkReview.filter(({ link, discussionId }) => !link.cloudDestination && !discussionId)
         .map(({ link }) => refreshLinkReviewComments(link, undefined, undefined, observationSignal)));
-      if (!root || observationSignal.aborted) return;
+      if (!artifact || !root || observationSignal.aborted) return;
       const page = await readDesignCanvasDiscussions(input.executeAction, artifact.ref, { state: 'active', cursor: null }, observationSignal);
       if (!root || observationSignal.aborted || !page) return;
       for (const thread of page.threads) adoptListedDiscussion(thread);
@@ -3834,9 +3834,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       });
     }, { signal: observationSignal }).catch(() => undefined);
   }
-  if (artifact && !input.frozenPreview && input.watchDiscussions) {
-    void input.watchDiscussions(artifact.ref.artifactId, () => { discussionChanges += 1; void readChangedDiscussions(); }, { signal: observationSignal })
-      .catch(() => undefined);
+  if (!input.frozenPreview && (artifact || linkReviewDemand.openLinkReview) && input.watchDiscussions) {
+    void input.watchDiscussions(artifact?.ref.artifactId, () => {
+      if (artifact) discussionChanges += 1;
+      void readChangedDiscussions();
+    }, { signal: observationSignal }).catch(() => undefined);
   }
   if (artifact && !input.frozenPreview) void loadDiscussions(input.initialDiscussions).then(async () => {
     if (observationSignal.aborted) return;

@@ -75,6 +75,7 @@ type StudioScenario = Readonly<{
   resolveExpression?: NonNullable<PluginUiHostApi['resolveExpression']>;
   selectActionInput?: PluginUiHostApi['selectActionInput'];
   actionControl?: PluginUiHostApi['actionControl'];
+  watchResource?: PluginUiHostApi['watchResource'];
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
 }>;
 
@@ -334,6 +335,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           presentActionFailure: scenario.presentActionFailure,
         } : {}),
         watchContext,
+        ...(scenario.watchResource ? { watchResource: scenario.watchResource } : {}),
       },
       [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]:
         {
@@ -2729,7 +2731,7 @@ it('places imported checkout uploads after reopening even though the scene has n
     placement.shadowRoot?.querySelectorAll('img[data-sc-layer]').length === 2)).toBe(true);
 });
 
-it('reopens the checkout Design with its guest pin and sends the reply back to that link', async () => {
+it('follows the first guest pin on an open checkout Design and sends the reply back to that link', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-link-review-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -2806,8 +2808,16 @@ it('reopens the checkout Design with its guest pin and sends the reply back to t
     }
     return invoke(id, value as JsonValue);
   };
+  let changed: (() => void) | undefined;
+  const watchResource: PluginUiHostApi['watchResource'] = async (resource, listener, options) => {
+    if ('hostRead' in resource && resource.hostRead === 'discussion.list') {
+      changed = () => { if (!options?.signal?.aborted) listener({ kind: 'invalidated' }); };
+    }
+    return { dispose() {} };
+  };
   const open = (ref: typeof REPO | typeof sibling = REPO, width = 1440) => mountStudio({
     width, fileViewer: { owner: 'project', checkout: ref }, workAction,
+    watchResource,
   });
   const first = await open();
   expect(repoHeadline(first.root).textContent).toBe('Pricing');
@@ -2859,10 +2869,6 @@ it('reopens the checkout Design with its guest pin and sends the reply back to t
       return Response.json({ ...review, comments: rows.map(row => ({ ...row, author: row.mine ? 'guest' : 'owner' })), nextBeforeSeq: null });
     },
   });
-  expect(await guestReview.post({ name: 'Guest Reviewer', text: 'Could we show the yearly price?', pin })).toMatchObject({
-    ok: true, value: { id: 'guest-pin', opened: { pin } },
-  });
-
   async function openComments(studio: Awaited<ReturnType<typeof open>>) {
     const tab = [...studio.root.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(item => item.textContent?.includes('Comments'));
     expect(tab, 'A reopened checkout Design can open Comments for its published preview').toBeDefined();
@@ -2871,6 +2877,12 @@ it('reopens the checkout Design with its guest pin and sends the reply back to t
   const reopened = await open();
   expect(repoHeadline(reopened.root).textContent).toBe('Pricing');
   await openComments(reopened);
+  expect(reopened.root.querySelector('.dce-pin')).toBeNull();
+  expect(await guestReview.post({ name: 'Guest Reviewer', text: 'Could we show the yearly price?', pin })).toMatchObject({
+    ok: true, value: { id: 'guest-pin', opened: { pin } },
+  });
+
+  await act(async () => changed?.());
   const ownerPin = await vi.waitFor(() => {
     const match = [...reopened.root.querySelectorAll<HTMLButtonElement>('.dce-pin')]
       .find(item => item.getAttribute('aria-label')?.includes('Guest Reviewer'));
@@ -2891,6 +2903,13 @@ it('reopens the checkout Design with its guest pin and sends the reply back to t
     { replyTo: 'guest-pin', mine: false, opened: { text: 'Yes, I will add it.' } },
   ] } });
   await reopened.unmount();
+
+  const reopenedAgain = await open();
+  await openComments(reopenedAgain);
+  const reopenedPin = reopenedAgain.root.querySelector<HTMLButtonElement>('.dce-pin')!;
+  await act(async () => reopenedPin.click());
+  expect(reopenedAgain.root.querySelector('.dce-thread')?.textContent).toContain('Yes, I will add it.');
+  await reopenedAgain.unmount();
 
   const alternate = await open(sibling, 390);
   expect(repoHeadline(alternate.root).textContent).toBe('Alternate pricing');

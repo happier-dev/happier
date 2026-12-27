@@ -175,7 +175,7 @@ export async function mountDesignPage(context: RenderContext) {
             if (event.kind === 'invalidated') onInvalidated(event.messageSeqs);
         }, watchOptions);
     const watchDiscussions: DesignEditorMountInput['watchDiscussions'] = (artifactId, onInvalidated, watchOptions) =>
-        hostApi.watchResource({ hostRead: 'discussion.list', input: { anchorCanvasArtifactId: artifactId } }, event => {
+        hostApi.watchResource({ hostRead: 'discussion.list', input: artifactId ? { anchorCanvasArtifactId: artifactId } : {} }, event => {
             if (event.kind === 'invalidated') onInvalidated();
         }, watchOptions);
     const watchRevision: DesignEditorMountInput['watchRevision'] = (artifactId, onRevision, watchOptions) => {
