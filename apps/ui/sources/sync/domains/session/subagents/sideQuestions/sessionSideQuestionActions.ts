@@ -173,11 +173,12 @@ export async function stopAndDismissSessionSideQuestion(
     run: Pick<SessionSideQuestionRunRef, 'runId' | 'machineId'>,
     running: boolean,
     executor: SessionComposerActionExecutor,
+    isCurrent: () => boolean,
 ): Promise<ActionExecuteResult> {
     const result = running
         ? await stopSessionSideQuestion(target, run, executor)
         : { ok: true as const, result: null };
-    if (result.ok && areServerAccountScopesEqual(target.scope, getActiveServerAccountScope())) {
+    if (result.ok && isCurrent()) {
         dismissSessionSideQuestion(target, run.runId);
     }
     return result;
@@ -188,11 +189,12 @@ export async function promoteSessionSideQuestion(
     runId: string,
     executor: SessionComposerActionExecutor,
     openDetails: (runId: string) => void,
+    isCurrent: () => boolean,
 ): Promise<ActionExecuteResult> {
     const result = await executor.execute('execution.run.action', {
         sessionId: target.sessionId, runId, actionId: SIDE_QUESTION_PROMOTE_ACTION_ID,
     }, actionContext(target));
-    if (result.ok && areServerAccountScopesEqual(target.scope, getActiveServerAccountScope())
+    if (result.ok && isCurrent()
         && readSessionSideQuestionState(target).run?.runId === runId) {
         dismissSessionSideQuestion(target, runId);
         openDetails(runId);

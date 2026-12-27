@@ -261,7 +261,8 @@ export function useSessionSideQuestion(
 
   const dismiss = React.useCallback(async () => {
     const current = target();
-    if (!current || setSessionSideQuestionRefusalPresentation(current, 'dismissed')) return;
+    if (!current || !accountLifetime?.isCurrent()
+      || setSessionSideQuestionRefusalPresentation(current, 'dismissed')) return;
     const currentRun = readSessionSideQuestionState(current).run;
     if (!currentRun) {
       dismissSessionSideQuestion(current, null);
@@ -275,17 +276,18 @@ export function useSessionSideQuestion(
         currentRun,
         latest.current.status.dismissStops,
         actionExecutor,
+        () => accountLifetime.isCurrent(),
       );
     } catch {
       result = null;
     }
     const message = readControlFailure(result);
-    if (!message) return;
+    if (!message || !accountLifetime.isCurrent()
+      || readSessionSideQuestionState(current).run?.runId !== currentRun.runId) return;
     // The chip stays; the surface opens on the refusal so its cause is read beside its fix (Stop and dismiss again).
     setControlFailure({ runId: currentRun.runId, message });
-    const now = target();
-    if (now && readSessionSideQuestionState(now).run?.runId === currentRun.runId) openSessionSideQuestion(now, currentRun);
-  }, [actionExecutor, target]);
+    openSessionSideQuestion(current, currentRun);
+  }, [accountLifetime, actionExecutor, target]);
 
   const reportPreviousStopFailure = React.useCallback(async (current: SessionSideQuestionTarget, stopPrevious: Promise<ActionExecuteResult> | null) => {
     if (!stopPrevious) return;
@@ -380,12 +382,13 @@ export function useSessionSideQuestion(
     async (openDetails: (runId: string) => void): Promise<string | null> => {
       const current = target();
       const currentRun = latest.current.state.run;
-      if (!current || !currentRun) return t('sideQuestion.promoteFailed');
+      if (!current || !currentRun || !accountLifetime?.isCurrent()) return t('sideQuestion.promoteFailed');
       const result = await promoteSessionSideQuestion(
         current,
         currentRun.runId,
         actionExecutor,
         openDetails,
+        () => accountLifetime.isCurrent(),
       );
       return result.ok
         ? null
@@ -394,7 +397,7 @@ export function useSessionSideQuestion(
             t('sideQuestion.promoteFailed'),
           );
     },
-    [actionExecutor, target],
+    [accountLifetime, actionExecutor, target],
   );
 
   const runState = readRun ?? null;

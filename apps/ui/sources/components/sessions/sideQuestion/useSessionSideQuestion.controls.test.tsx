@@ -19,6 +19,7 @@ import {
 } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 
 import {
   useSessionSideQuestion,
@@ -336,6 +337,45 @@ describe('useSessionSideQuestion controls', () => {
       unregister();
     } finally {
       dismissSessionSideQuestion(target, SECOND.runId);
+      await hook.unmount();
+    }
+  });
+
+  it.each(['dismiss', 'promote'] as const)('settles %s on the bound Home and preserves a replacement question', async (action) => {
+    expect(getActiveServerAccountScope()?.serverId).not.toBe(scope.serverId);
+    vi.spyOn(workflowActions, 'callWorkflowAction').mockImplementation(() => new Promise<never>(() => {}));
+    let finish!: (result: ActionExecuteResult) => void;
+    const execute = vi.fn(() => new Promise<ActionExecuteResult>((resolve) => { finish = resolve; }));
+    const { target, hook, current } = await mount(execute);
+    const openDetails = vi.fn();
+    const perform = () => {
+      const question = current();
+      if (question?.kind !== 'run') throw new Error('Expected the saved question');
+      return action === 'dismiss' ? question.dismiss() : question.promote(openDetails);
+    };
+    try {
+      await settle(() => openSessionSideQuestion(target, FIRST));
+      let actionResult: Promise<unknown> | undefined;
+      await settle(() => { actionResult = perform(); });
+      await settle(async () => {
+        finish({ ok: true, result: null });
+        await actionResult;
+      });
+      expect(current()).toBeNull();
+      if (action === 'promote') expect(openDetails).toHaveBeenCalledWith(FIRST.runId);
+      openDetails.mockClear();
+
+      await settle(() => openSessionSideQuestion(target, FIRST));
+      await settle(() => { actionResult = perform(); });
+      await settle(() => openSessionSideQuestion(target, SECOND));
+      await settle(async () => {
+        finish({ ok: true, result: null });
+        await actionResult;
+      });
+      expect(current()).toMatchObject({ kind: 'run', run: SECOND });
+      expect(openDetails).not.toHaveBeenCalled();
+    } finally {
+      dismissSessionSideQuestion(target, readSessionSideQuestionState(target).run?.runId ?? null);
       await hook.unmount();
     }
   });
