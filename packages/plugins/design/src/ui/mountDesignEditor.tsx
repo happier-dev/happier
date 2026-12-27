@@ -1360,7 +1360,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(typeof frameId === 'string' && frame ? { frameId, expectedFrameRevision: frame.frameRevision } : {}),
     };
     const revision = pinWork ? undefined : artifact ? artifact.revision.bodyVersion : repo?.basis;
-    const request: Parameters<PluginUiHostApi['openSideChat']>[0] = { kind: 'seed', ...(pinWork ? { record: refinementRecord } : {}), seed: {
+    const request: Parameters<PluginUiHostApi['openSideChat']>[0] = { kind: 'seed', record: refinementRecord, seed: {
       prompt,
       ...(selected ? { attachments: [designSelectionAttachment(selected)] } : {}),
       currentUiContext: designUiContext({ title, reference: workRef, ...(revision === undefined ? {} : { revision }), detail: contextDetail }),

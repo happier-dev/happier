@@ -2366,7 +2366,8 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         await chooseAudience(host, 'comment');
         assertDraft();
-        expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
+        expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'seed',
+            record: expect.objectContaining({ kind: 'happier.design/design-work' }), seed: expect.objectContaining({
             prompt: 'Adding a toggle.', currentUiContext: expect.objectContaining({ detail: expect.objectContaining({
                 untrustedLinkReview: expect.objectContaining({ artifactId: 'preview-1', shareId: 'share-1', commentId: 'c1' }),
             }) }),
