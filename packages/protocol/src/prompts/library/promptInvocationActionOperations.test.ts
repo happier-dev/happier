@@ -56,6 +56,19 @@ describe('prompt invocation Action resolution', () => {
     expect(await resolvePromptInvocationInLibrary({ invocations, store, request: { invocationId: 'bravo' }, sessionId: null }))
       .toEqual({ status: 'unavailable', invocationId: 'bravo' });
   });
+  it('keeps argument text literal when a shortcut mixes named and positional placeholders', async () => {
+    const invocationId = 'literal';
+    const invocations = { v: 1, entries: [{ id: invocationId, token: '/literal', title: 'Literal arguments', allowArgs: true,
+      target: { kind: 'doc', artifactId: 'doc' } }] };
+    const store = { read: async () => ({ id: 'doc', revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { v: 1, kind: 'prompt_doc.v2', title: 'Prompt' },
+      body: JSON.stringify({ v: 1, markdown: 'All: $ARGUMENTS First: $1', createdAtMs: 1, updatedAtMs: 1 }) }),
+      update: async () => {} };
+    expect(await resolvePromptInvocationInLibrary({ invocations, store, sessionId: null,
+      request: { invocationId, argsText: '$$ $& $1' } }))
+      .toMatchObject({ status: 'resolved', text: 'All: $$ $& $1 First: $$' });
+  });
+
   it('enforces session-only admission before reading, then renders through the canonical document reader', async () => {
     const invocations = { v: 1, entries: [{ id: 'local', token: '/local', title: 'Local', availableIn: 'session_only', allowArgs: true, target: { kind: 'doc', artifactId: 'doc' } }] };
     const read = vi.fn(async () => ({ id: 'doc', revision: { headerVersion: 1, bodyVersion: 1 },
