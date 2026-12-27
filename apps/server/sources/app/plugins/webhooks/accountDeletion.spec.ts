@@ -6,6 +6,11 @@ vi.mock("@/app/encryption/accountSessionOwnerMetadataFence", () => ({
     acquireAccountSessionOwnerMetadataFenceInTx: acquireAccountFence,
 }));
 
+vi.mock("@/storage/prisma", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/storage/prisma")>(),
+    getActivePrismaRuntime: () => ({ DbNull: null }),
+}));
+
 import { cleanupPluginWebhooksForAccountDeletionTxV1 } from "./accountDeletion";
 
 function createTx() {
@@ -101,6 +106,7 @@ describe("cleanupPluginWebhooksForAccountDeletionTxV1", () => {
                 ensureIdempotencyKey: null,
                 ensureRequestFingerprint: null,
                 setupKind: null,
+                routingPolicy: null,
                 enabled: false,
                 revision: { increment: 1 },
                 revokedAt: null,
