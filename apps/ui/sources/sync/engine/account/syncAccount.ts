@@ -14,7 +14,7 @@ import {
 import {
     AccountSettingsStoredContentUnavailableError,
     normalizeAccountSettingsForLocalStorage,
-    openAccountSettingsStoredContent,
+    createAccountSettingsStoredContentReader,
 } from '@/sync/domains/settings/accountSettingsNormalization';
 import { isRotatedContentAuthCredentials, readAccountE2eeCustody, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
@@ -64,7 +64,7 @@ import { clearActivityNotificationContext } from '../../../../modules/happier-ac
 import { persistHomeRemoteAlertPreparedContext } from './homeRemoteAlertPreparedContext';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { subscribeLocalAttentionSettingsMutations } from '@/sync/domains/state/settingsPersistence';
-import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -336,12 +336,12 @@ export async function handleUpdateAccountSocketUpdate(params: {
         }
     }
 
-    const applyStoredAccountSettings = (paramsForSettings: Readonly<{
+    const applyStoredAccountSettings = async (paramsForSettings: Readonly<{
         content: unknown;
         version: number;
         hasExplicitVersion: boolean;
         source: 'v1' | 'v2';
-    }>): void => {
+    }>): Promise<void> => {
         if (params.shouldContinue && !params.shouldContinue()) return;
         const credentials = params.credentials;
         if (!credentials) {
@@ -359,11 +359,11 @@ export async function handleUpdateAccountSocketUpdate(params: {
                 ? admitReportedAccountMode({ reported: 'plain', custody: readAccountE2eeCustody(credentials) })
                 : paramsForSettings.source === 'v1' ? 'e2ee' : undefined
         );
-        const opened = openAccountSettingsStoredContent({
-            content,
-            encryption,
-            expectedMode,
-        });
+        const reader = createAccountSettingsStoredContentReader(encryption);
+        const opened = await reader.open({ content, expectedMode }).finally(reader.dispose);
+        if (params.shouldContinue?.() === false) return;
+        const retained = settingsScope && readRetainedAccountSettingsRawSnapshot(settingsScope);
+        if (retained && retained.version > paramsForSettings.version) return;
         const localSettings = getLocalSettings?.();
         const pushWasEnabled = isExpoPushNotificationChannelEnabled(localSettings);
         const normalizedSettings = normalizeAccountSettingsForLocalStorage({
@@ -414,7 +414,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
     // Handle settings updates (new for profile sync)
     if (accountUpdate.settingsV2?.content || accountUpdate.settingsV2?.content === null) {
         try {
-            applyStoredAccountSettings({
+            await applyStoredAccountSettings({
                 content: accountUpdate.settingsV2.content,
                 version: Number(accountUpdate.settingsV2.version ?? 0),
                 hasExplicitVersion: typeof accountUpdate.settingsV2.version === 'number',
@@ -425,7 +425,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
         }
     } else if (accountUpdate.settings?.value) {
         try {
-            applyStoredAccountSettings({
+            await applyStoredAccountSettings({
                 content: {
                     t: 'encrypted',
                     c: accountUpdate.settings.value,

@@ -51,7 +51,7 @@ import {
 import {
     normalizeAccountSettingsForLocalStorage,
     normalizeAccountSettingsForServerStorage,
-    openAccountSettingsStoredContent,
+    createAccountSettingsStoredContentReader,
     AccountSettingsStoredContentUnavailableError,
     type ReadAccountSettingsStoredContent,
 } from '@/sync/domains/settings/accountSettingsNormalization';
@@ -547,10 +547,16 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 ? (data.currentSettings ? { t: 'encrypted', c: data.currentSettings } : null)
                 : null)) as AccountSettingsStoredContentEnvelope | null;
         const opening = { content: currentContent, expectedMode: accountMode };
-        const opened = requestContext?.readStoredContent
-            ? await requestContext.readStoredContent(opening)
-            : openAccountSettingsStoredContent({ ...opening, encryption });
-        const migrated = migrateRawServerIdentityKeys(opened.raw);
+        const readStoredContent = requestContext?.readStoredContent;
+        const reader = readStoredContent
+            ? { open: readStoredContent, dispose() {} }
+            : createAccountSettingsStoredContentReader(encryption, params.signal);
+        const opened = await reader.open(opening).finally(reader.dispose);
+        params.signal?.throwIfAborted();
+        writeMaterial.assertCurrent();
+        const retained = settingsScope && readRetainedAccountSettingsRawSnapshot(settingsScope);
+        const newer = retained && retained.version > data.currentVersion ? retained : undefined;
+        const migrated = migrateRawServerIdentityKeys(newer ? newer.raw : opened.raw);
         if (opened.mode === 'plain') {
             assertUiAccountEncryptionModeAllowed({
                 mode: 'plain',
@@ -560,7 +566,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         }
         return {
             api: data.currentContent !== undefined ? 'v2' : 'v1',
-            version: data.currentVersion,
+            version: newer?.version ?? data.currentVersion,
             raw: migrated.raw,
             serverIdentityKeysChanged: migrated.changed,
         };

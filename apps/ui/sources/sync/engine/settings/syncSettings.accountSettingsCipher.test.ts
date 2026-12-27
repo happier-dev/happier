@@ -3,6 +3,8 @@ import tweetnacl from 'tweetnacl';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Settings } from '@/sync/domains/settings/settings';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -620,6 +622,65 @@ describe('syncSettings account settings ciphertext', () => {
         });
         expect(mocks.serverFetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
         expect(storage.getState().settingsVersion).toBe(8);
+    });
+
+    it('merges a Settings conflict winner sealed with a predecessor key', async () => {
+        const contentRoot = new Uint8Array(32).fill(19);
+        const predecessorRoot = new Uint8Array(32).fill(18);
+        const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot));
+        accountCurrentness = {
+            ...accountCurrentness,
+            rotatedContentKeyFingerprint: fingerprint,
+            accountScopedWriteV2At: 1,
+        };
+        const encryption = Encryption.createForRotatedAccount({
+            contentKeyFingerprint: fingerprint,
+            readContentRoot: async () => contentRoot.slice(),
+            readHistory: {
+                readContent: async () => ({
+                    legacyContentKey: new Uint8Array(32),
+                    predecessorContentRoots: [predecessorRoot.slice()],
+                }),
+            },
+        });
+        const content = (root: Uint8Array, payload: Record<string, unknown>) => ({
+            t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                kind: 'account_settings',
+                material: { type: 'contentRoot', contentRoot: root },
+                payload,
+                randomBytes: mocks.getRandomBytes,
+            }),
+        });
+        mocks.serverFetch
+            .mockResolvedValueOnce(Response.json({ content: content(contentRoot, {}), version: 4 }))
+            .mockResolvedValueOnce(Response.json({
+                success: false,
+                error: 'version-mismatch',
+                currentVersion: 5,
+                currentContent: content(predecessorRoot, { favoriteMachines: ['concurrent-machine'] }),
+            }))
+            .mockResolvedValueOnce(Response.json({ success: true, version: 6 }));
+
+        await syncSettings({
+            credentials,
+            encryption,
+            pendingSettings: { analyticsOptOut: true },
+            clearPendingSettings: vi.fn(),
+        });
+
+        const posts = mocks.serverFetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+        const committed = JSON.parse(String(posts[1]?.[1]?.body));
+        expect(committed.expectedVersion).toBe(5);
+        expect(openAccountScopedBlobCiphertext({
+            kind: 'account_settings',
+            material: { type: 'contentRoot', contentRoot },
+            ciphertext: committed.content.c,
+        })?.value).toMatchObject({
+            analyticsOptOut: true,
+            favoriteMachines: ['concurrent-machine'],
+        });
     });
 
     it('reapplies an immutable account-settings mutation after a CAS conflict', async () => {

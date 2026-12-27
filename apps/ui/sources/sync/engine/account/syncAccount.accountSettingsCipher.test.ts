@@ -9,6 +9,8 @@ import { admitAccountWritePolicy,
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { Encryption } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { readRetainedAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 
 const secret = new Uint8Array(32).fill(7);
 const credentials = { token: 'e2ee-account', secret: encodeBase64(secret, 'base64url') };
@@ -133,6 +135,95 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
 
         expect(decryptRaw).not.toHaveBeenCalled();
         expect(applySettings).toHaveBeenCalledWith(expect.objectContaining({ analyticsOptOut: true }), 11);
+    });
+
+    it('opens the first Settings push with the replacement key', async () => {
+        const { handleUpdateAccountSocketUpdate } = await import('./syncAccount');
+        const contentRoot = new Uint8Array(32).fill(19);
+        const encryption = Encryption.createForRotatedAccount({
+            contentKeyFingerprint: 'replacement-key',
+            readContentRoot: async () => contentRoot.slice(),
+        });
+        const ciphertext = sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            kind: 'account_settings',
+            material: { type: 'contentRoot', contentRoot },
+            payload: { analyticsOptOut: true },
+            randomBytes: length => new Uint8Array(length).fill(1),
+        });
+        const applySettings = vi.fn();
+
+        await handleUpdateAccountSocketUpdate({
+            accountUpdate: { settingsV2: { content: { t: 'encrypted', c: ciphertext }, version: 15 } },
+            updateCreatedAt: 123,
+            currentProfile: { ...profileDefaults },
+            credentials,
+            encryption,
+            applyProfile: vi.fn(),
+            applySettings,
+            log: { log: vi.fn() },
+        });
+
+        expect(applySettings).toHaveBeenCalledWith(expect.objectContaining({ analyticsOptOut: true }), 15);
+    });
+
+    it('keeps the newer pushed Settings when an earlier update finishes opening later', async () => {
+        const { handleUpdateAccountSocketUpdate } = await import('./syncAccount');
+        const contentRoot = new Uint8Array(32).fill(19);
+        const predecessorRoot = new Uint8Array(32).fill(18);
+        const historyStarted = createDeferred<void>();
+        const releaseHistory = createDeferred<void>();
+        const encryption = Encryption.createForRotatedAccount({
+            contentKeyFingerprint: 'replacement-key',
+            readContentRoot: async () => contentRoot.slice(),
+            readHistory: {
+                readContent: async () => {
+                    historyStarted.resolve();
+                    await releaseHistory.promise;
+                    return { legacyContentKey: new Uint8Array(32), predecessorContentRoots: [predecessorRoot.slice()] };
+                },
+            },
+        });
+        const settingsScope = { serverId: 'settings-push-home', accountId: 'settings-push-account' };
+        const applySettings = vi.fn();
+        const cursor = vi.fn();
+        const push = (version: number, root: Uint8Array, analyticsOptOut: boolean) => {
+            const ciphertext = sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                kind: 'account_settings',
+                material: { type: 'contentRoot', contentRoot: root },
+                payload: { analyticsOptOut },
+                randomBytes: length => new Uint8Array(length).fill(version),
+            });
+            return handleUpdateAccountSocketUpdate({
+                accountUpdate: { settingsV2: { content: { t: 'encrypted', c: ciphertext }, version } },
+                updateCreatedAt: 123,
+                updateSeq: version,
+                recordPushedAccountSettingsCursor: cursor,
+                currentProfile: { ...profileDefaults },
+                credentials,
+                encryption,
+                settingsScope,
+                applyProfile: vi.fn(),
+                applySettings,
+                log: { log: vi.fn() },
+            });
+        };
+
+        const older = push(16, predecessorRoot, false);
+        try {
+            await Promise.race([historyStarted.promise, older]);
+            await push(17, contentRoot, true);
+            expect(readRetainedAccountSettingsRawSnapshot(settingsScope)).toMatchObject({
+                version: 17, raw: { analyticsOptOut: true },
+            });
+        } finally {
+            releaseHistory.resolve();
+            await older;
+        }
+
+        expect(applySettings.mock.calls.map(([, version]) => version)).toEqual([17]);
+        expect(cursor.mock.calls.map(([, , version]) => version)).toEqual([17]);
     });
 
     it('opens recovery-key secretbox history from the stored Settings socket field', async () => {

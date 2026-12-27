@@ -43,7 +43,7 @@ afterEach(async () => {
 describe('Action editors through the real Account settings writer', () => {
     it.each(['off', 'on'] as const)('retains all three %s intents across a delayed acknowledgement and CAS retry', async value => {
         installHomeGovernanceBoundaries(harness);
-        const serverId = await harness.addHome({ name: 'Action edits', serverUrl: 'https://action-edits.example', accountId: 'owner', currentAccount: true });
+        const serverId = await harness.addHome({ name: 'Action edits', serverUrl: `https://action-edits-${value}.example`, accountId: 'owner', currentAccount: true });
         const scope = { serverId, accountId: 'owner' };
         // Settings -> Actions submits each intent as an `actions.policy.set` Action; this test is about
         // ordinary present-user writes, not the separate Ask-first review journey, so the Account
