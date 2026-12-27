@@ -124,10 +124,13 @@ Include in Voice and read state stay separate.
 Mute is separate from Unfollow: it stops future delivery from one exact sender
 session or Follow source to one receiver, without removing that receiver's Follow
 or access. Removing the mute lets future delivery resume; it does not undo work
-already accepted. The current unreleased 0.3 source has the private
-`session.delivery.mute.set`, `.remove` and `.list` Action/API contract. The
-user-facing Mute control and delivery integrations are still in development;
-this is not a claim that every route is available in a shipped app.
+already accepted. A mute covers everything from its source: while a whole
+Discussion is muted, a message that mentions you is silent too and is listed
+again once you remove the mute.
+
+In the unreleased 0.3 source, an Agent in a Discussion has **Mute its messages**
+in its menu. Other sources are muted through the `session.delivery.mute.set`,
+`.remove` and `.list` Actions; not every one has its own control yet.
 
 Older notification shortcuts may still appear as ordinary Automations. Happier keeps
 them because they cannot reliably be distinguished from Automations you authored.
