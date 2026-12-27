@@ -265,16 +265,13 @@ const readEngineRowLocalId = (row: unknown): string | null =>
   Array.isArray(row) && typeof row[2]?.localId === 'string' ? row[2].localId : null;
 
 function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyMap<string, unknown> = new Map()): NormalizedMessage[] {
-  const durable = new Map<string, unknown>();
-  for (const row of written) {
-    const localId = readEngineRowLocalId(row);
-    if (localId) durable.set(localId, row);
+  // Updating an existing key replaces the row at its first position.
+  const rows = new Map<string | number, unknown>();
+  written.forEach((row, index) => rows.set(readEngineRowLocalId(row) ?? index, row));
+  for (const [localId, row] of drafts) {
+    if (!rows.has(localId)) rows.set(localId, row);
   }
-  // Rows keep their place when a later revision replaces an earlier one.
-  return [...written, ...[...drafts].flatMap(([localId, row]) => durable.has(localId) ? [] : [row])].flatMap((row, index) => {
-    const localId = readEngineRowLocalId(row);
-    return localId !== null && durable.has(localId) && durable.get(localId) !== row ? [] : normalizeEngineTranscriptRow(row, index);
-  });
+  return [...rows.values()].flatMap(normalizeEngineTranscriptRow);
 }
 
 function normalizeEngineTranscriptRow(row: unknown, index: number): NormalizedMessage[] {
