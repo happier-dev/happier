@@ -3,9 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 
 import type { HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
 import { isHostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
@@ -16,6 +17,17 @@ import {
     resolveOpenCodeAttachReachability,
     resolveOpenCodeAttachTarget,
 } from '../../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/attach/descriptor';
+
+// The real launcher runs as its own Node process, and a source checkout may have no built packages for it.
+const bundled = vi.hoisted(() => ({ launcherPath: '' }));
+vi.mock('node:child_process', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:child_process')>();
+    return { ...actual, spawn: (...[command, args, options]: Parameters<typeof actual.spawn>) => actual.spawn(command,
+        args[0]?.endsWith('terminal_launch_spec_runner.cjs') ? [bundled.launcherPath, ...args.slice(1)] : args, options) };
+});
+let launcher: Awaited<ReturnType<typeof createBundledTerminalLauncher>> | undefined;
+beforeAll(async () => { launcher = await createBundledTerminalLauncher(); bundled.launcherPath = launcher.path; });
+afterAll(async () => { await launcher?.dispose(); });
 
 describe('Agent provider CLI attach catalog projection', () => {
     it('reports an unavailable local executable before contacting a remote Session', async () => {
