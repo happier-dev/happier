@@ -14,7 +14,7 @@ import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentV
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
@@ -113,9 +113,11 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
     return defaultsByAgentTargetKey;
 }
 
+type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'providerConnectionIds'>;
+
 /** Which accounts a Run uses, by name: those it names, and this person's default for each Agent it names. */
 export async function readSignInChoicesInContext(account: LazyActionAccountContext,
-    { agentTargets, connectedServices }: Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'agentTargets' | 'connectedServices'>, machineId: string, signal?: AbortSignal) {
+    { agentTargets, connectedServices }: Pick<SignInChoiceNeeds, 'agentTargets' | 'connectedServices'>, machineId: string, signal?: AbortSignal) {
     if (agentTargets.size === 0 && connectedServices.length === 0) return undefined;
     const defaultsByAgentTargetKey = agentTargets.size > 0
         ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal) : {};
@@ -129,7 +131,7 @@ type OtherComputer = Readonly<{ machineId: string; custodianAccountId: string }>
 
 /** What one Run on another person's Machine needs: those accounts and the Provider connections its steps name, read now. */
 async function readSignInsInContext(account: LazyActionAccountContext,
-    needs: ReturnType<typeof readArmedWorkflowSignInNeedsV1>, { machineId, custodianAccountId }: OtherComputer, signal?: AbortSignal):
+    needs: SignInChoiceNeeds, { machineId, custodianAccountId }: OtherComputer, signal?: AbortSignal):
     ReturnType<ReadKeptWorkflowSignInsV1> {
     const chosen = await readSignInChoicesInContext(account, needs, machineId, signal);
     const { providerConnectionIds } = needs;
@@ -150,7 +152,7 @@ async function readSignInsInContext(account: LazyActionAccountContext,
  * saved keys those connections use. It holds no account and no key, and there is no computer to ask yet.
  */
 export async function readHeldSignInChoicesInContext(account: LazyActionAccountContext,
-    needs: Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'agentTargets' | 'connectedServices' | 'providerConnectionIds'>,
+    needs: SignInChoiceNeeds,
     signal?: AbortSignal) {
     const chosen = await readSignInChoicesInContext(account, needs, '', signal);
     const { providerConnectionIds } = needs;
