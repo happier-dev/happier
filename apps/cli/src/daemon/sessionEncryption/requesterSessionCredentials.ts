@@ -259,10 +259,6 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
       if (!input.getCreateRuntime() && input.whenRuntimeCreatable && !signal?.aborted) await input.whenRuntimeCreatable(signal);
       return signal?.aborted ? null : input.getCreateRuntime();
     };
-    if (!context && !await readCreateRuntime()) {
-      if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
-      return null;
-    }
     let stamp = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1
       ?? context?.bootstrap.attribution ?? attribution;
     if (stamp && attribution && !isDeepStrictEqual(stamp, attribution)) {
@@ -278,9 +274,6 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
         observeAuthorizedSessionSnapshot: snapshot => { observed.snapshot = snapshot; },
       } : {}),
       ...(onRecoveryRefused ? { onRecoveryRefused } : {}) });
-    const coldBootstrap = !context ? await recoverBootstrap() : null;
-    stamp ??= coldBootstrap?.attribution;
-    if (!stamp) return null;
     const stillTracked = () => tracked !== undefined && tracked.reportMarkerCustody?.retiring !== true
       && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked && candidate.happySessionId === sessionId);
     // The runner picked above ended while this was being prepared: pick once more, now without it, for the same person.
@@ -302,7 +295,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
       if (tracked) tracked.requesterWorkAttributionV1 = stamp;
       return warm;
     };
-    if (context) {
+    if (context && stamp) {
       const mismatch = readRequesterAttributionMismatch(context.bootstrap.attribution, stamp);
       if (mismatch || context.bootstrap.getBoundSessionId() !== sessionId) {
         recordRequesterCurrentnessRefusal(mismatch ?? 'requester_session_custody_session_mismatch');
@@ -318,12 +311,20 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
       if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
       return null;
     }
-    const bootstrap = context ? await recoverBootstrap() : coldBootstrap;
+    const bootstrap = await recoverBootstrap();
     if (!bootstrap) return null;
-    const recovered = await createRequesterRuntime(bootstrap, signal);
+    stamp ??= bootstrap.attribution;
+    let recovered: RequesterSessionRuntimeContext | null = null;
+    try {
+      if (!signal?.aborted) recovered = await createRequesterRuntime(bootstrap, signal);
+    } finally {
+      // Creation can be refused before the installed factory consumes the recovered sign-in.
+      if (!recovered) await bootstrap.dispose().catch(() => {
+        logger.warn('[DAEMON RUN] Recovered requester observation retirement failed', { sessionId });
+      });
+    }
     if (!recovered) {
       if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
-      bootstrap.savedSecretOperationContext.withdrawCatalog();
       return null;
     }
     if (tracked) {
@@ -723,13 +724,15 @@ async function prepareRequesterSessionBootstrapForAccount(
     const approvalProfilePublication = createRequesterApprovalProfilePublication({ observation: accountObservation,
       operationContext: savedSecretOperationContext, signal: lifetime.signal });
     const dispose = async () => {
+      if (!live) return;
       live = false;
-      lifetime.abort();
-      settingsPublication.dispose();
-      approvalProfilePublication.dispose();
-      savedSecretOperationContext.withdrawCatalog();
-      await savedSecretOperationContext.isCurrent();
-      await observation?.dispose();
+      try {
+        lifetime.abort();
+        settingsPublication.dispose();
+        approvalProfilePublication.dispose();
+        savedSecretOperationContext.withdrawCatalog();
+        await savedSecretOperationContext.isCurrent();
+      } finally { await observation?.dispose(); }
     };
     const persistVerifiedCustody = async (binding: Parameters<typeof verifyRequesterSessionCredentialBinding>[0],
       materializationKey: string | undefined, birth?: RequesterSessionBirth) => {

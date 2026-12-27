@@ -2440,6 +2440,68 @@ describe('requester Session lifecycle custody', () => {
     }
   });
 
+  it.each(['cancelled', 'owned-startup-failure', 'borrowed-startup-failure'] as const)('settles requester observation ownership after %s', async surface => {
+    const host = await home();
+    const binding = { happyHomeDir: directory!, sessionId: 'session', attribution };
+    const custody = await createRequesterSessionCredentialCustody({ ...binding, credentials, homeServerIdentityId: 'srv_original_home' });
+    const peer = { accountId: attribution.accountId, token: 'other-valid-requester-token', serverBaseUrl: origin };
+    const held = acquireRequesterAccountEncryptionCurrentness(peer);
+    const cancellation = new AbortController();
+    let recovered: requesterCredentialOwner.AdmittedRequesterSessionBootstrap | undefined;
+    const retired = vi.fn();
+    const recoverBootstrap = async () => {
+      recovered = await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
+        ...binding, serverId: attribution.serverId, expectedAttribution: attribution, serverHttpBaseUrl: origin,
+        machineAdmissionBoundary: host.boundary,
+      }) ?? undefined;
+      if (!recovered?.subscribeEncryptionCurrentness) throw new Error('Missing recovered requester observation');
+      recovered.subscribeEncryptionCurrentness(() => {}, retired);
+      expect(recovered.getBoundSessionId()).toBe(binding.sessionId);
+      return recovered;
+    };
+    try {
+      if (surface === 'cancelled') {
+        const resolve = requesterCredentialOwner.createRequesterSessionRuntimeContextResolver({
+          trackedSessions: new Map(),
+          getCreateRuntime: () => async () => { throw new Error('Cancelled before construction'); },
+          recoverBootstrap: async () => {
+            const bootstrap = await recoverBootstrap();
+            cancellation.abort();
+            return bootstrap;
+          },
+        });
+        await expect(resolve(binding.sessionId, attribution, cancellation.signal)).resolves.toBeNull();
+      } else {
+        const bootstrap = await recoverBootstrap();
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
+        const materializationDir = join(directory!, 'materialized');
+        const control = sessionControlFixture = await createRequesterSessionControlRuntimeFixture({
+          happyHomeDir: directory!, activeServerDir: directory!, serverId: attribution.serverId, serverHttpBaseUrl: origin,
+          machineId: attribution.machineId, custodianAccountId: 'alice', credentials, connectedServicesMaterializationBaseDir: materializationDir,
+          registry, trackedSessions, getRequester: () => null, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+        });
+        const refusal = Object.assign(new Error('Requester runtime directory unavailable'), { code: 'EACCES' });
+        const result = createRequesterSessionRuntimeContext({ bootstrap,
+          ...(surface === 'borrowed-startup-failure' ? { bootstrapOwnership: 'borrowed' as const } : {}),
+          get activeServerDir(): string { throw refusal; },
+          providerAccountUsageStore: createProviderAccountUsageStore(), connectedServicesMaterializationBaseDir: materializationDir,
+          resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+          coordinatorInput: { machineId: attribution.machineId, machineIdProvider: () => attribution.machineId,
+            runtimeId: 'runtime', happyHomeDir: directory!, logger: { debug: () => {}, info: () => {}, warn: () => {} },
+            processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+            trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
+            connectedServiceAuthGroupPreTurnSwitchCoordinator: control.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator },
+        });
+        await expect(result).rejects.toBe(refusal);
+        if (surface === 'borrowed-startup-failure') await expect(bootstrap.ensureAccountSettingsCurrent()).resolves.toBe(true);
+      }
+      expect(retired).toHaveBeenCalledTimes(surface === 'borrowed-startup-failure' ? 0 : 1);
+      await expect(held.read()).resolves.toMatchObject({ mode: 'plain' });
+      await expect(access(custody.path)).resolves.toBeUndefined();
+    } finally { await recovered?.dispose(); await held.dispose(); }
+  });
+
   it('keeps the exact requester custody refusal cause when a retained Session cannot resume', async () => {
     const host = await home();
     const binding = { happyHomeDir: directory!, sessionId: 'session', attribution };
