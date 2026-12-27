@@ -149,11 +149,15 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     let acceptedLifecyclePublicationRetired = false;
     const turnPublicationAbortController = new AbortController();
     const turnsWithoutAcceptedBegin = new Set<string>();
+    /** The Home had no place for this turn. It knows the turn only through the failure recorded for it. */
+    let refusedTurnId: string | null = null;
+    let failedTurnId: string | null = null;
 
     function reportRejectedBegin(mutation: RuntimeSessionTurnMutationV1, error: unknown): void {
         if (mutation.action !== 'begin' || !(error instanceof SessionTurnPublicationRejectedError)
             || error.failureCause.code !== 'concurrent_interactive_runs_limit') return;
         if (activeTurnId !== null && activeTurnId !== mutation.turnId) return;
+        refusedTurnId = mutation.turnId;
         try { params.onTurnAdmissionRejected?.({ turnId: mutation.turnId, error }); }
         catch { params.debug?.('[session-turn] Turn admission refusal observer failed'); }
     }
@@ -351,6 +355,12 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         },
 
         async failTurn(input) {
+            if (activeTurnId === null && refusedTurnId !== null
+                && input.issue.failureCause?.code === 'concurrent_interactive_runs_limit') {
+                // The refusal belongs to the refused turn. A turn begun to report it would be refused as well.
+                if (failedTurnId === refusedTurnId) return true;
+                activeTurnId = refusedTurnId;
+            }
             if (activeTurnId === null && input.allocateWhenIdle !== true) return false;
             const turnId = activeTurnId ?? `session-turn:${randomUUID()}`;
             const emittedAtMs = typeof input.occurredAt === 'number' && Number.isSafeInteger(input.occurredAt)
@@ -554,6 +564,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
 
             if (event.kind === 'turn-failed') {
                 if (activeTurnId !== event.turnId) return;
+                failedTurnId = event.turnId;
                 publish(
                     {
                         ...buildMutationBase({ session: params.session, agentId: params.agentId, action: 'fail', event }),
