@@ -63,7 +63,10 @@ export async function resumeDeploymentTeardownReceiptForHost(input: Readonly<{
 }>): Promise<Result | null> {
     const { request, receipt } = input;
     if (isDeploymentTeardownSettled(receipt.deployment.state)) return null;
-    if (request.context.operationAcceptance?.operationId !== receipt.deployment.actionOperationId) return failure('deployment_conflict');
+    const operationId = request.context.operationAcceptance?.operationId;
+    const state = receipt.deployment.state;
+    const retry = request.receipt.state === state && (state === 'failed' || state === 'outcome_unknown');
+    if (!operationId || (operationId !== receipt.deployment.actionOperationId && !retry)) return failure('deployment_conflict');
     if (receipt.deployment.cancelRequestedAtMs !== undefined || request.context.signal?.aborted) return failure('cancelled');
     if (receipt.deployment.state !== 'failed') return null;
     return input.writeTransition({ environmentId: request.input.environmentId, deploymentId: receipt.deployment.id,

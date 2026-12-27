@@ -440,6 +440,21 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             || !isDeepStrictEqual(hostedReceipt?.credential, hostedCredential)) {
             return deploymentFailure('deployment_conflict');
         }
+        if (operation === 'teardown' && executionBinding && !hosted && !repeated.cancelRequestedAt
+            && (repeated.state === 'failed' || repeated.state === 'outcome_unknown')
+            && repeated.acceptedRequestEnvelopeDigest !== executionBinding.requestEnvelopeDigest) {
+            const accepted = await admitDeploymentAcceptedControllerInTx(tx, {
+                binding: executionBinding, actorAccountId, serverId: input.serverId, operation, environment: loaded.row,
+            });
+            if (!accepted.ok) return accepted;
+            if (repeated.requestedByAccountId !== actorAccountId
+                || !isDeepStrictEqual(accepted.controller, readDeploymentAcceptedExecution(repeated)?.controller)) {
+                return deploymentFailure('deployment_access_denied');
+            }
+            // The new signed request spends the original receipt's captured custody.
+            await tx.deployment.update({ where: { id: repeated.id },
+                data: { acceptedRequestEnvelopeDigest: executionBinding.requestEnvelopeDigest } });
+        }
         return receiptResult(repeated, loaded.row.revision);
     }
     if (reviewed && await tx.deployment.findFirst({ where: { contentArtifactId: reviewed.contentArtifactId }, select: { id: true } })) {

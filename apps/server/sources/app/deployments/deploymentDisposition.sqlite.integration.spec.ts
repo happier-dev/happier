@@ -23,7 +23,7 @@ import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessServic
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentInTx, requestCancelDeploymentInTx, transitionDeploymentInTx } from './deploymentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
-import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns } from './deploymentAcceptedExecution';
+import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns, readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
 import { syncEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { createAutomation, listAutomationDefinitionsPage } from '@/app/automations/automationCrudService';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -899,6 +899,58 @@ async function settleSignedTeardown(f: Awaited<ReturnType<typeof fixture>>, {
         if (!transitioned.ok) throw new Error(`Expected ${state} ${JSON.stringify(transitioned)}`);
     }
 }
+
+it('admits a fresh signed preview close Run on the original receipt and removes the environment', async () => {
+    const f = await fixture();
+    const linkContent = await f.content('deployment-target-link.v1');
+    const linked = await inTx(tx => linkDeploymentTargetInTx(tx, f.owner.id, { ...f.base,
+        targetId: 'preview-branch', role: 'data', machines: [], targetKind: 'database',
+        source: { kind: 'plugin', contribution: { pluginId: 'example.deploy', localId: 'database' } }, ...linkContent,
+    }));
+    if (!linked.ok) throw new Error(JSON.stringify(linked));
+    await db.deploymentTargetLink.update({ where: { id: linked.targetLinkId }, data: { state: 'provisioned' } });
+    const startClose = () => db.automationRun.create({ data: { accountId: f.owner.id, linkedAccountId: f.owner.id,
+        originKind: 'direct', causeKind: null,
+        state: 'running', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
+        workflowAcceptedSnapshotEnvelope: '{}' } });
+    const first = await startClose();
+    const firstRequestId = crypto.randomUUID();
+    const controller = { machineId: f.machine.id, installationId: f.machine.installationId! };
+    const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({
+        accountId: f.owner.id, authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: serverId, custodianAccountId: f.owner.id, ...controller,
+        actionId: 'deployments.teardown', requestId: firstRequestId, requestEnvelopeDigest: 'A'.repeat(43),
+        environmentId: f.environment.id, target: { kind: 'machine', machineId: f.machine.id },
+        workflowActionOrigin: { runId: first.id, requestId: firstRequestId },
+    });
+    const input = { ...f.input, expectedRevision: linked.revision, targetLinkId: linked.targetLinkId,
+        expectedTargetLinkRevision: linked.targetLinkRevision, actionOperationId: crypto.randomUUID(),
+        reason: 'previewClosed' as const, ...await f.content('deployment-receipt.v1') };
+    const admitted = await inTx(tx => createDeploymentInTx(tx, f.owner.id, input, 'teardown', {}, binding));
+    if (!admitted.ok || !('deploymentId' in admitted)) throw new Error(JSON.stringify(admitted));
+    const continuation = { deploymentId: admitted.deploymentId, environmentId: f.environment.id,
+        actionOperationId: input.actionOperationId, installationId: controller.installationId };
+    await db.deployment.update({ where: { id: admitted.deploymentId }, data: { state: 'failed', settledAt: new Date() } });
+    const fresh = await startClose();
+    const retryRequestId = crypto.randomUUID();
+    const retry = { ...binding, requestId: retryRequestId, requestEnvelopeDigest: 'B'.repeat(43),
+        workflowActionOrigin: { runId: fresh.id, requestId: retryRequestId } };
+    const next = { ...input, actionOperationId: crypto.randomUUID() };
+    expect(await inTx(tx => createDeploymentInTx(tx, f.reader.id, next, 'teardown', {}, { ...retry, accountId: f.reader.id })))
+        .toMatchObject({ ok: false, error: 'deployment_access_denied' });
+    expect(await inTx(tx => createDeploymentInTx(tx, f.owner.id, next, 'teardown', {}, retry)))
+        .toMatchObject({ ok: true, deploymentId: admitted.deploymentId, state: 'failed' });
+    expect(await inTx(tx => readAcceptedDeploymentReceiptInTx(tx, retry, continuation)))
+        .toMatchObject({ id: admitted.deploymentId });
+    expect(await inTx(tx => readAcceptedDeploymentReceiptInTx(tx, binding, continuation))).toBeNull();
+    await settleSignedTeardown(f, { deploymentId: admitted.deploymentId, targetLinkRevision: linked.targetLinkRevision,
+        members: [controller], retainedProviderResource: true });
+    expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, { ...f.base,
+        expectedRevision: admitted.revision, requestKey: crypto.randomUUID(), teardownDeploymentIds: [admitted.deploymentId],
+    }))).toMatchObject({ ok: true, detached: false });
+    expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
+        .toMatchObject({ deletedAt: expect.any(Date) });
+});
 
 async function joinAndRemove(options: {
     unlinkPredecessorFirst?: boolean;

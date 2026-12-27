@@ -1562,7 +1562,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const environment = await readEnvironmentMetadata({ environmentId: request.input.environmentId, context: request.context });
         const link = environment.targetLinks.find(item => item.id === request.input.targetLinkId);
         if (!link) return failure('target_mismatch');
-        if (providerTeardownReceipt && link.role === 'data') return dataTeardown.executeProject(request, providerTeardownReceipt, link);
+        if (providerTeardownReceipt && link.role === 'data') return dataTeardown.executeProject(request, providerTeardownReceipt, link, teardownResumed);
         if (link.source.kind === 'plugin') {
             const result = await contributedTarget.execute(request, {
                 environment: environment.environment, link, receipt: providerTeardownReceipt, resumed: teardownResumed,

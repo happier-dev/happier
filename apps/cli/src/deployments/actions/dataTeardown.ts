@@ -137,7 +137,7 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                             fieldPath: 'credentialRef', requireSelect: false }) }, { ...admission,
                         readEnvironment: async () => environment });
                 } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.data_teardown.cleanup'); }
-                if (existing?.success && !sameStrictJsonValue(existing.data, content)) return failure('deployment_conflict');
+                if (existing?.success && !sameStrictJsonValue(existing.data.platform, content.platform)) return failure('deployment_conflict');
                 const targetArtifactId = row.targetLink.contentArtifactId;
                 if (supplied && targetArtifactId === null) return failure('deployment_content_unavailable');
                 const prepared = supplied && targetArtifactId !== null ? await (async () => {
@@ -155,10 +155,8 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
             if (content.success && input.volumes !== undefined) return failure('deployment_invalid');
             return content.success && content.data.platform.targetLinkRevision === input.expectedTargetLinkRevision ? content.data : null;
         },
-        async execute(request: DeploymentReceiptDispatchV1, retainedReceipt?: DeploymentReceiptDetailV1): Promise<DeploymentReceiptResultV1 | ActionExecuteFailure> {
+        async execute(request: DeploymentReceiptDispatchV1, receipt: DeploymentReceiptDetailV1): Promise<DeploymentReceiptResultV1 | ActionExecuteFailure> {
             if (request.actionId !== 'deployments.teardown') return failure('unsupported_action');
-            const receipt = retainedReceipt ?? await host.readReceipt({ environmentId: request.input.environmentId,
-                deploymentId: request.receipt.deploymentId, context: request.context });
             const parsed = DeploymentDataTeardownContentV1Schema.safeParse(receipt.content);
             if (!parsed.success) return failure('target_mismatch');
             const accepted = receipt.deployment.acceptedExecution;
@@ -168,8 +166,7 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
             const result = (): DeploymentReceiptResultV1 => ({ ok: true, environmentId: receipt.deployment.environmentId,
                 revision: request.receipt.revision, deploymentId: receipt.deployment.id,
                 deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state });
-            if ((receipt.deployment.state !== 'queued' && receipt.deployment.state !== 'running')
-                || receipt.deployment.actionOperationId !== request.context.operationAcceptance?.operationId) return result();
+            if (receipt.deployment.state !== 'queued' && receipt.deployment.state !== 'running') return result();
             const installation = readInstallationIdentityIfExistsSync();
             if (!installation || accepted.controller.installationId !== installation.installationId) return failure('machine_unavailable');
             if (request.context.signal?.aborted || receipt.deployment.cancelRequestedAtMs !== undefined) return failure('cancelled');
