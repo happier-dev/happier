@@ -1853,7 +1853,6 @@ describe('createPiRuntimeOperations', () => {
     const events: AgentSessionRuntimeEvent[] = [];
     const subscription = runtime.watch((event) => events.push(AgentSessionRuntimeEventSchema.parse(event)));
     expect(capture.systemToolResolveCount).toBe(1);
-    expect(capture.versionProbeCount).toBeUndefined();
     expect(capture.specs[0]?.launch.executable).toBe(capture.resolvedExecutable);
     expect(capture.specs[0]?.launch.cwd).toEqual({ root: 'workspace', relativePath: '' });
 
@@ -2000,23 +1999,35 @@ describe('createPiRuntimeOperations', () => {
     ]));
     // No capability means no request-auth extension and no version floor.
     expect(capture.specs[0]?.launch.args).not.toContain(resolvePiRequestAuthExtensionPath('/tmp/happier-pi-agent-dir'));
-    expect(capture.versionProbeCount).toBeUndefined();
     expect(capture.specs[0]?.launch.env?.[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV]).toBeUndefined();
   });
 
-  it('does not impose the request-auth version floor on native Pi sessions', async () => {
+  it('keeps the native terminal event for Pi versions before agent_settled', async () => {
     const capture: Capture = {
       specs: [],
       written: [],
       versionOutput: '0.74.2',
     };
 
-    await createRuntime(capture);
+    const runtime = await createRuntime(capture);
 
     expect(capture.systemToolResolveCount).toBe(1);
-    expect(capture.versionProbeCount).toBeUndefined();
+    expect(capture.versionProbeCount).toBe(1);
     expect(capture.specs[0]?.launch.executable).toBe(capture.resolvedExecutable);
     expect(capture.specs).toHaveLength(1);
+
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch((event) => events.push(event));
+    const prompt = sendPrompt(runtime, 'hello');
+    await waitForWrittenCount(capture, 1);
+    await ackLastCommand(capture);
+    await expect(prompt).resolves.toEqual({ status: 'admitted' });
+
+    const message = { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Provider request failed' };
+    await emit(capture, { type: 'message_end', message });
+    await emit(capture, { type: 'agent_end', willRetry: false, messages: [message] });
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', turnId: 'pi-turn-1' }));
+    await runtime.dispose();
   });
 
   it('projects only the admitted Pi foreground output with the exact host turn', async () => {

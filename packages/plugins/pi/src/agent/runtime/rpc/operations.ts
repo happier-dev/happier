@@ -66,7 +66,7 @@ import {
   readPiRuntimeRecordType,
   type PiRuntimeEvent,
 } from './events.js';
-import { classifyPiAgentEndBoundary } from './lifecycle.js';
+import { classifyPiAgentEndBoundary, supportsPiAgentSettled } from './lifecycle.js';
 import {
   forkPiNativeTurn,
   PI_TURN_CHECKPOINT_RECORD_TYPE,
@@ -582,6 +582,7 @@ function createRuntimeOperations(params: Readonly<{
   rpc: PiJsonStreamRpcClient;
   logger: PluginLoggerService;
   initialSessionId: string | null;
+  supportsAgentSettled: boolean;
   forkSourceProviderSessionId?: string;
   nativeTurnFork?: Readonly<{
     extensionPath: string;
@@ -989,7 +990,7 @@ function createRuntimeOperations(params: Readonly<{
       replayingPromptAckFailureRecords
       && !activeTurnStartObserved
       && !activeTurnAssistantMessageObserved
-      && (type === 'turn_end' || type === 'agent_end')
+      && (type === 'turn_end' || type === 'agent_end' || type === 'agent_settled')
     ) {
       return;
     }
@@ -1003,6 +1004,7 @@ function createRuntimeOperations(params: Readonly<{
       return;
     }
     const agentEndBoundary = classifyPiAgentEndBoundary(record, {
+      supportsAgentSettled: params.supportsAgentSettled,
       piRetryableProviderFailure: activeTurnProviderFailure?.diagnostic.piRetryable,
     });
     if (agentEndBoundary === 'retrying') {
@@ -1011,23 +1013,17 @@ function createRuntimeOperations(params: Readonly<{
       activeTurnProviderFailure = null;
       return;
     }
-    if (type === 'auto_retry_end') {
-      if (record.success !== false) return;
-      activeTurnProviderFailure ??= retryingTurnProviderFailure;
-      if (turn && pendingCancellation?.turnId === turn.turnId) {
-        pendingCancellation.finalBoundaryObserved = true;
-        pendingCancellation.finalBoundaryAgentTurnId =
-          agentTurnId ?? turn.agentTurnId;
-        return;
-      }
-      settleTurnComplete(activeTurn?.agentTurnId ?? null);
-      return;
-    }
+    if (type === 'auto_retry_end' && agentEndBoundary !== 'final') return;
     if (agentEndBoundary === 'final') {
-      params.observeUsage?.(resolvePromptCacheLastUseAtMs({
-        turnStartedAtMs,
-        lastNonModelItemCompletedAtMs,
-      }));
+      // An earlier successful agent_end may already have settled this turn.
+      if (type === 'agent_settled' && !retryingTurnProviderFailure) return;
+      if (type !== 'agent_end') activeTurnProviderFailure ??= retryingTurnProviderFailure;
+      if (type !== 'auto_retry_end') {
+        params.observeUsage?.(resolvePromptCacheLastUseAtMs({
+          turnStartedAtMs,
+          lastNonModelItemCompletedAtMs,
+        }));
+      }
       if (turn && pendingCancellation?.turnId === turn.turnId) {
         pendingCancellation.finalBoundaryObserved = true;
         pendingCancellation.finalBoundaryAgentTurnId = agentTurnId ?? turn.agentTurnId;
@@ -1046,6 +1042,25 @@ function createRuntimeOperations(params: Readonly<{
       activeTurnAssistantMessageObserved = true;
     }
     for (const event of projectedEvents) {
+      if (event.kind === 'context-compaction' && event.trigger === 'overflow'
+        && event.phase === 'failed' && event.diagnostic?.message && retryingTurnProviderFailure) {
+        const failureCause = {
+          phase: 'turn',
+          failureReason: 'unknown',
+          providerErrorMessage: event.diagnostic.message,
+        } as const;
+        retryingTurnProviderFailure = {
+          diagnostic: {
+            classification: 'pi_provider_failure',
+            code: event.diagnostic.code,
+            sanitizedPreview: event.diagnostic.message,
+            piRetryable: false,
+            failureCause,
+          },
+          evidence: buildPiProviderFailureLogEvidence(record),
+          failureCause,
+        };
+      }
       params.publishRuntimeEvent(event);
     }
     if (projectedEvents.some((event) => (
@@ -1205,7 +1220,7 @@ function createRuntimeOperations(params: Readonly<{
             if (kind === 'message_end' && extractAssistantText(record.message) !== null) {
               return { kind: 'transcript-message-committed', turnId };
             }
-            if (classifyPiAgentEndBoundary(record) === 'final' || (kind === 'auto_retry_end' && record.success === false)) {
+            if (classifyPiAgentEndBoundary(record, { supportsAgentSettled: params.supportsAgentSettled }) === 'final') {
               return { kind: 'turn-complete', turnId };
             }
             return { kind: kind ?? '' };
@@ -1768,16 +1783,15 @@ async function createPiConversationRuntimeOperations(
       sessionOpenLifecycle ?? undefined,
     );
   }
-  const launchVersionPhase = 'managed Pi launch version probe';
-  const nativeVersion = resolutionClass === 'managed'
-    ? requestAuthProducerVersion ?? await readPiVersionOutput(
-      params.services.exec, executable, launchVersionPhase, sessionOpenLifecycle ?? undefined,
-    ).catch(() => {
-      sessionOpenLifecycle?.remainingMs(launchVersionPhase);
-      params.logger.warn('[PiRuntime] Could not read the managed Pi launch version');
-      return undefined;
-    })
-    : undefined;
+  const launchVersionPhase = 'Pi launch version probe';
+  const nativeVersion = requestAuthProducerVersion ?? await readPiVersionOutput(
+    params.services.exec, executable, launchVersionPhase, sessionOpenLifecycle ?? undefined,
+  ).catch(() => {
+    sessionOpenLifecycle?.remainingMs(launchVersionPhase);
+    params.logger.warn('[PiRuntime] Could not read the Pi launch version');
+    return undefined;
+  });
+  const managedVersion = resolutionClass === 'managed' ? nativeVersion : undefined;
   let happierToolsExtension = params.happierToolsExtension;
   if (!happierToolsExtension) {
     // The bridge observes extension input even when no host tools or MCP servers are configured.
@@ -1801,7 +1815,7 @@ async function createPiConversationRuntimeOperations(
       mode: 0o600,
     });
   }
-  const preserveManagedDefaults = supportsPiRegularTuiMode(nativeVersion);
+  const preserveManagedDefaults = supportsPiRegularTuiMode(managedVersion);
   const resumeSessionId = preserveManagedDefaults
     ? params.resumeSessionSelector ?? params.forkSourceProviderSessionId
     : params.forkSourceProviderSessionId ?? params.resumeSessionSelector;
@@ -1821,7 +1835,7 @@ async function createPiConversationRuntimeOperations(
         ? { [PI_REQUEST_AUTH_PRODUCER_VERSION_ENV]: requestAuthProducerVersion }
         : {}),
     },
-  }, executable, { modelDiscoveryExtensionPath, nativeVersion, sessionDirectory, resumeSessionId });
+  }, executable, { modelDiscoveryExtensionPath, nativeVersion: managedVersion, sessionDirectory, resumeSessionId });
   // The Session opener supplies Pi's admitted launch overlay. The broker
   // substitutes the credential in that same environment slot.
   const environmentVariablePresent = Object.hasOwn(spec.launch.env, PI_PROVIDER_SECRET_ENV_KEY);
@@ -2135,6 +2149,7 @@ async function createPiConversationRuntimeOperations(
     rpc,
     logger: params.logger,
     initialSessionId: params.initialSessionId ?? null,
+    supportsAgentSettled: supportsPiAgentSettled(nativeVersion ?? ''),
     forkSourceProviderSessionId: params.forkSourceProviderSessionId,
     ...(params.nativeTurnFork ? { nativeTurnFork: {
       extensionPath: happierToolsExtension.extensionPath,
