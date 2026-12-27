@@ -43,6 +43,10 @@ import type {
 } from './automationEventAdoptedDefinitionSet';
 import { createAutomationEventAdoptedDefinitionSetHostV1 } from './automationEventAdoptedDefinitionSetHost';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import axios from 'axios';
+import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { MachineServiceRowV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
   readCurrentPluginWebhookAutomationAdmissionUnresolvedV1,
   runWithPluginWebhookInvocationReferenceV1,
@@ -144,6 +148,77 @@ async function* oneShotAdmissionRequests(
 }
 
 describe('createAutomationEventActionExecutor', () => {
+  it('commits a configured infrastructure failure notice for the background observer without parking its checkpoint', async () => {
+    const home = createPlainAccountArtifactHttpBoundary('owner');
+    const writeArtifact = home.writes.getMockImplementation()!;
+    home.writes.mockImplementation((url, value) => new URL(url).pathname === '/v1/automations/events/admit'
+      ? Promise.resolve({ data: { results: [{ kind: 'observed', checkpointSafe: true }], continuation: readyAdmissionContinuation } })
+      : writeArtifact(url, value));
+    transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
+
+    const caller = { ...actionCaller, originSurface: 'background' as const };
+    const attribution = { accountId: 'owner', serverId: 'home', machineId: callerMaterialization.machineId, installationId: 'installed' };
+    const eventRef = { pluginId: caller.pluginId, localId: 'health-status' };
+    const selector = selectorFor('automation-health');
+    const subject = { kind: 'machineService' as const, machineId: attribution.machineId, serviceId: 'caddy' };
+    const sourceInstanceId = 'caddy-health';
+    const sourceConfig = { v: 1, subject, checks: [{
+      checkId: 'http', kind: { pluginId: caller.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+      config: { endpoint: 'http://127.0.0.1/health', expectStatus: 200 }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1,
+    }] };
+    const observationTransport = { kind: 'checkpointedPull' as const, watcherMaterializationRef: callerMaterialization };
+    const storedDefinition = { ...selector, eventRef, sourceContractVersion: 1, observationTransport,
+      observationOnly: { kind: 'observationOnly' as const }, payloadSchema: { type: 'object' },
+      storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, ...selector, triggerKind: 'pluginEvent', eventRef },
+        definition: { v: 1, sourceInstanceId, sourceConfig, filter: null, displayLabel: 'Caddy checks', maximumObservationAgeMs: null },
+      }) };
+    const signal = new AbortController().signal;
+    const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+      credentials: home.credentials, caller: callerMaterialization, occurrenceId, sourceCustody,
+      transport: { kind: 'checkpointedPull' }, occurrenceSignal: signal, isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+      readStoredDefinitions: async () => ({ kind: 'page', revision: '7', eventDeclarationRelease,
+        definitions: [storedDefinition], nextCursor: null }),
+      resolveAccountEncryptionCurrentness: async () => ({ ...readyAdmissionContinuation.accountCurrentness,
+        signingKeyFingerprint: null, updatedAt: 1 }),
+    });
+    try {
+      await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+      const service = MachineServiceRowV1Schema.parse({ serviceId: subject.serviceId, name: 'Caddy', authority: 'infrastructure',
+        lifecyclePurpose: 'infrastructure', generation: null, state: 'running',
+        identity: { kind: 'infrastructure', machineId: subject.machineId, serviceId: subject.serviceId, declarationRevision: '1' },
+        capabilities: { start: false, stop: false, restart: false, logs: true, accounting: false } });
+      const executor = createCliActionDeps({
+        credentials: home.credentials, token: home.credentials.token, sessionId: '', mode: 'plain', ctx: null,
+        serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://health-home.test',
+        resolveAuthenticatedAccountId: async () => attribution.accountId,
+        revalidatePluginActionCallerMaterialization: async () => true, revalidatePluginActionCallerOccurrence: async () => true,
+        resolveAutomationEventAdoptedDefinitionSet: (_caller, _occurrence, transport) => transport.kind === 'checkpointedPull' ? owner : null,
+        machineActionDirectTargetTransport: {
+          machineId: attribution.machineId,
+          invoke: async () => { throw new Error('Expected native service detail'); },
+          // The receiving Machine exposes installed infrastructure only to its attributed custodian.
+          machineServiceAction: async ({ context }) => context.actionCaller === caller
+            && context.requesterWorkAttributionV1?.accountId === attribution.accountId
+            ? { kind: 'service', service }
+            : { kind: 'unavailable', reason: 'unavailable' },
+        },
+      }).automationEventAction!;
+      await expect(executor({ actionId: 'automation.event.admit', caller, signal,
+        context: { requesterWorkAttributionV1: attribution },
+        input: { eventRef, occurrenceId: 'check-1', occurredAt: 100, observationReceivedAt: 100, definitions: [selector],
+          payload: { sourceInstanceId, subject, checkId: 'http', transition: 'failed', observedAt: 100 } },
+      })).resolves.toEqual({ results: [{ kind: 'observed', checkpointSafe: true }] });
+      const header = [...home.rows.values()][0]?.header;
+      expect(typeof header === 'string' && decodePlainArtifactStoredContent(header)).toMatchObject({
+        healthPhase: 'open', page: { page: 'machine_service', service: service.identity },
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('publishes source transitions and counter deltas without repeating an acknowledged idle report', async () => {
     transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
     transportMocks.post.mockResolvedValue({ data: {} });
