@@ -201,6 +201,70 @@ describe('public-profile Actions through the shared executor', () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ path: '/v1/account/public-profile/policy', body: { policy, snapshot: { v: 1, facts: {} } } });
   });
+  it.each([false, true])('publishes the Day and night split with Calendar %s while withholding the hourly grid', async calendar => {
+    const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields } };
+    for (const field of PUBLIC_PROFILE_FIELDS_V1) policy.fields[field] = field === 'dayNightActivity' || (field === 'calendar' && calendar);
+    const endMs = 86_400_000;
+    const nightHours = { startHour: 23, endHour: 7 };
+    const queries: UsageQuery[] = [];
+    const writes: unknown[] = [];
+    const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async args => {
+      if (args.actionId === 'account.public_profile.get') return owner();
+      writes.push(bindPublicProfilePreparedHttpRequestV1(args.actionId, args.preparedRequest));
+      return { kind: 'updated', record: null };
+    };
+    const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
+      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {}, buildSnapshot: buildPublicProfileSnapshot,
+        usage: { query: async request => {
+          queries.push(...request.queries);
+          return resolveUsagePageAggregation({ queries: request.queries, nightHours,
+            accounting: request.queries.map(query => ({
+              query, status: 'available', asOfMs: endMs, value: UsageAnalyticsQueryResponseSchema.parse({
+                v: 1, contributions: [],
+                totals: { eventCount: 4, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                  cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
+                coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [], sources: [],
+                  range: { startMs: 0, endMs, complete: true } },
+                ...(query.includeActivity ? { activity: {
+                  ...(query.activityResolution !== 'weekdayHour' ? { calendarDays: [{ date: '1970-01-01', eventCount: 4 }] } : {}),
+                  ...(query.activityResolution !== 'calendar' ? { weekdayHourBuckets: [
+                    { weekday: 4, hour: 0, eventCount: 1 }, { weekday: 4, hour: 12, eventCount: 3 },
+                  ] } : {}),
+                } } : {}),
+              }),
+            })),
+          }, bundledUsageModelPriceCatalog);
+        } },
+      }),
+    } as ActionExecutorDeps);
+    const input = { policy, metadataSelection: {}, query: { period: { startMs: 0, endMs } }, layout,
+      appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 };
+    const preview = await executor.execute('account.public_profile.preview', input, context);
+    const published = await executor.execute('account.public_profile.publish', { ...input, intent: 'publish' }, {
+      ...context, surface: 'ui', actionCaller: { kind: 'host' }, reviewPublicProfilePreparedAction: async () => true,
+    });
+    const facts = { dayNightActivity: { window: nightHours, dayShare: 0.75, nightShare: 0.25,
+      coverage: { status: 'complete_for_supplied_facts', method: 'runtime' } },
+      ...(calendar ? { calendar: expect.any(Array) } : {}),
+    };
+    expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true, result: { kind: 'ready', view: { snapshot: {
+      facts: expect.objectContaining(facts),
+    } } } });
+    expect(published).toMatchObject({ ok: true, result: { kind: 'updated' } });
+    expect(writes).toMatchObject([{ body: { snapshot: { facts } } }]);
+    for (const [output, path] of [[preview, 'result.view.snapshot'], [writes[0], 'body.snapshot']] as const) {
+      expect(output).toHaveProperty(`${path}.facts.dayNightActivity.window`, nightHours);
+      expect(output).not.toHaveProperty(`${path}.facts.punch`);
+      expect(output).not.toHaveProperty(`${path}.fieldCoverage.punch`);
+      expect(JSON.stringify(output)).not.toContain('"weekdayHourBuckets"');
+      if (!calendar) {
+        expect(output).not.toHaveProperty(`${path}.facts.calendar`);
+        expect(output).not.toHaveProperty(`${path}.fieldCoverage.calendar`);
+      }
+    }
+    expect(queries.map(query => [query.includeActivity, query.activityResolution])).toEqual(
+      Array.from({ length: 2 }, () => [true, calendar ? 'both' : 'weekdayHour']));
+  });
   it.each(['ui', 'cli', 'agent', 'mcp', 'plugin'] as const)('allows facts-only Refresh by default on %s while respecting explicit Ask', surface => {
     const defaults = ActionsSettingsV1Schema.parse({ v: 1 });
     const ctx = { surface, authority: 'account_automation' as const };

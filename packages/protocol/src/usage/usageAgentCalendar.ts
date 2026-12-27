@@ -334,8 +334,10 @@ function projectDayNightActivity(input: Pick<UsageAgentCalendarInput, 'accountin
     const activityBuckets = input.accounting?.activity?.weekdayHourBuckets;
     const activityTotal = activityBuckets?.reduce((sum, row) => sum + row.eventCount, 0) ?? 0;
     if (!input.nightHours || !activityBuckets || activityTotal === 0) return null;
-    const nightCount = activityBuckets.reduce((sum, row) => sum + (isUsageNightHour(row.hour, input.nightHours!) ? row.eventCount : 0), 0);
-    return { basis: 'recorded_activity', window: input.nightHours, dayShare: (activityTotal - nightCount) / activityTotal,
+    const { startHour, endHour } = input.nightHours;
+    const window = { startHour, endHour };
+    const nightCount = activityBuckets.reduce((sum, row) => sum + (isUsageNightHour(row.hour, window) ? row.eventCount : 0), 0);
+    return { basis: 'recorded_activity', window, dayShare: (activityTotal - nightCount) / activityTotal,
         nightShare: nightCount / activityTotal,
         coverage: input.accounting?.coverage?.status === 'complete' && input.accounting.coverage.range.complete ? 'complete_for_supplied_facts' : 'partial' };
 }

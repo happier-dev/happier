@@ -10,7 +10,7 @@ import { freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1, valid
   type PluginDeclarativeDataFieldV1 } from '../plugins/contributions/ui/declarativeDataV1.js';
 import type { PluginDeclarativeNodeV2 } from '../plugins/contributions/ui/v2.js';
 import type { BuiltinUsagePublicPresentationV1 } from '../widgets/builtinWidgetDescriptorV1.js';
-import type { UsageRelativePeriod } from '../inputs/usageQuery.js';
+import type { UsageQuery, UsageRelativePeriod } from '../inputs/usageQuery.js';
 import { isUnattributedUsageAgentId } from '../usage/usageFormatting.js';
 
 /** Which consent field discloses each public fact: the one map projection, figure eyes and demand read. */
@@ -28,10 +28,15 @@ function enabled(policy: PublicProfilePolicyV1, field: PublicProfileField): bool
 /** Source demand follows the same admitted fields as the public disclosure mask. */
 export function resolvePublicProfileUsageDemand(policy: PublicProfilePolicyV1) {
   const selected = (...fields: PublicProfileField[]) => fields.some(field => enabled(policy, field));
+  const calendar = selected('activeDays', 'currentStreak', 'bestStreak', 'calendar', 'agentActiveDays');
+  const weekdayHour = selected('punch', 'dayNightActivity');
+  const activityResolution: UsageQuery['activityResolution'] = calendar && weekdayHour ? 'both'
+    : calendar ? 'calendar' : weekdayHour ? 'weekdayHour' : undefined;
   return {
     includeComparison: false,
     includeAccounting: selected(...Object.values(PUBLIC_PROFILE_FACT_FIELDS_V1)),
-    includeActivity: selected('activeDays', 'currentStreak', 'bestStreak', 'calendar', 'punch', 'agentActiveDays'),
+    includeActivity: activityResolution !== undefined,
+    activityResolution,
     includeSessionEvidence: selected('agentTime', 'peakParallel', 'weeklyPeakParallel', 'sessionDurations', 'dayNightActivity'),
     includeWorkEvidence: selected('mergedPrs'),
     includeQuota: false,
