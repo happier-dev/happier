@@ -56,7 +56,6 @@ import type { ComputerWatchStream } from '@/components/computer/ComputerScreenSt
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
-import { readSpokenApprovalQuestion } from '@/voice/context/spokenApprovalQuestion';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceRunWatchState } from './resolveVoiceRunWatchMessage';
 import { createVoiceWaitingRequests, settleAskedAction, type VoiceWaitingRequests } from './voiceWaitingRequest';
@@ -480,9 +479,14 @@ export async function registerVoiceVisualFeature(
                                     ask(artifactId, scope, question);
                                     onAsked(artifactId);
                                 },
-                                ...(selectVoiceCanApproveRequests(settings) ? { readSpokenQuestion: (artifactId, account) => readSpokenApprovalQuestion({
-                                    artifactId, account, input: operands, prefs: readVoicePrivacySettings(settings),
-                                }) } : {}),
+                                ...(selectVoiceCanApproveRequests(settings) ? {
+                                    readSpokenQuestion: async (artifactId, account) => {
+                                        const { readSpokenApprovalQuestion } = await import('@/voice/context/spokenApprovalQuestion');
+                                        return readSpokenApprovalQuestion({
+                                            artifactId, account, input: operands, prefs: readVoicePrivacySettings(settings),
+                                        });
+                                    },
+                                } : {}),
                             }));
                         } finally {
                             lifetime.dispose();
