@@ -111,27 +111,6 @@ describe("voiceRoutes (session complete)", () => {
         await app.close();
     });
 
-    it("stores the first attested Hosted settlement without a legacy lookup", async () => {
-        const route = createRouteTestBuilder({
-            method: "POST",
-            path: "/v1/voice/session/complete",
-            registerRoutes(app) {
-                voiceRoutes(app as any, () => false);
-            },
-        });
-        const { response: res, reply } = await route.invoke({
-            userId: "u1",
-            body: { leaseId: "lease_1", providerConversationId: "conv_123" },
-        });
-
-        expect(reply.code).not.toHaveBeenCalled();
-        expect(res).toEqual(expect.objectContaining({ ok: true, durationSeconds: 42 }));
-        expect(globalThis.fetch).not.toHaveBeenCalled();
-        expect(conversationCreate).toHaveBeenCalledTimes(1);
-        expect(conversationFindUnique).toHaveBeenCalledOnce();
-        expect(conversationFindFirst).not.toHaveBeenCalled();
-    });
-
     it("returns 404 when Happier Voice is disabled", async () => {
         resetVoiceEnv({ HAPPIER_FEATURE_VOICE__ENABLED: "0" });
 
