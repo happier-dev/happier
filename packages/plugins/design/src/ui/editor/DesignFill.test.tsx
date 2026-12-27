@@ -643,8 +643,15 @@ describe('Design Fill', () => {
     expect(kit.applied).toEqual([]);
   });
 
-  it('downloads the filled Bulk scenes as one ordered PNG archive without saving a Work', async () => {
-    const kit = await mountKit();
+  it.each(['studio', 'touch'] as const)('%s: uses the selected linked Bulk size for preview and the ordered PNG archive', async (chrome) => {
+    const kit = await mountKit(chrome, work => {
+      const { viewportId: _viewportId, ...linked } = work.frames.og!;
+      work.frames = { og: linked };
+      delete work.nodes.portrait;
+      delete work.nodes.story;
+      work.nodes.kit!.children = ['og'];
+      work.viewports = [work.viewports[0]!, work.viewports[2]!];
+    });
     const scenes: string[] = [];
     const blob = vi.fn<(value: Blob) => string>(() => 'blob:design');
     const previousCreate = URL.createObjectURL;
@@ -674,6 +681,19 @@ describe('Design Fill', () => {
     await kit.press('Paste rows');
     await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, bulkCsv(3, 1));
     await kit.press('Use rows');
+    const format = kit.host.querySelector<HTMLButtonElement>('button[aria-label^="Format:"]');
+    expect(format).not.toBeNull();
+    await act(async () => format!.click());
+    const story = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find(button => button.textContent?.includes('Story / Reel'));
+    expect(story).toBeDefined();
+    await act(async () => story!.click());
+    const previewSizes = () => [...kit.host.querySelectorAll('.dcf-strip .dcf-slide .dpc-host')]
+      .map(host => host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]'))
+      .map(frame => [parseInt(frame?.style.width ?? ''), parseInt(frame?.style.height ?? '')]);
+    await act(async () => vi.waitFor(() => expect(previewSizes()).toEqual([
+      [1080, 1920], [1080, 1920], [1080, 1920],
+    ])));
     await kit.press('Download PNGs');
     await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
     expect(scenes[0]).toContain('Launch 1');
@@ -688,9 +708,13 @@ describe('Design Fill', () => {
     const archive = await openZipEntriesV1(new Uint8Array(bytes));
     try {
       expect(archive.entries.map(entry => entry.path)).toEqual(['1.png', '3.png']);
-      expect(new TextDecoder().decode(await archive.read('1.png'))).toMatch(/^\d+×\d+$/u);
+      for (const path of ['1.png', '3.png']) {
+        expect(new TextDecoder().decode(await archive.read(path))).toBe('1080×1920');
+      }
     } finally { await archive.close(); }
     expect(kit.applied).toEqual([]);
+    await kit.press('Create 2 slides');
+    expect(kit.applied).toEqual([expect.objectContaining({ frameIds: ['og'] })]);
   });
 
   it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {

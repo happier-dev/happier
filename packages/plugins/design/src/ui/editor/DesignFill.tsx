@@ -160,9 +160,7 @@ function fillPlacements(work: DesignWorkV1, frames: readonly AppliedFrame[]) {
     .map(viewport => ({ ...frame, viewport, key: JSON.stringify([frame.sourceFrameId, viewport.id]) })));
 }
 
-function viewportOf(work: DesignWorkV1, frameId: string) {
-  return designFrameViewports(work, frameId)[0] ?? { id: 'default', name: 'Desktop', width: 1280, height: 720 };
-}
+type FillPlacement = ReturnType<typeof fillPlacements>[number];
 
 /** A text value for the new Work's title: the row's first non-empty text parameter. */
 function rowTitle(
@@ -182,13 +180,13 @@ function rowTitle(
 function FramePreview(props: {
   applied: Readonly<{ work: DesignWorkV1 }>;
   frameId: string;
-  viewport?: DesignViewport;
+  viewport: DesignViewport;
   modeId: string | null;
   width: number;
   resolveAsset?: (assetId: string) => string | null;
   fonts?: readonly DesignFontFace[];
 }) {
-  const viewport = props.viewport ?? viewportOf(props.applied.work, props.frameId);
+  const { viewport } = props;
   const height = Math.round((props.width * viewport.height) / viewport.width);
   return (
     <div className="dcf-frb" style={{ width: props.width, height }}>
@@ -512,7 +510,7 @@ type BulkOutcomes = readonly (DesignBulkRowOutcome | undefined)[];
 type FillDraft = Readonly<{
   kind: 'single' | 'bulk';
   perRow: boolean;
-  format: string;
+  formatKey: string;
   bulk: BulkState | null;
   creating: boolean;
   submitted: SubmittedBulk | undefined;
@@ -520,7 +518,7 @@ type FillDraft = Readonly<{
 
 /** Keep the Work's Bulk input and settlement when its Fill surface is closed. */
 export function createDesignFillDraft() {
-  let draft: FillDraft = { kind: 'single', perRow: false, format: '', bulk: null, creating: false, submitted: undefined };
+  let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, creating: false, submitted: undefined };
   const listeners = new Set<() => void>();
   return {
     getSnapshot: () => draft,
@@ -552,19 +550,16 @@ const EMPTY_BULK_COMPUTED: BulkComputed = {
   failedByIndex: new Map(),
 };
 
-function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, draft: DesignFillDraft, { bulk, format: frameId }: FillDraft) {
+function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, draft: DesignFillDraft, bulk: FillDraft['bulk'], frameId: string) {
   const parameters = useMemo(() => work.parameters ?? [], [work]);
   const [overrides, setOverrides] = useState<BulkOverrides | null>(null);
-  const format = work.frames[frameId]
-    ? frameId
-    : (Object.keys(work.frames)[0] ?? '');
-  const frameIds = useMemo(() => [format], [format]);
+  const frameIds = useMemo(() => [frameId], [frameId]);
   const editedRecordsRef = useRef<ReadonlyMap<number, DesignBulkRecord>>(
     new Map(),
   );
   editedRecordsRef.current = bulk?.editedRecords ?? editedRecordsRef.current;
 
-  // Recompute base entries only when the loaded source, column mapping, format, work, or media changes.
+  // Recompute base entries only when the loaded source, column mapping, source frame, work, or media changes.
   const baseComputed = useMemo<BulkComputed>(() => {
     if (!bulk) return EMPTY_BULK_COMPUTED;
     const baseEntries: BulkEntry[] = new Array(bulk.baseRecords.length);
@@ -660,8 +655,6 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     collectRows,
     addRow,
     clear: () => { draft.set({ bulk: null, submitted: undefined }); setOverrides(null); },
-    format,
-    setFormat: (format: string) => draft.set({ format }),
     load: (text: string, name: string) => loadSource(parseDesignBulkRows(text, name), text),
     edit,
     map,
@@ -917,7 +910,7 @@ const PHONE_ROW_HEIGHT = 52;
 function BulkStrip(props: {
   work: DesignWorkV1;
   media?: DesignParameterMedia;
-  format: string;
+  format: FillPlacement;
   length: number;
   entryAt: (index: number) => BulkEntry | undefined;
   selected: number;
@@ -931,7 +924,7 @@ function BulkStrip(props: {
   const scrollRef = useRef<HTMLDivElement>(null);
   const extent = props.width + SLIDE_GAP;
   const { range, onScroll } = useDesignRowWindow(scrollRef, extent, 'x');
-  const viewport = viewportOf(props.work, props.format);
+  const { viewport, sourceFrameId } = props.format;
   const height = Math.round((props.width * viewport.height) / viewport.width);
   const end = Math.min(props.length, range.start + range.count);
   const visible: ReactNode[] = [];
@@ -940,6 +933,7 @@ function BulkStrip(props: {
     if (!entry) continue;
     const applied = entry.applied.ok ? entry.applied : null;
     const preview = {
+      viewport,
       modeId: props.modeId,
       width: props.width,
       ...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {}),
@@ -963,7 +957,7 @@ function BulkStrip(props: {
         </span>
         {applied
           ? <FramePreview applied={applied} frameId={applied.frames[0]!.frameId} {...preview} />
-          : <RefusedRowPreview work={props.work} media={props.media} row={entry.row} frameId={props.format} {...preview} />}
+          : <RefusedRowPreview work={props.work} media={props.media} row={entry.row} frameId={sourceFrameId} {...preview} />}
       </button>,
     );
   }
@@ -1281,7 +1275,7 @@ export function DesignFill(props: {
   const { work, controls, draft } = props;
   const media = controls.media;
   const fill = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
-  const { kind, perRow, creating, submitted: batch } = fill;
+  const { kind, perRow, creating, formatKey, submitted: batch } = fill;
   const [values, setValues] = useState<Readonly<Record<string, DesignParameterValue>>>({});
   const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>(
     {},
@@ -1295,7 +1289,11 @@ export function DesignFill(props: {
   const [editingPhoneRow, setEditingPhoneRow] = useState(false);
   const phoneFormats = useRef<HTMLDivElement>(null);
   const phonePager = useRef<HTMLElement>(null);
-  const bulk = useBulk(work, media, draft, fill);
+  const source = useMemo(() => sourceFrames(work), [work]);
+  const sourcePlacements = useMemo(() => fillPlacements(work, source), [work, source]);
+  const bulkFormat = sourcePlacements.find(placement => placement.key === formatKey) ?? sourcePlacements[0];
+  const formatFrameId = bulkFormat?.sourceFrameId ?? '';
+  const bulk = useBulk(work, media, draft, fill.bulk, formatFrameId);
   // What another press sends: the refused rows, and the rows left out before that are fixed now.
   const retryRows = useMemo(() => batch?.outcomes.flatMap((row, index) =>
     (row ? row.status === 'failed' : !bulk.failedByIndex.has(index)) ? [index] : []) ?? [], [batch, bulk.failedByIndex]);
@@ -1362,7 +1360,7 @@ export function DesignFill(props: {
       // One new design stands beside its source; a design per row carries its row's name.
       title: perRow ? props.title : say('plugins.design.ui.copy2', '{title} copy', { title: props.title }),
       rows: sent.map(index => rows[index]!),
-      frameIds: [bulk.format],
+      frameIds: [formatFrameId],
       ...(perRow ? { output: 'per-row' } : {}),
     };
     draft.set({ creating: true });
@@ -1395,6 +1393,8 @@ export function DesignFill(props: {
     }).finally(() => draft.set({ creating: false }));
   };
   const downloadBulkPngs = () => {
+    if (!bulkFormat) return;
+    const viewportId = bulkFormat.viewport.id;
     setDownloading(true);
     setDownloadError(undefined);
     const modeId = props.modeId ?? undefined;
@@ -1405,7 +1405,7 @@ export function DesignFill(props: {
         const frame = applied.work.frames[applied.frames[0]!.frameId]!;
         const activeMode = frame.modeId ?? modeId;
         const scene = resolveDesignRenderScene(applied.work, {
-          frameId: frame.frameId, frameRevision: frame.frameRevision, viewportId: viewportOf(applied.work, frame.frameId).id,
+          frameId: frame.frameId, frameRevision: frame.frameRevision, viewportId,
           ...(activeMode ? { modeId: activeMode } : {}),
         });
         if (!scene.ok) throw new Error(say('plugins.design.ui.thePreviewFormatIsUnavailable', 'The preview format is unavailable.'));
@@ -1487,7 +1487,7 @@ export function DesignFill(props: {
   // A row with a missing or wrong value stays behind, named above the button; the others go on.
   const ready = slides - failure.failedCount;
   const askAgent = controls.onAskAgent ? (
-    <button type="button" className="dce-btn secondary" onClick={() => controls.onAskAgent?.(bulk.format)}>
+    <button type="button" className="dce-btn secondary" onClick={() => controls.onAskAgent?.(formatFrameId)}>
       {say('plugins.design.ui.askAgentToFillRows', 'Ask agent to fill rows')}
     </button>
   ) : null;
@@ -1535,10 +1535,9 @@ export function DesignFill(props: {
           : say('plugins.design.ui.createSlides2', 'Create slides')}
     </button>
   );
-  const frames = useMemo(() => fillPlacements(work, shown?.frames ?? sourceFrames(work)), [work, shown]);
+  const frames = useMemo(() => shown ? fillPlacements(work, shown.frames) : sourcePlacements, [work, shown, sourcePlacements]);
   const preview = shown ?? { work };
-  const formats = Object.keys(work.frames);
-  const sourceFrameId = props.sourceFrameId ?? formats[0];
+  const sourceFrameId = props.sourceFrameId ?? source[0]?.sourceFrameId;
   const availableFormats = useMemo(() => {
     const fixed = new Set(Object.values(work.frames).map(frame => frame.viewportId));
     return designFormatRows(work).filter(row => !fixed.has(row.id));
@@ -1557,40 +1556,45 @@ export function DesignFill(props: {
       ))}
     </DesignMenu>
   ) : null;
+  const formatName = ({ sourceFrameId, viewport }: FillPlacement) => {
+    const title = work.nodes[sourceFrameId]?.title ?? say('plugins.design.ui.frame', 'Frame');
+    if (work.frames[sourceFrameId]?.viewportId) return title;
+    return source.length > 1 ? `${title} · ${viewport.name}` : viewport.name;
+  };
   const formatPicker =
-    !batch && formats.length > 1 ? (
+    !batch && bulkFormat && sourcePlacements.length > 1 ? (
       <div className="dcf-fld">
         <span className="l">{say('plugins.design.ui.format', 'Format')}</span>
         <DesignMenu
           label={say('plugins.design.ui.format', 'Format')}
-          triggerLabel={say('plugins.design.ui.format2', 'Format: {Frame}', { Frame: work.nodes[bulk.format]?.title ?? say('plugins.design.ui.frame', 'Frame') })}
+          triggerLabel={say('plugins.design.ui.format2', 'Format: {Frame}', { Frame: formatName(bulkFormat) })}
           triggerClassName="dce-f dce-fmtpick"
           menuClassName="dce-fmtmenu"
           trigger={
             <>
               <span className="v">
-                {work.nodes[bulk.format]?.title ?? say('plugins.design.ui.frame', 'Frame')}
+                {formatName(bulkFormat)}
               </span>
               <DesignIcon name="chevD" size={12} />
             </>
           }
         >
           {(close) =>
-            formats.map((id) => (
+            sourcePlacements.map((placement) => (
               <button
-                key={id}
+                key={placement.key}
                 type="button"
                 role="menuitemradio"
-                aria-checked={id === bulk.format}
-                className={`dce-mi2${id === bulk.format ? ' on' : ''}`}
+                aria-checked={placement.key === bulkFormat.key}
+                className={`dce-mi2${placement.key === bulkFormat.key ? ' on' : ''}`}
                 onClick={() => {
                   close();
-                  bulk.setFormat(id);
+                  draft.set({ formatKey: placement.key });
                 }}
               >
-                <span className="t">{work.nodes[id]?.title ?? say('plugins.design.ui.frame', 'Frame')}</span>
+                <span className="t">{formatName(placement)}</span>
                 <span className="c">
-                  {viewportOf(work, id).width} × {viewportOf(work, id).height}
+                  {placement.viewport.width} × {placement.viewport.height}
                 </span>
               </button>
             ))
@@ -1607,7 +1611,6 @@ export function DesignFill(props: {
   const stripProps = {
     work,
     media,
-    format: bulk.format,
     length: bulk.length,
     entryAt: bulk.entryAt,
     selected,
@@ -1697,9 +1700,10 @@ export function DesignFill(props: {
           </>
         ) : (
           <>
-            {bulk.bulk ? (
+            {bulk.bulk && bulkFormat ? (
               <BulkStrip
                 {...stripProps}
+                format={bulkFormat}
                 width={SLIDE_WIDTH.touch}
                 className="phone"
               />
@@ -1828,11 +1832,14 @@ export function DesignFill(props: {
         </div>
       ) : bulk.bulk ? (
         <div className="dcf-bulkstage">
-          <BulkStrip
-            {...stripProps}
-            width={SLIDE_WIDTH.studio}
-            className="dce-canvas"
-          />
+          {bulkFormat && (
+            <BulkStrip
+              {...stripProps}
+              format={bulkFormat}
+              width={SLIDE_WIDTH.studio}
+              className="dce-canvas"
+            />
+          )}
           <BulkTable
             outcomes={batch?.outcomes}
             bulk={bulk.bulk}
