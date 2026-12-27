@@ -13,6 +13,7 @@ import { delimiter, join } from 'node:path';
 import axios from 'axios';
 import { type ActionExecutorContext, encodeBase64,
     DeploymentEnvironmentCreateResultV1Schema, DeploymentTargetLinkResultV1Schema, DeploymentReceiptListResultV1Schema,
+    DeploymentReceiptGetResultV1Schema,
     DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -572,7 +573,19 @@ describe('deployment teardown through the canonical Action front door', () => {
                     const notices = attachDeploymentServiceHealthNotices({ credentials, serverId: home.serverId,
                         homeServerIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
                         environment, readEnvironment, handles, nativeWorkload: { installationId: home.installationId,
-                            handles, rows: projectOwner.machineServiceRows, async *receipts() {
+                            handles, rows: projectOwner.machineServiceRows,
+                            async readReceipt(deploymentId) {
+                                const result = await fixture.invoke('deployments.receipts.get', { serverId: home.serverId, environmentId, deploymentId });
+                                if (!result.ok) throw new Error(result.errorCode);
+                                const metadata = DeploymentReceiptGetResultV1Schema.parse(result.result);
+                                if (!metadata.ok) throw new Error(metadata.error);
+                                const { deployment } = metadata;
+                                const receipt = readDeploymentReceiptArtifactV1(deployment, await runWithServerHttpBaseUrl(home.baseUrl,
+                                    () => fixture.artifacts.read(deployment.contentArtifactId)));
+                                if (!receipt.ok) throw new Error('Expected the serving receipt content');
+                                return { deployment, content: receipt.content };
+                            },
+                            async *receipts() {
                                 const result = await fixture.invoke('deployments.receipts.list', { serverId: home.serverId, environmentId });
                                 if (!result.ok) throw new Error(result.errorCode);
                                 const page = DeploymentReceiptListResultV1Schema.parse(result.result);

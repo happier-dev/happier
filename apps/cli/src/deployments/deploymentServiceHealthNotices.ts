@@ -301,6 +301,7 @@ export type DeploymentServiceHealthNoticeInput = Readonly<{
         rows: Pick<ReturnType<typeof createMachineServiceRowProjection>, 'read' | 'subscribe'>;
         edge?: CurrentDomainEdgeObservation;
         receipts(environment: DeploymentEnvironmentDetailV1, signal: AbortSignal): AsyncIterable<DeploymentReceiptDetailV1>;
+        readReceipt(deploymentId: string, signal: AbortSignal): Promise<DeploymentReceiptDetailV1>;
     }>;
 }>;
 
@@ -504,7 +505,8 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         const stream = openReceiptStream(native.receipts(fresh, controller.signal)[Symbol.asyncIterator]());
         sharedReceiptStream = stream;
         const owned = await observeNativeWorkload({ environment: fresh,
-            receipts: stream.receipts, signal: controller.signal, observedAtMs: Date.now(),
+            receipts: stream.receipts, readReceipt: id => native.readReceipt(id, controller.signal),
+            signal: controller.signal, observedAtMs: Date.now(),
             ...(native.edge ? { edge: native.edge } : {}),
             local: { machineId: input.machineId, installationId: native.installationId,
                 rows: native.rows,

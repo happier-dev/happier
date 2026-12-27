@@ -718,7 +718,8 @@ describe('saved source finite native producer binding', () => {
             const readEnvironment = async () => createDeploymentEnvironmentDetailV1({ environment,
                 targetLinks: [{ targetLink, content: {} }] });
             const { health: aggregate } = await observeNativeWorkload({ environment: await readEnvironment(),
-                receipts: (async function* () {})(), signal: lifetime.signal, observedAtMs: 1000,
+                receipts: (async function* () {})(), readReceipt: async () => { throw new Error('Unexpected receipt read'); },
+                signal: lifetime.signal, observedAtMs: 1000,
                 edge: currentDomain, local: { ...observer, rows: createMachineServiceRowProjection(watch => watch.watchId), resolve: () => null } }) ?? {};
             if (!aggregate) throw new Error('Expected the Environment aggregate');
             notices = attachDeploymentServiceHealthNotices({ credentials, serverId: home.serverId, homeServerIdentityId: home.serverId,

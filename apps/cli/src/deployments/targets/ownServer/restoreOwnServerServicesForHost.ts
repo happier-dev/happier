@@ -160,7 +160,11 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                         readEnvironment: signal => dependencies.readDeploymentEnvironment({ environmentId: environment.id, context: { signal } }),
                         nativeWorkload: { installationId: input.installationId, handles, rows: input.owner.machineServiceRows,
                             ...(input.currentDomainEdgeObservation ? { edge: input.currentDomainEdgeObservation } : {}),
-                            receipts: (_environment, signal) => receiptHistory(signal) },
+                            receipts: (_environment, signal) => receiptHistory(signal),
+                            readReceipt: async (deploymentId, signal) => deploymentId === receipt.deployment.id
+                                ? receipt : opened.get(deploymentId) ?? await readDeploymentReceiptForHost({
+                                    environmentId: environment.id, deploymentId, context: { signal },
+                                }, receiptHost) },
                     });
                     void (async () => {
                         const [{ restoreOwnServerTemporaryDomainsForHost }, { readEnvironmentDomainsForHost }] = await Promise.all([

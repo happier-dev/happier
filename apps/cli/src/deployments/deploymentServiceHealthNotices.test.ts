@@ -915,6 +915,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
                 installationId: 'installation-a',
                 handles: harness.handles as unknown as NonNullable<Parameters<typeof attachDeploymentServiceHealthNotices>[0]['nativeWorkload']>['handles'],
                 rows: harness.serviceRows as unknown as NonNullable<Parameters<typeof attachDeploymentServiceHealthNotices>[0]['nativeWorkload']>['rows'],
+                readReceipt: async () => { throw new Error('Unexpected receipt read'); },
                 async *receipts() {
                     receiptStreamCalls += 1;
                     for (const receipt of allReceipts) {

@@ -1349,6 +1349,7 @@ describe('managed-services SVC09 owner', () => {
                     return { kind: 'unconfigured' as const };
                 },
                 ...(aggregate ? { nativeWorkload: { installationId: 'installation-a', handles, rows: owner.machineServiceRows, edge,
+                    readReceipt: async () => { throw new Error('Unexpected receipt read'); },
                     async *receipts() { receiptReads++; yield receipt; yield previous; } } } : {}) });
             attachment = attach();
             await attachment.settled();

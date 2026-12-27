@@ -235,6 +235,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         nativeWorkload: { installationId: input.installationId, handles: input.handles,
             rows: input.runtime.projectManagedServices.machineServiceRows,
             ...(input.runtime.currentDomainEdgeObservation ? { edge: input.runtime.currentDomainEdgeObservation } : {}),
+            readReceipt: (deploymentId, signal) => host.readReceipt({
+                environmentId: input.environment.environment.id, deploymentId, context: { signal },
+            }),
             async *receipts(environment, signal) {
                 const context = { signal };
                 if (host.readBuildHistory) yield* host.readBuildHistory({ environmentId: environment.environment.id,
