@@ -1,4 +1,4 @@
-import { formatTmuxSessionIdentifier, TmuxSessionIdentifierError } from './identifiers';
+import { buildTmuxSessionIdentifier, formatTmuxSessionIdentifier } from './identifiers';
 import { TmuxUtilities } from './TmuxUtilities';
 import type { TmuxSessionIdentifier } from './types';
 
@@ -70,8 +70,8 @@ export async function createTmuxSession(
 ): Promise<{ success: boolean; sessionIdentifier?: string; error?: string }> {
   try {
     const trimmedSessionName = sessionName?.trim();
-    if (!trimmedSessionName || !/^[a-zA-Z0-9._ -]+$/.test(trimmedSessionName)) {
-      throw new TmuxSessionIdentifierError(`Invalid session name: "${sessionName}"`);
+    if (!buildTmuxSessionIdentifier({ session: trimmedSessionName }).success) {
+      return { success: false, error: `Invalid session name: "${sessionName}"` };
     }
 
     const utils = new TmuxUtilities(trimmedSessionName);

@@ -64,7 +64,8 @@ export async function startHappyHeadlessInTmux(
   const requestedSessionName = insideTmux ? '' : TmuxUtilities.DEFAULT_SESSION_NAME;
   const resolvedSessionName = await resolveTmuxSessionName({ requestedSessionName });
 
-  const windowName = `happy-${Date.now()}-${label}`;
+  // The target is embedded before tmux can report a native window ID. A dot would select a pane.
+  const windowName = `happy-${Date.now()}-${label.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
   const tmuxTarget = `${resolvedSessionName}:${windowName}`;
   const attachmentId = createTerminalAttachmentId();
 

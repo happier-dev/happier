@@ -15,6 +15,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { TmuxUtilities } from './TmuxUtilities.js';
 import { createTerminalAttachPlan } from '@/terminal/attachment/terminalAttachPlan';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -569,6 +570,52 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
                 .stdout.trim()).toBe('other');
         } finally {
             killIsolatedTmuxServer(socketPath);
+            await removeTmuxTempDir(dir);
+        }
+    });
+
+    it.each([
+        { session: '製作 café', label: 'helper' },
+        { session: 'happy', label: 'example.agent' },
+    ])('selects and stops the emitted standalone target ($session, $label)', async ({ session, label }) => {
+        const dir = mkdtempSync(join(tmpdir(), 'hp-tmux-target-'));
+        const env = { TMUX_TMPDIR: dir, LC_ALL: 'C.UTF-8' };
+        const utils = new TmuxUtilities(session, env);
+        const { startHappyHeadlessInTmux } = await import('./startHeadlessSession');
+        const fixture = join(dir, 'child.cjs');
+        const childArgs = join(dir, 'args.json');
+        writeFileSync(fixture, [
+            `require('node:fs').writeFileSync(${JSON.stringify(childArgs)}, JSON.stringify(process.argv.slice(2)));`,
+            'process.stdin.resume();',
+        ].join('\n'));
+
+        try {
+            expect(runTmux(['-f', '/dev/null', 'new-session', '-d', '-s', session, '-n', 'initial'], { env }).status).toBe(0);
+            expect(runTmux(['-C', 'attach-session', '-t', `=${session}`], { env }).status).toBe(0);
+            await runInHostedSessionScope({
+                environment: {
+                    ...env,
+                    PATH: process.env.PATH,
+                    TMUX: '1',
+                    HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node',
+                    HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: fixture,
+                },
+            }, () => startHappyHeadlessInTmux([], { output: 'silent', pluginCommandPath: [label] }));
+
+            await waitForFile(childArgs, 2_000);
+            const args: string[] = JSON.parse(readFileSync(childArgs, 'utf8'));
+            const target = args[args.indexOf('--happy-tmux-target') + 1];
+            const attach = createTerminalAttachPlan({ terminal: { mode: 'tmux', tmux: { target } }, insideTmux: true });
+            expect(attach.type).toBe('tmux');
+            if (attach.type !== 'tmux') throw new Error('expected tmux attach plan');
+            expect(attach.sessionName).toBe(session);
+            expect(runTmux(attach.selectWindowArgs, { env }).status).toBe(0);
+            expect(runTmux(['display-message', '-p', '#{session_name}:#{window_name}'], { env }).stdout.trim()).toBe(target);
+            await expect(utils.killWindow(target)).resolves.toBe(true);
+            expect(runTmux(['list-windows', '-t', attach.attachSessionArgs[2]!, '-F', '#{window_name}'], { env }).stdout.trim())
+                .toBe('initial');
+        } finally {
+            runTmux(['kill-server'], { env });
             await removeTmuxTempDir(dir);
         }
     });
