@@ -337,6 +337,37 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     }
   });
 
+  it.each([
+    ['Cloud Agent session or message was not found (HTTP 404): Message not found', 'cloud_task_gone'],
+    ['Cloud Agent denied the request', 'cloud_task_not_allowed'],
+  ])('ends the turn when Kilo reports %s', async (stderr, code) => {
+    const { activation, sessions, context, run } = await fixture();
+    const receipt = { cloudAgentSessionId: taskId, messageId };
+    run.mockResolvedValueOnce(cliOutput({ ...receipt, status: 'started' }))
+      .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'running' }, 2))
+      .mockResolvedValueOnce({ ...cliOutput({}, 1), stdout: new Uint8Array(), stderr: new TextEncoder().encode(stderr + '\n') })
+      .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'started' }));
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    try {
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch(event => events.push(event));
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      await expect(session.readCloudTranscript!({ after: null, signal: context.signal })).resolves.toMatchObject({ status: 'replay' });
+      await expect(session.readCloudTranscript!({ after: null, signal: context.signal })).resolves.toMatchObject({
+        status: 'unavailable', diagnostic: { code },
+      });
+      cloudProviderConformance.terminal(events, 'turn', 'turn-failed');
+      expect(events.at(-1)).toMatchObject({ agentTurnId: messageId, diagnostic: { code } });
+      await expect(session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'next' } }))
+        .resolves.toEqual({ status: 'admitted' });
+    } finally {
+      await session.dispose();
+      await activation.dispose();
+    }
+  });
+
   it.each(['create', 'resume'] as const)('reports the scope of a lost %s receipt before a new send', async (kind) => {
     const { activation, sessions, context, run, spawn } = await fixture();
     const runtimeDescriptorV1 = kind === 'create' ? request.runtimeDescriptorV1

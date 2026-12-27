@@ -105,6 +105,16 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
     return { messages, terminal };
   }
 
+  function reportTaskReadRefusal(error: unknown, observation: Observation, signal: AbortSignal) {
+    if (!isPluginError(error) || !isRecord(error.details) || !('httpStatus' in error.details)) return;
+    return turn.readingFailed(error, { ...issue(error.code, error.message), details: error.details },
+      observation === current && !observation.settled ? {
+        turnId: observation.turnId,
+        agentTurnId: observation.receipt.messageId,
+        finish: () => { current = undefined; },
+      } : undefined, signal);
+  }
+
   /** Asks Kilo how the turn ended and, if it did, publishes the answer and the end. */
   async function finish(transport: Awaited<ReturnType<typeof cli>>, observation: Observation) {
     const result = await settle(transport, observation);
@@ -125,23 +135,24 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
       current = { turnId, receipt: { cloudAgentSessionId: taskId, messageId: agentTurnId } };
       emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
     },
-    async readCloudTranscript({ after, signal, retainedTurn }) {
+    async readCloudTranscript({ after, signal: demand, retainedTurn }) {
       const observation: Observation | undefined = current ?? (retainedTurn && taskId ? { turnId: retainedTurn.turnId,
         receipt: { cloudAgentSessionId: taskId, messageId: retainedTurn.agentTurnId } } : undefined);
       if (!observation || observing || observation.receipt.messageId === after) return { status: 'replay', events: [], nextCursor: after };
+      const signal = turn.signalFor(demand);
       try {
         if (observation === current && !observation.settled) {
-          return await finish(await cli(turn.signalFor(signal)), observation)
+          return await finish(await cli(signal), observation)
             ? { status: 'replay', events: [], nextCursor: after } : { status: 'unavailable', diagnostic: observationUnavailable };
         }
-        const result = observation.settled ?? await settle(await cli(turn.signalFor(signal)), observation);
+        const result = observation.settled ?? await settle(await cli(signal), observation);
         if (!result) return { status: 'unavailable', diagnostic: observationUnavailable };
         if (!observation.settled) return { status: 'replay', events: [], nextCursor: after };
         const { messages, terminal } = terminalEvents(observation, result);
         return { status: 'replay', events: messages.map(message => stamp(message)),
           nextCursor: observation.receipt.messageId, terminalTurn: stamp(terminal) };
       } catch (error) {
-        return { status: 'unavailable', diagnostic: isPluginError(error)
+        return reportTaskReadRefusal(error, observation, signal) ?? { status: 'unavailable', diagnostic: isPluginError(error)
           ? { ...issue(error.code, error.message), details: error.details } : observationUnavailable };
       }
     },
@@ -202,8 +213,11 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
             if (diagnostic && isKiloCloudPreSubmitRefusal(diagnostic)) return turn.reject(input, refusal(diagnostic));
             return unknown(diagnostic && { ...diagnostic, severity: 'error' });
           }
-          if (started.observation === 'ended' && current && !signal.aborted) {
-            await finish(transport, current);
+          const observation = current;
+          if (started.observation === 'ended' && observation && !signal.aborted) {
+            await finish(transport, observation).catch((error: unknown) => {
+              if (!reportTaskReadRefusal(error, observation, signal)) throw error;
+            });
           }
         }
       } catch (error) {
