@@ -337,8 +337,10 @@ export async function resolveAdmittedActionCliCommand(
   // The generated native bridge calls the Session tool by name through the dedicated command.
   if (args[0] === 'tools' && args[1] === 'call'
     && resolveShellBridgeActionSurfaceV1(argvBeforeOptionTerminator(args)) === 'agent') return null;
-  const words = readLeadingCommandWords(args);
-  if (words.length === 0) return null;
+  const invokedWords = readLeadingCommandWords(args);
+  if (invokedWords.length === 0) return null;
+  const legacyMachineList = invokedWords[0] === 'machine' && invokedWords[1] === 'list';
+  const words = legacyMachineList ? ['machines', ...invokedWords.slice(1)] : invokedWords;
   const root = words[0]!;
   if (dynamicAgentCommandKeys.has(root) || dynamicPluginCommandKeys.has(root)) return null;
   if (!Object.hasOwn(BUNDLED_ACTION_CLI_COMMAND_ROOTS, root)) return null;
@@ -349,7 +351,9 @@ export async function resolveAdmittedActionCliCommand(
   if (!matched) return null;
   const matchedRoot = matched.path[0];
   if (matchedRoot === undefined || dynamicAgentCommandKeys.has(matchedRoot) || dynamicPluginCommandKeys.has(matchedRoot)) return null;
-  return compileSingleActionCliCommand(matched);
+  const command = await compileSingleActionCliCommand(matched);
+  // Preserve the invoked spelling for the released envelope and usage text.
+  return command && legacyMachineList ? { ...command, path: ['machine', 'list'] } : command;
 }
 
 export async function resolveCommandCompletionCandidates(

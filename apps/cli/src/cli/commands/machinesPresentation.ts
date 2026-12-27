@@ -1,6 +1,8 @@
 import { definitionList } from '@happier-dev/cli-common/output';
 
 import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';
+import { actionCliEnvelopeKind } from '@/cli/actions/commandPresentationMetadata';
+import { configuration } from '@/configuration';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readStoredCredentials } from '@/persistence';
@@ -35,19 +37,28 @@ function readMachineRows(payload: unknown, ownAccountId: string | null = null): 
 }
 
 /**
- * `happier machines list` keeps its released `machines_list` envelope and its
- * `<id>  <state>` table; the table also names the owner of somebody else's computer.
- * Only its input grammar and its invocation moved to the canonical `machines.list` Action.
+ * Both CLI spellings present the same `machines.list` Action result. The
+ * released singular spelling keeps its target-list projection and JSON envelope.
  */
 export const MACHINES_LIST_PRESENTATION: ActionCliPresentation = {
   presentSuccess: async (payload, context) => {
+    const legacy = context.command.path[0] === 'machine';
+    const credentials = context.json ? null : await readStoredCredentials();
+    const rows = readMachineRows(payload, credentials && readAccountIdFromToken(credentials.token));
+    const machines = legacy ? rows.filter((row) => row.revokedAt === null && row.replacedByMachineId === null) : rows;
     if (context.json) {
-      const machines = readMachineRows(payload);
-      await printJsonEnvelope({ ok: true, kind: 'machines_list', data: { machines: machines.map(({ ownerName: _, ...row }): MachineRow => row) } });
+      const kind = actionCliEnvelopeKind(context.command.path);
+      const data = legacy
+        ? machines.map(({ id, active }) => ({
+          id,
+          active,
+          serverId: configuration.activeServerId,
+          serverUrl: configuration.serverUrl,
+        }))
+        : machines.map(({ ownerName: _, ...row }): MachineRow => row);
+      await printJsonEnvelope({ ok: true, kind, data: { machines: data } });
       return true;
     }
-    const credentials = await readStoredCredentials();
-    const machines = readMachineRows(payload, credentials && readAccountIdFromToken(credentials.token));
     console.log(machines.length
       ? definitionList(machines.map((machine) => ({
         label: machine.id,

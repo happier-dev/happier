@@ -5,6 +5,7 @@ export function showMachineHelp(): void {
     title: 'happier machine',
     subtitle: 'Set up remote machines (SSH)',
     usage: [
+      { label: 'happier machine list [--json]', description: 'List Account machines using the 0.2.28 command spelling' },
       { label: 'happier machine enroll --ssh <user@host> --role server|deployTarget --admin-access ask|preauthorized|none [--administrator <non-root-user>]', description: 'Enroll a dedicated Linux server with reviewed administrator access' },
       { label: 'happier machine enroll --ssh <user@host> [--ssh-port <number>] [--ssh-auth=agent|keyfile|password] [--identity-file <path>] [--ssh-config-file <path>] [--known-hosts-path <path>] [--trusted-host-key <line>]', description: 'Connect a remote machine to the selected Home' },
       { label: 'happier machine enroll --ssh-user <user> --ssh-host <host> [--ssh-port <number>] [--ssh-auth=agent|keyfile|password] [--identity-file <path>] [--ssh-config-file <path>] [--known-hosts-path <path>] [--trusted-host-key <line>]', description: 'Bootstrap a remote machine with split SSH fields' },
@@ -21,7 +22,7 @@ export function showMachineHelp(): void {
       'Use --home, --home-url, or --home-descriptor-file to target a Home. Global --server and URL flags remain available as compatibility aliases.',
       'Descriptor-selected Homes always require trusted local approval. Use --require-local-approval to apply the same rule to generic URL-only compatibility setup.',
       '--install-relay-runtime is an advanced generic runtime option; it never creates or converts a Personal Home.',
-      'Use --json to stream protocol event/result JSON lines.',
+      'For enrollment, use --json to stream protocol event/result JSON lines.',
       'In interactive terminals, SSH host trust, SSH password, and pairing approval prompts are surfaced inline.',
       'Use --yes to accept setup prompts in non-interactive runs: it trusts a first-use SSH host (never a changed host key), approves pairing, and replaces conflicting background services on the remote host. Add --service-mode none to leave those services untouched.',
     ],

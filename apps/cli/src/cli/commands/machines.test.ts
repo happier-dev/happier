@@ -27,6 +27,7 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 
 import { handleMachinesCommand } from './machines';
+import { dispatchCli } from '@/cli/dispatch';
 import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
 import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 
@@ -51,12 +52,14 @@ let restoreHttp = () => {};
 let envScope = createEnvKeyScope(['HAPPIER_SERVER_URL']);
 const requests: Array<{ path: string; input: unknown; authorization: string | undefined }> = [];
 let machineCount = 1;
+let machineReplacement: string | null = null;
 let machineOwners: readonly string[] = [];
 
 beforeEach(async () => {
   transportFault.close = false;
   requests.length = 0;
   machineCount = 1;
+  machineReplacement = 'machine-2';
   machineOwners = [];
   app = Fastify();
   app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
@@ -64,7 +67,7 @@ beforeEach(async () => {
     requests.push({ path: request.url, input: request.query, authorization: request.headers.authorization });
     const pat = request.headers.authorization === `Bearer ${API_TOKEN}`;
     return Array.from({ length: machineCount }, (_, index) => ({ id: `machine-${index + 1}`, kind: 'persistent', active: pat,
-      activeAt: Date.now(), revokedAt: null, replacedByMachineId: pat ? null : 'machine-2',
+      activeAt: Date.now(), revokedAt: null, replacedByMachineId: pat ? null : machineReplacement,
       ...(index < machineOwners.length ? { access: { custodian: { accountId: `owner-${index + 1}`, displayName: machineOwners[index] },
         role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}) }));
   });
@@ -154,6 +157,33 @@ describe('machines list through the canonical Action', () => {
       input: { daemonStateScope: 'active' },
       authorization: 'Bearer token',
     });
+  });
+
+  it('lists the same offline computer through both CLI spellings with their released JSON envelopes', async () => {
+    machineReplacement = null;
+    credentialBoundary.readStoredCredentials.mockResolvedValue({ token: 'token', encryption: null });
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown, ...args: unknown[]) => {
+      output += String(chunk);
+      const callback = args.find((value) => typeof value === 'function') as (() => void) | undefined;
+      callback?.();
+      return true;
+    }) as never);
+
+    for (const root of ['machines', 'machine']) {
+      const args = [root, 'list', '--json'];
+      await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+    }
+
+    expect(output.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      { v: 1, ok: true, kind: 'machines_list', data: { machines: [
+        { id: 'machine-1', active: false, revokedAt: null, replacedByMachineId: null },
+      ] } },
+      { v: 1, ok: true, kind: 'machine_list', data: { machines: [
+        { id: 'machine-1', active: false, serverId: configuration.activeServerId, serverUrl: configuration.serverUrl },
+      ] } },
+    ]);
+    expect(process.exitCode ?? 0).toBe(0);
   });
 
   it.each([

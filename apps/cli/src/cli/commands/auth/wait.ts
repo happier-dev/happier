@@ -224,7 +224,7 @@ async function completeClaimedCredentialHandoff(params: Readonly<{
     if (readMachineSignInRefusal(cause)) throw cause;
     throw new Error(
       'Authentication credentials were saved, but machine registration is incomplete. '
-      + 'Run `happier auth login` to retry machine setup.',
+      + 'Run `happier auth login` to retry machine registration.',
       { cause },
     );
   }

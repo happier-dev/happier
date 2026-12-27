@@ -335,9 +335,9 @@ inactive, revoked, or replaced. It also says whose computer it is, so you can
 tell your own from one that somebody shares with you. JSON output uses the standard CLI envelope and
 places the array at `data.machines`.
 
-The plural `hdev machines` command lists Account machines. The singular
-`happier machine` command manages remote-machine setup over SSH; it is a
-different workflow.
+The 0.3 development CLI also accepts the 0.2.28 spelling
+`happier machine list [--json]`. Use `happier machine enroll` to connect a
+remote machine over SSH.
 
 ### Read Fleet Activity and Doctor (0.3 development)
 
@@ -566,6 +566,8 @@ same Action to a NAT-hidden connected machine after exact target selection.
 Add `--json` to receive the standard versioned CLI envelope:
 
 - `machines list` returns `kind: "machines_list"` with `data.machines`.
+- `machine list` returns the 0.2.28 `kind: "machine_list"` envelope with
+  `serverId` and `serverUrl` on each machine in `data.machines`.
 - `actions search` returns `kind: "actions_search"` with `data.actionSpecs`.
 - `actions get` returns `kind: "actions_get"` with `data.actionSpec`.
 - `actions invoke` returns `kind: "actions_invoke"` with the Action result in

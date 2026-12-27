@@ -98,7 +98,7 @@ Create a Personal Home on a trusted remote host, installing or reusing the same 
 happier home create --ssh user@host
 ```
 
-This is different from machine setup: `home create --ssh` makes that host the Home authority, while `machine enroll --ssh` connects a session-running machine to the selected Home.
+These commands serve two roles: `home create --ssh` makes that host the Home authority, while `machine enroll --ssh` connects a session-running machine to the selected Home.
 
 Noninteractive creation keeps existing Happier services and the host's default managed release channel unchanged. If the command reports a conflict, inspect the host and rerun with `--replace-services`, `--switch-channel`, or both only when you intend those exact changes:
 
@@ -116,9 +116,9 @@ happier machine enroll --ssh user@host
 
 The 0.3 development CLI also accepts `happier machine setup --ssh user@host`, the command spelling from 0.2.28.
 
-Machine setup works differently: in a non-interactive run, `machine enroll --yes` also accepts replacing conflicting Happier background services on the remote host. Pass `--service-mode none` if you want its existing services left untouched.
+During non-interactive SSH enrollment, `machine enroll --yes` also accepts replacing conflicting Happier background services on the remote host. Pass `--service-mode none` if you want its existing services left untouched.
 
-Machine setup uses the current selected Home. To target another saved Home without changing the default, put the global selector before the command:
+SSH enrollment uses the currently selected Home. To target another saved Home without changing the default, put the global selector before the command:
 
 ```bash
 happier --server <saved-home> machine enroll --ssh user@host
