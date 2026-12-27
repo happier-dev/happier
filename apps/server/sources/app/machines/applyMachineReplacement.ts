@@ -1,3 +1,6 @@
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from "@happier-dev/protocol/machines/machineStoredContent";
+import { decodeMachineStoredContent, withMachineContentSelect } from "@/storage/sessionMachineStoredContent";
 import { readInitialMachineRecipientPinContinuityInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
@@ -203,7 +206,8 @@ export async function clearMachineReplacement(params: Readonly<{
     accountId: string;
     oldMachineId: string;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
-}>): Promise<void> {
+    supportsCurrentStoredContentProtocol?: boolean;
+}>): Promise<"cleared" | "not_found" | "upgrade_required" | "machine_storage_mode_mismatch"> {
     await acquireWorkflowPublicationLocksInTx(params.tx, {
         accountId: params.accountId,
         additionalAccountIds: await readManagedWakeControllerPublicationAccountIdsInTx(params.tx, [params.oldMachineId]),
@@ -212,6 +216,33 @@ export async function clearMachineReplacement(params: Readonly<{
         sourceTriggerWhere: { enabled: true, remainingOccurrences: 1, automation: { accountId: params.accountId,
             enabled: true, deletedAt: null, assignments: { some: { machineId: params.oldMachineId, enabled: true } } } },
     }, { intent: "exclusive" });
+    const machine = await params.tx.machine.findUnique({
+        where: { accountId_id: { accountId: params.accountId, id: params.oldMachineId } },
+        select: withMachineContentSelect({
+            replacedByMachineId: true,
+            metadata: true,
+            daemonState: true,
+            dataEncryptionKey: true,
+            account: { select: { encryptionMode: true } },
+        }),
+    }).then(decodeMachineStoredContent);
+    if (!machine) return "not_found";
+    if (params.supportsCurrentStoredContentProtocol === false && isPlainMachineDataKeyMarker(machine.dataEncryptionKey)) {
+        return "upgrade_required";
+    }
+    if (machine.replacedByMachineId !== null) {
+        const accountMode = resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
+        if (accountMode.status !== "ready" || !machineStoredContentMatchesAccountMode({
+            mode: accountMode.mode,
+            storedRead: true,
+            metadata: machine.metadata,
+            ...(machine.daemonState === null ? {} : { daemonState: machine.daemonState }),
+            dataEncryptionKey: machine.dataEncryptionKey,
+        })) {
+            return "machine_storage_mode_mismatch";
+        }
+    }
+
     await params.tx.machine.update({
         where: { accountId_id: { accountId: params.accountId, id: params.oldMachineId } },
         data: {
@@ -258,4 +289,5 @@ export async function clearMachineReplacement(params: Readonly<{
             recipientFilter: { type: "user-scoped-only" },
         });
     });
+    return "cleared";
 }

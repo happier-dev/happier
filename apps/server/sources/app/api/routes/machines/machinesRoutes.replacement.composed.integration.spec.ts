@@ -23,6 +23,8 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { createSocketRoomDiscoveryHarness } from '../../testkit/socketHarness';
 import { getMachineSocketRoom, getSignInRevocationSocketRoom } from '@/app/api/socketRooms';
+import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
+import { registerAccountEncryptionMigrateRoutes } from "../account/registerAccountEncryptionMigrateRoutes";
 import { machinesRoutes } from "./machinesRoutes";
 import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.composed.testkit';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
@@ -638,6 +640,87 @@ describe("machinesRoutes machine replacement", () => {
         expect(undo.statusCode, undo.body).toBe(200);
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toMatchObject({ replacedByMachineId: null,
             replacedAt: null, replacementReason: null, replacementSource: null, replacementActorUserId: null });
+    });
+
+    it("keeps the predecessor replaced after Account encryption conversion and allows a fresh connection", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+        });
+        await readyReplacement();
+        const path = "/v1/machines/m1/replacement";
+        const replace = await invoke({ replacementMachineId: "m2", confirmActiveOldMachine: true }, { path });
+        expect(replace.statusCode, replace.body).toBe(200);
+
+        const predecessor = await db.machine.findUniqueOrThrow({ where: { id: "m1" } });
+        const successor = await db.machine.findUniqueOrThrow({ where: { id: "m2" } });
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+        const { signingKeyFingerprint, contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(account);
+        await withAuthenticatedTestApp(registerAccountEncryptionMigrateRoutes, async app => {
+            const conversion = await app.inject({
+                method: "POST",
+                url: "/v1/account/encryption/migrate",
+                headers: { "x-test-user-id": accountId },
+                payload: {
+                    toMode: "plain",
+                    expectedAccountVersion: account.seq,
+                    expectedSigningKeyFingerprint: signingKeyFingerprint,
+                    expectedContentKeyFingerprint: contentKeyFingerprint,
+                    expectedSettingsVersion: account.settingsVersion,
+                    settingsContent: null,
+                    connectedServices: { action: "assert_empty" },
+                    automations: { action: "assert_empty" },
+                    machines: { action: "migrate", items: [{
+                        machineId: successor.id,
+                        expectedMetadataVersion: successor.metadataVersion,
+                        expectedDaemonStateVersion: successor.daemonStateVersion,
+                        expectedDataEncryptionKey: null,
+                        metadata: encodePlainMachineStoredContent({ host: "new" }),
+                        daemonState: null,
+                        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                        contentPublicKeyFingerprint: null,
+                    }] },
+                    todos: { action: "assert_empty" },
+                    artifacts: { action: "assert_empty" },
+                    sessions: { action: "assert_empty" },
+                    reviewComments: { action: "assert_empty" },
+                    sessionOrganization: { action: "assert_empty" },
+                    pets: { action: "assert_empty" },
+                },
+            });
+            expect(conversion.statusCode, conversion.body).toBe(200);
+        });
+        expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).encryptionMode).toBe("plain");
+
+        const undo = await invoke(undefined, { method: "DELETE", path });
+        expect(undo.statusCode, undo.body).toBe(409);
+        expect(undo.json()).toEqual({ error: "machine_storage_mode_mismatch" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: predecessor.id } })).toEqual(predecessor);
+
+        const terminal = await signedCredential("terminal");
+        const freshKey = tweetnacl.sign.keyPair();
+        const freshInstallation = { version: 1 as const, machineId: "m3", accountId,
+            installationId: "fresh-installation", contentPublicKeyFingerprint: fingerprint };
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const registration = await app.inject({
+                method: "POST",
+                url: "/v1/machines",
+                headers: { authorization: `Bearer ${terminal}`,
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+                payload: {
+                    id: freshInstallation.machineId,
+                    metadata: encodePlainMachineStoredContent({ host: "old" }),
+                    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                    installationId: freshInstallation.installationId,
+                    installationPublicKey: Buffer.from(freshKey.publicKey).toString("base64url"),
+                    contentPublicKeyFingerprint: freshInstallation.contentPublicKeyFingerprint,
+                    installationProof: signMachineInstallationProof({ payload: freshInstallation, privateKey: freshKey.secretKey }),
+                },
+            });
+            expect(registration.statusCode, registration.body).toBe(200);
+            expect(registration.json()).toMatchObject({ machine: { id: "m3", replacedByMachineId: null } });
+        }, { authentication: "real" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: predecessor.id } })).toEqual(predecessor);
     });
 
     it("refuses manual replacement when recent durable activity has no connected daemon", async () => {

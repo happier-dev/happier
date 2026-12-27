@@ -18332,6 +18332,7 @@ settingsSession: {
         undo: "撤销替换",
         undoSubtitle: ({ machine }: { machine: string }) =>
           `此机器当前已由 ${machine} 替换。`,
+        undoReconnectRequired: '你需要重新连接这台计算机。',
         undoConfirmTitle: "撤销机器替换？",
         undoConfirmBody:
           "如果此机器仍可用，它将重新显示为启动目标。",

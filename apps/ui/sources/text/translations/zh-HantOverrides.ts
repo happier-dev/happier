@@ -15644,6 +15644,7 @@ settingsSession: {
             pickerCandidatesTitle: '符合條件的機器',
             undo: '復原取代',
             undoSubtitle: ({ machine }: { machine: string }) => `此機器目前已由 ${machine} 取代。`,
+            undoReconnectRequired: '你需要重新連接這台電腦。',
             undoConfirmTitle: '復原機器取代？',
             undoConfirmBody: '如果此機器仍可用，它會重新顯示為啟動目標。',
             undoAction: '復原',

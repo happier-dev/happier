@@ -18667,6 +18667,7 @@ settingsSession: {
         undo: "Deshacer reemplazo",
         undoSubtitle: ({ machine }: { machine: string }) =>
           `Esta máquina está reemplazada actualmente por ${machine}.`,
+        undoReconnectRequired: 'Tienes que volver a conectar este ordenador.',
         undoConfirmTitle: "¿Deshacer reemplazo de máquina?",
         undoConfirmBody:
           "Esta máquina volverá a aparecer como destino de lanzamiento si está disponible.",

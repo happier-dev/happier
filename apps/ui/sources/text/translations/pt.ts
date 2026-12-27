@@ -18771,6 +18771,7 @@ settingsSession: {
         undo: "Desfazer substituição",
         undoSubtitle: ({ machine }: { machine: string }) =>
           `Esta máquina está substituída atualmente por ${machine}.`,
+        undoReconnectRequired: 'Você precisa conectar este computador novamente.',
         undoConfirmTitle: "Desfazer substituição da máquina?",
         undoConfirmBody:
           "Esta máquina voltará a aparecer como destino de lançamento se estiver disponível.",

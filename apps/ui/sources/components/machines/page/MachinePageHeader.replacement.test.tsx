@@ -14,7 +14,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     renderCustomModals: true, confirmResult: true,
 }).module);
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { MachinePageHeader } = await import('./MachinePageHeader');
 const { MachinePagePresenceProvider } = await import('./machinePagePresence');
@@ -231,6 +231,38 @@ it('projects only the changed presence row in an open 400-Machine replacement pi
             changes: after.filter((row, index) => row !== before[index]).length }).toEqual({ visits: 1, changes: 1 });
         expect(after.find(row => row.id === 'picker-399')).toMatchObject({ online: false });
     } finally { resolve.mockRestore(); await screen.unmount(); await homes.dispose(); store.setState(previous); }
+});
+
+it('asks the person to connect the computer again when Undo is refused after an encryption change', async () => {
+    const machineId = 'replaced-source';
+    const path = `/v1/machines/${machineId}/replacement`;
+    const homes = await serveAccountHomes({
+        homes: [{ key: 'a', serverUrl: 'https://replacement-undo.test', accountId: 'owner', currentAccount: true }],
+        route: request => request.path === path && request.method === 'DELETE'
+            ? Response.json({ error: 'machine_storage_mode_mismatch' }, { status: 409 }) : undefined,
+    });
+    const serverId = homes.homes.a!.id;
+    const store = getStorage();
+    const previous = store.getState();
+    const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'owner',
+        machine: { isShared: false, replacedByMachineId: 'replacement-target' } });
+    store.getState().applyMachines([machine], true, { sourceServerId: serverId });
+    const screen = await renderScreen(<ModalProvider>
+        <HeaderWithWorkingCounts target={{ machineId, requestedServerId: serverId, serverId, activeServerId: serverId,
+            machine, machineName: 'Source', machineSentenceName: 'Source', isServerSwitching: false,
+            isHydratingMachine: false, switchReady: true }} managedIdentity={null} renaming={false} onRename={() => {}} />
+    </ModalProvider>);
+    try {
+        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-detail-menu')!;
+        await act(async () => menu.props.onSelect('undo-replacement'));
+        await vi.waitFor(() => expect(homes.requests.find(request => request.path === path)?.method).toBe('DELETE'));
+        await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'),
+            'You need to connect this computer again.'));
+    } finally {
+        await screen.unmount();
+        await homes.dispose();
+        store.setState(previous);
+    }
 });
 
 it.each([false, true])('replaces a Machine using its current active fact after a retained %s snapshot changes', async initialActive => {

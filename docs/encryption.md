@@ -1483,6 +1483,10 @@ These fields are mode-aware. E2EE branches remain opaque ciphertext to the serve
 Plain branches carry a strict stored-content envelope and may be sealed only inside the
 server persistence layer.
 
+Undoing a computer replacement requires the retired computer's stored content to match the
+Account's current encryption mode. If an intervening conversion left the retired record in
+its old mode, the server keeps it retired and the person connects the computer again.
+
 ## Implementation references
 - Client crypto: `apps/cli/src/api/encryption.ts`
 - Session message format: `apps/cli/src/api/types.ts`

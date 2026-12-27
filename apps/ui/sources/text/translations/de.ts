@@ -18827,6 +18827,7 @@ settingsSession: {
             pickerCandidatesTitle: 'Infrage kommende Rechner',
             undo: 'Ersetzung rückgängig machen',
             undoSubtitle: ({ machine }: { machine: string }) => `Dieser Rechner ist derzeit ersetzt durch ${machine}.`,
+            undoReconnectRequired: 'Du musst diesen Computer erneut verbinden.',
             undoConfirmTitle: 'Ersetzung des Rechners rückgängig machen?',
             undoConfirmBody: 'Dieser Rechner erscheint wieder als Startziel, sofern er sonst verfügbar ist.',
             undoAction: 'Rückgängig',

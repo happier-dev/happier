@@ -18580,6 +18580,7 @@ settingsSession: {
         undo: "Отменить замену",
         undoSubtitle: ({ machine }: { machine: string }) =>
           `Эта машина сейчас заменена на ${machine}.`,
+        undoReconnectRequired: 'Вам нужно снова подключить этот компьютер.',
         undoConfirmTitle: "Отменить замену машины?",
         undoConfirmBody:
           "Эта машина снова появится как цель запуска, если она доступна.",

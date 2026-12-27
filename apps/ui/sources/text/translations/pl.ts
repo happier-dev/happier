@@ -18491,6 +18491,7 @@ settingsSession: {
         undo: "Cofnij zastąpienie",
         undoSubtitle: ({ machine }: { machine: string }) =>
           `Ta maszyna jest obecnie zastąpiona przez ${machine}.`,
+        undoReconnectRequired: 'Musisz ponownie połączyć ten komputer.',
         undoConfirmTitle: "Cofnąć zastąpienie maszyny?",
         undoConfirmBody:
           "Ta maszyna znów pojawi się jako cel uruchamiania, jeśli będzie dostępna.",

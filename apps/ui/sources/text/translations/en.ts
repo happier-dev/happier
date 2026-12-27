@@ -21056,6 +21056,7 @@ const enMachine = {
     undo: 'Undo replacement',
     undoSubtitle: ({ machine }: { machine: string }) =>
       `This machine is currently replaced by ${machine}.`,
+    undoReconnectRequired: 'You need to connect this computer again.',
     undoConfirmTitle: 'Undo machine replacement?',
     undoConfirmBody:
       'This machine will appear as a launch target again if it is otherwise available.',

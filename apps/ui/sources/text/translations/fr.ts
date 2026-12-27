@@ -18542,6 +18542,7 @@ settingsSession: {
         undo: "Annuler le remplacement",
         undoSubtitle: ({ machine }: { machine: string }) =>
           `Cette machine est actuellement remplacée par ${machine}.`,
+        undoReconnectRequired: 'Vous devez reconnecter cet ordinateur.',
         undoConfirmTitle: "Annuler le remplacement de la machine ?",
         undoConfirmBody:
           "Cette machine réapparaîtra comme cible de lancement si elle est disponible par ailleurs.",

@@ -678,7 +678,11 @@ export function useMachineReplacementActions(target: Pick<MachinePageTarget, 'se
                 if (!outcome.ok && (outcome.errorCode === 'cancelled' || isActionApprovalDeclinedErrorCode(outcome.errorCode))) return;
                 const result = outcome.ok ? MachineReplacementOutputSchema.parse(outcome.result) : null;
                 if (!result?.ok) {
-                    await Modal.alertAsync(t('common.error'), resolveActionExecutionFailureMessage(outcome, t('machine.replacementRepair.error')) ?? t('machine.replacementRepair.error'));
+                    const fallback = t('machine.replacementRepair.error');
+                    const message = result?.error === 'machine_storage_mode_mismatch'
+                        ? t('machine.replacementRepair.undoReconnectRequired')
+                        : resolveActionExecutionFailureMessage(outcome, fallback) ?? fallback;
+                    await Modal.alertAsync(t('common.error'), message);
                     return;
                 }
                 await sync.refreshMachines({ serverId: target.serverId, machineId });

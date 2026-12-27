@@ -352,6 +352,9 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
 
   it('admits a retained FIN terminal source after the actual target Machine replacement is undone', async () => {
     const f = await fixture();
+    await db.machine.update({ where: { id: f.machineId }, data: {
+      metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+    } });
     const replacement = await db.machine.create({ data: { id: randomUUID(), accountId: f.accountId, metadata: '{}' } });
     await inTx(tx => applyMachineReplacement({ tx, accountId: f.accountId, oldMachineId: f.machineId,
       replacementMachineId: replacement.id, reason: 'retained target repair', source: 'manual', actorUserId: f.accountId,

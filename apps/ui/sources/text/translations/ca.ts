@@ -17652,6 +17652,7 @@ settingsSession: {
               pickerCandidatesTitle: 'Màquines aptes',
               undo: 'Desfés la substitució',
               undoSubtitle: ({ machine }: { machine: string }) => `Aquesta màquina està substituïda actualment per ${machine}.`,
+              undoReconnectRequired: 'Has de tornar a connectar aquest ordinador.',
               undoConfirmTitle: 'Desfer la substitució de la màquina?',
               undoConfirmBody: 'Aquesta màquina tornarà a aparèixer com a destinació de llançament si està disponible.',
               undoAction: 'Desfés',

@@ -18951,6 +18951,7 @@ settingsSession: {
         undo: "置き換えを取り消す",
         undoSubtitle: ({ machine }: { machine: string }) =>
           `このマシンは現在 ${machine} に置き換えられています。`,
+        undoReconnectRequired: 'このコンピューターをもう一度接続してください。',
         undoConfirmTitle: "マシンの置き換えを取り消しますか?",
         undoConfirmBody:
           "利用可能な場合、このマシンは再び起動先として表示されます。",
