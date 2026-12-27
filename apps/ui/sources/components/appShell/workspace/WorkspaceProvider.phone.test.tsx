@@ -515,6 +515,30 @@ describe('workspace owner on a phone', () => {
         expect(projectWorkspaceSharedTabs(read(screen).workspace.state).order).toEqual([]);
     });
 
+    it.each([
+        ['a plugin page', '/plugins/happier.design/design-home', {}],
+        ['a Project', '/projects/wr_1', { serverId: 'home-a' }],
+    ] as const)('puts a page opened from %s above it, so Back returns there, while a tab switch keeps its place', async (_source, pathname, params) => {
+        boundary.pathname = pathname; boundary.params = params;
+        const screen = await render();
+        const source = read(screen).tabs.tabs[0];
+        const studio = '/plugins/happier.design/design-studio/work/design-1';
+        const { openWorkspaceHrefOrElse } = await import('./workspaceActionRuntime');
+        await act(async () => { await openWorkspaceHrefOrElse(studio, () => { throw new Error('Expected the mounted workspace to open the page'); }); });
+        expect({ pushes: boundary.pushes, replaces: boundary.replaces }).toEqual({ pushes: [studio], replaces: [] });
+
+        boundary.pathname = studio; boundary.params = {};
+        await act(async () => { screen.update(<WorkspaceProvider enabled={false} phone catalog={catalog}><Probe /></WorkspaceProvider>); });
+        // Opening the page already on screen adds no second entry.
+        await act(async () => { await openWorkspaceHrefOrElse(studio, () => {}); });
+        expect(boundary.pushes).toEqual([studio]);
+        boundary.replaces = [];
+        await act(async () => { read(screen).tabs.activate(source.id); });
+        expect(boundary.pushes).toEqual([studio]);
+        expect(boundary.replaces).toHaveLength(1);
+        expect(boundary.replaces[0]).toContain(pathname);
+    });
+
     it('offers a session row exactly "Open in new tab" on a phone (splits need a canvas the phone does not have)', async () => {
         boundary.pathname = '/'; boundary.params = {};
         const screen = await render();

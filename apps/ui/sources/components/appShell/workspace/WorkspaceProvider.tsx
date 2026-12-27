@@ -24,7 +24,7 @@ import { registerDesktopAppWindowWorkspace, getDesktopAppWindowWorkspaceLayouts,
 import { isDesktopHost, useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 
-import { createWorkspaceNavigationAdapter, workspaceMoveKeepsTab, type WorkspaceMove, type WorkspaceTemporaryPageTransition, sameDestinationRef, workspaceRestoredSessionKey, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
+import { createWorkspaceNavigationAdapter, workspaceMoveKeepsTab, type WorkspaceMove, type WorkspacePageTransition, sameDestinationRef, workspaceRestoredSessionKey, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
 import { setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
 import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
 import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
@@ -307,7 +307,7 @@ export function WorkspaceProvider(props: Readonly<{
     const runtime = React.useMemo(() => {
         // Hosted web destinations keep their transport across width changes.
         const hostsBrowserHistory = !props.appWindow && !phoneTransport && Platform.OS === 'web' && typeof window !== 'undefined';
-        const mirror = (href: string, entry?: WorkspaceNavigationEntry, temporaryPage?: WorkspaceTemporaryPageTransition) => {
+        const mirror = (href: string, entry?: WorkspaceNavigationEntry, transition?: WorkspacePageTransition, replace?: boolean) => {
             // Native owns this window's boot URL. Its workspace history is entirely local.
             if (props.appWindow) return;
             const projected = phoneTransport && entry?.target.kind === 'newTab' ? '/' : href;
@@ -329,14 +329,15 @@ export function WorkspaceProvider(props: Readonly<{
                 return;
             }
             setMirrorLead(null);
-            if (phoneTransport && temporaryPage === 'finish') latest.current.router.dismissTo(projected as never);
-            else if (phoneTransport && (temporaryPage === 'open' || latest.current.phoneTabHref === null) && projected !== '/') {
-                latest.current.router.push(projected as never);
-            }
+            if (phoneTransport && transition === 'finish') latest.current.router.dismissTo(projected as never);
             // A phone tab switch from one Session view to another moves the one Session screen (its retained views
             // stay mounted) instead of replacing it with a new screen. The stack position is the same as a replace.
             else if (phoneTransport && isSessionViewRoute(latest.current.pathname) && isSessionViewRoute(path)) {
                 latest.current.router.navigate(projected as never, { dangerouslySingular: sessionScreenSingular });
+            }
+            // A page opened from another goes above it, so Back returns there; a tab switch keeps the stack position.
+            else if (phoneTransport && ((transition === 'open' && !replace) || latest.current.phoneTabHref === null) && projected !== '/') {
+                latest.current.router.push(projected as never);
             }
             else latest.current.router.replace(projected as never);
         };
@@ -412,7 +413,7 @@ export function WorkspaceProvider(props: Readonly<{
                 if (mounted.initialized) owner.dispatch(action);
                 else owner.restoreAction(action);
             },
-            transport: browser ?? { commit: (href, entry, _replace, _position, temporaryPage) => mirror(href, entry, temporaryPage) },
+            transport: browser ?? { commit: (href, entry, replace, _position, transition) => mirror(href, entry, transition, replace) },
             createId: randomUUID, onChange: changed,
             resolveOpenHref: (href: string) => {
                 const facts = latest.current;

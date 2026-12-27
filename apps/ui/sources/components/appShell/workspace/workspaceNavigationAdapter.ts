@@ -41,13 +41,14 @@ export type WorkspaceOpenOptions = Readonly<{
     onOpened?: () => void;
 }>;
 
-export type WorkspaceTemporaryPageTransition = 'open' | 'finish';
+/** 'open' puts a page above the one on screen; 'finish' returns a temporary page to its opener; none switches tabs. */
+export type WorkspacePageTransition = 'open' | 'finish';
 
 export type WorkspaceOpenDestination = Readonly<{ tabId: string; groupId: string }>;
 
 /** The URL transport does not decide what a tab is or which destination is focused. */
 export type WorkspaceUrlTransport = Readonly<{
-    commit: (href: string, entry: WorkspaceNavigationEntry, replace: boolean, position: number, temporaryPage?: WorkspaceTemporaryPageTransition) => void;
+    commit: (href: string, entry: WorkspaceNavigationEntry, replace: boolean, position: number, transition?: WorkspacePageTransition) => void;
     adoptCurrent?: (entry: WorkspaceNavigationEntry, position: number) => void;
     traverse?: (direction: -1 | 1) => void;
     /** The browser retains entry positions across reloads; native transports use the local history. */
@@ -258,7 +259,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
         return { tabId: tab.id, groupId: group.id, target: tab.target, sectionPathname,
             ...(tab.temporaryOpener ? { temporaryOpener: tab.temporaryOpener } : {}) };
     };
-    const visit = (replace = false, projectUrl = true, forceProjection = false, section?: 'select' | 'clear', retainedFromTabId?: string, temporaryPage?: WorkspaceTemporaryPageTransition) => {
+    const visit = (replace = false, projectUrl = true, forceProjection = false, section?: 'select' | 'clear', retainedFromTabId?: string, transition?: WorkspacePageTransition) => {
         const target = focusedEntry().target;
         const catalog = input.getCatalog();
         const pathname = hrefForDestinationRef(catalog, target)?.split(/[?#]/, 1)[0] ?? null;
@@ -276,7 +277,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
         history = next;
         if (projectUrl) {
             const href = hrefForDestinationRef(input.getCatalog(), entry.target);
-            if (href) input.transport.commit(href, entry, replace || unchanged, history.index, temporaryPage);
+            if (href) input.transport.commit(href, entry, replace || unchanged, history.index, transition);
         } else input.transport.adoptCurrent?.(entry, history.index);
         if (!unchanged || sectionChanged) input.onChange();
     };
@@ -561,7 +562,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
             const retainedFromTabId = options.retainedFromTabId ?? (options.retainOverlaySource ? sourceTab?.id : undefined);
             visit(options.replace, projectUrl, true, options.section ? 'select' : undefined,
                 history.entries[history.index]?.tabId === retainedFromTabId ? retainedFromTabId : undefined,
-                temporaryPage ? 'open' : undefined);
+                'open');
             options.onOpened?.();
             return true;
         },

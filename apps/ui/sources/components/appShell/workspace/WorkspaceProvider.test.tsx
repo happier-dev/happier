@@ -131,7 +131,7 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     const module = createExpoRouterMock({ pathname: () => boundary.pathname, params: () => boundary.params,
         segments: () => boundary.segments ?? boundary.pathname.split('/').filter(Boolean),
-        router: { replace: (href: unknown) => { boundary.mirrors.push(String(href)); } } }).module;
+        router: { replace: (href: unknown) => { boundary.mirrors.push(String(href)); }, push: (href: unknown) => { boundary.mirrors.push(String(href)); } } }).module;
     // Expo is the navigator boundary. Observe whether its admitted options mount a modal scene;
     // workspace admission, hydration, route entries and destination resolution remain real.
     return { ...module, Stack: Object.assign((props: React.ComponentProps<typeof module.Stack>) => {
