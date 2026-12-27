@@ -7,6 +7,7 @@ import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationInputV1Schema, Manage
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isMachineCliSignIn, MANAGED_PAIRING_SIGN_IN_METHOD } from '@/app/auth/accountSignIns';
+import { readCurrentPairingBinding } from '@/app/auth/managedTerminalEnrollment';
 import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
@@ -1032,13 +1033,12 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     && retained.machineId === pairingApproval.machineId && retained.installationId === pairingApproval.installationId;
                 if (!retainedMatches) {
                     if (retained) {
-                        if (request.externalActionEffectActionId !== MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
-                            || (retained.requestId !== correlation.requestId && retained.requestId !== readManagedSettledRebuildRequestId(row))) {
+                        if (request.externalActionEffectActionId !== MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) {
                             throw new ManagedMachineError('enrollment_retired');
                         }
                         const signIn = await tx.accountSignIn.findUnique({ where: { id: retained.terminalAuthRequestId }, select: { id: true } });
                         if (signIn) {
-                            if (!await consumeUnclaimedTerminalAuthRequestInTx(tx, signIn.id, 'replace')) {
+                            if (readCurrentPairingBinding(row) && !await consumeUnclaimedTerminalAuthRequestInTx(tx, signIn.id, 'replace')) {
                                 throw new ManagedMachineError('enrollment_retired');
                             }
                             await revokePendingManagedPairingInTx(tx, row);

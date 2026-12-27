@@ -25,7 +25,7 @@ function isPendingManagedEnrollment(row: StoredManagedMachine, accountId: string
         && row.archivedAt === null && row.enrolledMachineId === null;
 }
 
-function readCurrentPairingBinding(row: StoredManagedMachine) {
+export function readCurrentPairingBinding(row: StoredManagedMachine) {
     const binding = readManagedPairingBinding(row.admittedInput);
     return binding && (binding.requestId === row.admittedActionRequestId || binding.requestId === readManagedSettledRebuildRequestId(row))
         ? binding : null;

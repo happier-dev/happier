@@ -11,7 +11,7 @@ import { tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/
 import { TerminalApprovalSuccessSchema } from '@happier-dev/protocol/auth/terminalApproval';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
@@ -731,6 +731,39 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         const machines = await db.machine.findMany({ where: { accountId: f.account.id }, select: { id: true, replacedByMachineId: true } });
         expect(resolveCanonicalMachineId(first.machineId, machines)).toMatchObject({ machineId: second.machineId, reason: 'replacement' });
         expect((await register(f, first, firstToken)).statusCode).not.toBe(200);
+    });
+
+    it.each(['unclaimed', 'claimed'] as const)('retries a rebuilt computer after Keep supersedes its %s pairing', async claimState => {
+        const f = await fixture();
+        const original = await f.guest();
+        await accept(f, original);
+        await enroll(f, original);
+
+        const rebuilt = await rebuild(f);
+        const replacement = await f.guest();
+        const approved = await f.approveViaRebuild(replacement, rebuilt);
+        expect(approved.statusCode, approved.body).toBe(200);
+        const retired = await readBinding(f);
+        expect(retired).toMatchObject({ requestId: rebuilt.requestId, machineId: replacement.machineId });
+        const oldToken = claimState === 'claimed' ? await claimToken(f, replacement) : undefined;
+
+        await admitManagedControl({ actorAccountId: f.account.id, custodianAccountId: f.account.id, input: {
+            action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId,
+                managedId: rebuilt.managedId, expectedIntentRevision: rebuilt.expectedIntentRevision,
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } });
+        f.correlation.expectedIntentRevision = rebuilt.expectedIntentRevision + 1;
+        const lateClaim = await claim(f, replacement);
+        expect(lateClaim.statusCode, lateClaim.body).toBe(410);
+        expect(lateClaim.json()).toEqual({ error: 'consumed' });
+
+        const next = await f.guest();
+        const retried = await f.approveViaRetry(next);
+        expect(retried.statusCode, retried.body).toBe(200);
+        await enroll(f, next);
+        expect(await db.accountSignIn.findUnique({ where: { id: retired!.terminalAuthRequestId } })).toBeNull();
+        if (oldToken) expect((await register(f, replacement, oldToken, { managedEnrollment: { ...f.correlation, ...rebuilt } })).statusCode).toBe(401);
+        expect((await claim(f, replacement)).json()).not.toHaveProperty('token');
+        expect(await db.machine.findUnique({ where: { id: replacement.machineId } })).toBeNull();
     });
 
     it('keeps the Machine of a rebuilt computer whose installation outlived the container', async () => {
