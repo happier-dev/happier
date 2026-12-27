@@ -407,7 +407,6 @@ const refusedToolEnd: Partial<Record<string, (vendor: SimulatedEngine['vendor'])
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
   // Its plan is a to-do list, a tool call; a Run without a Session keeps no record of its tool calls.
   'Kilo, background Run: shows the drafted plan (conversation recorded': '5',
-  // The retained Run host reinterprets native completion or cancellation after a denied tool.
 };
 
 /** The processes that were started for this conversation's folder: the Agent and what holds it. */
