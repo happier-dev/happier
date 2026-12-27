@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { writeSync } from 'node:fs';
 import { createDaemonMcpRequestAuthForTest } from './connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
 import { homedir, hostname } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -1502,7 +1502,7 @@ export async function startDaemon(
       });
       return (await terminalHostAdapterInventoryPromise).adapters;
     };
-    const skillStore = createSkillStore({ happyHomeDir: configuration.happyHomeDir,
+    const skillStore = createSkillStore({ happyHomeDir: configuration.happyHomeDir, scopeId: basename(dirname(configuration.daemonStateFile)),
       readLibraryDigests: () => readSkillLibraryDigests(credentials) });
     const skillUsageRecorder = createSkillUsageRecorder({ credentials, signal: homeTransportCancellation.signal });
     const [startupProcessMarkers] = await Promise.all([

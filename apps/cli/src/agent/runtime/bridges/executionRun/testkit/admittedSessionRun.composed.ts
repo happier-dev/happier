@@ -1405,7 +1405,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     if (skillsScenario) {
       const opened = nativeOpen.mock.calls[0]?.[0];
       expect(opened?.cwd).toBe(runDirectory);
-      expect(opened?.skills?.pluginRoot).toBe(join(directory, 'skills', 'sessions', 'admitted-session', 'runs', runId!));
+      expect(opened?.skills?.pluginRoot).toBe(join(directory, 'skills', 'scopes', 'default', 'sessions', 'admitted-session', 'runs', runId!));
       expect(opened?.skills?.items).toEqual([expect.objectContaining({ skillId: 'skill-child', name: 'child' })]);
       expect(await readFile(join(opened!.skills!.skillsRoot, 'child', 'references', 'note.md'), 'utf8')).toBe('child supporting file');
     }

@@ -15,7 +15,7 @@ async function fixture(
 ) {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-impl-p3b-store-exit-')); roots.push(happyHomeDir);
     const sessionId = 'PID-424242'; const pid = 424242;
-    const pluginRoot = join(happyHomeDir, 'skills', 'sessions', sessionId);
+    const pluginRoot = join(happyHomeDir, 'skills', 'scopes', 'default', 'sessions', sessionId);
     await mkdir(pluginRoot, { recursive: true });
     await writeFile(join(pluginRoot, 'session.json'), JSON.stringify({ items: [] }));
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: sessionId, startedBy: 'terminal' };

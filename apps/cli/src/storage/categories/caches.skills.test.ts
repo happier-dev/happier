@@ -13,7 +13,7 @@ it('projects each skill cache entry from session manifest roots and fails closed
     const liveDigest = 'a'.repeat(64); const unusedDigest = 'b'.repeat(64);
     const livePath = join(happyHomeDir, 'skills', 'cache', liveDigest);
     const unusedPath = join(happyHomeDir, 'skills', 'cache', unusedDigest);
-    const sessionRoot = join(happyHomeDir, 'skills', 'sessions', 'session-one');
+    const sessionRoot = join(happyHomeDir, 'skills', 'scopes', 'default', 'sessions', 'session-one');
     await Promise.all([livePath, unusedPath, sessionRoot].map(path => mkdir(path, { recursive: true })));
     const manifestPath = join(sessionRoot, 'session.json');
     await writeFile(manifestPath, JSON.stringify({ items: [{ skillId: 'guide', name: 'guide', digest: `sha256:${liveDigest}` }] }));

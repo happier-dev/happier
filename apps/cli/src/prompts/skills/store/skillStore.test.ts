@@ -176,7 +176,7 @@ describe('daemon skill store', () => {
         const sessionNamedRuns = await f.ensure('runs');
         const attached = await f.ensure('runs/runs/attached-run');
         const detached = await f.ensure('runs/detached-run');
-        await mkdir(join(f.happyHomeDir, 'skills', 'runs', 'interrupted-run'));
+        await mkdir(join(f.happyHomeDir, 'skills', 'scopes', 'default', 'runs', 'interrupted-run'));
         const roots = await f.store.readLiveSkillCachePaths();
         // An interrupted detached write remains fail-closed until startup owns
         // its private Run root and clears it before the ordinary census.
@@ -185,12 +185,12 @@ describe('daemon skill store', () => {
         // their private root cannot be re-adopted as Session material.
         await f.store.reconcileSkillSessionDirs({ liveSessionIds: null, libraryDigests: [] });
         await expect(lstat(detached.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
-        await expect(lstat(join(f.happyHomeDir, 'skills', 'runs', 'interrupted-run'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(lstat(join(f.happyHomeDir, 'skills', 'scopes', 'default', 'runs', 'interrupted-run'))).rejects.toMatchObject({ code: 'ENOENT' });
         expect(await lstat(live.pluginRoot)).toBeDefined();
         expect(await lstat(sessionNamedRuns.pluginRoot)).toBeDefined();
         expect(await lstat(attached.pluginRoot)).toBeDefined();
         const detachedAfterUnavailableCensus = await f.ensure('runs/detached-run');
-        await mkdir(join(f.happyHomeDir, 'skills', 'runs', 'interrupted-run'));
+        await mkdir(join(f.happyHomeDir, 'skills', 'scopes', 'default', 'runs', 'interrupted-run'));
         await f.store.reconcileSkillSessionDirs({ liveSessionIds: ['live-session', 'runs'], libraryDigests: [] });
         const reconciledRoots = await f.store.readLiveSkillCachePaths();
         expect(reconciledRoots.reliable).toBe(true);
@@ -199,10 +199,28 @@ describe('daemon skill store', () => {
         expect(await lstat(sessionNamedRuns.pluginRoot)).toBeDefined();
         expect(await lstat(attached.pluginRoot)).toBeDefined();
         await expect(lstat(detachedAfterUnavailableCensus.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
-        await expect(lstat(join(f.happyHomeDir, 'skills', 'runs', 'interrupted-run'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(lstat(join(f.happyHomeDir, 'skills', 'scopes', 'default', 'runs', 'interrupted-run'))).rejects.toMatchObject({ code: 'ENOENT' });
         const released = await f.ensure('runs/released-run');
         await f.store.releaseSkillSessionDirs('runs/released-run');
         await expect(lstat(released.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+    it("leaves another Home's working Sessions and Runs alone when a daemon starts", async () => {
+        const happyHomeDir = await realpath(await mkdtemp(join(tmpdir(), 'happier-skill-store-homes-')));
+        scratch.push(happyHomeDir);
+        const homeA = createSkillStore({ happyHomeDir, scopeId: 'home-a' });
+        const homeB = createSkillStore({ happyHomeDir, scopeId: 'home-b' });
+        const open = (store: typeof homeA, ownerKey: string, item: SkillSessionDirItem) =>
+            store.ensureSkillSessionDir({ ownerKey, items: [item], nativeDisables: [] });
+        const [sessionA, runA] = await Promise.all([open(homeA, 'session-a', skill('session-a')), open(homeA, 'runs/run-a', skill('run-a'))]);
+        const [sessionB, runB] = await Promise.all([open(homeB, 'session-b', skill('session-b')), open(homeB, 'runs/run-b', skill('run-b'))]);
+        await homeB.reconcileSkillSessionDirs({ liveSessionIds: [], libraryDigests: [] });
+        await expect(lstat(sessionB.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(lstat(runB.pluginRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+        for (const [delivered, content] of [[sessionA, 'Use session-a'], [runA, 'Use run-a']] as const) {
+            expect(await readFile(join(delivered.items[0]!.directory, 'SKILL.md'), 'utf8')).toBe(content);
+            // Supporting files live in the store both Homes share.
+            expect(await readFile(join(delivered.items[0]!.directory, 'scripts', 'run.sh'), 'utf8')).toContain('echo guide');
+        }
     });
     it('publishes discoverable entrypoint files at source folders and repairs old linked entrypoints', async () => {
         const f = await fixture();

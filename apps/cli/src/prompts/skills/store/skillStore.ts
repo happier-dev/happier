@@ -94,30 +94,37 @@ async function readManifest(path: string): Promise<readonly SkillSessionItem[] |
     } catch { return null; }
 }
 
-export function createSkillStore(input: Readonly<{ happyHomeDir: string; platform?: NodeJS.Platform;
+/**
+ * Daemons of several Homes share this store on one computer. Skill contents are common to all of them;
+ * `scopeId` names the daemon whose Session and Run folders this store creates and retires.
+ */
+export function createSkillStore(input: Readonly<{ happyHomeDir: string; scopeId?: string; platform?: NodeJS.Platform;
     readLibraryDigests?: () => Promise<readonly string[] | null> }>) {
-    const root = join(input.happyHomeDir, 'skills'); const cache = join(root, 'cache'); const sessions = join(root, 'sessions');
+    const root = join(input.happyHomeDir, 'skills'); const cache = join(root, 'cache'); const scopes = join(root, 'scopes');
+    const ownScope = segment.parse(input.scopeId ?? 'default');
     const platform = input.platform ?? process.platform;
     let pending: Promise<unknown> = Promise.resolve();
     const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
         const result = pending.then(operation); pending = result.catch(() => {}); return result;
     };
-    const ownerDirectory = (ownerKey: string) => {
+    const ownerDirectory = (ownerKey: string, scope = ownScope) => {
         const parts = SkillOwnerKeySchema.parse(ownerKey).split('/');
-        return skillOwnerKind(ownerKey) === 'detached_run' ? join(root, ...parts) : join(sessions, ...parts);
+        return skillOwnerKind(ownerKey) === 'detached_run' ? join(scopes, scope, ...parts) : join(scopes, scope, 'sessions', ...parts);
     };
     const cacheDirectory = (digest: string) => join(cache, digestSchema.parse(digest).slice(7));
 
+    /** Every scope's folders keep the shared contents alive. */
+    const ownersOfKind = async (kind: 'sessions' | 'runs') => (await mapWithConcurrency(await directoryEntries(scopes), SKILL_STORE_FS_CONCURRENCY,
+        async scope => (await directoryEntries(join(scopes, scope, kind))).map(id => ({ scope, id })))).flat();
     const readRoots = async (): Promise<SkillCachePaths> => {
         const paths = new Set<string>();
         try {
-            const sessionIds = await directoryEntries(sessions);
-            const sessionResults = await mapWithConcurrency(sessionIds, SKILL_STORE_FS_CONCURRENCY, async sessionId => {
-                const sessionRoot = ownerDirectory(sessionId);
+            const sessionResults = await mapWithConcurrency(await ownersOfKind('sessions'), SKILL_STORE_FS_CONCURRENCY, async ({ scope, id: sessionId }) => {
+                const sessionRoot = ownerDirectory(sessionId, scope);
                 const manifests = [join(sessionRoot, 'session.json')];
                 const runs = join(sessionRoot, 'runs');
                 for (const runId of await directoryEntries(runs)) {
-                    manifests.push(join(ownerDirectory(`${sessionId}/runs/${runId}`), 'session.json'));
+                    manifests.push(join(ownerDirectory(`${sessionId}/runs/${runId}`, scope), 'session.json'));
                 }
                 const manifestResults = await mapWithConcurrency(manifests, SKILL_STORE_FS_CONCURRENCY, async (path, index) => {
                     // A Run can be admitted before its parent's first skill plan exists.
@@ -136,8 +143,8 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
                 }
                 return { reliable: true as const, sessionRoot, hasMarked, digests };
             });
-            const detachedRunResults = await mapWithConcurrency(await directoryEntries(join(root, 'runs')), SKILL_STORE_FS_CONCURRENCY, async runId => {
-                const runRoot = ownerDirectory(`runs/${runId}`);
+            const detachedRunResults = await mapWithConcurrency(await ownersOfKind('runs'), SKILL_STORE_FS_CONCURRENCY, async ({ scope, id: runId }) => {
+                const runRoot = ownerDirectory(`runs/${runId}`, scope);
                 const items = await readManifest(join(runRoot, 'session.json'));
                 if (!items) return { reliable: false as const };
                 return { reliable: true as const, runRoot, digests: items.map(item => cacheDirectory(item.digest)) };
@@ -346,7 +353,7 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
             // Detached Runs never resume through daemon re-adoption. Retire their
             // private scratch root before inspecting manifests: a crash may have
             // happened between creating its directory and publishing session.json.
-            await serialize(() => removeOwnedTree(join(root, 'runs')));
+            await serialize(() => removeOwnedTree(join(scopes, ownScope, 'runs')));
             if (request.liveSessionIds === null) return;
             const libraryDigests = await readLibraryDigests(request);
             if (libraryDigests === null) return;
@@ -357,9 +364,9 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
                 const live = new Set(liveSessionIds.map(id => segment.parse(id)));
                 // Inventory uncertainty prevents both folder deletion and the subsequent cache sweep.
                 if (!(await readRoots()).reliable) return;
-                const staleSessionDirs = (await directoryEntries(sessions))
+                const staleSessionDirs = (await directoryEntries(join(scopes, ownScope, 'sessions')))
                     .filter(sessionId => !live.has(sessionId))
-                    .map(ownerDirectory);
+                    .map(sessionId => ownerDirectory(sessionId));
                 if (staleSessionDirs.length > 0) {
                     await mapWithConcurrency(staleSessionDirs, SKILL_STORE_FS_CONCURRENCY, removeOwnedTree);
                 }
