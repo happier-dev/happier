@@ -319,6 +319,18 @@ describe("plugin webhook retention and explicit discard", () => {
         });
     });
 
+    it("shares one allowance between payloads, compact metadata and tombstones", async () => {
+        const now = new Date("2026-08-10T00:00:00.000Z");
+        await createDelivery({ suffix: "b", state: "dead_letter", now, payloadPurgeAt: now });
+        await createDelivery({ suffix: "c", state: "succeeded", now, metadataDeleteAt: now });
+        const purge = async () => {
+            const { payloadsPurged, metadataDeleted, tombstonesDeleted } = await purgeExpiredPluginWebhookDeliveriesV1({ now, batchSize: 1 });
+            return payloadsPurged + metadataDeleted + tombstonesDeleted;
+        };
+
+        expect([await purge(), await purge(), await purge()]).toEqual([1, 1, 0]);
+    });
+
     it("keeps a detached shared-installation tombstone through its cooling horizon and purges it at the exact deadline", async () => {
         const now = new Date("2026-08-17T00:00:00.000Z");
         const route = await db.pluginWebhookRoute.create({

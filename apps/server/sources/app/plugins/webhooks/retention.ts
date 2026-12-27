@@ -230,6 +230,7 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
 
     const expiredPayload = { state: "dead_letter", payloadBytes: { gt: 0n }, payloadPurgeAt: { lte: now } };
     const expiredMetadata = { state: { in: ["succeeded", "dead_letter", "discarded"] }, payloadBytes: 0n, metadataDeleteAt: { lte: now } };
+    // One pass changes at most `batchSize` rows, whatever their kind.
     const candidates = await inReadSnapshot(async (tx) => {
         const expiredPayloadRows = await tx.pluginWebhookDelivery.findMany({
             where: expiredPayload,
@@ -240,7 +241,7 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
         const expiredMetadataRows = await tx.pluginWebhookDelivery.findMany({
             where: expiredMetadata,
             orderBy: [{ metadataDeleteAt: "asc" }, { id: "asc" }],
-            take: batchSize,
+            take: batchSize - expiredPayloadRows.length,
             select: { id: true, accountId: true },
         });
         // The detached row is a closed replay-isolation tombstone, not a generic orphan.
@@ -248,7 +249,7 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
         const expiredTombstones = await tx.pluginWebhookEndpoint.findMany({
             where: expiredDetachedSharedTombstoneWhereV1(now),
             orderBy: [{ tombstoneExpiresAt: "asc" }, { id: "asc" }],
-            take: batchSize,
+            take: batchSize - expiredPayloadRows.length - expiredMetadataRows.length,
             select: { id: true },
         });
         return { expiredPayloadRows, expiredMetadataRows, expiredTombstones };

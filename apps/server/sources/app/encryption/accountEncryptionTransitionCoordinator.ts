@@ -1190,6 +1190,8 @@ async function closeAccountEncryptionTransitionInTx(params: Readonly<{
     terminalStatus: AccountEncryptionTransitionTerminalStatus;
     now: Date;
     requireExpired: boolean;
+    /** Fewer staged rows than a full cleanup chunk, when the caller's own limit is lower. */
+    maxStageCount?: number;
 }>): Promise<AccountEncryptionTransitionCloseResult> {
     const fence = await acquireAccountEncryptionTransitionFenceInTx(
         params.tx,
@@ -1199,14 +1201,15 @@ async function closeAccountEncryptionTransitionInTx(params: Readonly<{
     if (fence.status === "account_not_found") {
         return { closed: false, removedStageCount: 0 };
     }
+    const cleanupBatchSize = Math.min(params.maxStageCount ?? Infinity, ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE.cleanupBatchSize);
     const stageRows = await params.tx.accountEncryptionTransitionCollectionStage.findMany({
         where: { transitionId: params.transitionId },
         orderBy: { id: "asc" },
-        take: ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE.cleanupBatchSize + 1,
+        take: cleanupBatchSize + 1,
         select: { id: true },
     });
     const collectionCleanupIds = stageRows
-        .slice(0, ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE.cleanupBatchSize)
+        .slice(0, cleanupBatchSize)
         .map((stage) => stage.id);
     let automationCleanupIds: readonly string[] = [];
     let hasMoreStages = stageRows.length > collectionCleanupIds.length;
@@ -1215,12 +1218,12 @@ async function closeAccountEncryptionTransitionInTx(params: Readonly<{
             await listAccountEncryptionTransitionAutomationStageIdsForCleanupInTx(
                 params.tx,
                 params.transitionId,
-                ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE.cleanupBatchSize
+                cleanupBatchSize
                     - collectionCleanupIds.length + 1,
             );
         const permitted = Math.max(
             0,
-            ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE.cleanupBatchSize
+            cleanupBatchSize
                 - collectionCleanupIds.length,
         );
         hasMoreStages = automationCleanupIds.length > permitted;
@@ -1299,6 +1302,7 @@ async function expireAccountEncryptionTransitionInTx(
     tx: Tx,
     transitionId: string,
     now: Date,
+    maxStageCount?: number,
 ): Promise<AccountEncryptionTransitionCloseResult> {
     const transition = await tx.accountEncryptionTransition.findUnique({
         where: { id: transitionId },
@@ -1312,6 +1316,7 @@ async function expireAccountEncryptionTransitionInTx(
         now,
         terminalStatus: "expired",
         requireExpired: true,
+        maxStageCount,
     });
 }
 
@@ -1347,6 +1352,7 @@ export async function cleanupExpiredAccountEncryptionTransitionsInTx(
         additionalAccountIds?: readonly string[];
         /** Composed transitions must enter their complete cohort exclusively. */
         admissionIntent?: "exclusive";
+        maxStageCount?: number;
     }>,
 ): Promise<Readonly<{ expiredTransitionCount: number; removedStageCount: number }>> {
     const now = resolveTransitionNow(params.now);
@@ -1372,6 +1378,7 @@ export async function cleanupExpiredAccountEncryptionTransitionsInTx(
         params.tx,
         expired.id,
         now,
+        params.maxStageCount,
     );
     return {
         expiredTransitionCount: result.closed ? 1 : 0,
@@ -1384,11 +1391,11 @@ export async function cleanupExpiredAccountEncryptionTransitionsInTx(
  * owner. The incumbent worker lifecycle calls this on startup and interval;
  * this function itself owns no timer, cursor, or secondary cleanup state.
  */
-export async function cleanupExpiredAccountEncryptionTransitions(): Promise<
+export async function cleanupExpiredAccountEncryptionTransitions(params: Readonly<{ maxStageCount: number }>): Promise<
     Readonly<{ expiredTransitionCount: number; removedStageCount: number }>
 > {
     return await inTx(async (tx) => (
-        await cleanupExpiredAccountEncryptionTransitionsInTx({ tx })
+        await cleanupExpiredAccountEncryptionTransitionsInTx({ tx, ...params })
     ));
 }
 

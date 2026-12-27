@@ -160,7 +160,7 @@ HAPPIER_SERVER_RETENTION__DRY_RUN=1
   - hard cap per rule for actual deletions in one sweep
   - default: `100000`
 - `HAPPIER_SERVER_RETENTION__MAX_CANDIDATES_PER_RULE_PER_RUN`
-  - hard cap on candidate records examined by one rule in one sweep
+  - hard cap on candidates examined by one rule in one sweep. For a provider account's usage history a candidate is one stored day, not one reading
   - default: `10000`
 - `HAPPIER_SERVER_RETENTION__SWEEP_TIME_BUDGET_MS`
   - wall-time budget shared by the complete sweep

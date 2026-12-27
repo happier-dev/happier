@@ -161,10 +161,10 @@ export function createIntrinsicExpiryRetentionRules(forwardManagedPluginWebhook?
                 examined: result.examined,
             };
         }, true),
-        intrinsicRule('accountEncryptionTransitionExpiry', async () => {
+        intrinsicRule('accountEncryptionTransitionExpiry', async (batchSize) => {
             // One bounded chunk of the earliest expired transition per call; the sweep
             // calls again while a chunk made progress.
-            const result = await cleanupExpiredAccountEncryptionTransitions();
+            const result = await cleanupExpiredAccountEncryptionTransitions({ maxStageCount: batchSize });
             const changed = result.expiredTransitionCount + result.removedStageCount;
             return { changed, full: changed > 0 };
         }),
