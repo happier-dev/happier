@@ -5,6 +5,7 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedServiceNativeLifecycleV1 } from '@happier-dev/plugin-sdk/managed-services';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { composeEnvironmentEntriesV1 } from '@happier-dev/protocol/deployments/composeEnvironmentV1';
 import { normalizeStoredComposeDefinitionInput, parseNativeComposeSource } from '@/workspaces/projectSetup/nativeComposeSource';
 
 type Source = Extract<Awaited<ReturnType<NonNullable<ManagedServiceNativeLifecycleV1['composeSource']>>>, { kind: 'ready' }>['source'];
@@ -130,7 +131,7 @@ export async function captureNativeComposeDefinition(input: Readonly<{
         const keys = inventoryServices[serviceName];
         if (!record(service) || !record(keys) || keys.environment !== undefined && !record(keys.environment)) unavailable();
         if (Array.isArray(service.profiles)) for (const profile of service.profiles) if (typeof profile === 'string') availableProfiles.add(profile);
-        const originalEnvironment = record(service.environment) ? service.environment : {};
+        const originalEnvironment = Object.fromEntries(composeEnvironmentEntriesV1(service.environment));
         const fileEnvironment = keys.environment ?? {};
         const names = new Set([...Object.keys(originalEnvironment), ...Object.keys(fileEnvironment)]);
         for (const name of names) environmentNameCounts.set(name, (environmentNameCounts.get(name) ?? 0) + 1);

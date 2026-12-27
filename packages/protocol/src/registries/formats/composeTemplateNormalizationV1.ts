@@ -1,5 +1,6 @@
 import { parseDocument, stringify } from 'yaml';
 import { DeploymentTemplateV1Schema, type DeploymentTemplateV1 } from '../../plugins/contributions/deploymentTemplates.js';
+import { composeEnvironmentEntriesV1 } from '../../deployments/composeEnvironmentV1.js';
 import { replaceComposeInterpolationV1 } from '../../deployments/composeInterpolationV1.js';
 import { WorkspaceManifestRelativePathSchema } from '../../workspaces/manifestSchema.js';
 
@@ -36,14 +37,6 @@ function routeKey(key: string): Readonly<{ alias: string; port?: number }> | und
   const match = /^SERVICE_(?:URL|FQDN)_(.+?)(?:_(\d+))?$/.exec(key);
   if (!match) return undefined;
   return { alias: match[1]!, ...(match[2] ? { port: Number(match[2]) } : {}) };
-}
-function environmentEntries(value: unknown): Array<[string, unknown]> {
-  if (Array.isArray(value)) return value.flatMap(entry => {
-    if (typeof entry !== 'string') return [];
-    const separator = entry.indexOf('=');
-    return [[separator < 0 ? entry : entry.slice(0, separator), separator < 0 ? null : entry.slice(separator + 1)]];
-  });
-  return Object.entries(templateRecordV1(value) ?? {});
 }
 function evidencedPorts(service: Record<string, unknown>, header: Record<string, string>): number[] {
   const ports = new Set<number>();
@@ -141,7 +134,7 @@ export function normalizeComposeTemplateV1(input: Readonly<{ document: string; t
   for (const [serviceName, rawService] of Object.entries(services)) {
     const service = templateRecordV1(rawService);
     if (!service) { issue(`services.${serviceName}`, 'invalid_service'); continue; }
-    for (const [key, value] of environmentEntries(service.environment)) {
+    for (const [key, value] of composeEnvironmentEntriesV1(service.environment)) {
       const route = routeKey(key);
       if (!route || value !== null && value !== undefined && value !== '') continue;
       const ports = route.port === undefined ? evidencedPorts(service, header) : [route.port];
@@ -196,7 +189,7 @@ export function normalizeComposeTemplateV1(input: Readonly<{ document: string; t
     delete service.minversion;
     if (service.env_file !== undefined) issue(`services.${serviceName}.env_file`, 'sidecar_file_requires_review');
     const environment: Record<string, unknown> = {};
-    for (const [key, value] of environmentEntries(service.environment)) {
+    for (const [key, value] of composeEnvironmentEntriesV1(service.environment)) {
       if (routeKey(key) && (value === null || value === undefined || value === '')) continue;
       if (value === null || value === undefined) {
         ensureVariable(key, { service: serviceName, path: ['environment', key] });

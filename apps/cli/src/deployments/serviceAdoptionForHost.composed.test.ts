@@ -68,7 +68,7 @@ describe('watched Compose adoption through the Action host', () => {
         const ids = ['a'.repeat(64), 'b'.repeat(64)];
         const model = { name: 'existing-production', services: { web: { image: 'example/web:1',
             command: 'connect https://${PASSWORD:-default-private}@example',
-            environment: { ODD: 'literal-private', INHERITED: null, K: 'native-web-private' }, env_file: ['private.env'],
+            environment: ['ODD=literal-private=a', 'INHERITED', 'K=${PASSWORD}'], env_file: ['private.env'],
             volumes: [{ type: 'bind', source: join(root, 'data'), target: '/data' }] },
             worker: { image: 'example/worker:1', profiles: ['jobs'], env_file: ['worker.env'] } }, volumes: { state: { name: 'existing-production_state' } } };
         await writeFile(composePath, JSON.stringify(model));
@@ -81,7 +81,7 @@ fs.appendFileSync(${JSON.stringify(callsPath)},JSON.stringify({args,profiles:pro
 if(args.includes('info'))process.stdout.write(args.includes('{{.ID}}')?'engine-a':JSON.stringify({ID:'engine-a',OSType:'linux',Architecture:'x86_64'}));
 else if(args[0]==='ps')process.stdout.write(ids.join('\\n'));
 else if(args[0]==='inspect')process.stdout.write(JSON.stringify(ids.map((Id,i)=>({Id,Image:'sha256:'+'c'.repeat(64),Config:{Labels:{'com.docker.compose.project':'existing-production','com.docker.compose.service':i?'worker':'web','com.docker.compose.oneoff':'False','com.docker.compose.project.working_dir':${JSON.stringify(root)},'com.docker.compose.project.config_files':${JSON.stringify(composePath)}}},State:{Status:'running'},Mounts:[],NetworkSettings:{Ports:{}}}))));
-else if(args.includes('config')){if(process.env.COMPOSE_PROFILES!=='')process.exit(22);process.stdout.write(JSON.stringify(args.includes('--variables')?{PASSWORD:{Name:'PASSWORD',Required:false,DefaultValue:'default-private'}}:args.includes('--no-env-resolution')?${JSON.stringify(model)}:{services:{web:{environment:{ODD:'literal-private',INHERITED:null,UNUSUAL:'envfile-private'}},worker:{environment:{K:'native-worker-private'}}}}));}
+else if(args.includes('config')){if(process.env.COMPOSE_PROFILES!=='')process.exit(22);process.stdout.write(JSON.stringify(args.includes('--variables')?{PASSWORD:{Name:'PASSWORD',Required:false,DefaultValue:'default-private'}}:args.includes('--no-env-resolution')?${JSON.stringify(model)}:{services:{web:{environment:{UNUSUAL:'envfile-private'}},worker:{environment:{K:'native-worker-private'}}}}));}
 else process.exit(23);
 `, { mode: 0o700 });
         vi.stubEnv('PATH', `${root}${delimiter}${process.env.PATH ?? ''}`);
@@ -310,8 +310,12 @@ else process.exit(23);
                 actionRequestId: 'collapsed-binding-request', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) });
             expect(collapsed).toMatchObject({ ok: false, errorCode: 'secret_binding_required' });
             expect(review.variables.map(row => row.name)).toEqual(['INHERITED', 'ODD', 'PASSWORD', 'UNUSUAL', 'web_K', 'worker_K']);
+            expect(review.variables).toEqual(expect.arrayContaining([
+                expect.objectContaining({ name: 'INHERITED', required: false, hasDefault: false }),
+                expect.objectContaining({ name: 'ODD', required: true, hasDefault: true }),
+            ]));
             expect(JSON.parse(review.document).services).toMatchObject({
-                web: { environment: { K: '${web_K:?required}' } },
+                web: { environment: { ODD: '${ODD:?required}', INHERITED: '${INHERITED}', K: '${web_K:?required}' } },
                 worker: { environment: { K: '${worker_K:?required}' } },
             });
             expect(approvals).toMatchObject([{ preview: { hostReviewedContent: review } }]);
@@ -400,7 +404,7 @@ else process.exit(23);
             expect(content.definition).toMatchObject({ kind: 'stored', contentRevision: 1, profiles: [] });
             if (content.definition.kind !== 'stored') throw new Error('Expected stored Compose definition');
             expect(JSON.parse(content.definition.document).services).toMatchObject({
-                web: { environment: { K: '${web_K:?required}' }, volumes: [capturedMount] },
+                web: { environment: { ODD: '${ODD:?required}', INHERITED: '${INHERITED}', K: '${web_K:?required}' }, volumes: [capturedMount] },
                 worker: { environment: { K: '${worker_K:?required}' } },
             });
             // The bindings writer owns persisted addresses; the reviewed values
