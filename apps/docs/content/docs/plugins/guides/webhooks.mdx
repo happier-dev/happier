@@ -142,7 +142,8 @@ Providers without a signed webhook format can POST to an Account endpoint with
 the request. The host queues and seals its body through the ordinary webhook
 delivery path; the handler receives `verified.verifier: 'capabilityUrl_v1'` with
 no signing credential or selected provider header. Handler endpoints accept POST;
-GET returns 405. A handler endpoint becomes Ready after its first accepted delivery.
+GET returns 405. A handler endpoint becomes Ready after its first accepted delivery. An address that
+Happier registers with an MCP server for a Trigger is Ready at once.
 
 For a heartbeat that needs only liveness, declare `delivery: 'recordReceiptOnly'`
 instead of a handler. That endpoint accepts GET and POST and stores only its

@@ -52,7 +52,7 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
     now?: Date;
 }>): Promise<
     | Readonly<{ kind: "requeued"; revision: number }>
-    | Readonly<{ kind: "revisionConflict" | "unavailable" | "replayLimit" }>
+    | Readonly<{ kind: "revisionConflict" | "unavailable" | "endpointUnavailable" | "replayLimit" }>
 > {
     const now = params.now ?? new Date();
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
@@ -80,9 +80,12 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
                 targetPluginVersion: true,
             },
         });
+        if (!current) {
+            const retained = await tx.pluginWebhookDelivery.count({ where: { id: params.deliveryId, accountId: params.accountId } });
+            return { kind: retained > 0 ? "endpointUnavailable" : "unavailable" };
+        }
         if (
-            !current
-            || current.state !== "dead_letter"
+            current.state !== "dead_letter"
             || current.payloadBytes <= 0n
             || current.payloadPurgeAt === null
             || current.payloadPurgeAt.getTime() <= now.getTime()

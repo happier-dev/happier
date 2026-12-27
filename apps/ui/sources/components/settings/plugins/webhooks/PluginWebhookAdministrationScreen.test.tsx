@@ -378,6 +378,7 @@ describe('PluginWebhookAdministrationScreen', () => {
         ['revoke', null, 'approvals.conflictFailure'],
         ['movePending', 'targetMismatch', 'settingsPlugins.webhookAdministration.targetChanged'],
         ['replay', 'replayLimit', 'settingsPlugins.webhookAdministration.replayLimitReached'],
+        ['replay', 'endpointUnavailable', 'settingsPlugins.webhookAdministration.endpointUnavailable'],
         ['discard', 'unavailable', 'settingsPlugins.webhookAdministration.deliveryUnavailable'],
     ] as const)(
         'shows the owner’s reason and recovery when %s is refused',
@@ -391,7 +392,7 @@ describe('PluginWebhookAdministrationScreen', () => {
             vi.mocked(client.executeAction).mockRejectedValue(failure);
             vi.mocked(client.replayDelivery).mockRejectedValue(failure);
             vi.mocked(client.discardDelivery).mockRejectedValue(failure);
-            if (resultKind === 'replayLimit') vi.mocked(client.replayDelivery).mockResolvedValueOnce({ kind: resultKind });
+            if (resultKind === 'replayLimit' || resultKind === 'endpointUnavailable') vi.mocked(client.replayDelivery).mockResolvedValueOnce({ kind: resultKind });
             if (resultKind === 'unavailable') vi.mocked(client.discardDelivery).mockResolvedValueOnce({ kind: resultKind });
             if (resultKind === 'credentialChanged' || resultKind === 'targetMismatch') {
                 vi.mocked(client.executeAction).mockResolvedValueOnce({ kind: resultKind });

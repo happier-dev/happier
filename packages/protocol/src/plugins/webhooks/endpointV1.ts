@@ -671,7 +671,7 @@ export const PluginWebhookDeliveryReplayInputV1Schema = lazyZodSchema(() => z.st
 }));
 export const PluginWebhookDeliveryReplayResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('requeued'), revision: z.number().check(z.int(), z.nonnegative(), z.int()) }),
-  z.strictObject({ kind: z.enum(['revisionConflict', 'unavailable', 'replayLimit']) }),
+  z.strictObject({ kind: z.enum(['revisionConflict', 'unavailable', 'endpointUnavailable', 'replayLimit']) }),
 ]));
 
 export const PluginWebhookDeliveryDiscardInputV1Schema = PluginWebhookDeliveryReplayInputV1Schema;

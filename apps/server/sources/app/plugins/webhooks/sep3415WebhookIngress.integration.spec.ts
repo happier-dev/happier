@@ -1340,6 +1340,11 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             subscribe: async () => ({ subscription: { id: "sub_machine_warn_1", refreshBefore: soonExpiresAt }, requiresMachineOnlySecret: true }),
         });
         expect(machineSub.subscriptionId).toBe("sub_machine_warn_1");
+        // Happier registered both addresses itself, so nothing is left for the person to confirm.
+        for (const id of [homeSub.endpointId, machineSub.endpointId]) {
+            expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id }, select: { providerConfirmedAt: true } }))
+                .toEqual({ providerConfirmedAt: expect.any(Date) });
+        }
 
         // Run the Home maintenance sweep: renews Home-eligible endpoint and warns Machine-secret endpoint.
         const renewedIds: string[] = [];

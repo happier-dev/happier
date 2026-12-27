@@ -66,8 +66,9 @@ export function projectPluginWebhookEndpointBindingAvailabilityV1(
  * The single readiness decision for a generic webhook endpoint binding.
  *
  * Ensure, read, correspondence, and Account status all derive readiness here.
- * An available handler endpoint needs an accepted delivery. An available
- * receipt-only endpoint is ready immediately. This layers provider setup on the binding
+ * An available handler endpoint needs an accepted delivery; an address Happier
+ * registered with an MCP server itself is confirmed by that registration. An
+ * available receipt-only endpoint is ready immediately. This layers provider setup on the binding
  * availability projection that feature attachment also consumes, so no
  * Automation, Channel, or UI consumer keeps a second readiness rule.
  */

@@ -413,7 +413,7 @@ describe("plugin webhook retention and explicit discard", () => {
             })).toMatchObject({ kind: "revoked" });
             const before = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: fixture.delivery.id } });
             const request = { deliveryId: before.id, expectedRevision: before.revision };
-            expect(await post(PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1, request)).toEqual({ kind: "unavailable" });
+            expect(await post(PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1, request)).toEqual({ kind: "endpointUnavailable" });
             expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
             const status = await readPluginWebhookAccountStatusV1({
                 accountId: fixture.account.id, projection: "safe", input: { pageSize: 10, deadLetterPageSize: 10 },

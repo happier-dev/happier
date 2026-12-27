@@ -776,6 +776,8 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
                 where: { id: endpointId },
                 data: {
                     providerRepositoryHookId: subscriptionId,
+                    // The server accepted this address and secret; nothing is left for the person to set up.
+                    providerConfirmedAt: new Date(),
                     routingPolicy: {
                         sep3415Subscription: storedMetadata,
                         ...(cursor !== undefined ? { sep3415ReplayCursor: cursor } : {}),

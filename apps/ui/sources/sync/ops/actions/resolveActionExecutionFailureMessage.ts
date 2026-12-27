@@ -461,6 +461,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
                 return t('settingsPlugins.webhookAdministration.targetIncompatible');
             case 'replayLimit':
                 return t('settingsPlugins.webhookAdministration.replayLimitReached');
+            case 'endpointUnavailable':
+                return t('settingsPlugins.webhookAdministration.endpointUnavailable');
             case 'not_found':
                 // The Home answers this for its own endpoint routes only while plugin webhooks are off.
                 if (cause.phase.startsWith('plugin.webhook.endpoint')) return t('errors.heartbeatPluginWebhooksDisabled');
