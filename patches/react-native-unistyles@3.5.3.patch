@@ -1434,3 +1434,16 @@ index 94b85cc65843cc30b77473f7c6b2441988aa7797..35748f2a8abbb559c5d0cf685ecf7239
      }
  
      reset = () => {
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -38,8 +38,8 @@
+       "default": "./lib/commonjs/mocks.js"
+     },
+     "./components/native/*": {
++      "browser": "./lib/module/components/native/*.js",
+       "import": "./lib/module/components/native/*",
+-      "browser": "./lib/module/components/native/*",
+       "react-native": "./src/components/native/*",
+       "default": "./lib/commonjs/components/native/*"
+     },

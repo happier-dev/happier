@@ -271,7 +271,7 @@ patchedDependencies:
   metro-config@0.88.1: a5bdf2b9dc82c1ff13cfe03ac854b7da10d0c73a61b0bfb28e2ec01a247e6b5b
   metro-file-map@0.88.1: 0c2172e350908951378aae5332d1e78953ef98a788d64780e812a19768922d95
   metro-runtime@0.88.1: eb035437172dc44cb34b6a59ce6ff24f4ea0641228fc94395ed1c77da860e67f
-  metro@0.88.1: 1f5e01e4d286be39343bb1a0cad0263f262a927812ab9ec1deb5477db33fc0b2
+  metro@0.88.1: 2c8a8ca4383dde332d87f588e456d41bf8f4bbaef30c916eb451087086d16cac
   monaco-editor@0.58.0: b8e0e8ae74a4593c644a92d521d7dedf0f136718c8e010b828706d34cec8f2db
   mysql2@3.26.1: 3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02
   powershell-utils@0.2.1: dcc39e0d15eb6086ea123a1e168b13cbd0a93a13c3c906e6d95e0ca48fcc176d
@@ -279,7 +279,7 @@ patchedDependencies:
   react-native-audio-api@0.8.4: 0ff47c646059256885d12b499a96086e9b583689c7f6d0c8adbba02039f635de
   react-native-enriched-markdown@0.5.0: 7ae801c7c03bfff94dd50c7842c55b1c84fefff415862d3d652c4ac57c0ddce5
   react-native-reanimated@4.7.1: 9b747b30ccaea3a2c5351fcdedf3e3dd7dde9b9a6619a118df1daf14b65f8de5
-  react-native-unistyles@3.5.3: f745a982d28a0d2c183b7e8f53b017cebef9d909ef0f6c8182ba821f968b6fd6
+  react-native-unistyles@3.5.3: 5b7dcfc1cbac146005e7870f3076c3bc3007ce96b4007ac6d77b505b93df41d5
   react-native-web@0.21.4: 9351d803fbd21f95956d4fea28a86ae40a49f7bdec9eeff97ccba33260794684
   react-native-worklets@0.13.0: 3926ac8e60bdba52b090777b9423c45801e87c8467b7e7af9246c6820e766af5
   react-native@0.88.2: ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d
@@ -2012,7 +2012,7 @@ importers:
         version: 0.0.31(patch_hash=5b7d09c14652ed9540a884d6a227290488685b394289f542f43c48d2a8aee812)
       '@sentry/react-native':
         specifier: ~8.28.1
-        version: 8.28.1(6c0a0b8e8cf0e19548a070358566beec)
+        version: 8.28.1(b3ec3877b422f58b1283002def08001b)
       '@shopify/react-native-skia':
         specifier: 2.14.0
         version: 2.14.0(951c94b9a00dff668bdff4d1b6a10e68)
@@ -2318,7 +2318,7 @@ importers:
         version: 1.4.1(react-native@0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       react-native-unistyles:
         specifier: 3.5.3
-        version: 3.5.3(patch_hash=f745a982d28a0d2c183b7e8f53b017cebef9d909ef0f6c8182ba821f968b6fd6)(865f464ed317b871f0e8bff891ccb6fb)
+        version: 3.5.3(patch_hash=5b7dcfc1cbac146005e7870f3076c3bc3007ce96b4007ac6d77b505b93df41d5)(865f464ed317b871f0e8bff891ccb6fb)
       react-native-view-shot:
         specifier: 6.1.1
         version: 6.1.1(html2canvas-pro@2.6.6)(react-native@0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
@@ -21200,7 +21200,7 @@ snapshots:
 
   '@expo/metro@58.1.0(supports-color@8.1.1)':
     dependencies:
-      metro: 0.88.1(patch_hash=1f5e01e4d286be39343bb1a0cad0263f262a927812ab9ec1deb5477db33fc0b2)(supports-color@8.1.1)
+      metro: 0.88.1(patch_hash=2c8a8ca4383dde332d87f588e456d41bf8f4bbaef30c916eb451087086d16cac)(supports-color@8.1.1)
       metro-babel-transformer: 0.88.1(supports-color@8.1.1)
       metro-cache: 0.88.1(supports-color@8.1.1)
       metro-cache-key: 0.88.1
@@ -23558,7 +23558,7 @@ snapshots:
       commander: 12.1.0
       debug: 4.4.3(supports-color@8.1.1)
       invariant: 2.2.4
-      metro: 0.88.1(patch_hash=1f5e01e4d286be39343bb1a0cad0263f262a927812ab9ec1deb5477db33fc0b2)(supports-color@8.1.1)
+      metro: 0.88.1(patch_hash=2c8a8ca4383dde332d87f588e456d41bf8f4bbaef30c916eb451087086d16cac)(supports-color@8.1.1)
       semver: 7.8.6
     transitivePeerDependencies:
       - bufferutil
@@ -24146,7 +24146,7 @@ snapshots:
       - '@opentelemetry/exporter-trace-otlp-http'
       - supports-color
 
-  '@sentry/react-native@8.28.1(6c0a0b8e8cf0e19548a070358566beec)':
+  '@sentry/react-native@8.28.1(b3ec3877b422f58b1283002def08001b)':
     dependencies:
       '@sentry/browser': 10.75.2
       '@sentry/bundler-plugins': 10.75.2(rollup@4.68.3)(supports-color@8.1.1)
@@ -24166,7 +24166,7 @@ snapshots:
       expo: 58.1.2(patch_hash=ba2f6795985ca5c2f1e0f45dc65f93fcc71f17196379d3c4b95caa1f2dc86647)(cfcb0618a1ec8e19ab3734c15d54c8dd)
       expo-router: 58.0.35(patch_hash=f4b16eba80938bf5d306b0aeb9d1ca694b1aeb1c26180011cc644ddc5e73db42)(7120807856b1166df6339da5152ca495)
       expo-updates: 58.0.23(patch_hash=ba4d805e66e09c6fe04d33a0776b6515aa56d78803ba15217eada6bce850aaf3)(72087eaf29f577e930697b4ee7c907cd)
-      metro: 0.88.1(patch_hash=1f5e01e4d286be39343bb1a0cad0263f262a927812ab9ec1deb5477db33fc0b2)(supports-color@8.1.1)
+      metro: 0.88.1(patch_hash=2c8a8ca4383dde332d87f588e456d41bf8f4bbaef30c916eb451087086d16cac)(supports-color@8.1.1)
       metro-config: 0.88.1(patch_hash=a5bdf2b9dc82c1ff13cfe03ac854b7da10d0c73a61b0bfb28e2ec01a247e6b5b)(supports-color@8.1.1)
       metro-resolver: 0.88.1
       open: 11.0.4
@@ -29799,7 +29799,7 @@ snapshots:
       connect: 3.7.0(supports-color@8.1.1)
       flow-enums-runtime: 0.0.6
       jest-validate: 29.7.0
-      metro: 0.88.1(patch_hash=1f5e01e4d286be39343bb1a0cad0263f262a927812ab9ec1deb5477db33fc0b2)(supports-color@8.1.1)
+      metro: 0.88.1(patch_hash=2c8a8ca4383dde332d87f588e456d41bf8f4bbaef30c916eb451087086d16cac)(supports-color@8.1.1)
       metro-cache: 0.88.1(supports-color@8.1.1)
       metro-core: 0.88.1
     transitivePeerDependencies:
@@ -29907,7 +29907,7 @@ snapshots:
       '@babel/types': 7.29.8
       '@jridgewell/sourcemap-codec': 1.6.0
       flow-enums-runtime: 0.0.6
-      metro: 0.88.1(patch_hash=1f5e01e4d286be39343bb1a0cad0263f262a927812ab9ec1deb5477db33fc0b2)(supports-color@8.1.1)
+      metro: 0.88.1(patch_hash=2c8a8ca4383dde332d87f588e456d41bf8f4bbaef30c916eb451087086d16cac)(supports-color@8.1.1)
       metro-babel-transformer: 0.88.1(supports-color@8.1.1)
       metro-cache: 0.88.1(supports-color@8.1.1)
       metro-cache-key: 0.88.1
@@ -29920,7 +29920,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  metro@0.88.1(patch_hash=1f5e01e4d286be39343bb1a0cad0263f262a927812ab9ec1deb5477db33fc0b2)(supports-color@8.1.1):
+  metro@0.88.1(patch_hash=2c8a8ca4383dde332d87f588e456d41bf8f4bbaef30c916eb451087086d16cac)(supports-color@8.1.1):
     dependencies:
       '@babel/code-frame': 7.29.0
       '@babel/core': 7.29.17(supports-color@8.1.1)
@@ -31672,7 +31672,7 @@ snapshots:
       react: 19.3.0
       react-native: 0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1)
 
-  react-native-unistyles@3.5.3(patch_hash=f745a982d28a0d2c183b7e8f53b017cebef9d909ef0f6c8182ba821f968b6fd6)(865f464ed317b871f0e8bff891ccb6fb):
+  react-native-unistyles@3.5.3(patch_hash=5b7dcfc1cbac146005e7870f3076c3bc3007ce96b4007ac6d77b505b93df41d5)(865f464ed317b871f0e8bff891ccb6fb):
     dependencies:
       '@babel/types': 7.29.8
       '@react-native/normalize-colors': 0.88.2

@@ -183,7 +183,7 @@ diff --git a/src/Server.js b/src/Server.js
          entryFile,
          revision.prepend,
          revision.graph,
-@@ -952,8 +954,33 @@
+@@ -952,8 +954,38 @@
              this._config.serializer.unstable_inlineDependencyMap,
          },
        );
@@ -202,9 +202,14 @@ diff --git a/src/Server.js b/src/Server.js
 +        const key = JSON.stringify(serializerOptions);
 +        result = responses.get(key);
 +        if (!result) {
-+          result = serialize().then((bundle) =>
-+            Buffer.from(typeof bundle === "string" ? bundle : bundle.code),
-+          ).catch((error) => {
++          result = serialize().then((bundle) => {
++            const buffer = Buffer.from(typeof bundle === "string" ? bundle : bundle.code);
++            // Keep sharing pending work, but retain only the last completed response.
++            // Source URLs can differ arbitrarily even within one graph revision.
++            if (cached.completedKey !== undefined) responses.delete(cached.completedKey);
++            cached.completedKey = key;
++            return buffer;
++          }).catch((error) => {
 +            responses.delete(key);
 +            throw error;
 +          });
