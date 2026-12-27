@@ -211,6 +211,26 @@ describe('Git remote policy at the real repository boundary', { timeout: 30_000 
             expect(await git(cwd, 'ls-remote', 'origin', 'refs/heads/main')).toBe(before);
         });
     });
+    it.each([
+        { local: 'main', tracked: 'fixture', other: false },
+        // A second local branch carries the followed name: its commits are not the ones on screen.
+        { local: 'mine', tracked: 'fixture', other: true },
+    ])('pushes the checked-out $local to the differently named branch it follows', async ({ local, tracked, other }) => {
+        await withRepository(async ({ cwd, context }) => {
+            await git(cwd, 'remote', 'rename', 'origin', 'team/upstream');
+            await git(cwd, 'push', 'team/upstream', `main:refs/heads/${tracked}`);
+            if (other) await git(cwd, 'branch', tracked);
+            if (local !== 'main') await git(cwd, 'checkout', '-b', local);
+            await git(cwd, 'branch', `--set-upstream-to=team/upstream/${tracked}`);
+            await git(cwd, 'commit', '--allow-empty', '-m', 'work');
+            const head = await git(cwd, 'rev-parse', 'HEAD');
+            const main = await git(cwd, 'ls-remote', 'team/upstream', 'refs/heads/main');
+            const response = await runWithRealGitScmRuntime(() => gitRemotePush({ context, request: { remote: 'team/upstream', branch: tracked } }));
+            expect(response).toMatchObject({ success: true, outcome: { kind: 'succeeded', effect: { remote: 'team/upstream', branch: tracked } } });
+            expect(await git(cwd, 'ls-remote', 'team/upstream', `refs/heads/${tracked}`)).toBe(`${head}\trefs/heads/${tracked}`);
+            expect(await git(cwd, 'ls-remote', 'team/upstream', 'refs/heads/main')).toBe(main);
+        });
+    });
     it('refuses dirty automation by default with an explicit choice and no mutation', async () => {
         await withRepository(async ({ cwd, writer, context }) => {
             await incoming(writer);

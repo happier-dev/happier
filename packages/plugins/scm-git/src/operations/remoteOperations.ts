@@ -175,6 +175,20 @@ export async function gitRemotePull(input: { context: ScmBackendContext; request
     return response;
 }
 
+/**
+ * A request that names the branch the checked-out one follows means the checked-out work, also when the two
+ * names differ. Git would read the bare name as a local branch. Following the default branch stays as it was:
+ * a branch started from it must not land there.
+ */
+function resolveFollowedBranchPushTarget(snapshot: ScmWorkingSnapshot, request: ScmRemoteRequest) {
+    const { detached, head, upstream, upstreamTarget } = snapshot.branch;
+    const { remote } = request;
+    const branch = request.branch?.replace(/^refs\/heads\//, '');
+    if (detached || !head || !remote || !branch || branch === head || request.pushMode === 'force_with_lease') return null;
+    const follows = upstreamTarget ? upstreamTarget.remote === remote && upstreamTarget.branch === branch : upstream === `${remote}/${branch}`;
+    return follows && branch !== snapshot.repo.defaultBranch ? { remote, branch } : null;
+}
+
 export async function gitRemotePush(input: { context: ScmBackendContext; request: ScmRemoteRequest; signal?: AbortSignal }): Promise<ScmRemoteResponse> {
     const { context } = input;
     const normalized = normalizeScmRemoteRequest(input.request);
@@ -183,17 +197,17 @@ export async function gitRemotePush(input: { context: ScmBackendContext; request
     const snapshotResponse = await readGitSnapshotForChecks(context);
     if (!snapshotResponse.success || !snapshotResponse.snapshot) return failure(snapshotResponse.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, snapshotResponse.error || 'Failed to evaluate repository state');
     const snapshot = snapshotResponse.snapshot;
-    const review = resolveScmReviewBranchPushTarget(snapshot, request);
-    const target = review ?? await resolveTarget(context, request, snapshot, 'push');
+    const headTarget = resolveScmReviewBranchPushTarget(snapshot, request) ?? resolveFollowedBranchPushTarget(snapshot, request);
+    const target = headTarget ?? await resolveTarget(context, request, snapshot, 'push');
     const guard = evaluateRemoteMutationPreconditions({ kind: 'push', snapshot, request, hasExplicitRemoteOrBranch: Boolean(request.remote || request.branch), behindAppliesToTarget: (!request.remote && !request.branch) || Boolean(target?.branch && snapshot.branch.upstream === `${target.remote}/${target.branch}`) });
     if (!guard.ok) return failure(guard.errorCode, guard.error);
     if (request.pushMode !== 'force_with_lease') {
         if (!target) return failure(SCM_OPERATION_ERROR_CODES.REMOTE_UPSTREAM_REQUIRED, 'Cannot resolve configured push remote');
-        const rejected = await evaluateGitPushConfiguration({ context, remote: target.remote, hasExplicitRefspec: Boolean(review || request.branch) });
+        const rejected = await evaluateGitPushConfiguration({ context, remote: target.remote, hasExplicitRefspec: Boolean(headTarget || request.branch) });
         if (rejected) return rejected;
     }
     const command = await runGitPushWithConnectedAccount({ remote: target?.remote,
-        command: { bin: 'git', cwd: context.cwd, args: buildGitPushArgs(review ? { remote: review.remote, branch: `HEAD:refs/heads/${review.branch}` } : request), timeoutMs: 30_000,
+        command: { bin: 'git', cwd: context.cwd, args: buildGitPushArgs(headTarget ? { remote: headTarget.remote, branch: `HEAD:refs/heads/${headTarget.branch}` } : request), timeoutMs: 30_000,
             env: buildScmNonInteractiveEnv(), signal: input.signal } });
     const response = await finalizeGitRemoteMutation({ context, kind: 'push', command, target, effect: target ? { kind: 'remote', ...target } : undefined });
     invalidatePrStatusCacheAfterSuccessfulScmMutation({ response, context, headBranch: resolvePullRequestHeadBranch(snapshot) });
