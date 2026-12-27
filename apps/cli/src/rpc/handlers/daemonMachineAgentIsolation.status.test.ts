@@ -249,7 +249,10 @@ it('keeps exact provisioning roots behind Manage while Use reads only own protec
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it.skipIf(process.platform !== 'linux')('Repair reports the missing native user of a retained member binding instead of shared effectiveness', async () => {
+it.skipIf(process.platform !== 'linux').each([
+  { binding: 'absent', expected: { kind: 'effective', platform: 'linux' } },
+  { binding: 'retained', expected: { kind: 'unavailable', code: 'agent_user_missing' } },
+] as const)('reports Machine setup and Repair status with an $binding member binding', async ({ binding, expected }) => {
   const directory = await mkdtemp(join(tmpdir(), 'member-repair-'));
   const target = { serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' };
   const requesterIdentity = { kind: 'isolated' as const, separationRequired: false, homeServerIdentityId: 'home',
@@ -279,13 +282,16 @@ it.skipIf(process.platform !== 'linux')('Repair reports the missing native user 
           homeServerIdentityId: requesterIdentity.requester.serverId }, activeServerDir: directory }, backend);
         throw new Error('Missing native user must not qualify');
       } catch (error) {
+        if (isPluginError(error) && error.code === 'member_not_prepared')
+          return { protection: 'setup_pending', status: { kind: 'member_not_prepared' } };
         if (!isPluginError(error) || error.code !== 'agent_isolation_unavailable') throw error;
         return { protection: 'unavailable', status: { kind: 'unavailable', code: 'agent_user_missing' } };
       }
     },
   });
   try {
-    await writeAgentIsolationMemberBinding(directory, { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 2401, agentGid: 2401 });
+    if (binding === 'retained') await writeAgentIsolationMemberBinding(directory,
+      { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 2401, agentGid: 2401 });
     const rpcContext = { signal: new AbortController().signal, callerAuthority: 'present_user' as const,
       verifyMachineAdmissionCurrent: async () => true, transportRequestId: 'retained-member-repair',
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
@@ -293,9 +299,9 @@ it.skipIf(process.platform !== 'linux')('Repair reports the missing native user 
     const reviewed = MachineAgentIsolationPreviewResultV1Schema.parse(await manager.invokeLocal('machines.agentIsolation.preview',
       { machineId: 'machine', ...policy }, { rpcContext }));
     if (reviewed.kind !== 'ready') throw new Error('Shared setup review unavailable');
-    expect(reviewed.status).toMatchObject({ kind: 'unavailable', code: 'agent_user_missing' });
+    expect.soft(reviewed.status).toMatchObject(expected);
     expect(await manager.invokeLocal('machines.agentIsolation.set', { machineId: 'machine', ...policy,
       expectedMetadataVersion: reviewed.metadataVersion, expectedPolicy: reviewed.policy, expectedPlanDigest: reviewed.plan.planDigest },
-    { rpcContext })).toMatchObject({ status: { kind: 'unavailable', code: 'agent_user_missing' } });
+    { rpcContext })).toMatchObject({ status: expected });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

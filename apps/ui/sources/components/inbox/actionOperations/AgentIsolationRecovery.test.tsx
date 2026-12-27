@@ -27,6 +27,7 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
 const { createActionOperationSelectors } = await import('@/sync/domains/actionOperations/actionOperationSelectors');
+const { actionOperationAddressKey } = await import('@/sync/domains/actionOperations/qualifiedActionOperation');
 const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { ActionOperationDetailModal } = await import('./ActionOperationDetailModal');
 
@@ -83,6 +84,14 @@ it.each([
         await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...retained!.snapshot, revision: 3 }] }));
         expect(createActionOperationSelectors().selectById(actionOperationStore.getSnapshot(), { serverId, operationId: 'refresh-operation' }))
             .toMatchObject({ snapshot: { revision: 3, observation: { kind: 'outcome_uncertain' } }, agentIsolationRecovery: { enabled: true, preview } });
+        const address = { serverId, operationId: 'refresh-operation' };
+        await act(async () => actionOperationStore.reconcileMachineProjection({
+            serverId, accountId, machineId,
+            snapshots: [{ ...retained!.snapshot, revision: 4 }],
+            knownOperationKeys: new Set([actionOperationAddressKey(address)]),
+        }));
+        expect(createActionOperationSelectors().selectById(actionOperationStore.getSnapshot(), address))
+            .toMatchObject({ snapshot: { revision: 4, observation: { kind: 'outcome_uncertain' } }, agentIsolationRecovery: { enabled: true, preview } });
         vi.useFakeTimers();
         await vi.advanceTimersByTimeAsync(60_000);
         expect(rpc.machine).toHaveBeenCalledTimes(initialReads + 1);

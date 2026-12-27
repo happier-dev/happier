@@ -154,24 +154,24 @@ itOnLinux.each(['wrong password', 'cancel'] as const)(
   });
 
 itOnLinux.each([
-  { change: 'ends', count: 1, result: 'accepted' },
-  { change: 'starts', count: 3, result: 'plan_changed' },
-])('answers $result when a Session $change while the administrator is asked', async ({ count, result }) => {
+  { change: 'ends', count: 1 },
+  { change: 'starts', count: 3 },
+])('accepts when a Session $change while the administrator is asked', async ({ count }) => {
   await confirmUnderAsk(undefined, async turn => {
     turn.setSessions(count);
     expect(await turn.answer('one-use-password')).toMatchObject({ ok: true });
-    expect(MachineAgentIsolationSetResultV1Schema.parse(await turn.request)).toMatchObject({ kind: result });
-    expect(turn.policy().enabled).toBe(result === 'accepted');
-    expect(turn.native.mutations.length > 0).toBe(result === 'accepted');
+    expect(MachineAgentIsolationSetResultV1Schema.parse(await turn.request)).toMatchObject({ kind: 'accepted' });
+    expect(turn.policy().enabled).toBe(true);
+    expect(turn.native.mutations.length).toBeGreaterThan(0);
   }, 2);
 });
 
-itOnLinux('keeps the stored policy when a Session starts while the setup runs', async () => {
+itOnLinux('publishes the accepted policy when a Session starts while the setup runs', async () => {
   await confirmUnderAsk(undefined, async turn => {
     expect(await turn.answer('one-use-password')).toMatchObject({ ok: true });
-    expect(MachineAgentIsolationSetResultV1Schema.parse(await turn.request)).toMatchObject({ kind: 'plan_changed' });
+    expect(MachineAgentIsolationSetResultV1Schema.parse(await turn.request)).toMatchObject({ kind: 'accepted' });
     expect(turn.native.mutations.length).toBeGreaterThan(0);
-    expect(turn.policy()).toEqual({ enabled: false });
-    expect(turn.agentStarts()).toBe(true);
+    expect(turn.policy()).toEqual({ enabled: true });
+    expect(turn.status()).toEqual({ kind: 'applying', phase: 'runtime_replacement' });
   }, 0, 1);
 });

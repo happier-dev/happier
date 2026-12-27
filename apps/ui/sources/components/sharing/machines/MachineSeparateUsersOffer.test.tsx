@@ -357,9 +357,19 @@ describe('separate users reviewed setup', () => {
             message: (): string => t('machines.sharing.fallback.managedCliRequired') },
         { result: { kind: 'unavailable', status: { kind: 'unavailable', code: 'payload_not_accessible' } },
             message: (): string => t('machines.sharing.fallback.prerequisites.payload_not_accessible') },
-    ] satisfies Array<{ result: MachineAgentIsolationPreviewResultV1; message: () => string }>;
+        { result: { ...unavailable, status: { ...unavailable.status, prerequisite: {
+            reason: 'required_fact_unavailable', requiredFact: 'daemon_identity',
+            remedy: 'Run the daemon as a named non-root OS user with a primary group, then review isolation.',
+        } } }, message: (): string => 'Run the daemon as a named non-root OS user with a primary group, then review isolation.' },
+        { result: { ...unavailable, setup: { outcome: 'not_applied', reasonCode: 'native_check_unsupported' } },
+            message: (): string => t('errors.machineNativeCheckUnsupported'), noRetry: true },
+        { result: { kind: 'unavailable', status: { kind: 'unavailable', code: 'unsupported_platform' } },
+            message: (): string => t('machines.sharing.fallback.prerequisites.unsupported_platform'), noRetry: true },
+        { result: { ...unavailable, setup: { outcome: 'not_applied', reasonCode: 'platform_unsupported' } },
+            message: (): string => t('machines.sharing.fallback.prerequisites.unsupported_platform'), noRetry: true },
+    ] satisfies Array<{ result: MachineAgentIsolationPreviewResultV1; message: () => string; noRetry?: boolean }>;
 
-    it.each(refusals)('shows the daemon prerequisite and remedy for $result and permits a read-only recheck', async ({ result, message }) => {
+    it.each(refusals)('shows the daemon prerequisite and its recovery for $result', async ({ result, message, noRetry }) => {
         // The Machine transport is the boundary. Action dispatch, wire parsing,
         // the guest-execution hook and the mounted offer stay real.
         let reads = 0;
@@ -380,11 +390,15 @@ describe('separate users reviewed setup', () => {
             expect(reads).toBe(0);
             await act(async () => { await change.review(); });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(message()));
-            expect(screen.findAllByTestId('machine-security-separate-users-result-action').length).toBeGreaterThan(0);
             expect(screen.findAllByTestId('machine-security-separate-users-confirm')).toHaveLength(0);
             expect(reads).toBe(1);
-            await screen.pressByTestIdAsync('machine-security-separate-users-result-action');
-            await vi.waitFor(() => expect(reads).toBe(2));
+            const retry = 'machine-security-separate-users-result-action';
+            if (noRetry) {
+                expect(screen.findAllByTestId(retry)).toHaveLength(0);
+            } else {
+                await screen.pressByTestIdAsync(retry);
+                await vi.waitFor(() => expect(reads).toBe(2));
+            }
         } finally { await screen.unmount(); }
     });
 });

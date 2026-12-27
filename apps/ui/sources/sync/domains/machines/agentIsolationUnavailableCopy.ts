@@ -6,5 +6,6 @@ export function describeAgentIsolationUnavailable(status: Extract<MachineAgentIs
   if (status.code === 'local_admin_api_accessible' && status.prerequisite?.requiredFact === 'tailscale_local_admin_api') {
     return t('machines.sharing.fallback.tailscaleSocketReachable');
   }
+  if (status.prerequisite?.reason === 'required_fact_unavailable') return status.prerequisite.remedy;
   return t(`machines.sharing.fallback.prerequisites.${status.code}`);
 }

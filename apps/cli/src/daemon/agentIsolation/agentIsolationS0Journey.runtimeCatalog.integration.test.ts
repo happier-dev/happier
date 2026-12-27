@@ -281,15 +281,12 @@ describe('S0 Agent isolation Action to target daemon', () => {
       expect(publications).toBe(0); expect(launches).toEqual([]);
       roots = [{ rootId: 'checkout', path: root }];
       sessionsToReplace = 1;
-      expect(await executor.execute('machines.agentIsolation.set', input, setContext))
-        .toMatchObject({ ok: true, result: { kind: 'plan_changed' } });
-      expect(publications).toBe(0); expect(launches).toEqual([]);
-      sessionsToReplace = 0;
       locked = true;
       expect(await executor.execute('machines.agentIsolation.set', input, setContext))
         .toMatchObject({ ok: true, result: { kind: 'failed', code: 'locked' } });
       expect(publications).toBe(0); expect(launches).toEqual([]);
       locked = false;
+      sessionsToReplace = 0;
       // A different field advances the incumbent version. The isolation review
       // survives it, and the real field helper rebases the write at publication.
       machine.metadata = { ...machine.metadata!, displayName: 'concurrent rename' }; machine.metadataVersion++;

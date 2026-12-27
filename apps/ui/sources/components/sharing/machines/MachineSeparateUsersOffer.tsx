@@ -45,6 +45,7 @@ type ReadyPreview = Extract<
 function setupFailureMessage(setup: MachineElevatedNotAppliedResultV1 | undefined, fallback: string): string {
   if (setup?.reasonCode === 'mode_none') return t('machines.sharing.fallback.adminDisabled');
   if (setup?.reasonCode === 'managed_cli_unavailable') return t('machines.sharing.fallback.managedCliRequired');
+    if (setup?.reasonCode === 'platform_unsupported') return t('machines.sharing.fallback.prerequisites.unsupported_platform');
   return setup ? resolveActionExecutionErrorMessage({ code: setup.reasonCode, failure: setup.failure }, fallback) : fallback;
 }
 
@@ -150,7 +151,9 @@ export function useSeparateUsersChange(
         ? t(workspaceFailure.code === 'ENOENT' ? 'errors.machineIsolationWorkspaceMissing' : 'errors.machineIsolationWorkspaceUnavailable',
             { path: workspaceFailure.path })
         : setupFailureMessage(setup, fallback);
-      setPhase({ kind: 'settled', tone: 'unavailable', message, workspaceFailure });
+      setPhase({ kind: 'settled', tone: 'unavailable', message, workspaceFailure,
+        ...(status.code === 'unsupported_platform' || setup?.reasonCode === 'platform_unsupported'
+          || setup?.reasonCode === 'native_check_unsupported' ? { reviewAgain: false } : {}) });
     } else
       setPhase({
         kind: 'settled',
@@ -235,7 +238,7 @@ export function useSeparateUsersChange(
         setPhase({
           kind: 'settled',
           tone: value.code === 'outcome_unknown' ? 'warning' : 'error',
-          reviewAgain: value.code === 'outcome_unknown',
+          ...(value.code === 'outcome_unknown' ? { reviewAgain: true } : {}),
           message:
             value.code === 'outcome_unknown'
               ? t('machines.sharing.fallback.unknown', { machine })
@@ -381,9 +384,9 @@ export function SeparateUsersChangeStep(
       {...(recovery?.workspaceFailure
         ? { reason: t('errors.machineIsolationWorkspaceRecovery') } : {})}
       accessibilitySemantics="status"
-      {...(phase.reviewAgain ||
+      {...(phase.reviewAgain !== false && (phase.reviewAgain ||
       phase.tone === 'error' ||
-      phase.tone === 'unavailable'
+      phase.tone === 'unavailable')
         ? {
             action: {
               disabled: recovery?.forgettingWorkspace,

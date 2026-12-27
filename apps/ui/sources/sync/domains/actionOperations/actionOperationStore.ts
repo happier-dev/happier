@@ -143,6 +143,20 @@ function canMergeSnapshot(current: ActionOperationSnapshotV1 | undefined, incomi
     return canAdvanceActionOperationSnapshotV1(current, incoming);
 }
 
+function retainOperationClientState(incoming: QualifiedActionOperation, current: QualifiedActionOperation | undefined): QualifiedActionOperation {
+    const { snapshot } = incoming;
+    // A new revision of the uncertain old receipt cannot erase a
+    // fresh Machine CHECK. Terminal/review or scope changes retire it.
+    const recovery = snapshot.actionId === 'machines.agentIsolation.set'
+        && snapshot.observation?.kind === 'outcome_uncertain' && !TERMINAL_STATES.has(snapshot.state)
+        && current?.snapshot.scope.accountId === snapshot.scope.accountId
+        && current.snapshot.scope.machineId === snapshot.scope.machineId ? current.agentIsolationRecovery : undefined;
+    const resumeNewSession = current?.resumeNewSession;
+    if (!recovery && !resumeNewSession) return incoming;
+    return Object.freeze({ ...incoming, ...(resumeNewSession ? { resumeNewSession } : {}),
+        ...(recovery ? { agentIsolationRecovery: recovery } : {}) });
+}
+
 function operationKey(operation: QualifiedActionOperation): string {
     return actionOperationAddressKey({ serverId: operation.serverId, operationId: operation.snapshot.operationId });
 }
@@ -372,16 +386,8 @@ export function createActionOperationStore(): ActionOperationStore {
                 if (!advances && current?.snapshotComplete) continue;
                 const qualified = input.snapshotComplete ? Object.freeze({ ...incoming, snapshotComplete: true as const }) : incoming;
                 seenAtByOperationKey = bindPredecessorSeenRevision(qualified, seenAtByOperationKey);
-                // A new revision of the uncertain old receipt cannot erase a
-                // fresh Machine CHECK. Terminal/review or scope changes retire it.
-                const recovery = snapshot.actionId === 'machines.agentIsolation.set'
-                    && snapshot.observation?.kind === 'outcome_uncertain' && !TERMINAL_STATES.has(snapshot.state)
-                    && current?.snapshot.scope.accountId === snapshot.scope.accountId
-                    && current.snapshot.scope.machineId === snapshot.scope.machineId ? current.agentIsolationRecovery : undefined;
                 operationsByKey ??= new Map(state.operationsByKey);
-                operationsByKey.set(incomingOperationKey, Object.freeze({ ...qualified,
-                    ...(current?.resumeNewSession ? { resumeNewSession: current.resumeNewSession } : {}),
-                    ...(recovery ? { agentIsolationRecovery: recovery } : {}) }));
+                operationsByKey.set(incomingOperationKey, retainOperationClientState(qualified, current));
             }
             if (!operationsByKey && !seenAtByOperationKey && !machineObservationByKey && !unavailableOperationKeys && !dismissedUnavailableOperationKeys) return;
             publish(Object.freeze({
@@ -521,12 +527,11 @@ export function createActionOperationStore(): ActionOperationStore {
                 if (snapshot.scope.accountId !== input.accountId || snapshot.scope.machineId !== input.machineId) continue;
                 const incoming = qualifyActionOperationSnapshot(serverId, snapshot);
                 const incomingOperationKey = operationKey(incoming);
-                if (!canMergeSnapshot((operationsByKey ?? state.operationsByKey).get(incomingOperationKey)?.snapshot, snapshot)) continue;
+                const current = (operationsByKey ?? state.operationsByKey).get(incomingOperationKey);
+                if (!canMergeSnapshot(current?.snapshot, snapshot)) continue;
                 operationsByKey ??= new Map(state.operationsByKey);
                 seenAtByOperationKey = bindPredecessorSeenRevision(incoming, seenAtByOperationKey);
-                const current = state.operationsByKey.get(incomingOperationKey);
-                operationsByKey.set(incomingOperationKey, current?.resumeNewSession
-                    ? Object.freeze({ ...incoming, resumeNewSession: current.resumeNewSession }) : incoming);
+                operationsByKey.set(incomingOperationKey, retainOperationClientState(incoming, current));
             }
 
             const scopedMachineKey = actionOperationMachineAddressKey({ serverId, machineId: input.machineId });
