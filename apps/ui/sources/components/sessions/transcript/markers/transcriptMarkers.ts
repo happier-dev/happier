@@ -3,7 +3,7 @@ import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/se
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
@@ -87,7 +87,8 @@ export function projectTranscriptTurnEnds(
     if (!Number.isFinite(durationMs) || durationMs < 0) continue;
     const anchors = turn.transcriptAnchors;
     const finalAssistantSeq = readSeq(anchors?.finalAssistantMessageSeq);
-    const cutOff = turn.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? turn.lastRuntimeIssue : null;
+    const issue = turn.lastRuntimeIssue;
+    const cutOff = issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE || issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? issue : null;
     const endSeq = readSeq(anchors?.endSeqInclusive) ?? finalAssistantSeq
       ?? (cutOff ? readSeq(anchors?.userMessageSeqs?.at(-1)) ?? startSeq : null);
     const firstPromptSeq = anchors?.startUserMessageSeq;

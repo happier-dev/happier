@@ -2,6 +2,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+
+import { readSessionAgentCloudPresentation } from '@/agents/registry/agentCloudDeclarationPresentation';
+import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
 import { formatActiveStepElapsed } from '@/components/projects/deployments/DeploymentStepStrip';
@@ -71,7 +75,9 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
   if (marker.type === 'turn-cut-off') {
     return (
       <View style={[styles.column, columnStyle]}>
-        <CutOffAnswerNotice issue={marker.issue} />
+        {marker.issue.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE
+          ? <CloudDisconnectNotice issue={marker.issue} />
+          : <CutOffAnswerNotice issue={marker.issue} />}
       </View>
     );
   }
@@ -105,6 +111,21 @@ function CutOffAnswerNotice({ issue }: Readonly<{ issue: SessionRuntimeIssueV1 }
       recovery={<TurnFailureRecovery issue={issue} address={normalizeSessionAddress(serverId, sessionId)} />}
     />
   );
+}
+
+function CloudDisconnectNotice({ issue }: Readonly<{ issue: SessionRuntimeIssueV1 }>) {
+  const source = useSessionTranscriptSource();
+  const accountLifetime = useSessionViewerSourceAccountLifetime();
+  const metadata = source.useMetadata();
+  const navigation = source.kind === 'app'
+    ? readSessionAgentCloudPresentation(metadata, accountLifetime?.scope).header?.navigation
+    : undefined;
+  return <TranscriptFailureNotice
+    text={presentSessionRuntimeIssue(issue).summary ?? ''}
+    issue={issue}
+    tone="warning"
+    vendorLink={navigation ? { ...navigation, serverId: source.serverId ?? undefined } : undefined}
+  />;
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -1,3 +1,4 @@
+import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '../turns/sessionTurnMutationV1.js';
 import {
   isSessionAwarenessContentReadableV1,
   resolveSessionAwarenessAvailabilityV1,
@@ -199,11 +200,12 @@ export function projectSessionAwarenessOperationalV1(input: Readonly<{
     hasActivityAfterRuntimeIssue: input.runtimeIssue != null
       && (lifecycle.meaningfulActivityAtMs ?? 0) > input.runtimeIssue.occurredAt,
   });
-  const failed = runtime.scheduledWakeOutcome === 'failed' || lifecycle.latestTurnStatus === 'failed' && !usageLimited;
+  const cloudDisconnected = !lifecycleEvidenceUnavailable && input.runtimeIssue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE;
+  const failed = runtime.scheduledWakeOutcome === 'failed' || lifecycle.latestTurnStatus === 'failed' && !usageLimited && !cloudDisconnected;
   const actionRequired = runtime.freshActionRequired || runtime.blockedInput;
   const permissionRequired = runtime.freshPermissionRequired;
   // A completed foreground turn is not finished work while reported background activity continues.
-  const ready = !runtime.backgroundActive && !runtime.scheduledWakeOutcome
+  const ready = !cloudDisconnected && !runtime.backgroundActive && !runtime.scheduledWakeOutcome
     && hasSessionAwarenessReadyEvidenceV1(lifecycle, lifecycleEvidenceUnavailable);
 
   const primary = ((): SessionAwarenessOperationalPrimaryV1 => {
@@ -222,6 +224,7 @@ export function projectSessionAwarenessOperationalV1(input: Readonly<{
   // row has to choose.
   const reasons: SessionOperationalReasonV1[] = [];
   if (failed) reasons.push('failed');
+  if (cloudDisconnected) reasons.push('cloud_disconnected');
   if (usageLimited) reasons.push('usage_limited');
   if (permissionRequired) reasons.push('permission_required');
   if (runtime.freshActionRequired) reasons.push('action_required');

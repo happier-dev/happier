@@ -71,6 +71,19 @@ describe('happier session history after the Session process died mid-answer', ()
     ]);
   });
 
+  it('says the confirmed cloud turn continues after losing its publisher', async () => {
+    const lines = await readHistory([row(1, 'user', 'Tell me a story')], [], {
+      readTurns: () => ({ status: 200, data: { v: 1, sessionId, updatedAt: 25, turns: [{
+        ...turns[0], status: 'cancelled', agentId: 'cursor',
+        lastRuntimeIssue: { ...cutOffIssue, code: 'session_cloud_disconnected' },
+      }] } }),
+    });
+
+    expect(lines[1]).toMatch(/only disconnected.*goes on at Cursor/i);
+    expect(lines[1]).toMatch(/open this session again/i);
+    expect(lines[1]).not.toMatch(/cancelled|cut off/i);
+  });
+
   it('names the message that may have reached the Agent and what the person can choose', async () => {
     const uncertain = (localId: string, canSendAsNew: boolean) => ({ localId, status: 'queued', createdAt: 50, recovery: { canSendAsNew },
       deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } });

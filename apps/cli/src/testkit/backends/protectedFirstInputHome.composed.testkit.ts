@@ -525,6 +525,14 @@ export async function createProtectedFirstInputHomeHarness() {
                     client = await connectClient(socket);
                     if (!retireBeforeDispatch) await priorClient.close();
                 },
+                async stopMachinePublisher() {
+                    const captured = await presence.captureExplicitMachineStop({
+                        binding: { accountId: account.id, sessionId, machineId }, ownedStopBound: true,
+                    });
+                    expect(captured.status).toBe('captured');
+                    if (captured.status !== 'captured') throw new Error('Expected the current Stop target');
+                    expect(await presence.finalizeExplicitMachineStop({ target: captured.target })).toMatchObject({ status: 'closed' });
+                },
                 async retryFirstInput() {
                     await setRequestedAction(localId, 'enqueue');
                 },

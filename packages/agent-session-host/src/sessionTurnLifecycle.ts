@@ -37,6 +37,7 @@ export type SessionTurnLifecycleParams = Readonly<{
     }>) => void;
     session: SessionTurnLifecycleMutationPort;
     agentId?: string;
+    cloudTranscript?: true;
     readTurnFacts?: () => SessionTurnFactsV1;
     /** Exact native start cause, not the mutable active input of a later steer. */
     readStartingInput?: (turnId: string) => Readonly<{ inputId: string; turnId: string }> | null;
@@ -430,6 +431,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         ...(currentInput?.turnId === event.turnId
                             ? { currentAuthorityInputId: currentInput.inputId } : {}),
                         ...facts,
+                        ...(params.cloudTranscript ? { transcriptAnchors: { cloudTranscript: true } } : {}),
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                     } satisfies RuntimeSessionTurnMutationV1,
                     announcesHandedOverTurn ? undefined : { event: 'task_started', turnId: event.turnId },

@@ -6,7 +6,10 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { t, tLoose } from '@/text';
-import type { AgentUiBehavior } from './registryUiBehavior';
+import { isCloudRuntimeDescriptor, readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { getAgentSessionId } from '@/agents/runtime/resumeCapabilities';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveAgentUiBehaviorFromSessionMetadata, type AgentUiBehavior } from './registryUiBehavior';
 
 export type AgentCloudControllerProps = Readonly<{
     hostedByHome?: boolean;
@@ -86,6 +89,23 @@ export function readAgentCloudHeader(
         copy,
         waiting: translate(link.waitingKey),
         paused: accepted => translate(accepted && link.activePausedKey ? link.activePausedKey : link.pausedKey),
+    };
+}
+
+export function readSessionAgentCloudPresentation(
+    metadata: Parameters<typeof getAgentSessionId>[0],
+    accountScope?: ServerAccountScope | null,
+) {
+    const descriptor = readRuntimeDescriptorV1FromMetadata(metadata);
+    const behavior = descriptor && isCloudRuntimeDescriptor(descriptor)
+        ? resolveAgentUiBehaviorFromSessionMetadata(metadata, accountScope) : null;
+    const declaration = behavior?.cloud;
+    const translate = translateAgentCloudLabel(behavior);
+    return {
+        declaration,
+        translate,
+        header: descriptor && declaration
+            ? readAgentCloudHeader(declaration.vendorLink, descriptor, getAgentSessionId(metadata), translate) : null,
     };
 }
 

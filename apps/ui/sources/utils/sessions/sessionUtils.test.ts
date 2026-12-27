@@ -340,6 +340,20 @@ describe('shared transient session titles', () => {
 });
 
 describe('getSessionStatus', () => {
+    it.each(['cancelled', 'failed'] as const)('shows a cloud disconnect in the Session list when the turn is %s', async (latestTurnStatus) => {
+        const { getSessionStatus } = await import('./sessionUtils');
+        const session = createBaseSession({
+            active: false, presence: 10, latestTurnStatus, latestTurnStatusObservedAt: 20,
+            latestReadyEventSeq: 1,
+            lastRuntimeIssue: {
+                v: 1, code: 'session_cloud_disconnected', scope: 'primary_session',
+                source: 'stream_error', status: 'failed', occurredAt: 20,
+            },
+        });
+        expect(getSessionStatus(buildSessionListRenderableFromSession(session, undefined, []), 30))
+            .toMatchObject({ state: 'disconnected', isPulsing: false });
+    });
+
     it('shares observed managed wake with Session faces while keeping runtime connectivity truthful', async () => {
         const { getSessionStatus, presentSessionAwarenessV1 } = await import('./sessionUtils');
         const { deriveManagedWakeProjection } = await import('@/sync/domains/pending/managedWakeProjection');

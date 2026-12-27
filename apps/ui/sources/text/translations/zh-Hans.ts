@@ -9510,6 +9510,7 @@ export const zhHans: TranslationStructure = {
       workedFor: ({ duration }: { duration: string }) => `用时 ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `停止前用时 ${duration}`,
       cutOff: "由于会话意外停止，这条回答中途断了。",
+      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier 只是断开了连接。这一轮仍在 ${agent ?? "云服务"} 中继续。请重新打开此会话，查看可用的回答。`,
     },
     transcriptLines: {
       screenChanged: "屏幕已切换",

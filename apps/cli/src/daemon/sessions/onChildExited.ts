@@ -515,6 +515,7 @@ export function createOnChildExited(params: Readonly<{
           trackedSession: spare.transaction
             ? { ...trackedExitSettlementEvidence, activeTurnId: undefined } : trackedExitSettlementEvidence,
           hostLost: isUnexpected,
+          ...(!isUnexpected && typeof tracked.stopRequestedAtMs !== 'number' ? { publisherDisconnected: true as const } : {}),
           observedAt,
           enqueueExactTurnEnd: async (mutation) => {
             if (!apiMachineForSessions?.enqueueDaemonTerminalExactTurnEnd) {

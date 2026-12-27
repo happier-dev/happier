@@ -115,6 +115,7 @@ export const SessionOperationalReasonV1Schema = lazyZodSchema(() => z.enum([
   'runtime_offline',
   'runtime_stale',
   'runtime_unservable',
+  'cloud_disconnected',
   'archived',
   'content_locked',
 ]));

@@ -212,20 +212,20 @@ function stripTrailingActionUrl(message: string, url: string): string {
 }
 
 /** The labelled control for a notice's or a failure's open-url action (one control for both carriers). */
-function TranscriptOpenUrlAction(props: Readonly<{ action: SessionOpenUrlActionV1 }>) {
+function TranscriptOpenUrlAction(props: Readonly<{ action: SessionOpenUrlActionV1; label?: string; serverId?: string }>) {
     const { theme } = useUnistyles();
     const verifiesAccount = props.action.labelKey === SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount;
-    const label = verifiesAccount
+    const label = props.label ?? (verifiesAccount
         ? t('message.eventActionVerifyAccount')
         : props.action.labelKey === SESSION_OPEN_URL_ACTION_LABEL_KEYS.cursorBilling
           ? t('message.eventActionOpenCursorBilling')
-          : t('message.eventActionOpenLink');
+          : t('message.eventActionOpenLink'));
     return (
         <Pressable
             testID="transcriptEvent.openUrlAction"
             accessibilityRole="link"
             accessibilityLabel={label}
-            onPress={() => { void requestOpenExternalUrl(props.action.url); }}
+            onPress={() => { void requestOpenExternalUrl(props.action.url, { serverId: props.serverId }); }}
             style={({ pressed }) => ([
                 styles.action,
                 {
@@ -861,6 +861,8 @@ export function TranscriptFailureNotice(props: Readonly<{
     /** The row's stored words when `text` stands in for them. */
     agentText?: string | null;
     recovery?: React.ReactNode;
+    vendorLink?: Readonly<{ url: string; label: string; serverId?: string }>;
+    tone?: 'warning';
 }>) {
     // The issue itself carries only a general line; an Agent's own reason for not starting is in the row.
     const preview = props.issue?.sanitizedPreview;
@@ -877,7 +879,7 @@ export function TranscriptFailureNotice(props: Readonly<{
                 <SurfaceStateCard
                     testID="transcript-event-runtime-issue"
                     size="line"
-                    kind="error"
+                    kind={props.tone ?? "error"}
                     title={props.text}
                     titleContent={props.findSourceRanges?.length
                         ? <FindHighlightedText text={props.text} ranges={props.findSourceRanges} selectable /> : undefined}
@@ -887,6 +889,9 @@ export function TranscriptFailureNotice(props: Readonly<{
                 testID="transcript-event-runtime-issue-details-toggle"
                 title={t('approvals.technicalDetails')} lines={technicalLines} /></View> : null}
             {openUrlAction ? <View style={styles.failureRecovery}><TranscriptOpenUrlAction action={openUrlAction} /></View> : null}
+            {props.vendorLink ? <View style={styles.failureRecovery}><TranscriptOpenUrlAction
+                action={{ kind: 'open_url', url: props.vendorLink.url }} label={props.vendorLink.label} serverId={props.vendorLink.serverId}
+            /></View> : null}
             {props.recovery ? <View style={styles.failureRecovery}>{props.recovery}</View> : null}
         </View>
     );

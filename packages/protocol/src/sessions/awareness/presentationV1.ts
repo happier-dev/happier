@@ -78,7 +78,8 @@ function classifySessionAwarenessPresentationV1(
   // Sessions, a new turn) reads as working. The failure stays a reason of its own beside it.
   const worksOn = awareness.runtime !== 'offline' && awareness.processTerminalState !== 'stopped'
     && (primary === 'working' || awareness.runtime === 'background_active' || reasons?.includes('background_activity') === true);
-  if (!worksOn && personal?.includes('failed') && primary !== 'usage_limited' && !reasons?.includes('usage_limited')) return 'failed';
+  const cloudDisconnected = reasons?.includes('cloud_disconnected') === true;
+  if (!worksOn && !cloudDisconnected && personal?.includes('failed') && primary !== 'usage_limited' && !reasons?.includes('usage_limited')) return 'failed';
   if (primary === 'permission_required' || reasons?.includes('permission_required') || personal?.includes('permission_required')) return 'permission_required';
   if (primary === 'action_required' || reasons?.includes('action_required') || reasons?.includes('blocked_input')
     || personal?.includes('user_action_required') || personal?.includes('pending_blocked')) return 'action_required';
@@ -92,6 +93,7 @@ function classifySessionAwarenessPresentationV1(
   // presence loss and observation expiry describe runtime reachability; none reopens that work.
   // Requests, explicit resume and runtime serviceability failures retain their precedence above.
   if (primary !== 'ready') {
+    if (cloudDisconnected && !worksOn && primary !== 'working') return 'disconnected';
     if (awareness.processTerminalState === 'stopped' && primary !== 'working') return 'stopped';
     if (awareness.runtime === 'offline') return 'disconnected';
     // Observation age does not settle reported background work. Keep its shared Work bucket,

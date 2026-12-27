@@ -9817,6 +9817,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       workedFor: ({ duration }: { duration: string }) => `Trabajó ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Se detuvo tras ${duration}`,
       cutOff: "Esta respuesta se cortó porque la sesión se detuvo inesperadamente.",
+      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier solo se ha desconectado. Este turno continúa en ${agent ?? "el proveedor en la nube"}. Vuelve a abrir esta sesión para ver la respuesta cuando esté disponible.`,
     },
     transcriptLines: {
       screenChanged: "Cambio de pantalla",

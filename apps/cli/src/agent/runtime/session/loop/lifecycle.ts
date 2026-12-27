@@ -102,6 +102,7 @@ import {
   requestExplicitRunnerStop,
   resolveRunnerRuntimeDisposalReason,
 } from './runnerRuntimeDisposal';
+import { formatCloudTurnDisconnectNotice } from '../errors/sessionRuntimeIssuePreview';
 import {
   createSessionTurnLifecycle,
 } from '@/agent/runtime/session/turn/lifecycle';
@@ -757,6 +758,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       readQuestionWaitTurnId: () => params.session.readQuestionWaitTurnId?.() ?? null,
     },
     agentId: params.policyAgentId,
+    ...(hookRuntime.observeCloudTranscript ? { cloudTranscript: true } : {}),
     ...(params.deps.readTeamCredentialFailureEvidence || daemonTurnContributionsBridge?.readTeamCredentialFailureEvidence ? {
       readTeamCredentialFailureEvidence: params.deps.readTeamCredentialFailureEvidence ?? (async (turnId: string) =>
         await daemonTurnContributionsBridge?.readTeamCredentialFailureEvidence?.({ sessionId: params.session.sessionId, turnId }) ?? null),
@@ -1412,7 +1414,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const localId = `${activeRuntimeTranscriptTurnId}:disconnected`;
       void Promise.resolve().then(() => params.session.enqueueAgentMessageCommitted?.(runtimeTranscriptProvider, {
         type: 'message',
-        message: `Happier only disconnected. This turn goes on at ${providerName}. Open ${providerName} to check it.`,
+        message: formatCloudTurnDisconnectNotice(providerName),
       }, { localId, provenance: { kind: 'non_dependent', source: 'background' } })).catch(() => {
         logger.debug(`${params.config.uiLogPrefix} The line about the running turn was not written`);
       });

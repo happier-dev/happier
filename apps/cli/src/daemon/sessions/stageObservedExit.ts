@@ -19,6 +19,7 @@ export type StageObservedExitResult =
 export async function stageObservedExit(params: Readonly<{
   trackedSession: Pick<TrackedSession, 'pid' | 'sessionRunnerPid' | 'happySessionId' | 'activeTurnId'>;
   hostLost: boolean;
+  publisherDisconnected?: true;
   observedAt: number;
   enqueueExactTurnEnd: (mutation: ExactSessionTurnEndMutationV1) => Promise<void>;
   releaseMarkerEvidence: (evidence: MarkerEvidenceRelease) => Promise<void>;
@@ -52,7 +53,7 @@ export async function stageObservedExit(params: Readonly<{
         source: 'stream_error',
         occurredAt: params.observedAt,
       },
-    } : { action: 'end_session' }),
+    } : { action: 'end_session', ...(params.publisherDisconnected ? { publisherDisconnected: true } : {}) }),
     turnId: exactTurn.turnId,
     observedAt: params.observedAt,
   });

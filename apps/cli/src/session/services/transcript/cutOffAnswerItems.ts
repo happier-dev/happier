@@ -1,5 +1,8 @@
-import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { formatCloudTurnDisconnectNotice } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 
 import type { SemanticTranscriptItem } from './semanticTranscriptItem';
 
@@ -35,7 +38,13 @@ export function projectCutOffAnswers(turns: readonly SessionTurnV1[], includeRaw
   const startSeqs = turns.map(readTurnStartSeq);
   return turns.flatMap((turn, index) => {
     const startSeq = startSeqs[index];
-    if (turn.lastRuntimeIssue?.code !== SESSION_HOST_LOST_TURN_ISSUE_CODE || startSeq === undefined) return [];
+    const issue = turn.lastRuntimeIssue;
+    if (startSeq === undefined || !issue) return [];
+    const agent = issue.agentId ?? turn.agentId;
+    const text = issue.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE
+      ? formatCloudTurnDisconnectNotice(agent ? resolveAgentDisplayTitle(agent) ?? agent : 'the cloud vendor')
+      : issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? CUT_OFF_ANSWER_TEXT : null;
+    if (!text) return [];
     const nextStartSeq = Math.min(...startSeqs.filter((seq): seq is number => seq !== undefined && seq > startSeq));
     const marker: SemanticTranscriptItem = {
       id: `turn-cut-off:${turn.turnId}`,
@@ -43,11 +52,11 @@ export function projectCutOffAnswers(turns: readonly SessionTurnV1[], includeRaw
       semanticRole: 'event',
       role: 'event',
       kind: 'text',
-      text: CUT_OFF_ANSWER_TEXT,
+      text,
       ...(includeRaw ? { raw: {
         role: 'event',
-        content: { type: 'text', text: CUT_OFF_ANSWER_TEXT },
-        meta: { source: 'runtime', runtimeIssueV1: turn.lastRuntimeIssue },
+        content: { type: 'text', text },
+        meta: { source: 'runtime', runtimeIssueV1: issue },
       } } : {}),
     };
     return [{ nextStartSeq, contains: (seq: number | undefined) => seq !== undefined && seq >= startSeq && seq < nextStartSeq, marker }];

@@ -11,6 +11,10 @@ import {
 
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 
+export function formatCloudTurnDisconnectNotice(agent: string): string {
+  return `Happier only disconnected. This turn goes on at ${agent}. Open this Session again to see the answer when it’s available.`;
+}
+
 export const SESSION_COMPUTER_OFFLINE_MESSAGE = 'The computer of this Session is offline';
 
 export function presentNativeSessionSignInPreview(issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId'>): string | null {

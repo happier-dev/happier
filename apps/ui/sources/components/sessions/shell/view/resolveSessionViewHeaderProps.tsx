@@ -25,10 +25,7 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getSessionAvatarId, getSessionName, getSessionStatus, getSessionSubtitle, resolveLockedSessionTitle } from '@/utils/sessions/sessionUtils';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
-import { readAgentCloudHeader, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
-import { resolveAgentUiBehaviorFromSessionMetadata } from '@/agents/registry/registryUiBehavior';
-import { isCloudRuntimeDescriptor, readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import { getAgentSessionId } from '@/agents/runtime/resumeCapabilities';
+import { readSessionAgentCloudPresentation } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
@@ -260,13 +257,9 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     // A Voice conversation names where it lives (Global Voice and its service); a no-folder session names
     // where it runs (its machine). Neither shows its private folder.
     const voiceConversation = isVoiceConversationCustodySessionMetadata(ownerMetadata);
-    const runtimeDescriptor = readRuntimeDescriptorV1FromMetadata(ownerMetadata);
-    const cloudBehavior = runtimeDescriptor && isCloudRuntimeDescriptor(runtimeDescriptor)
-        ? resolveAgentUiBehaviorFromSessionMetadata(ownerMetadata, input.actionAccountLifetime?.scope) : null;
-    const cloudUi = cloudBehavior?.cloud;
-    const translateCloud = translateAgentCloudLabel(cloudBehavior);
-    const cloud = runtimeDescriptor && cloudUi
-        ? readAgentCloudHeader(cloudUi.vendorLink, runtimeDescriptor, getAgentSessionId(ownerMetadata), translateCloud) : null;
+    const { declaration: cloudUi, translate: translateCloud, header: cloud } = readSessionAgentCloudPresentation(
+        ownerMetadata, input.actionAccountLifetime?.scope,
+    );
     const locationSubtitle = cloudUi
         ? translateCloud(cloudUi.destination.titleKey)
         : voiceConversation

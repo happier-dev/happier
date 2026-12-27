@@ -10048,6 +10048,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       workedFor: ({ duration }: { duration: string }) => `Ha lavorato per ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Interrotto dopo ${duration}`,
       cutOff: "Questa risposta è stata interrotta perché la sessione si è fermata in modo imprevisto.",
+      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier si è solo disconnesso. Questo turno continua su ${agent ?? "il servizio cloud"}. Riapri questa sessione per vedere la risposta quando sarà disponibile.`,
     },
     transcriptLines: {
       screenChanged: "Schermata cambiata",

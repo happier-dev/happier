@@ -58,6 +58,7 @@ export const SessionTurnTranscriptAnchorsV1Schema = lazyZodSchema(() => z.readon
     finalAssistantMessageSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     toolsRan: z.optional(z.boolean()),
     providerCheckpoint: z.optional(SessionTurnProviderCheckpointV1Schema),
+    cloudTranscript: z.optional(z.literal(true)),
   })));
 export type SessionTurnTranscriptAnchorsV1 = z.infer<typeof SessionTurnTranscriptAnchorsV1Schema>;
 
@@ -88,12 +89,14 @@ const SessionTurnMutationBaseV1Schema = lazyZodSchema(() => z.strictObject({
 const ExactSessionTurnMutationBaseV1Schema = lazyZodSchema(() => z.omit(SessionTurnMutationBaseV1Schema, { agentId: true }));
 
 export const SESSION_HOST_LOST_TURN_ISSUE_CODE = 'session_host_lost';
+export const SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE = 'session_cloud_disconnected';
 
 export const ExactSessionTurnEndMutationV1Schema = lazyZodSchema(() => z.readonly(z.union([
   z.strictObject({
     ...ExactSessionTurnMutationBaseV1Schema.shape,
     action: z.literal('end_session'),
     turnId: TurnIdSchema,
+    publisherDisconnected: z.optional(z.literal(true)),
   }),
   z.strictObject({
     ...ExactSessionTurnMutationBaseV1Schema.shape,
@@ -164,6 +167,7 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionTurnMutationBaseV1Schema, {
     action: z.literal('end_session'),
+    publisherDisconnected: z.optional(z.literal(true)),
     turnId: z.optional(TurnIdSchema),
     agentTurnId: z.optional(SessionTurnAgentTurnIdV1Schema),
   })),

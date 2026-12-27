@@ -65,7 +65,7 @@ import { projectSessionFollowCandidatesFromRows, readSessionFollowCandidatesInTx
 import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT, agentEventLocalIdAttentionImpact, buildAgentEventLocalId, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { AccountEncryptionMigrateSessionsDirectiveSchema, isAccountEncryptionMigrateRetainedSessionItem, type AccountEncryptionMigrateSessionsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
-import { ExactSessionTurnEndMutationV1Schema, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { ExactSessionTurnEndMutationV1Schema, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseSessionRuntimeActivityProjectionFields, sessionRuntimeScheduledWakesEqual, SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWakeOutcome, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -3666,8 +3666,11 @@ function mergeTranscriptAnchorsJson(
  * A host records its turn's prompts when it ends the turn. A host that died never did, so the turn takes
  * the prompts it had accepted. Where the answer ended stays unknown.
  */
-async function withAcceptedPromptAnchors(tx: Tx, mutation: SessionTurnMutationV1): Promise<SessionTurnMutationV1> {
-    if (mutation.action !== "fail" || mutation.issue.code !== SESSION_HOST_LOST_TURN_ISSUE_CODE) return mutation;
+async function withAcceptedPromptAnchors(
+    tx: Tx, mutation: SessionTurnMutationV1, issue: SessionRuntimeIssueV1 | null,
+): Promise<SessionTurnMutationV1> {
+    if ((issue?.code !== SESSION_HOST_LOST_TURN_ISSUE_CODE && issue?.code !== SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE)
+        || !("turnId" in mutation) || !mutation.turnId) return mutation;
     const prompts = await tx.sessionMessage.findMany({
         where: {
             sessionId: mutation.sessionId, acceptedTurnId: mutation.turnId,
@@ -3723,7 +3726,19 @@ async function assertValidFinalAssistantAnchor(params: Readonly<{
     }
 }
 
-function resolveSessionTurnLastRuntimeIssue(mutation: SessionTurnMutationV1): SessionRuntimeIssueV1 | null {
+function resolveSessionTurnLastRuntimeIssue(
+    mutation: SessionTurnMutationV1, turn: SessionTurnApplicationRow | null,
+): SessionRuntimeIssueV1 | null {
+    const disconnected = mutation.action === "end_session"
+        ? mutation.publisherDisconnected === true
+        : mutation.action === "fail" && mutation.issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE;
+    if (disconnected && turn?.agentTurnId && parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson)?.cloudTranscript) {
+        return sanitizeSessionRuntimeIssueV1({
+            v: 1, scope: "primary_session", status: "failed", source: "stream_error",
+            code: SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, occurredAt: mutation.observedAt,
+            ...(turn.agentId ? { agentId: turn.agentId } : {}),
+        });
+    }
     return mutation.action === "fail" ? sanitizeSessionRuntimeIssueV1(mutation.issue) : null;
 }
 
@@ -4258,8 +4273,9 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         }
         const { updatesRollbackFacet } = transition;
         const observedAt = toObservedAtBigInt(params.turnMutation.observedAt);
+        const lastRuntimeIssue = resolveSessionTurnLastRuntimeIssue(params.turnMutation, currentTurn);
         const transcriptAnchorsJson = currentTurn
-            ? mergeTranscriptAnchorsJson(currentTurn.transcriptAnchorsJson, await withAcceptedPromptAnchors(tx, params.turnMutation))
+            ? mergeTranscriptAnchorsJson(currentTurn.transcriptAnchorsJson, await withAcceptedPromptAnchors(tx, params.turnMutation, lastRuntimeIssue))
             : buildTranscriptAnchorsJson(params.turnMutation);
         const transcriptAnchorProjection = deriveSessionTurnTranscriptAnchorProjection(
             transcriptAnchorsJson ?? currentTurn?.transcriptAnchorsJson,
@@ -4269,7 +4285,6 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             mutation: params.turnMutation,
             transcriptAnchorsJson,
         });
-        const lastRuntimeIssue = resolveSessionTurnLastRuntimeIssue(params.turnMutation);
         const lastRuntimeIssueJson = lastRuntimeIssue === null ? null : JSON.stringify(lastRuntimeIssue);
 
         if (params.turnMutation.action === "mark_rollback_eligible" && !hasTrustedRollbackAnchorsJson(transcriptAnchorsJson ?? currentTurn?.transcriptAnchorsJson)) {
@@ -4643,6 +4658,7 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
     mutationId: string;
     observedAt: number;
     machineDeleted?: true;
+    publisherDisconnected?: true;
     presetPoolSelections?: SessionLifecyclePoolSelections;
     admittedAccess?: EffectiveSessionAccess;
 }>): Promise<ApplySessionTurnMutationResult | null> {
@@ -4666,7 +4682,9 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
         actorUserId: params.actorUserId,
         turnMutation: params.machineDeleted && session.latestTurnStatus === "waiting"
             ? SessionTurnMutationV1Schema.parse({ ...end, action: "cancel", reason: "explicit_stop" })
-            : ExactSessionTurnEndMutationV1Schema.parse({ ...end, action: "end_session" }),
+            : ExactSessionTurnEndMutationV1Schema.parse({ ...end, action: "end_session",
+                ...(params.publisherDisconnected ? { publisherDisconnected: true } : {}),
+            }),
         markParticipants: false,
         principal: { kind: "session_owner_runtime" },
         presetPoolSelections: params.presetPoolSelections,

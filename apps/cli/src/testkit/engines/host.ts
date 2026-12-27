@@ -129,7 +129,9 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
   } as never);
   const { operations, nativeRuntime } = opened;
   if (!nativeRuntime) throw new Error('Expected the Cloud Session outcome port');
-  const lifecycle = createSessionTurnLifecycle({ session: client, agentId });
+  const lifecycle = createSessionTurnLifecycle({ session: client, agentId,
+    ...(nativeRuntime.observeCloudTranscript ? { cloudTranscript: true } : {}),
+  });
   const projectTranscript = createRuntimeTranscriptProjector();
   const bridge = createKeyedStreamedTranscriptBridge({ provider: agentId, createSessionForStream: () => client });
   let projection = Promise.resolve();
