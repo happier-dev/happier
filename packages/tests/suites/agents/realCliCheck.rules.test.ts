@@ -7,6 +7,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 
 import {
   listRealCliAgentIds,
+  readRealCliSelection,
   REAL_CLI_CHECK_MODELS,
   realCliDaemonEnv,
   resolveCheckModelId,
@@ -34,6 +35,15 @@ describe('real CLI check selection', () => {
     expect(() => selectRealCliAgentIds(',')).toThrow(/none named/);
   });
 
+  it('is skipped only when nobody asked for it', () => {
+    expect(readRealCliSelection({ HAPPIER_E2E_REAL_CLI_JOURNEY: 'neither' })).toBeNull();
+    expect(readRealCliSelection({ HAPPIER_E2E_REAL_CLI_CHECK: ' all ' })).toEqual({ chosen: listRealCliAgentIds(), journeys: ['session', 'run'], all: true });
+    expect(readRealCliSelection({ HAPPIER_E2E_REAL_CLI_CHECK: 'codex', HAPPIER_E2E_REAL_CLI_JOURNEY: 'run' }))
+      .toEqual({ chosen: ['codex'], journeys: ['run'], all: false });
+    expect(() => readRealCliSelection({ HAPPIER_E2E_REAL_CLI_CHECK: ' ' })).toThrow(/none named/);
+    expect(() => readRealCliSelection({ HAPPIER_E2E_REAL_CLI_CHECK: 'codex', HAPPIER_E2E_REAL_CLI_JOURNEY: 'neither' })).toThrow(/neither session nor run/);
+  });
+
   it('starts the daemon with the default Codex and OpenCode routes', () => {
     const inherited = {
       HAPPIER_CODEX_BACKEND_MODE: 'acp', CODEX_BACKEND_MODE: 'acp',
@@ -58,9 +68,9 @@ describe('real CLI check selection', () => {
 });
 
 describe('real CLI check result', () => {
-  it('separates a missing CLI and a missing account from an Agent that can run', () => {
+  it('separates a missing CLI, a missing account and an unsupported computer from an Agent that can run', () => {
     expect((['needsSignIn', 'notInstalled', 'unsupported', 'ready', 'unknown'] as const).map(readUnavailableStatus))
-      .toEqual(['no account', 'not installed', 'not installed', null, null]);
+      .toEqual(['no account', 'not installed', 'not supported', null, null]);
   });
 
   it('reads a sign-in refusal as no account only when the Agent could not report its sign-in', () => {
@@ -128,6 +138,6 @@ describe('real CLI check result', () => {
     const { table } = summarizeRealCliOutcomes([outcome('codex', 'passed'), outcome('muse', 'no account')], ['codex', 'muse'], { all: true });
     expect(table).toMatch(/codex\s+passed\s+codex detail/);
     expect(table).toMatch(/muse\s+no account\s+muse detail/);
-    expect(table).toContain('1 passed, 0 failed, 1 no account, 0 not installed');
+    expect(table).toContain('1 passed, 0 failed, 1 no account, 0 not installed, 0 not supported');
   });
 });

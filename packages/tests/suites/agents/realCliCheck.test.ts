@@ -1,18 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { selectRealCliAgentIds } from '../../src/testkit/providers/realCli/agents';
+import { readRealCliSelection } from '../../src/testkit/providers/realCli/agents';
 import { summarizeRealCliOutcomes, writeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
 import type { startRealCliCheck } from '../../src/testkit/providers/realCli/runRealCliCheck';
 import { createRunDirs } from '../../src/testkit/runDir';
 
 // Opt-in: `pnpm providers:run <agent|all> check` uses this computer's CLIs and sign-ins.
-const selection = (process.env.HAPPIER_E2E_REAL_CLI_CHECK ?? '').trim();
+const selection = readRealCliSelection(process.env);
 /** Each journey asks a few short questions; HAPPIER_E2E_REAL_CLI_JOURNEY names one alone, to spend less. */
-const JOURNEYS = (['session', 'run'] as const).filter((journey) => (process.env.HAPPIER_E2E_REAL_CLI_JOURNEY ?? journey) === journey);
+const { chosen, journeys, all } = selection ?? { chosen: [], journeys: ['session', 'run'] as const, all: false };
 
 describe.skipIf(!selection)('one short check against each real Agent CLI', () => {
-  const chosen = selection ? selectRealCliAgentIds(selection) : [];
-  if (JOURNEYS.length === 0) throw new Error('HAPPIER_E2E_REAL_CLI_JOURNEY is neither session nor run');
   let run: Awaited<ReturnType<typeof startRealCliCheck>>;
   let testDir: string;
 
@@ -23,7 +21,7 @@ describe.skipIf(!selection)('one short check against each real Agent CLI', () =>
   }, 600_000);
   afterAll(async () => run?.stop(), 120_000);
 
-  describe.for(JOURNEYS)('as a %s', (journey) => {
+  describe.for(journeys)('as a %s', (journey) => {
     const outcomes: RealCliOutcome[] = [];
     afterAll(async () => {
       if (run) await writeRealCliOutcomes(testDir, journey, outcomes);
@@ -41,7 +39,7 @@ describe.skipIf(!selection)('one short check against each real Agent CLI', () =>
     });
 
     it('has no failure and really ran every Agent it was asked for by name', () => {
-      const summary = summarizeRealCliOutcomes(outcomes, chosen, { all: selection === 'all' });
+      const summary = summarizeRealCliOutcomes(outcomes, chosen, { all });
       // eslint-disable-next-line no-console
       console.log(`\nAs a ${journey}\n${summary.table}\n`);
       expect(summary.ok, summary.table).toBe(true);
