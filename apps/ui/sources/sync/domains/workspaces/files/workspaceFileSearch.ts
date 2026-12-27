@@ -484,12 +484,12 @@ export const workspaceFileSearchCache = {
         const key = tryBuildWorkspaceCacheKey(scope);
         return key ? workspaceCachePartitions.get(lifetime)?.caches.get(key)?.files ?? null : null;
     },
-    /** File membership is admitted with the listing, rather than rebuilt by every Recent/query reader. */
+    /** Definitive file membership is available only when the listing is complete. */
     readFilePaths(scope: WorkspaceScopeBase, lifetime: WorkspaceFileSearchAccountLifetime): ReadonlySet<string> | null {
         if (!lifetime.isCurrent()) return null;
         const key = tryBuildWorkspaceCacheKey(scope);
         const cache = key ? workspaceCachePartitions.get(lifetime)?.caches.get(key) : null;
-        return cache?.initialized ? cache.filePaths : null;
+        return cache?.initialized && !cache.truncated ? cache.filePaths : null;
     },
     /** Offline quick open indexes its admitted Recent/Changed inventory in this same retiring workspace owner. */
     readLocalIndex(scope: WorkspaceScopeBase, lifetime: WorkspaceFileSearchAccountLifetime, input: Readonly<{

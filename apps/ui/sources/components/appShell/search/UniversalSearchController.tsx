@@ -1024,7 +1024,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 const literalFile = literalPage?.items.find(file => file.fullPath === value);
                 const pageItems = literalFile ? [literalFile, ...page.items.filter(file => file.fullPath !== literalFile.fullPath)]
                     : [...page.items, ...(literalPage?.items ?? []).filter((candidate) => !page.items.some((item) => item.fullPath === candidate.fullPath))];
-                const existingPaths = page.corpusTruncated ? null : workspaceFileSearchCache.readFilePaths(workspaceScope, selectedCredentialBinding);
+                const existingPaths = workspaceFileSearchCache.readFilePaths(workspaceScope, selectedCredentialBinding);
                 const recentMatches = new Set(matchWorkspaceFileNames(quickOpenSources.recentPaths.map(workspacePathToFileSearchItem), searchQuery).map(file => file.fullPath));
                 const recentPaths = literalFile ? [] : selectRecentWorkspaceFiles(quickOpenSources.recentPaths, existingPaths, recentMatches);
                 const recentSet = new Set(recentPaths);

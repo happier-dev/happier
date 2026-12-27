@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import type { PropsWithChildren } from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, renderHook, standardCleanup } from '@/dev/testkit';
@@ -14,12 +15,15 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 let listingPaths = ['shared.ts', 'bob.ts'];
+let listingTruncated = false;
 installSessionActionRpcBoundary(() => ({ success: false, errorCode: 'FEATURE_UNSUPPORTED' }));
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { recentWorkspaceFilesState } = await import('@/sync/domains/state/filePaneUiState');
 const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { projectChangedFilesAsScmSnapshot } = await import('@/scm/scmStatusFiles');
 const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
 const { recordWorkspaceFileOpen } = await import('@/sync/store/files/recentWorkspaceFiles');
 const { workspaceFileSearchCache, searchWorkspaceFiles } = await import('@/sync/domains/workspaces/files/workspaceFileSearch');
@@ -42,7 +46,7 @@ async function admitMachine(accountId: string) {
     const actionId = FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles;
     const relay = await createServedMachineActionRelay({
         homes: [{ serverId, serverUrl, serverIdentityId: 'srv_recent_accounts', accountId }], machineIds: [row.id], actionIds: [actionId],
-        execute: () => ({ ok: true, paths: listingPaths, truncated: false }),
+        execute: () => ({ ok: true, paths: listingPaths, truncated: listingTruncated }),
     });
     for (const path of [`/v1/actions/${actionId}`, `/v1/actions/${actionId}/execution-authorization`]) {
         homes.answer(serverId, `POST ${path}`, { select: async (body, request) => {
@@ -56,6 +60,7 @@ async function admitMachine(accountId: string) {
 
 beforeEach(async () => {
     listingPaths = ['shared.ts', 'bob.ts'];
+    listingTruncated = false;
     serverId = await homes.addHome({ name: 'Recent Home', serverUrl, serverIdentityId: 'srv_recent_accounts', accountId: 'alice', currentAccount: true });
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_recent_accounts', accountId: 'alice',
         credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: homes.request });
@@ -88,6 +93,51 @@ describe('Go to file change rows (QA-BREADTH B4: 59k changes, 12.1 MB per open)'
 });
 
 describe('Account-owned Recent files', () => {
+    it('keeps an opened file missing from a partial inventory when the tab closes', async () => {
+        const scope = address();
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const path = 'nested/recent.ts';
+        const deleted = 'shared.ts';
+        const key = buildWorkspaceCacheKey(scope);
+        recordWorkspaceFileOpen(lifetime.scope, key, path);
+        recordWorkspaceFileOpen(lifetime.scope, key, deleted);
+        const snapshot = projectChangedFilesAsScmSnapshot([{
+            filePath: '', fileName: deleted, fullPath: deleted, status: 'deleted',
+            isIncluded: false, linesAdded: 0, linesRemoved: 1,
+        }], { projectKey: key, rootPath: scope.rootPath });
+        storage.getState().updateWorkspaceScmSnapshot(scope, snapshot);
+
+        let accountBinding: ReturnType<typeof useServerCredentialAccountScopeBinding>['binding'] = null;
+        function Wrapper({ children }: PropsWithChildren) {
+            const state = useServerCredentialAccountScopeBinding(scope.serverId);
+            accountBinding = state.binding;
+            return <ServerCredentialAccountScopeBindingProvider serverId={scope.serverId} state={state}>{children}</ServerCredentialAccountScopeBindingProvider>;
+        }
+        let activeFilePath: string | null = path;
+        const hook = await renderHook(() => useQuickOpenFileSources({ scope, activeFilePath }), { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().accountId).toBe('alice'));
+            const hydrate = async () => {
+                await searchWorkspaceFiles({ scope, query: '', accountLifetime: lifetime });
+                await searchWorkspaceFiles({ scope, query: '', accountLifetime: accountBinding! });
+            };
+            listingTruncated = true;
+            await admitMachine('alice');
+            await hydrate();
+            activeFilePath = null;
+            await hook.rerender();
+            expect(hook.getCurrent().recent.map(file => file.fullPath)).toEqual([path]);
+            expect(readQuickOpenRecentFiles(scope).map(file => file.fullPath)).toEqual([path]);
+
+            listingTruncated = false;
+            workspaceFileSearchCache.clearCache(scope);
+            await hydrate();
+            await hook.rerender();
+            expect(hook.getCurrent().recent).toEqual([]);
+            expect(readQuickOpenRecentFiles(scope)).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+
     it('validates twenty Recent paths without rereading the admitted listing on each open', async () => {
         const scope = address();
         const lifetime = captureActiveServerAccountScopeLifetime()!;
