@@ -1,5 +1,5 @@
 import { sessionDirectGrantProjectionFixture } from '@/app/session/access/sessionAccess.testkit';
-import { beforeEach, describe, expect, it } from "vitest";
+import { assert, beforeEach, describe, expect, it } from "vitest";
 import { V2SessionByIdResponseSchema } from "@happier-dev/protocol";
 import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/protocol/embed";
 import type { Message } from "@happier-dev/session-core/messages";
@@ -880,7 +880,7 @@ describe("sessionRoutes v2 session by id", () => {
                 } },
             } : {}) });
             const { session } = V2SessionByIdResponseSchema.parse(response);
-            expect(session.agentState).toBeNull();
+            assert(session.agentState === null, "Expected the locked agent state to be null");
             expect(session.pendingUserActionRequestCount).toBe(count);
             expect(session.effectiveAccess?.capabilities.submitAgentInput).toBe(!isEmbed || send);
             return {

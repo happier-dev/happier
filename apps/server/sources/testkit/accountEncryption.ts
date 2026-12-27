@@ -9,7 +9,7 @@ import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import { signInitialAccountMlDsa65Proof } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { createFirstAccountPqEnrollmentFromRecoverySecretV1, enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { AccountPqEnrollmentV1Schema, createFirstAccountPqEnrollmentFromRecoverySecretV1, enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
@@ -109,7 +109,7 @@ export async function enrollE2eeFixtureAccount(accountId: string, recoverySecret
         credentialIsCurrent: async () => true,
         mutate: async (request) => {
             const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, accountId, request));
-            if (result.status === "enrolled") enrollment = result.enrollment;
+            if (result.status === "enrolled") enrollment = AccountPqEnrollmentV1Schema.parse(result.enrollment);
             return result.status === "ready" || result.status === "enrolled" ? result : null;
         },
     });

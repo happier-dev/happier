@@ -183,7 +183,7 @@ function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<Re
 it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the App and CLI after its Session stops (%s)', async mode => {
   const shared = await shareComputer('echo-user-text', undefined, { mode });
   const { fixture, owner, guest, machine, testDir } = shared;
-  const other = await fixture.createAccount('different-run-reader', { encryptionMode: mode });
+  const other = await fixture.createAccount('different-run-reader', { encryptionMode: mode === 'plain' ? mode : undefined });
   expect(new Set([accountIdOf(owner), accountIdOf(guest), accountIdOf(other)]).size).toBe(3);
   const cliHomeDir = join(testDir, 'guest-run-cli');
   await enrollProjectDaemonHome({

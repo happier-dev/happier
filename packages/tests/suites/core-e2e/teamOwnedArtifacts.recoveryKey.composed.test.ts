@@ -124,7 +124,7 @@ it('opens Team-owned and directly shared Documents in the CLI after the recipien
         }));
 
         const rotation = await prepareAccountRecoveryKeyRotation({
-            request: (path, init) => request(recipient.auth.token, path, init),
+            request: (path: string, init?: RequestInit) => request(recipient.auth.token, path, init),
             accountId, homeId: serverId, homeOrigin: baseUrl, currentBackup, password: null,
         });
         expect(await rotation.commit()).toBe(true);

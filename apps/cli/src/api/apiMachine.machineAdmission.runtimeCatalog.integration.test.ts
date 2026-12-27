@@ -37,6 +37,7 @@ import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machin
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
@@ -830,7 +831,7 @@ describe('ApiMachineClient machine admission transport', () => {
       const target = { kind: 'machine' as const, machineId: otherInput.machineId };
       const otherRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
         machineId: otherInput.machineId, target, requestEnvelopeDigest: signing.computeExternalActionRequestEnvelopeDigestV1({ ...envelope,
-          target, input: otherInput }) } });
+          target, input: projectNativeJsonValueForTransport(otherInput) }) } });
       const rows = changedRows ? { ...preparedSync.rows,
         workspaceRefs: preparedSync.rows.workspaceRefs.map(ref => ref.id === fixture.sourceRef.id
           ? { ...ref, label: 'A different source label' } : ref) } : preparedSync.rows;
@@ -923,7 +924,7 @@ describe('ApiMachineClient machine admission transport', () => {
         ? { observeExecution: openOperations.observeExecution } : {}), runtime: {
       serverId: fixture.serverId, machineId, serverHttpBaseUrl: 'https://bind-child-home.invalid',
       accountId: machineId === fixture.sourceRef.machineId ? sourceCustodian : targetCustodian, readCredentials: async () => credentials,
-      ...(encryptedGuest ? { readAgentIsolation: () => ({ status: { kind: 'disabled' as const }, workspaceRoots: [] }) } : {}),
+      ...(encryptedGuest ? { readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' as const } }) } : {}),
       workspaceSyncAdapter: adapter, requesterMachineRpcSigning: { installationId: machineId === fixture.sourceRef.machineId
         ? fixture.controller.installationId : fixture.targetChildInstallationId, privateKey: machineId === fixture.sourceRef.machineId
         ? parentKey.secretKey : targetKey.secretKey },
@@ -1038,7 +1039,7 @@ describe('ApiMachineClient machine admission transport', () => {
         expect.objectContaining({ phase: 'release', result: { ok: true, released: false } }),
       ]);
       const stagedLink = actorRows.find(row => row.key.kind === 'relationship-graph');
-      expect(stagedLink && actorCipher.open(stagedLink.key, stagedLink.content).value).toMatchObject({
+      expect(stagedLink?.content && actorCipher.open(stagedLink.key, stagedLink.content).value).toMatchObject({
         relationships: [{ relationshipId: root.binding.workspaceSyncAdmission!.relationshipId, enabled: false }],
       });
       await expect(readFile(join(fixture.targetPath, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -1053,7 +1054,7 @@ describe('ApiMachineClient machine admission transport', () => {
     if (tokenOpen) {
       const row = actorRows.find(row => row.key.kind === 'project-organization');
       expect(signedProjectOrganizationWrites).toBeGreaterThan(0);
-      expect(row && actorCipher.open(row.key, row.content).value).toMatchObject({ hidden: false });
+      expect(row?.content && actorCipher.open(row.key, row.content).value).toMatchObject({ hidden: false });
     }
     if (!copyExpected) {
       for (const probe of [fixture.probeSource, fixture.probeTarget]) {

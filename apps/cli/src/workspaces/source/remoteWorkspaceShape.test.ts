@@ -11,7 +11,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler } from '@/api/rpc/types';
 import { ensureAcceptedManagedWorkspaceTarget, registerManagedWorkspaceTarget, registerSessionTargetWorkspace, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
-import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { createFilesystemEffectAdmission, type FilesystemEffectSessionContext } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createDirectoryRpcActionExecutor } from '@/rpc/handlers/fileSystem/directoryHandlers';
 import { registerPathMutationHandlers } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
 import { createReadFileRpcActionExecutor } from '@/rpc/handlers/fileSystem/readFileHandler';
@@ -197,7 +197,7 @@ describe('remote workspace shape contracts', () => {
           return { rootPath, requiresManagedTarget: true as const };
         },
       });
-      const context = { authorization: { kind: 'session.write', sessionId } };
+      const context = { authorization: { kind: 'session.write', sessionId } } satisfies FilesystemEffectSessionContext;
       const local = await admission.selectWorkspaceSource(undefined, { rootPath });
       await expect(local.readFile(sentinel)).resolves.toEqual(Buffer.from('controller bytes'));
       await expect(async () => {
@@ -229,7 +229,7 @@ describe('remote workspace shape contracts', () => {
         workspace: address, requesterAccountId: 'owner', openTarget,
       }),
     });
-    const context = { authorization: { kind: 'session.write', sessionId } };
+    const context = { authorization: { kind: 'session.write', sessionId } } satisfies FilesystemEffectSessionContext;
     try {
       await expect(admission.selectWorkspaceSource(context, { rootPath: workspace.rootPath }))
         .resolves.toMatchObject({ kind: 'target' });
