@@ -18,6 +18,8 @@ export type ExactSavedHomeAuthenticationCatalog = Readonly<{
     state: 'loading' | 'ready' | 'unavailable';
     /** The Home's own advertised methods; empty until `ready`. */
     actions: AuthenticationActions;
+    /** Public entry decision from this Home. Undefined until it can be verified. */
+    automaticMethodId?: string | null;
     transport: HomeAuthTransport | null;
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     /** Whether an `unavailable` Home answered as incompatible rather than unreachable. */
@@ -34,6 +36,8 @@ type EntryTarget = Readonly<{
     homeServerIdentityId: string;
     attempt: number;
     profileId: string;
+    settingsRevision?: number;
+    policyRevision?: number;
 }>;
 type EntryObservation = Readonly<{
     target: EntryTarget;
@@ -56,15 +60,18 @@ const NO_ACTIONS: AuthenticationActions = [];
  */
 export function useExactSavedHomeAuthenticationCatalog(
     profile: ServerProfile | null,
+    configurationRevision?: Readonly<{ settings: number | undefined; policy: number }>,
 ): ExactSavedHomeAuthenticationCatalog {
     const homeServerIdentityId = profile?.serverIdentityId?.trim() || null;
     const canonicalServerUrl = homeServerIdentityId ? profile?.canonicalServerUrl ?? profile?.serverUrl ?? null : null;
     const [attempt, setAttempt] = React.useState(0);
     const consumedRetryAttempt = React.useRef(0);
     const profileId = profile?.id;
+    const settingsRevision = configurationRevision?.settings;
+    const policyRevision = configurationRevision?.policy;
     const target = React.useMemo<EntryTarget | null>(() => canonicalServerUrl && homeServerIdentityId && profileId
-        ? { canonicalServerUrl, homeServerIdentityId, attempt, profileId }
-        : null, [attempt, canonicalServerUrl, homeServerIdentityId, profileId]);
+        ? { canonicalServerUrl, homeServerIdentityId, attempt, profileId, settingsRevision, policyRevision }
+        : null, [attempt, canonicalServerUrl, homeServerIdentityId, policyRevision, profileId, settingsRevision]);
     const [observation, setObservation] = React.useState<EntryObservation | null>(null);
 
     React.useEffect(() => {
@@ -177,6 +184,7 @@ export function useExactSavedHomeAuthenticationCatalog(
     }
     return {
         state: 'ready',
+        automaticMethodId: projection?.scope.kind === 'home' ? projection.autoRedirect?.methodId ?? null : undefined,
         actions: usable.options.authenticationActions,
         transport: current.transport,
         verifiedServerFeatures: current.verifiedServerFeatures,

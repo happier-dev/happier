@@ -39,7 +39,7 @@ export function isHomeCertificateSectionId(value: unknown): value is HomeCertifi
 /** The sections a first setup walks through before its one Save (`su` s1–s4); the last two read Policies. */
 export const HOME_CERTIFICATE_SETUP_SECTIONS = ['gateway', 'trust', 'recognise', 'opening'] as const;
 
-const CERTIFICATE_METHOD_ID = 'mtls';
+export const CERTIFICATE_METHOD_ID = 'mtls';
 
 /** The gateway's identity headers (the legacy input) and the certificate field each carries, in template order. */
 export const HOME_CERTIFICATE_HEADER_FIELDS: ReadonlyMap<string, 'email' | 'upn' | 'subject' | 'fingerprint' | 'issuer'> = new Map([

@@ -4,8 +4,10 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HomeGovernanceProjectionV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 
+import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -41,6 +43,7 @@ import {
     type HomeCertificateIdentitySource,
 } from './homeCertificatePresentation';
 import {
+    CERTIFICATE_METHOD_ID,
     draftedEmailDomains,
     draftedIssuers,
     draftedTrustedProxies,
@@ -48,6 +51,7 @@ import {
     readHomeAccountTypes,
     readHomeAdmission,
     readHomeCertificateAutomatic,
+    readSavedHomeAutomatic,
     stageEmailDomains,
     stageHomeCertificateAutomatic,
     stageIssuers,
@@ -371,8 +375,21 @@ function RecogniseSection(props: SectionProps) {
 }
 
 function OpeningSection(props: SectionProps) {
-    const { editor, entries, projection, testID } = props;
+    const { editor, entries, projection, serverId, testID } = props;
     const automatic = readHomeCertificateAutomatic(entries, editor.values);
+    const saved = readSavedHomeAutomatic(entries);
+    const preferredMethodId = saved.certificate ? CERTIFICATE_METHOD_ID : saved.otherProviderId;
+    const { automaticMethodId } = useExactSavedHomeAuthenticationCatalog(getServerProfileById(serverId), {
+        settings: editor.settingsRevision,
+        policy: projection.policy.revision,
+    });
+    const effectiveLine = automaticMethodId !== undefined && automaticMethodId !== preferredMethodId && !saved.automaticWhenOnlyChoice
+        ? t('homeGovernance.certificate.openingEffective', {
+            value: automaticMethodId === null
+                ? t('homeGovernance.certificate.showAllWays')
+                : homeSignInMethodName(projection, automaticMethodId),
+        })
+        : null;
     const enabledEntry = entries.autoRedirectEnabled;
     const providerEntry = entries.autoRedirectProvider;
     const writable = canWrite(editor, enabledEntry) && canWrite(editor, providerEntry);
@@ -384,11 +401,14 @@ function OpeningSection(props: SectionProps) {
             : automatic.automaticWhenOnlyChoice
                 ? t('homeGovernance.certificate.openingImplicitBody')
                 : t('homeGovernance.certificate.openingOffBody');
+    const subtitle = effectiveLine && !automatic.certificate
+        ? `${body}\n${effectiveLine}`
+        : effectiveLine ?? body;
     return (
         <Item
             testID={`${testID}.automatic`}
             title={t('homeGovernance.certificate.signInAutomatically')}
-            subtitle={body}
+            subtitle={subtitle}
             subtitleLines={0}
             rightElement={(
                 <Switch

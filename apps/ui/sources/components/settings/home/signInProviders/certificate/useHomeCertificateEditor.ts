@@ -37,6 +37,7 @@ const NO_SECTIONS: ReadonlySet<HomeCertificateSectionId> = new Set();
 export type HomeCertificateEditor = Readonly<{
     store: StoreApi<HomeCertificateDraftState>;
     entries: HomeCertificateEntries | null;
+    settingsRevision?: number;
     method: HomeCertificateMethod;
     state: HomeCertificateState | null;
     restartPending: boolean;
@@ -178,8 +179,9 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
     }, [context.projection, context.scope.serverId, entries, loading, reload, settings, settingsReadFailure, store, write]);
 
     const editable = context.projection.capabilities.manageHomeSettings && context.mutationsAvailable;
+    const settingsRevision = settings?.revision;
     return React.useMemo(
-        () => ({ store, entries, method, state: status?.state ?? null, restartPending: status?.restartPending ?? false, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save }),
-        [store, entries, method, status, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save],
+        () => ({ store, entries, settingsRevision, method, state: status?.state ?? null, restartPending: status?.restartPending ?? false, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save }),
+        [store, entries, settingsRevision, method, status, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save],
     );
 }

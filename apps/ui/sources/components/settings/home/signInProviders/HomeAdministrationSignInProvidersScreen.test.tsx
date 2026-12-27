@@ -634,6 +634,56 @@ describe('Certificate on Sign-in platforms', () => {
     });
 
 
+    it.each([
+        { preferred: 'mtls', effective: 'mtls', explanation: 'openingOnBody', showsDecision: false },
+        { preferred: 'mtls', effective: null, explanation: null, showsDecision: true },
+        { preferred: 'mtls', effective: undefined, explanation: 'openingOnBody', showsDecision: false },
+        { preferred: 'github', effective: 'github', explanation: 'openingOtherBody', showsDecision: false },
+        { preferred: 'github', effective: null, explanation: 'openingOtherBody', showsDecision: true },
+    ])('describes automatic sign-in when $preferred is preferred and the decision is $effective', async ({
+        preferred, effective, explanation, showsDecision,
+    }) => {
+        const serverId = await harness.addHome({
+            name: 'Harbor', serverUrl: 'https://harbor-automatic-preview.example',
+            serverIdentityId: 'srv_harbor_automatic', accountId: 'owner-1',
+        });
+        const { HOME_AUTOMATIC_SIGN_IN_KEYS } = await import('@happier-dev/protocol/serverConfig/homeSettingsOwnership');
+        const entries = [
+            ...certificateEntries(),
+            homeSettingEntryFixture(HOME_AUTOMATIC_SIGN_IN_KEYS.enabled, { value: true, declaration: { type: 'boolean', section: 'policies' } }),
+            homeSettingEntryFixture(HOME_AUTOMATIC_SIGN_IN_KEYS.providerId, { value: preferred, declaration: { type: 'string', section: 'policies' } }),
+        ];
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries }) });
+        const selected = effective ? { methodId: effective, action: 'login', mode: 'keyed' } : null;
+        harness.answer(serverId, '/v1/auth/entry', effective === undefined
+            ? { status: 503, body: { error: 'unavailable' } }
+            : { body: {
+                v: 1, state: 'ready', scope: { kind: 'home' },
+                actions: selected ? [{ ...selected, kind: 'authenticate', origin: 'home', presentation: { displayName: effective } }] : [],
+                autoRedirect: selected,
+            } });
+        routeParams.value = { setting: 'homeAdministration.signInProviders.certificateOpening' };
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        const opening = `${ROW}.section:opening.body`;
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId(`${opening}.automatic-switch`)?.props.value).toBe(preferred === 'mtls');
+        });
+        if (showsDecision) {
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('homeGovernance.certificate.openingEffective');
+                expect(screen.getTextContent()).toContain('homeGovernance.certificate.showAllWays');
+            });
+        }
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/auth/entry')).toHaveLength(1));
+        await act(async () => {});
+        const text = screen.getTextContent();
+        if (explanation) expect(text).toContain(`homeGovernance.certificate.${explanation}`);
+        else expect(text).not.toContain('homeGovernance.certificate.openingOnBody');
+        expect(text.includes('homeGovernance.certificate.openingEffective')).toBe(showsDecision);
+    });
+
     it('opens the Certificate card at the setting a search or link asks for', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-anchor.example', accountId: 'owner-1' });
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
