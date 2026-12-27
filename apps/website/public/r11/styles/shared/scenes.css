@@ -85,6 +85,26 @@
   .ed--scenes .ed-tabs { min-width: 0; }
 }
 .ed--scenes .ed-plate::before, .ed--scenes .ed-frame::before { inset: -6% 0; }
+/* Edge to edge. --out is the space beside the page's column. */
+.ed--scenes { --out: max(var(--gutter), (100vw - 1200px) / 2); }
+.ed--scenes .ed-edge { position: relative; }
+@media (min-width: 820px) {
+  /* A screenshot beside its words is large and runs off its side of the screen. */
+  .ed--scenes :is(.ed-spot:not(.ed-spot--flip, .ed-spot--wide) .ed-spot__fig, .ed-tabs__visual):has(.ed-shot:not(.cap--phone)) { margin-right: calc(-1 * var(--out)); }
+  .ed--scenes .ed-spot--flip .ed-spot__fig:has(.ed-shot:not(.cap--phone)) { margin-left: calc(-1 * var(--out)); }
+  .ed--scenes :is(.ed-spot:not(.ed-spot--wide) .ed-spot__pic, .ed-tabs__pic) > .ed-fit:has(.ed-shot:not(.cap--phone)) { width: min(100%, var(--nat-w) * 1.35px); margin-inline: auto 0; }
+  .ed--scenes .ed-spot--flip .ed-spot__pic > .ed-fit:has(.ed-shot:not(.cap--phone)) { margin-inline: 0 auto; }
+  .ed--scenes :is(.ed-spot:not(.ed-spot--flip, .ed-spot--wide), .ed-tabs__panel) .ed-shot:not(.cap--phone) { --cap-r: 18px 0 0 18px; border-radius: 18px 0 0 18px; }
+  .ed--scenes .ed-spot--flip .ed-shot:not(.cap--phone) { --cap-r: 0 18px 18px 0; border-radius: 0 18px 18px 0; }
+}
+/* A picture across the page: words above it, points in columns below */
+.ed--scenes .ed-spot--wide { grid-template-columns: minmax(0, 1fr); row-gap: clamp(32px, 3.6vw, 52px); }
+.ed--scenes .ed-spot--wide .ed-spot__text { text-align: center; }
+.ed--scenes .ed-spot--wide .ed-spot__text h3 { max-width: 21ch; margin-inline: auto; font-size: clamp(32px, min(3.75vw, 7svh), 58px); line-height: 1.08; letter-spacing: -.042em; }
+.ed--scenes .ed-spot--wide .ed-spot__text > p { max-width: 68ch; margin-inline: auto; }
+.ed--scenes .ed-spot--wide .ed-spot__fig { margin-inline: calc(var(--gutter) - var(--out)); }
+.ed--scenes .ed-spot--wide .ed-spot__pic > .ed-fit { width: min(100%, var(--nat-w) * 1.3px); }
+.ed--scenes .ed-spot--wide > .ed-spot__pts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 18px 48px; margin: 0; }
 /* What scenes are made of */
 .ed--scenes .mk svg { fill: currentColor; }
 .ed--scenes .mk--claude { color: var(--claude); }

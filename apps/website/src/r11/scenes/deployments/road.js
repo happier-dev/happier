@@ -27,14 +27,14 @@ export function mount(host) {
   return run({
     el, canvas: el.querySelector('canvas'), threshold: 0.15, still: LAP * 0.5,
     layout(w, h, small) {
-      phone = small; cx = w / 2; cy = h / 2 - 6; rx = Math.min(520, w / 2 - 90); ry = h / 2 - 70; // the ring the stops stand on (deployments.css .rd__l)
+      phone = small; cx = w / 2; cy = h / 2 - 6; rx = Math.min(780, w / 2 - 110); ry = h / 2 - 84; // the ring the stops stand on (deployments.css .rd__l)
     },
     frame(c, t) {
       const lap = Math.floor(t / LAP), k = (t % LAP) / LAP, light = (0.55 + k) % 1, fault = lap % 2 === 0, shipped = k > 0.34;
       if (!phone) {
         const colour = fault && k > 0.66 && k < 0.96 ? (isDark() ? '239,127,127' : '179,38,30') : isDark() ? '255,190,92' : '197,106,0';
-        for (let i = 0; i < 220; i++) {
-          const turn = i / 220; if (STOPS.some((s) => Math.abs(((turn - s.at + 1.5) % 1) - 0.5) < 0.034)) continue;
+        for (let i = 0; i < 300; i++) {
+          const turn = i / 300; if (STOPS.some((s) => Math.abs(((turn - s.at + 1.5) % 1) - 0.5) < 0.03)) continue;
           const tail = clamp(1 - past(light, turn) / 0.2), [x, y] = point(turn);
           c.fillStyle = tail > 0 ? `rgba(${colour},${(0.16 + tail * 0.84).toFixed(3)})` : ink(0.2); c.beginPath(); c.arc(x, y, 1.3 + tail * 1.9, 0, TAU); c.fill();
         }

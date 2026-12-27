@@ -259,16 +259,18 @@ function getsHTML(s: AnyRec, F: AnyRec) {
 }
 
 function customHTML(s: AnyRec, F: AnyRec) {
+    // `bleed`: the scene leaves the page's column and runs from edge to edge under its heading (shared/scenes.css).
     const open = s.title
-        ? secOpen(s, F, 'ed-sec--custom')
+        ? secOpen(s, F, `ed-sec--custom${s.bleed ? ' ed-sec--bleed' : ''}`)
         : `<section class="ed-sec ed-sec--custom" id="${esc(s.id)}" data-sky="${esc(s.sky || F.sky)}" aria-label="${esc(s.label || s.eyebrow || 'Demo')}"><div class="wrap">${
               s.eyebrow ? `<div class="ed-head" data-quiet>${eyebrowHTML(s.eyebrow)}</div>` : ''
           }`;
-    return `${open}${s.html || ''}</div></section>`;
+    return s.bleed ? `${open}</div><div class="ed-edge">${s.html}</div></section>` : `${open}${s.html || ''}</div></section>`;
 }
 
 /** Spotlights: one idea each, words then picture, the picture side alternating on wide screens. Exported for pages that
- *  compose their own sections (/enterprise, every use case).
+ *  compose their own sections (/enterprise, every use case). `wide: true` on an item puts its picture across the page, words
+ *  above it and points in columns below.
  *  `ordered: true` draws the same spotlights as a how-to: a titled section (`title`, `eyebrow`, `lede`) over one ordered
  *  list, each item a numbered step (its heading leads with "Step N") and its link a quiet "feature →" line. On phones the
  *  heading and words sit directly above the picture, as every spotlight does. */
@@ -287,12 +289,12 @@ export function spotlightsHTML(s: AnyRec, F: AnyRec) {
                 ? `<a class="ed-quiet${ordered ? ' ed-howto__link' : ''}" href="${esc(rewriteHref(it.link.href))}">${esc(it.link.label)}${ordered ? ` ${ARROW}` : ''}</a>`
                 : '';
             const n = ordered ? `<span class="ed-howto__n">Step ${i + 1}</span>` : '';
-            return `<${tag} class="ed-spot${ordered ? ' ed-howto__step' : ''}${flip ? ' ed-spot--flip' : ''}"${it.id ? ` id="${esc(it.id)}"` : ''}>
-      <div class="ed-spot__text" data-quiet>${eyebrowHTML(it.eyebrow)}<h3>${n}${it.title}</h3><p>${it.text}</p>${pts}${marks}${fact}${more}</div>
+            return `<${tag} class="ed-spot${ordered ? ' ed-howto__step' : ''}${it.wide ? ' ed-spot--wide' : flip ? ' ed-spot--flip' : ''}"${it.id ? ` id="${esc(it.id)}"` : ''}>
+      <div class="ed-spot__text" data-quiet>${eyebrowHTML(it.eyebrow)}<h3>${n}${it.title}</h3><p>${it.text}</p>${it.wide ? '' : pts}${marks}${fact}${more}</div>
       <figure class="ed-spot__fig">
         <div class="ed-plate ed-spot__stage" ${plateAttrs(it.palette || F.palette, it.disc || '0.5,0.2,1')}>${art}<div class="ed-spot__pic">${fitted(pic)}</div></div>
         ${it.cap ? `<figcaption class="ed-cap"><span>${esc(it.cap)}</span>${labTag(it.pic)}</figcaption>` : ''}
-      </figure>
+      </figure>${it.wide ? pts : ''}
     </${tag}>`;
         })
         .join('');

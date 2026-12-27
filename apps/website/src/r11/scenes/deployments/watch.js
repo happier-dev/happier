@@ -2,7 +2,7 @@
 import { mark } from '../markup.js';
 import { STILL, ease, hash, set, timeline } from '../scene.js';
 
-const BARS = 60, FIRST_BAD = 5, SETTLED = 8;
+const BARS = 84, FIRST_BAD = 5, SETTLED = 8;
 const NEEDS = ['An empty note stops the order.', 'Version 43 expects a note with every order. I made it optional, and the preview works.'];
 const DONE = { fix: ['Fixed, and there’s a test for it.', 'Orders work again. I’ll keep watching.', 'Version 44'], back: ['You’re back on version 42.', 'Orders work again. The fix waits for you in a pull request.', 'Version 42'] };
 /** The check a bar shows, `t` seconds in: two checks a second, the newest on the right. */

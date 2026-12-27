@@ -439,7 +439,7 @@ export default {
       items: [
         {
           id: 'multi-target',
-          flip: false,
+          wide: true,
           title: 'One screen for all of it.',
           text: 'Your Docker servers, Vercel, Cloudflare Workers and Pages, and Railway sit side by side. Every place your app runs has the same six tabs: overview, history, variables, domains, permissions and settings. There is no Happier format to learn, so nothing locks you in. Previews, promotion, backups and rollback follow what each place supports.',
           points: [
@@ -451,7 +451,8 @@ export default {
           ],
           pic: {
             ...PLATFORM_ENV,
-            crop: [727, 266, 1300, 1034],
+            crop: [712, 78, 2168, 1480],
+            mcrop: [727, 266, 1300, 1034],
             alt: 'Six-tab Environment screen showing Vercel Production, own-server Docker Compose Production API and Staging, Cloudflare Docs, and PR Previews in one workspace.',
           },
         },
@@ -465,6 +466,7 @@ export default {
       lede: 'Rent a small one or use the computer under your desk. Your apps, databases and tools move in, each with its own address and HTTPS.',
       html: `${cloud.html}<p class="ed-more"><a href="/features/servers">More on Servers <span aria-hidden="true">→</span></a></p>`,
       mount: cloud.mount,
+      bleed: true,
     },
 
     {
@@ -507,6 +509,7 @@ export default {
       lede: 'Run one on your server or connect Neon, Supabase or Railway. Back it up on your schedule, encrypted, and go back to any night you kept.',
       html: `${data.html}<p class="ed-more"><a href="/features/databases">More on Databases <span aria-hidden="true">→</span></a></p>`,
       mount: data.mount,
+      bleed: true,
     },
 
     {
@@ -516,6 +519,7 @@ export default {
       lede: 'Open a change on your phone before you merge it. Each one has its own address, and it’s gone when you’re done.',
       html: previews.html,
       mount: previews.mount,
+      bleed: true,
     },
 
     {
@@ -549,6 +553,7 @@ export default {
       lede: 'They write the setup, try the preview, read the logs and keep watch. Production waits for you.',
       html: agents.html,
       mount: agents.mount,
+      bleed: true,
     },
 
     {
@@ -558,6 +563,7 @@ export default {
       lede: 'Happier checks your app around the clock. An agent finds out what changed, and you choose: go back, or ship the fix.',
       html: `${watch.html}<p class="ed-more"><a href="/features/monitoring">More on Monitoring <span aria-hidden="true">→</span></a><a href="/features/telemetry">More on Telemetry <span aria-hidden="true">→</span></a></p>`,
       mount: watch.mount,
+      bleed: true,
     },
 
     {

@@ -15,12 +15,12 @@ export function mount(host) {
   let night = STILL ? LAST : -1, since = 0, shown = STILL ? ORDERS[LAST] : NOW, seen = 0;
   // Each night as a column of dots, as tall as what was in the database.
   const draw = () => {
-    const w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(2, devicePixelRatio || 1), cell = w / ORDERS.length, across = Math.max(2, Math.floor((cell - (w < 500 ? 8 : 22)) / 9)), live = isDark() ? '#5ad38c' : '#17733f';
+    const w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(2, devicePixelRatio || 1), cell = w / ORDERS.length, dot = w < 820 ? 9 : 11, across = Math.max(2, Math.floor((cell - (w < 820 ? 8 : 26)) / dot)), live = isDark() ? '#5ad38c' : '#17733f';
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
     ORDERS.forEach((orders, i) => {
-      const rows = Math.round(((orders - 640) / 640) * (h - 12) / 9 * (STILL ? 1 : ease((seen - i * 0.06) / 0.7))), left = i * cell + (cell - across * 9) / 2, picked = i === night;
-      for (let y = 0; y < rows; y++) for (let x = 0; x < across; x++) { c.fillStyle = picked ? live : ink(night >= 0 && i > night ? 0.16 : 0.42 + 0.2 * (y / rows)); c.beginPath(); c.arc(left + x * 9 + 4.5, h - 6 - y * 9, picked ? 2.7 : 2.2, 0, TAU); c.fill(); }
+      const rows = Math.round(((orders - 640) / 640) * (h - 12) / dot * (STILL ? 1 : ease((seen - i * 0.06) / 0.7))), left = i * cell + (cell - across * dot) / 2, picked = i === night;
+      for (let y = 0; y < rows; y++) for (let x = 0; x < across; x++) { c.fillStyle = picked ? live : ink(night >= 0 && i > night ? 0.16 : 0.42 + 0.2 * (y / rows)); c.beginPath(); c.arc(left + (x + 0.5) * dot, h - 6 - y * dot, dot * (picked ? 0.3 : 0.24), 0, TAU); c.fill(); }
     });
   };
   const scene = timeline({ el, still: 0, frame(t, dt) {
