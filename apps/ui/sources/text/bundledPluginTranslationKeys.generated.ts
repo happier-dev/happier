@@ -8712,6 +8712,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.aiSearch'
     | 'plugins.seo.ui.all'
     | 'plugins.seo.ui.all2'
+    | 'plugins.seo.ui.allCountries'
     | 'plugins.seo.ui.allKeywordLists'
     | 'plugins.seo.ui.allLists'
     | 'plugins.seo.ui.allowHomeGscCredential'
@@ -8799,6 +8800,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.conversions'
     | 'plugins.seo.ui.coreWebVitals'
     | 'plugins.seo.ui.couldntBeReadInThis'
+    | 'plugins.seo.ui.country'
     | 'plugins.seo.ui.crawl'
     | 'plugins.seo.ui.crawl2'
     | 'plugins.seo.ui.crawlAfterEachDeploy'
@@ -9276,6 +9278,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.usedFor'
     | 'plugins.seo.ui.userDirectedRetrieval'
     | 'plugins.seo.ui.userRetrieval'
+    | 'plugins.seo.ui.visit'
     | 'plugins.seo.ui.visits'
     | 'plugins.seo.ui.visits2'
     | 'plugins.seo.ui.visitsAndConversionsThatStarted'
@@ -20443,6 +20446,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.aiSearch",
   "plugins.seo.ui.all",
   "plugins.seo.ui.all2",
+  "plugins.seo.ui.allCountries",
   "plugins.seo.ui.allKeywordLists",
   "plugins.seo.ui.allLists",
   "plugins.seo.ui.allowHomeGscCredential",
@@ -20530,6 +20534,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.conversions",
   "plugins.seo.ui.coreWebVitals",
   "plugins.seo.ui.couldntBeReadInThis",
+  "plugins.seo.ui.country",
   "plugins.seo.ui.crawl",
   "plugins.seo.ui.crawl2",
   "plugins.seo.ui.crawlAfterEachDeploy",
@@ -21007,6 +21012,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.usedFor",
   "plugins.seo.ui.userDirectedRetrieval",
   "plugins.seo.ui.userRetrieval",
+  "plugins.seo.ui.visit",
   "plugins.seo.ui.visits",
   "plugins.seo.ui.visits2",
   "plugins.seo.ui.visitsAndConversionsThatStarted",
