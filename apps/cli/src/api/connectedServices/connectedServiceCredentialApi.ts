@@ -20,6 +20,7 @@ import {
   type ConnectedServiceCredentialRevisionV1,
   type ConnectedServiceId,
   type SealedConnectedServiceCredentialV1,
+  CONNECTED_SERVICE_ERROR_CODES,
 } from '@happier-dev/protocol';
 
 import type { Credentials } from '@/persistence';
@@ -354,7 +355,8 @@ export async function getConnectedServiceCredentialPlain(params: Readonly<{
 
 /**
  * Deletes a stored credential (the profile record) behind the revision guard.
- * A missing credential is treated as already removed so the call is idempotent.
+ * Only the credential's own "not found" counts as already removed: a server with the
+ * feature switched off also answers 404, but leaves the credential stored.
  */
 export async function deleteConnectedServiceCredential(params: DeleteConnectedServiceCredentialParams & Readonly<{ token: string }>): Promise<void> {
   const serverUrl = resolveServerHttpBaseUrl();
@@ -375,10 +377,13 @@ export async function deleteConnectedServiceCredential(params: DeleteConnectedSe
       },
     );
   } catch (error: unknown) {
-    const status = readAxiosStatus(error);
-    if (status === 404) return;
-    if (status === 409 && readAxiosErrorCode(error) === 'connect_credential_referenced_by_group') {
+    const code = readAxiosErrorCode(error);
+    if (code === CONNECTED_SERVICE_ERROR_CODES.credentialNotFound) return;
+    if (code === 'connect_credential_referenced_by_group') {
       throw new ConnectedServiceCredentialReferencedByGroupError(params.serviceId, params.profileId);
+    }
+    if (code === CONNECTED_SERVICE_ERROR_CODES.credentialMutationSuperseded) {
+      throw new Error('This profile was updated while it was being removed, so nothing was removed. Run the command again to remove it.');
     }
     logServerEndpointFailure({
       logger,

@@ -27,10 +27,9 @@ export async function disconnectConnectedServiceProfile(params: Readonly<{
     throw new Error('Cannot remove a connected service credential while account encryption mode is unknown');
   }
 
-  const readCredential = () => mode === 'plain'
-    ? api.getConnectedServiceCredentialPlain({ serviceId, profileId })
-    : api.getConnectedServiceCredentialSealed({ serviceId, profileId });
-  const current = await readCredential();
+  const current = mode === 'plain'
+    ? await api.getConnectedServiceCredentialPlain({ serviceId, profileId })
+    : await api.getConnectedServiceCredentialSealed({ serviceId, profileId });
   if (!current) {
     // The plain reader also returns null for a credential stored in an unsupported format.
     const { profiles } = await api.listConnectedServiceProfiles({ serviceId, forceRefresh: true });
@@ -48,9 +47,5 @@ export async function disconnectConnectedServiceProfile(params: Readonly<{
     expectedCredentialRevision: current.credentialRevision,
     ...(params.cleanupGroupReferences ? { cleanupGroupReferences: true } : {}),
   });
-  // A server whose connected-services gate changed between requests answers DELETE with 404 without deleting.
-  if (await readCredential()) {
-    throw new Error('The server reported the credential as removed, but it is still stored. Check the profile in the Happier app.');
-  }
   return 'removed';
 }

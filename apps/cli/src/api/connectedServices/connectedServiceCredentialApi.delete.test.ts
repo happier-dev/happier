@@ -52,9 +52,15 @@ describe('deleteConnectedServiceCredential', () => {
   });
 
   it('treats an already-missing credential as removed', async () => {
-    vi.mocked(axios.delete).mockRejectedValue(axiosError(404));
+    vi.mocked(axios.delete).mockRejectedValue(axiosError(404, { error: 'connect_credential_not_found' }));
 
     await expect(deleteConnectedServiceCredential({ ...base, mode: 'e2ee' })).resolves.toBeUndefined();
+  });
+
+  it('asks for another run when the credential changed in the meantime', async () => {
+    vi.mocked(axios.delete).mockRejectedValue(axiosError(409, { error: 'connect_credential_mutation_superseded', reason: 'revision_mismatch' }));
+
+    await expect(deleteConnectedServiceCredential({ ...base, mode: 'e2ee' })).rejects.toThrow('nothing was removed');
   });
 
   it('reports a credential that an account pool still references', async () => {

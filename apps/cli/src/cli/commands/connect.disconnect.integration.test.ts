@@ -41,7 +41,7 @@ describe('connect disconnect', () => {
     server.get('/v2/connect/claude-subscription/profiles', async () => ({ serviceId: 'claude-subscription', profiles: [] }));
     server.get(CREDENTIAL_PATH, async (_request, reply) => {
       reads += 1;
-      if (!stored) return reply.code(404).send({ error: 'not_found' });
+      if (!stored) return reply.code(404).send({ error: 'connect_credential_not_found' });
       return { sealed: { format: 'account_scoped_v1', ciphertext: 'ciphertext' }, metadata: { kind: 'oauth' }, credentialRevision: REVISION };
     });
     server.delete(CREDENTIAL_PATH, async (request, reply) => {
@@ -80,17 +80,24 @@ describe('connect disconnect', () => {
     expect(stored).toBe(true);
   });
 
-  it('exits successfully when the profile is already gone', async () => {
+  it('prints help for a disconnect command that is still missing its profile', async () => {
+    await run(['disconnect', 'claude', '--help']);
+
+    expect(deletes).toEqual([]);
+  });
+
+  it('exits successfully when the profile is already gone, and points at API-key profiles', async () => {
     stored = false;
 
     await expect(run(['disconnect', 'claude', '--profile', 'Claude2'])).rejects.toThrow('process.exit:0');
     expect(deletes).toEqual([]);
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('--api-key');
   });
 
-  it('does not report success when a 404 delete left the credential stored', async () => {
+  it('does not report success when the server has connected services switched off', async () => {
     deleteStatus = 404;
 
-    await expect(run(['disconnect', 'claude', '--profile', 'Claude2'])).rejects.toThrow('still stored');
+    await expect(run(['disconnect', 'claude', '--profile', 'Claude2'])).rejects.toThrow('Failed to remove');
     expect(stored).toBe(true);
   });
 });

@@ -255,9 +255,15 @@ async function handleConnectDisconnect(target: CloudConnectTarget, options: Conn
         profileId: options.profileId,
         cleanupGroupReferences: options.removeFromPools === true,
       });
-      console.log(result === 'removed'
-        ? ok(`${target.displayName} profile ${options.profileId} removed (${serviceId})`)
-        : warn(`No stored ${target.displayName} credential for profile ${options.profileId} (${serviceId})`));
+      if (result === 'removed') {
+        console.log(ok(`${target.displayName} profile ${options.profileId} removed (${serviceId})`));
+      } else {
+        console.log(warn(`No stored ${target.displayName} credential for profile ${options.profileId} (${serviceId})`));
+        const otherServiceIds = resolveConnectTargetServiceIds(target.id).filter((id) => id !== serviceId);
+        if (otherServiceIds.length > 0 && !options.apiKey) {
+          console.log(chalk.gray(`  If this profile holds an API key (${otherServiceIds.join(', ')}), run the command again with --api-key.`));
+        }
+      }
       process.exit(0);
     } catch (error) {
       if (error instanceof ConnectedServiceCredentialReferencedByGroupError) {
