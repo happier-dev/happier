@@ -726,8 +726,9 @@ it('never shows one Account\'s unsent question to a different Account, during th
     await act(async () => { void boundary.switchAccount(serverId, 'another-account'); });
     await act(async () => release.resolve());
     await vi.waitFor(() => expect(boundary.accountId(serverId)).toBe('another-account'));
-    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.question')).not.toBeNull());
-    expect(screen.findByTestId('second-opinion.question')?.props.value).not.toBe(draft);
+    // The form stood in the first Account's pane, which is not shown to another one.
+    await vi.waitFor(() => expect(sourcePane.scopeState?.details.tabs ?? []).toEqual([]));
+    expect(screen.findByTestId('second-opinion.question')).toBeNull();
     expect(screen.getTextContent()).not.toContain(draft);
   } finally {
     release.resolve(); reader.mockRestore(); await screen.unmount();

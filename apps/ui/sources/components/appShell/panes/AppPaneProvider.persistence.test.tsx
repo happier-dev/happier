@@ -36,10 +36,12 @@ const [{ useRegisterSessionPaneDriver }, { SessionCockpitChromeRegistryProvider,
     import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry'),
 ]);
 const { getStorage } = await import('@/sync/domains/state/storage');
+const { serverAccountScopeKeySuffix } = await import('@/sync/domains/scope/serverAccountScope');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const initialState = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let serverId = '';
+const savedPaneKey = (scopeId: string) => `ui-state:pane-scopes-v1:${serverAccountScopeKeySuffix({ serverId, accountId: 'account-a' })}:${scopeId}`;
 
 beforeEach(async () => {
     serverId = await homes.addHome({ name: 'Find Home', serverUrl: 'https://file-find-home.test', accountId: 'account-a' });
@@ -150,7 +152,7 @@ describe('AppPaneProvider persistence', () => {
             expect(savedIds()).toEqual(['phone-shell']);
             // Another browser realm writes the real adapter before its storage event is delivered.
             const saved = paneUiState.read(scopeId)!;
-            getPersistenceStorage().set(`ui-state:pane-scopes-v1:${scopeId}`, JSON.stringify({ ...saved,
+            getPersistenceStorage().set(savedPaneKey(scopeId), JSON.stringify({ ...saved,
                 bottom: { ...saved.bottom, tabState: { ...saved.bottom.tabState, terminal: reduceSessionTerminalWorkspace(
                     readSessionTerminalWorkspace(saved.bottom.tabState.terminal),
                     { type: 'open', terminal: { id: 'other-realm-shell', target: { kind: 'workspace_shell' } } },
@@ -168,7 +170,7 @@ describe('AppPaneProvider persistence', () => {
                         command: { type: 'open', terminal: { id: 'phone-new-shell', target: { kind: 'workspace_shell' } } } });
                     // Each real write reads its retained record once and reuses that read at persistence;
                     // the adapter's existing idempotent-set comparison is the other backing read.
-                    expect(reads.mock.calls.filter(([key]) => key === `ui-state:pane-scopes-v1:${scopeId}`)).toHaveLength(4);
+                    expect(reads.mock.calls.filter(([key]) => key === savedPaneKey(scopeId))).toHaveLength(4);
                 });
             } finally { reads.mockRestore(); }
             expect(savedIds()).toEqual(['phone-shell', 'other-realm-shell', 'desktop-new-shell', 'phone-new-shell']);
@@ -672,7 +674,7 @@ describe('AppPaneProvider persistence', () => {
             expect(pane.getCurrent().editor.getEditorText()).toBe(recoveredDraft.editorText);
             expect(paneUiState.readAll()['project:wr_1'].details.tabState[tabKey]).toEqual(recoveredDraft);
             expect(readWorkspaceFileEditorDraft(paneUiState.readAll()['project:wr_1'].details.tabState[tabKey], 'account-a')).toEqual(recoveredDraft);
-            const stored: unknown = JSON.parse(mmkv.getString('ui-state:pane-scopes-v1:project:wr_1') ?? 'null');
+            const stored: unknown = JSON.parse(mmkv.getString(savedPaneKey('project:wr_1')) ?? 'null');
             expect(PersistedPaneScopesSchema.parse(
                 { 'project:wr_1': stored },
             )['project:wr_1'].details.tabState[tabKey]).toEqual(recoveredDraft);
