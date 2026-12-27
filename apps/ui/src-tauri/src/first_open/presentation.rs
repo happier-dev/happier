@@ -260,15 +260,13 @@ pub fn desktop_first_open_overlay_subscribed(window: WebviewWindow) -> Result<Op
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum PresenterProgress { Prepared, Drawn, Ready }
+pub(crate) enum PresenterProgress { Ready }
 
 #[tauri::command]
 pub fn desktop_first_open_overlay_progress(window: WebviewWindow, progress: PresenterProgress) -> Result<(), String> {
     ensure_caller(&window, OVERLAY)?;
     let state = window.state::<FirstOpenState>();
     match progress {
-        PresenterProgress::Prepared => state.mark(format_args!("prepare received")),
-        PresenterProgress::Drawn => state.mark(format_args!("presenter first draw")),
         PresenterProgress::Ready => {
             let mut opening = state.0.lock().unwrap();
             opening.handoff.overlay_ready();

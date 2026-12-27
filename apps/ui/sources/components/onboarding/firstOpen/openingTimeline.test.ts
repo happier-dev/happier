@@ -1,4 +1,4 @@
-import { createLoadingMarkScene, glyphFrame, glyphRampFirstTile, loadingMarkDecodeS, loadingMarkRadius, type GlyphLayer, type LoadingMarkInk, type PlanetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, glyphFrame, glyphRampFirstTile, loadingMarkDecodeS, loadingMarkRadius, planetGlyphLayer, type GlyphLayer, type LoadingMarkInk, type PlanetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { welcomePlanetPose } from '@happier-dev/brand/planet-placement';
 import { describe, expect, it } from 'vitest';
 import { visualAt } from '@/components/ui/motion/stepMotion/stepMotionChoreography';
@@ -177,6 +177,36 @@ describe('first-open scene timing', () => {
             expect(withoutPlanet(seconds).some(layer => layer.kind === 'planet' && layer.mark !== 1)).toBe(false);
             expect(planet(seconds) ?? undefined).toEqual(withPlanet(seconds).find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark !== 1));
         }
+    });
+
+    it.each(['in-app', 'overlay'] as const)('keeps the Welcome planet digits through the %s handoff', host => {
+        const phone = host === 'in-app';
+        const view = phone ? { w: 390, h: 844 } : { w: 1440, h: 900 };
+        const window = phone
+            ? { x: 0, y: 0, width: view.w, height: view.h }
+            : { x: 72, y: 64, width: 1300, height: 760 };
+        const frame = { width: view.w, height: view.h };
+        const openingPlanet = phone
+            ? createOpeningPlanet(frame)(openingSceneSeconds)
+            : createOpeningTimeline({ ...frame, windowRect: window, theme: 'dark' })(openingSceneSeconds)
+                .find(layer => layer.kind === 'planet' && layer.mark !== 1);
+        if (openingPlanet?.kind !== 'planet') throw new Error('The opening has no planet at handoff');
+
+        const pose = welcomePlanetPose('welcome', window, { phone });
+        const settledPlanet = planetGlyphLayer({
+            geometry: { ...pose, cx: pose.cx + window.x, cy: pose.cy + window.y },
+            digits: true, soft: phone,
+        });
+        const digits = (layer: PlanetGlyphLayer, time: number) => {
+            const body = draw([{ ...layer, digits: false }], time, view).sprites;
+            const frame = draw([layer], time, view).sprites;
+            return frame.glyph.slice(body.glyph.length);
+        };
+        const first = digits(settledPlanet, 0);
+        expect(first.length).toBeGreaterThan(0);
+        const last = digits(openingPlanet, openingSceneSeconds);
+        expect(last.length).toBe(first.length);
+        expect(last.every((glyph, index) => glyph === first[index])).toBe(true);
     });
 
     it.each([[1440, 900], [390, 844]])('lands the link shell opening in its resting pose at %ipx', (width, height) => {

@@ -12,10 +12,6 @@ import type { FirstOpenPlacement } from './FirstOpenScene';
 type Presentation = typeof import('./FirstOpenOverlayPresentation');
 type Start = FirstOpenPlacement & Readonly<{ epoch: number; welcome: WelcomeEntryViewModel }>;
 
-function reportProgress(progress: 'prepared' | 'drawn' | 'ready') {
-    return invokeDesktopHost('desktop_first_open_overlay_progress', { progress });
-}
-
 /** Hidden until native has its ready event, a Welcome snapshot and an active launch. */
 export function FirstOpenOverlayRoute() {
     const isPresenter = getDesktopHostWindowLabel() === 'first_open_overlay';
@@ -56,10 +52,6 @@ export function FirstOpenOverlayRoute() {
         if (outcome === 'settled') swap();
         else unavailable();
     }, [swap, unavailable]);
-    const onFirstDraw = useCallback((status: GlyphSurfaceReadiness) => {
-        if (status === 'ready') void reportProgress('drawn').catch(() => {});
-        setSceneReady(status);
-    }, []);
 
     useEffect(() => {
         if (!isPresenter) return;
@@ -79,7 +71,6 @@ export function FirstOpenOverlayRoute() {
         });
         const prepare = (placement: FirstOpenPlacement) => {
             setPreparing(true);
-            void reportProgress('prepared').catch(() => {});
             const presentation = import('./FirstOpenOverlayPresentation');
             const warmup = import('@/components/atmosphere/glyph/GlyphSurface').then(glyph => {
                 if (!disposed) return glyph.warmGlyphSurface();
@@ -105,7 +96,7 @@ export function FirstOpenOverlayRoute() {
         if (sceneReady === 'still') { unavailable(); return; }
         if (sceneReady !== 'ready' || !buildReady || readySent.current) return;
         readySent.current = true;
-        void reportProgress('ready').catch(unavailable);
+        void invokeDesktopHost('desktop_first_open_overlay_progress', { progress: 'ready' }).catch(unavailable);
     }, [buildReady, sceneReady, unavailable]);
 
     const started = start !== null;
@@ -132,7 +123,7 @@ export function FirstOpenOverlayRoute() {
                     onSettled={buildSettled} />
             ) : null}
             <FirstOpenScene epoch={start?.epoch ?? null} holding={settling} placement={prepared.placement}
-                warmup={prepared.warmup} onReady={onFirstDraw} />
+                warmup={prepared.warmup} onReady={setSceneReady} />
         </Animated.View>
     );
 }

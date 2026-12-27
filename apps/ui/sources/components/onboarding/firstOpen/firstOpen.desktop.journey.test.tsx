@@ -102,7 +102,7 @@ it.each(['before', 'after'] as const)('plays and swaps once when main admits %s 
             await act(async () => {});
             expect(box.querySelectorAll('canvas[data-glyph-linked=true][data-glyph-first-draw-ms]').length).toBe(1);
             expect(host.calls.filter(call => call.command === 'desktop_first_open_overlay_progress').map(call => call.args.progress))
-                .toEqual(['prepared', 'drawn', 'ready']);
+                .toEqual(['ready']);
         }, { timeout: 10_000 });
         expect(box.textContent).not.toContain('Set up Happier');
         // The size is readable before its resize event arrives, and the build starts in between.

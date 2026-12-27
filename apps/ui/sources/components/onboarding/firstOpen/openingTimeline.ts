@@ -136,7 +136,7 @@ function openingPlacement({ width, height, windowRect }: OpeningFrame, destinati
         const glow = impactSeconds >= 0 ? 0.5 * Math.exp(-impactSeconds / 0.12) : 0;
         return planetGlyphLayer({
             geometry: { ...rest, cx, cy: cy + dy, R, glow: (rest.glow ?? 1) + glow },
-            digits: true, soft: compact, assemble: { startS: planetStartS, durationS: 2.38 - 1.55 },
+            digits: true, digitTimeS: 0, soft: compact, assemble: { startS: planetStartS, durationS: 2.38 - 1.55 },
         });
     };
     return { phone, centre, radius, end, fallAt, planetAt };
