@@ -263,6 +263,26 @@ describe('Session-owned Run completion and transcript custody', () => {
     expect(long?.truncated).toBe(true);
   });
 
+  it('keeps evidence and next steps when the delegate summary exceeds the parent report budget', async () => {
+    const args = createFinishingRun('delegated-answer', { notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' } });
+    const summary = 'Long answer. '.repeat(750);
+    const deliverables = [{ kind: 'check_outcome', name: 'Verification', outcome: 'passed' }];
+    const nextStep = 'Review the result';
+    const deviations = 'Used a local fixture';
+    const completed = DelegateProfile.onBoundedComplete({ start: args.runs.get(args.runId)!, finishedAtMs: 2,
+      rawText: JSON.stringify({ summary, deliverables: [{ id: 'report', title: 'Result' }], evidence: deliverables, nextStep, deviations }) });
+    const updates: WorkerUpdateV1[] = [];
+    await finishExecutionRun({ ...args, next: { ...args.next, summary: completed.summary }, sendAcp: async () => {},
+      toolResult: { output: completed.toolResultOutput }, structuredMeta: completed.structuredMeta,
+      onWorkerUpdateRetained: retained => { updates.push(retained.update); } });
+    expect(args.runs.get(args.runId)?.structuredMeta?.payload).toMatchObject({ summary });
+    expect(updates[0]).toMatchObject({ deliverables, nextStep, deviations, truncated: true,
+      result: summary.slice(0, 8_000 - JSON.stringify(deliverables).length) });
+    expect(completed.structuredMeta?.payload).toMatchObject({
+      workerReport: { summary: summary.slice(0, 8_000 - JSON.stringify(deliverables).length - nextStep.length - deviations.length) },
+    });
+  });
+
   it('keeps a finished answer and reports beside it that its end could not be stored', async () => {
     const sessionId = 'answer-kept';
     const { session, outbox } = await createCompletionJournal(sessionId, null);
@@ -490,6 +510,21 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     expect(await bridge.takeWorkerUpdate(sessionId, signal)).toBeNull();
   });
 
+  it.each([false, true])('honors parent reporting %s without losing the child conversation result', async (notifyParentOnCompletion) => {
+    const sessionId = 'parent_session';
+    const fixture = createFinishingRun(sessionId, {
+      intent: 'agent', runClass: 'long_lived', ioMode: 'streaming', retentionPolicy: 'resumable',
+      notifyParentOnCompletion, launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    const output = { summary: 'Child conversation result' };
+    await finishExecutionRun({ ...fixture, toolResult: { output }, sendAcp: async () => {} });
+    expect((await readRetainedExecutionRunRecord(fixture.runId))?.state.latestToolResult).toEqual(output);
+    const bridge = await createBridge();
+    const update = await bridge.takeWorkerUpdate(sessionId, new AbortController().signal);
+    if (notifyParentOnCompletion) expect(update?.update.result).toBe(output.summary);
+    else expect(update).toBeNull();
+  });
+
   it('leaves the Session alone when a side question asked beside it is answered', async () => {
     const sessionId = 'parent_session';
     await finishExecutionRun({ ...createFinishingRun(sessionId, { intent: 'side_question', retentionPolicy: 'resumable',
@@ -595,11 +630,7 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     }
     expect(publishedId).toBe(first[0]?.localId);
     expect(openedUpdates.filter(path => path === firstPath)).toHaveLength(1);
-    filesystemBoundary.onOpen = null;
     await retainTerminalRun('Later external result');
-    filesystemBoundary.onOpen = (path) => {
-      if (typeof path === 'string' && basename(path).startsWith('worker-update-') && path.endsWith('.sealed')) openedUpdates.push(path);
-    };
     const both = await bridge.prepareWorkerUpdates('parent_session', { signal });
     expect(both.map(item => item.update.result).sort()).toEqual(['First result', 'Later external result']);
     expect(openedUpdates.filter(path => path === firstPath)).toHaveLength(1);

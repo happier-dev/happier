@@ -30,7 +30,7 @@ function composeDelegateAnswer({ summary, deliverables }: DelegateOutputV1): str
 
 /** A projection of canonical terminal Run state; no additional result or status owner. */
 export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminalEventId: string): RetainedExecutionRunWorkerUpdate | null {
-  if (!run.sessionId || run.status === 'running') return null;
+  if (!run.sessionId || run.status === 'running' || run.notifyParentOnCompletion === false) return null;
   const origin = run.launch?.launchOrigin;
   const launchedByParentSession = origin?.kind === 'session' && origin.sessionId === run.sessionId && !run.parentRunId;
   // A side question asked beside the conversation is answered in its own panel.

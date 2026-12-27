@@ -653,7 +653,10 @@ async function createUnexpectedAgentRuntimeSurfaceInvocationContext(): Promise<n
     throw new Error('Execution-run fixture should not create an Agent runtime surface invocation context');
 }
 
-it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the real Session runtime factory', async intent => {
+it.each([
+    ['plan', 'unstructured'], ['delegate', 'unstructured'],
+    ['plan', 'overlong title'], ['delegate', 'overlong title'], ['delegate', 'too many loose deliverables'],
+] as const)('repairs a bounded %s reply with %s through the real Session runtime factory', async (intent, invalid) => {
     const runId = 'host-voice-run';
     const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
     const prompts: AgentSessionInput[] = [];
@@ -664,6 +667,12 @@ it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the r
     const repaired = intent === 'plan'
         ? { summary: 'Child replied', sections: [{ title: 'Result', items: ['Reply received'] }], risks: [], milestones: [] }
         : { summary: 'Child replied', deliverables: [{ id: 'reply', title: 'Reply received' }] };
+    const badTitle = intent === 'plan'
+        ? { ...repaired, sections: [{ title: 'P'.repeat(201), items: ['Reply received'] }] }
+        : { ...repaired, deliverables: [{ id: 'reply', title: 'D'.repeat(401) }] };
+    const firstReply = invalid === 'unstructured' ? 'QA_CHILD_OK'
+        : invalid === 'overlong title' ? JSON.stringify(badTitle)
+        : Array.from({ length: 201 }, (_, index) => `- Deliverable ${index + 1}`).join('\n');
     // The external Agent SDK is the boundary. Factory selection, native Session
     // adaptation, bounded repair, profile parsing and terminal publication are real.
     const runtime: AgentRuntime = { sessions: { async open() { return {
@@ -678,7 +687,7 @@ it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the r
             publish({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
             publish({ kind: 'turn-start', turnId, startedBy: 'host' });
             publish({ kind: 'message-delta', turnId, channel: 'assistant',
-                text: prompts.length === 1 ? 'QA_CHILD_OK' : JSON.stringify(repaired) });
+                text: prompts.length === 1 ? firstReply : JSON.stringify(repaired) });
             publish({ kind: 'turn-complete', turnId });
             return { status: 'admitted' as const };
         },
@@ -709,14 +718,19 @@ it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the r
     }));
     try {
         await executeBoundedBackendRun({ runId, callId: state.callId, sidechainId: state.sidechainId, startedAtMs: 1,
-            params: { ...state, structuredInput }, controllers, runs, sendAcp: async () => {}, parentProvider: 'claude',
+            params: {
+                ...state,
+                structuredInput,
+                ...(invalid === 'too many loose deliverables' ? { structuredOutputRecovery: { delegate: 'loose-deliverables' as const } } : {}),
+            },
+            controllers, runs, sendAcp: async () => {}, parentProvider: 'claude',
             getNowMs: () => 2, boundedTimeoutMs: null,
             finishRun: async (_id, next) => { runs.set(runId, { ...runs.get(runId)!, ...next }); },
         });
         expect(runs.get(runId)).toMatchObject({ status: 'succeeded', summary: 'Child replied' });
         expect(prompts).toHaveLength(2);
         expect(prompts[0]?.structuredInput).toEqual(structuredInput);
-        expect(prompts[1]?.text).toContain('QA_CHILD_OK');
+        expect(prompts[1]?.text).toContain(firstReply.slice(0, 60));
         expect(prompts[1]?.structuredInput).toBeUndefined();
     } finally { unsubscribe(); await host.dispose(); }
 });

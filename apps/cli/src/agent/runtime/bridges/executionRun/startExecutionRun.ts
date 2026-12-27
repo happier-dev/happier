@@ -222,6 +222,23 @@ export function projectExistingExecutionRunStartResult(run: ExecutionRunState): 
   };
 }
 
+function resolveRetainedLaunchOrigin({ launchOrigin, startedCrewRow, sessionId }: ExecutionRunManagerStartParams) {
+  return startedCrewRow && sessionId !== null
+    ? { ...(launchOrigin?.kind === 'session' ? launchOrigin : { kind: 'session' as const, sessionId }),
+      crewRowId: startedCrewRow.rowId }
+    : launchOrigin;
+}
+
+/** The start's own choice, or the default for a start that does not say. */
+export function resolveExecutionRunNotifyParent(params: ExecutionRunManagerStartParams): boolean {
+  const origin = resolveRetainedLaunchOrigin(params);
+  return params.notifyParentOnCompletion ?? resolveExecutionRunNotifyParentDefaultV1({
+    runClass: params.runClass,
+    accountDefault: params.accountSettings?.executionRunsNotifyParentOnCompletionDefault === true,
+    launchedBySession: origin?.kind === 'session' && origin.sessionId === params.sessionId && !params.workerUpdateParentRunId,
+  });
+}
+
 function assertPreparedReviewRunStartAllowed(params: ExecutionRunManagerStartParams): void {
   if (params.intent !== 'review') return;
   const intentInput = readRecord(params.intentInput);
@@ -889,11 +906,7 @@ async function startAdmittedExecutionRunInWorkspace(
       : undefined;
   const projectContext = args.params.retainedProjectContext ?? args.params.projectContext;
 
-  const { launchOrigin, startedCrewRow, sessionId } = args.params;
-  const retainedLaunchOrigin = startedCrewRow && sessionId !== null
-    ? { ...(launchOrigin?.kind === 'session' ? launchOrigin : { kind: 'session' as const, sessionId }),
-      crewRowId: startedCrewRow.rowId }
-    : launchOrigin;
+  const retainedLaunchOrigin = resolveRetainedLaunchOrigin(args.params);
   const launch = {
     ...(projectContext?.projectRef ? { projectRef: projectContext.projectRef } : {}),
     ...(projectContext?.sourceRef ? { projectSourceRef: projectContext.sourceRef } : {}),
@@ -959,11 +972,7 @@ async function startAdmittedExecutionRunInWorkspace(
   let inputFinalizationFailed = false;
   let retainedInitialPendingCustodyAttempted = false;
   let retainedInitialPendingCustodyOutcomeUnknown = false;
-  const notifyParentOnCompletion = args.params.notifyParentOnCompletion
-    ?? resolveExecutionRunNotifyParentDefaultV1({
-      runClass: args.params.runClass,
-      accountDefault: args.params.accountSettings?.executionRunsNotifyParentOnCompletionDefault === true,
-    });
+  const notifyParentOnCompletion = resolveExecutionRunNotifyParent(args.params);
   let nativeForkOpened = false;
   let sideQuestionReplaySeed: string | undefined;
   const prepareSideQuestionReplay = async () => {
@@ -1008,7 +1017,7 @@ async function startAdmittedExecutionRunInWorkspace(
       backendId,
       instructions: args.params.instructions ?? '',
       ...(typeof args.params.intentInput !== 'undefined' ? { intentInput: args.params.intentInput } : {}),
-      ...(args.params.display ? { display: args.params.display } : startedCrewRow ? { display: { title: startedCrewRow.title } } : {}),
+      ...(args.params.display ? { display: args.params.display } : args.params.startedCrewRow ? { display: { title: args.params.startedCrewRow.title } } : {}),
       permissionMode: args.params.permissionMode,
       approvalProfileId: args.params.approvalProfileId ?? null,
       approvalProfileTeamOrGroupDerived: args.params.approvalProfileTeamOrGroupDerived === true,

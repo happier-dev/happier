@@ -215,12 +215,10 @@ function toExecutionRunPublicState(marker: ExecutionRunMarkerRecord): ExecutionR
 
 async function listMarkerBackedExecutionRuns(params: Readonly<{ sessionId: string; requesterAccountId?: string }>): Promise<ExecutionRunPublicState[]> {
     const markers = await listExecutionRunMarkers(requesterMarkerScope(params.requesterAccountId));
-    const runs = markers
+    return markers
         .filter((marker) => marker.happySessionId === params.sessionId)
         .map((marker) => toExecutionRunPublicState(marker as ExecutionRunMarkerRecord))
         .filter((run): run is ExecutionRunPublicState => run !== null);
-    runs.sort((left, right) => left.startedAtMs - right.startedAtMs);
-    return runs;
 }
 
 /** A signed requester reads only its own markers; unsigned local callers keep the Session scope. */
@@ -319,7 +317,7 @@ function mergeExecutionRunLists(params: Readonly<{
             byRunId.set(run.runId, run);
         }
     }
-    return Array.from(byRunId.values()).sort((left, right) => left.startedAtMs - right.startedAtMs);
+    return Array.from(byRunId.values());
 }
 
 function toExecutionRunFallbackExhaustedError(
@@ -742,13 +740,7 @@ export async function listExecutionRuns(
 
         // The Session runner owns this Session's Runs (live and retained) and
         // writes their markers; markers answer only when that owner cannot.
-        return {
-            ok: true,
-            data: {
-                ...parsed.data,
-                runs: applyExecutionRunListRequest(parsed.data.runs, request),
-            },
-        };
+        return { ok: true, data: parsed.data };
     } catch (error) {
         if (!isFallbackSafeExecutionRunRpcError(error)) {
             throw error;

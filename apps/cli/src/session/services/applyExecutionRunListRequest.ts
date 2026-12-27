@@ -4,17 +4,12 @@ import type { ExecutionRunListRequest, ExecutionRunPublicState } from '@happier-
 
 import { matchesExecutionRunLegacyBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 
-function compareExecutionRunPublicStates(left: ExecutionRunPublicState, right: ExecutionRunPublicState): number {
-    if (left.startedAtMs !== right.startedAtMs) {
-        return left.startedAtMs - right.startedAtMs;
-    }
-    return left.runId.localeCompare(right.runId);
-}
+type ListableExecutionRun = Pick<ExecutionRunPublicState, 'backendTarget' | 'status' | 'startedAtMs' | 'runId'>;
 
-export function applyExecutionRunListRequest(
-    runs: readonly ExecutionRunPublicState[],
+export function applyExecutionRunListRequest<Run extends ListableExecutionRun>(
+    runs: readonly Run[],
     request: ExecutionRunListRequest,
-): ExecutionRunPublicState[] {
+): Run[] {
     const requestedBackendId =
         typeof request.backendId === 'string' && request.backendId.trim().length > 0 ? request.backendId.trim() : null;
     const requestedBackendTargetKey =
@@ -26,18 +21,13 @@ export function applyExecutionRunListRequest(
             ? Math.floor(request.limit)
             : null;
 
-    let filtered = [...runs].sort(compareExecutionRunPublicStates);
-    if (requestedBackendTargetKey) {
-        filtered = filtered.filter((run) => buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)) === requestedBackendTargetKey);
-    } else if (requestedBackendId) {
-        filtered = filtered.filter((run) => matchesExecutionRunLegacyBackendId(run.backendTarget, requestedBackendId));
-    }
-    if (requestedStatus) {
-        filtered = filtered.filter((run) => run.status === requestedStatus);
-    }
-    if (requestedLimit !== null) {
-        filtered = filtered.slice(0, requestedLimit);
-    }
-
-    return filtered;
+    const selected = runs.filter((run) => {
+        if (requestedStatus && run.status !== requestedStatus) return false;
+        if (requestedBackendTargetKey) {
+            return buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)) === requestedBackendTargetKey;
+        }
+        return !requestedBackendId || matchesExecutionRunLegacyBackendId(run.backendTarget, requestedBackendId);
+    });
+    selected.sort((left, right) => right.startedAtMs - left.startedAtMs || left.runId.localeCompare(right.runId));
+    return requestedLimit === null ? selected : selected.slice(0, requestedLimit);
 }

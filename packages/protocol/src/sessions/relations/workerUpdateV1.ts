@@ -46,13 +46,17 @@ export function workerDeliverablesBelongToSessionV1(deliverables: readonly Worke
 const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => JSON.stringify(refs).length <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** References share the existing result budget; no second retained payload. */
-export function workerDeliverableResultMaxLengthV1(deliverables?: readonly WorkerDeliverableReferenceV1[]): number {
-  return EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH - (deliverables?.length ? JSON.stringify(deliverables).length : 0);
+export function workerDeliverableResultMaxLengthV1(
+  deliverables?: readonly WorkerDeliverableReferenceV1[],
+  notes?: Readonly<{ deviations?: string; nextStep?: string }>,
+): number {
+  const deliverableLength = deliverables?.length ? JSON.stringify(deliverables).length : 0;
+  return EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH - deliverableLength
+    - (notes?.deviations?.length ?? 0) - (notes?.nextStep?.length ?? 0);
 }
 export function refineWorkerDeliverableResultV1(report: Readonly<{ summary?: string;
   deliverables?: readonly WorkerDeliverableReferenceV1[]; deviations?: string; nextStep?: string }>, context: z.core.$RefinementCtx): void {
-  if ((report.summary?.length ?? 0) + (report.deviations?.length ?? 0) + (report.nextStep?.length ?? 0)
-    > workerDeliverableResultMaxLengthV1(report.deliverables)) {
+  if ((report.summary?.length ?? 0) > workerDeliverableResultMaxLengthV1(report.deliverables, report)) {
     context.addIssue({ code: "custom", path: ['summary'], message: 'Worker report exceeds the completion result bound' });
   }
 }

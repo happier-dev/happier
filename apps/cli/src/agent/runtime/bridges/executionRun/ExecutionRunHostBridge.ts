@@ -14,7 +14,6 @@ import { normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal } f
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
 import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
@@ -22,6 +21,7 @@ import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { hasUnstoredReviewFindings, materializeReviewFindings, readReviewFindingsMaterializationError, writesOwnReviewResult } from './materializeReviewFindings';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
+import { applyExecutionRunListRequest } from '@/session/services/applyExecutionRunListRequest';
 
 import {
   type ExecutionRunHostRuntime,
@@ -39,7 +39,7 @@ import type { ACPMessageData, ACPProvider } from '../../../../api/session/sessio
 import type { StreamedTranscriptWriterSession } from '../../../../api/session/streamedTranscriptWriter';
 import type { ExecutionBudgetRegistry } from '../../../../daemon/executionBudget/ExecutionBudgetRegistry';
 import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
-import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { parseBackendTargetKeyV2, readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunApprovalProfileSetInputSchema, ExecutionRunScmDiffSummaryInputV1Schema, SessionTitleTaskInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -179,7 +179,7 @@ import type {
   HostContextOnlySourceInput,
   PreparedWorkerContextItem,
 } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
-import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, startExecutionRun } from './startExecutionRun';
+import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, resolveExecutionRunNotifyParent, startExecutionRun } from './startExecutionRun';
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
@@ -188,7 +188,7 @@ import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, Exe
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
 import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, type RetainedExecutionRunRecord } from './retainedState';
-import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
+import { areExecutionRunBackendTargetsEqual, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
   bindExecutionRunInputPermissionStore,
   createStandaloneExecutionRunPermissionStore,
@@ -383,23 +383,12 @@ function isExecutionRunProfileCatalogResolution(
   );
 }
 
-function compareExecutionRunStatesForList(left: ExecutionRunState, right: ExecutionRunState): number {
-  if (left.startedAtMs !== right.startedAtMs) {
-    return right.startedAtMs - left.startedAtMs;
-  }
-  return left.runId.localeCompare(right.runId);
-}
-
 function readResumedRunEnvironment(run: ExecutionRunState | undefined, input: Readonly<{
   resume?: boolean | 'if_running';
   startEnvironment?: RunStartEnvironmentV1;
 }>): RunStartEnvironmentV1 | undefined {
   const receipt = run?.launch?.startEnvironment?.receipt;
   return input.resume === true && receipt && input.startEnvironment?.receipt === receipt ? input.startEnvironment : undefined;
-}
-
-function normalizeExecutionRunListLimit(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
 }
 
 async function prepareExecutionRunManagerStartParams(
@@ -3331,14 +3320,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     protectedObservationAccountId?: string | null,
   ): readonly ExecutionRunPublicState[] | null {
     if (scopeSessionId === null && !requester) return null;
-    const requestedBackendId =
-      typeof request.backendId === 'string' && request.backendId.trim().length > 0 ? request.backendId.trim() : null;
-    const requestedBackendTargetKey =
-      request.backendTarget ? buildBackendTargetKeyV2(readBackendTargetRefV2(request.backendTarget)) : null;
-    const requestedStatus =
-      typeof request.status === 'string' && request.status.trim().length > 0 ? request.status.trim() : null;
-    const requestedLimit = normalizeExecutionRunListLimit(request.limit);
-
     const selected: ExecutionRunState[] = [];
     for (const run of this.runs.values()) {
       if (!this.isRunInRequestScope(run, scopeSessionId, requester)) {
@@ -3348,21 +3329,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         && !isExecutionRunInRequesterAccountScope(run, protectedObservationAccountId ?? undefined)) {
         continue;
       }
-      if (requestedBackendTargetKey && buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)) !== requestedBackendTargetKey) {
-        continue;
-      }
-      if (!requestedBackendTargetKey && requestedBackendId && !matchesExecutionRunLegacyBackendId(run.backendTarget, requestedBackendId)) {
-        continue;
-      }
-      if (requestedStatus && run.status !== requestedStatus) {
-        continue;
-      }
       selected.push(run);
     }
 
-    const sorted = selected.sort(compareExecutionRunStatesForList);
-    const bounded = requestedLimit === null ? sorted : sorted.slice(0, requestedLimit);
-    return bounded.map((run) => this.projectPublicState(run));
+    return applyExecutionRunListRequest(selected, request).map((run) => this.projectPublicState(run));
   }
 
   getDepthByRunId(runId: string): number | null {
@@ -4080,11 +4050,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ? preparedParams.intentInput as Readonly<Record<string, unknown>> : {};
         preparedParams = { ...preparedParams, intentInput: { ...input, reviewNarration: params.reviewNarration } };
       }
-      const notifyParentOnCompletion = preparedParams.notifyParentOnCompletion
-        ?? resolveExecutionRunNotifyParentDefaultV1({
-          runClass: preparedParams.runClass,
-          accountDefault: preparedParams.accountSettings?.executionRunsNotifyParentOnCompletionDefault === true,
-        });
+      const notifyParentOnCompletion = resolveExecutionRunNotifyParent(preparedParams);
       const { runReportPolicy: _callerReportPolicy, ...runParams } = preparedParams;
       preparedParams = { ...runParams, notifyParentOnCompletion,
         // Later inputs carry the Run's permission too, and a Run without any tool may not act by itself.

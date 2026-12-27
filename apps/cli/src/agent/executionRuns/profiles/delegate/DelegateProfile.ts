@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 
 import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
-import { SessionUpdatePostInputV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
 
 import type {
@@ -97,9 +97,10 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
       : null;
   const report = parsedModel.success ? parsedModel.data : null;
   const prose = model ? redactDelegateProse(model) : null;
+  // Validate annotations first so the nested summary can use the remaining report budget.
   const workerReport = prose && report && (report.evidence !== undefined || report.deviations !== undefined || report.nextStep !== undefined)
     ? SessionUpdatePostInputV1Schema.safeParse({
-        summary: prose.summary,
+        summary: '',
         deliverables: redactTranscriptSecrets(report.evidence),
         deviations: redactTranscriptSecrets(report.deviations),
         nextStep: redactTranscriptSecrets(report.nextStep),
@@ -107,7 +108,10 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
   const parsed = prose && DelegateOutputV1Schema.safeParse({
     runRef,
     ...prose,
-    ...(workerReport?.success ? { workerReport: workerReport.data } : {}),
+    ...(workerReport?.success ? { workerReport: {
+      ...workerReport.data,
+      summary: prose.summary.slice(0, workerDeliverableResultMaxLengthV1(workerReport.data.deliverables, workerReport.data)),
+    } } : {}),
     generatedAtMs: params.finishedAtMs,
   });
   if (!parsed || !parsed.success) {

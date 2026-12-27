@@ -713,7 +713,33 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
-  it.each(['failed', 'succeeded'] as const)('delivers one %s Run notice to its launching Session with reporting disabled', async status => {
+  it.each([
+    { choice: undefined, launched: true, reports: true },
+    { choice: false, launched: true, reports: false },
+    { choice: true, launched: true, reports: true },
+    { choice: undefined, launched: false, reports: false },
+  ])('reports a long-lived Run to its Session by choice $choice when launched by it: $launched', async ({ choice, launched, reports }) => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, run: async fixture => {
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementationOnce(native.open);
+      const sessionId = fixture.session.sessionId;
+      const { runId } = await fixture.start({ instructions: '', runClass: 'long_lived', retentionPolicy: 'resumable',
+        ...(choice === undefined ? {} : { notifyParentOnCompletion: choice }),
+        ...(launched ? { launchOrigin: { kind: 'session', sessionId } } : {}) });
+      await native.waitForOpens(1);
+      expect(await send(fixture, runId, 'Inspect.')).toMatchObject({ ok: true });
+      await native.waitForInputs(1);
+      native.end({ cause: 'processExited', retryable: false, diagnostic: {
+        code: 'usage_limit', message: 'Vendor diagnostic', severity: 'error',
+      } });
+      await wait(fixture, runId);
+      expect(await readRun(fixture, runId)).toMatchObject({ status: 'failed', error: { code: 'usage_limit' } });
+      const pending = await fixture.bridge!.prepareWorkerUpdates(sessionId, { signal: new AbortController().signal });
+      expect(pending.map(item => item.update.workerId)).toEqual(reports ? [runId] : []);
+    } });
+  });
+
+  it.each(['failed', 'succeeded'] as const)('delivers one %s Run notice to its launching Session when the start does not say', async status => {
     const notices: { sessionId: string; localId: string }[] = [];
     await withAdmittedSessionRun({ directOwner: true, resume: true,
       observeTranscriptObservation: input => {
@@ -724,7 +750,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const sibling = createNativeSessionBoundary();
       fixture.nativeOpen.mockImplementationOnce(completed.open).mockImplementationOnce(sibling.open);
       const sessionId = fixture.session.sessionId;
-      const first = await fixture.start({ notifyParentOnCompletion: false, retentionPolicy: 'resumable',
+      const first = await fixture.start({ retentionPolicy: 'resumable',
         launchOrigin: { kind: 'session', sessionId } });
       await completed.waitForInputs(1);
       const second = await fixture.start();
