@@ -128,6 +128,51 @@ describe("startSocket connect convergence", () => {
         expect(durations).not.toHaveBeenCalledWith(expect.objectContaining({ result: "disconnect_before_ready" }));
     });
 
+    it.each(["joining", "ready"] as const)("tracks a polling socket that switches transport while %s", async (phase) => {
+        const joined = deferred();
+        const release = deferred();
+        const { socket, connection } = await createConnection(async () => {
+            joined.resolve();
+            await release.promise;
+        });
+        socket.conn.transport = { name: "polling" };
+
+        const active = async (transport: string) =>
+            (await metrics.websocketTransportConnectionsActiveGauge.get()).values
+                .find(sample => sample.labels.transport === transport)?.value ?? 0;
+        const outcomes = async (result: string) =>
+            (await metrics.websocketTransportUpgradeOutcomesCounter.get()).values
+                .find(sample => sample.labels.from_transport === "polling" && sample.labels.result === result)?.value ?? 0;
+        const before = { polling: await active("polling"), websocket: await active("websocket"),
+            success: await outcomes("success"), abandoned: await outcomes("abandoned") };
+        const upgrade = () => {
+            socket.conn.transport = { name: "websocket" };
+            socket.conn.emit("upgrade", socket.conn.transport);
+        };
+
+        const connecting = connection(socket);
+        try {
+            await joined.promise;
+            if (phase === "joining") upgrade();
+            release.resolve();
+            await connecting;
+            if (phase === "ready") {
+                expect(await active("polling")).toBe(before.polling + 1);
+                upgrade();
+            }
+            expect.soft(await active("polling")).toBe(before.polling);
+            expect.soft(await active("websocket")).toBe(before.websocket + 1);
+            expect.soft(await outcomes("success")).toBe(before.success + 1);
+        } finally {
+            release.resolve();
+            await connecting;
+            socket.disconnect();
+        }
+        expect(await active("polling")).toBe(before.polling);
+        expect(await active("websocket")).toBe(before.websocket);
+        expect(await outcomes("abandoned")).toBe(before.abandoned);
+    });
+
     it("records a disconnect before ready when the socket drops during room join", async () => {
         const joined = deferred();
         const release = deferred();

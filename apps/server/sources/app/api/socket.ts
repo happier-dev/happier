@@ -1173,14 +1173,29 @@ export function startSocket(app: Fastify, options: Readonly<{
         if (connection.connectionType === 'user-scoped' && clientPurpose === 'sync' && !ephemeralRunnerAdmission) {
             void publishAccountEncryptionCurrentnessToSocket(userId, socket);
         }
+        const currentTransport = socket.conn?.transport?.name;
         trackWebSocketConnection({
             socketId: socket.id,
             userId,
             clientType: connection.connectionType,
             sessionId,
             machineId,
-            transport,
+            transport: currentTransport,
         });
+
+        if (transport === "polling") {
+            const recordUpgrade = (toTransport?: string) => recordSocketTransportUpgradeOutcome({
+                socketId: socket.id,
+                fromTransport: "polling",
+                toTransport,
+                result: "success",
+            });
+            if (currentTransport === "polling") {
+                socket.conn?.once?.("upgrade", upgraded => recordUpgrade(upgraded?.name));
+            } else if (currentTransport) {
+                recordUpgrade(currentTransport);
+            }
+        }
 
         socket.on('disconnect', (reason) => {
             websocketEventsCounter.inc({ event_type: 'disconnect' });
@@ -1265,20 +1280,6 @@ export function startSocket(app: Fastify, options: Readonly<{
             );
 
         });
-
-        if (transport === "polling") {
-            (socket.conn as unknown as { on?: (event: string, listener: (...args: any[]) => void) => void } | undefined)?.on?.(
-                "upgrade",
-                (upgradedTransport: { name?: string } | undefined) => {
-                    recordSocketTransportUpgradeOutcome({
-                        socketId: socket.id,
-                        fromTransport: "polling",
-                        toTransport: upgradedTransport?.name,
-                        result: "success",
-                    });
-                },
-            );
-        }
 
         // The packet admission hold releases connect-time calls/registrations
         // only after currentness, room membership, and handler setup complete.
