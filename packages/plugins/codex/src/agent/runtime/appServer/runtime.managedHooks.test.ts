@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { createJsonRpcApplicationError } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { DisposableCodexAppServerClient } from './client.js';
 import { createCodexNativeEventFixture } from './client.test-support.js';
+import hooksListRecording from './hooksList.recording.json';
 import { createCodexNativeAppServerSessionRuntime } from './native.js';
 import { createCodexAppServerRuntime, startCodexAppServerRuntime } from './runtime.js';
 
@@ -86,6 +87,53 @@ it('lists hooks for the loaded Codex thread and changes only the reported unmana
       ok: false, diagnostic: { code: 'unsupported', retryable: false },
     });
     expect(enabled).toBe(false);
+  } finally {
+    await session.dispose();
+  }
+});
+
+it.each(Object.entries(hooksListRecording))('lists and toggles hooks from the Codex 0.177.3 %s reply', async (_name, recording) => {
+  const response = structuredClone(recording);
+  const target = response.data[0]!.hooks.at(-1)!;
+  const client: DisposableCodexAppServerClient = {
+    onNativeEvent: createCodexNativeEventFixture().onNativeEvent,
+    launchFeatures: { realtimeConversationAdvertised: false },
+    async request(method, params) {
+      if (method === 'thread/start') return { thread: { id: 'vendor-thread' } };
+      if (method === 'hooks/list') return response;
+      if (method === 'config/batchWrite') {
+        const enabled = !target.enabled;
+        expect(params).toEqual({ edits: [
+          { keyPath: 'hooks.state', value: { [target.key]: { enabled } }, mergeStrategy: 'upsert' },
+        ], reloadUserConfig: true });
+        target.enabled = enabled;
+        return { status: 'ok' };
+      }
+      return {};
+    },
+    notify: async () => {},
+    registerNotificationHandler: () => () => {},
+    registerRequestHandler: () => () => {},
+    onExit: () => () => {},
+    dispose: async () => {},
+  };
+  const core = createCodexAppServerRuntime({ happierSessionId: 'session', directory: '/work',
+    host: { baseProcessEnv: {}, logger: { debug: vi.fn(), warn: vi.fn() }, createClient: async () => client } });
+  const session = createCodexNativeAppServerSessionRuntime(core, 'session');
+  try {
+    await startCodexAppServerRuntime(core);
+    const hooks = session.managedSessionHooks;
+    if (!hooks?.setEnabled) throw new Error('Managed Codex hook toggle is unavailable');
+    await expect(hooks.list()).resolves.toMatchObject({ ok: true, hooks: response.data[0]!.hooks.map(row => ({
+      id: row.key, event: row.eventName, enabled: true,
+    })) });
+    for (const enabled of [false, true]) {
+      await expect(hooks.setEnabled({ hookId: target.key, enabled }))
+        .resolves.toEqual({ ok: true, enabled, restartRequired: false });
+      await expect(hooks.list()).resolves.toMatchObject({ ok: true, hooks: expect.arrayContaining([
+        expect.objectContaining({ id: target.key, enabled }),
+      ]) });
+    }
   } finally {
     await session.dispose();
   }

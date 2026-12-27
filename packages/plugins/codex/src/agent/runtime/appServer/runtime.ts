@@ -1,7 +1,7 @@
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
 import { createCodexManagedHooks } from './managedHooks.js';
-import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
+import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCodexCompactionOperation, type CodexCompactionOperation } from './compaction.js';
@@ -325,7 +325,9 @@ type PendingTurn = {
   retrying?: boolean;
   /** Codex sends the limits of a refused request just before the turn's error. */
   rateLimits?: unknown;
-  structuredFailureOnRetry?: Error;
+  failureEvidence?:
+    | { kind: 'retry'; error: Error }
+    | { kind: 'promptHook'; agentTurnId: string; feedback: string };
   /** The host could not renew the account's sign-in; Codex then reports only a failed request. */
   refusedRenewal?: Error;
   promise: Promise<void>;
@@ -744,7 +746,9 @@ function readCodexAppServerUsageLimitQuotaScope(value: unknown) {
 function buildCodexAppServerTurnFailureIssue(
   error: Error,
   activeTurn?: PendingTurn,
+  promptHookFeedback?: string,
 ): CodexAppServerRuntimeIssue {
+  const failureCause = readCodexAppServerFailureCause(error);
   const failureDiagnostic = readCodexAppServerTurnFailureDiagnostic(error);
   const modelUnavailable = failureDiagnostic.providerErrorCode === 'model_not_found';
   const refusedModelId = modelUnavailable ? readCodexAppServerRefusedModelId(error) : null;
@@ -768,7 +772,7 @@ function buildCodexAppServerTurnFailureIssue(
     source: readCodexAppServerRuntimeIssueSource(error),
     occurredAt: Date.now(),
     agentId: 'codex',
-    failureCause: readCodexAppServerFailureCause(error),
+    failureCause: promptHookFeedback ? { ...failureCause, providerErrorMessage: promptHookFeedback } : failureCause,
     ...(limitClassification ? { usageLimit: {
       v: 1,
       resetAtMs: typeof limitClassification.resetsAtMs === 'number' ? limitClassification.resetsAtMs : null,
@@ -779,14 +783,14 @@ function buildCodexAppServerTurnFailureIssue(
       ...(limitCategory.success ? { limitCategory: limitCategory.data } : {}),
     } } : {}),
     ...(activeTurn?.agentTurnId ? { agentTurnId: activeTurn.agentTurnId } : {}),
-    sanitizedPreview: authenticationRequired ? error.message
+    sanitizedPreview: promptHookFeedback ?? (authenticationRequired ? error.message
       : usageLimit ? 'Codex usage limit reached. Try another connected account or try again after your limit resets.'
       : modelUnavailable ? (refusedModelId
         ? `The connected account cannot use model '${refusedModelId}'. Choose another model.`
         : 'The selected model is unavailable. Choose another model.')
       : isCodexAppServerWorkspaceRoutingUnauthorizedError(error)
       ? CODEX_APP_SERVER_WORKSPACE_ROUTING_AUTH_PREVIEW
-      : CODEX_APP_SERVER_TURN_FAILURE_PREVIEW,
+      : CODEX_APP_SERVER_TURN_FAILURE_PREVIEW),
   };
 }
 
@@ -2284,7 +2288,11 @@ export function createCodexAppServerRuntime(
     finishPendingTurn(status, notificationParams, lengthStop);
   };
 
-  const failPendingTurn = (error: Error, failure = createCodexAppServerTurnFailure({ value: error, providerConnectionId: params.initialProviderConnectionId })): void => {
+  const failPendingTurn = (
+    error: Error,
+    failure = createCodexAppServerTurnFailure({ value: error, providerConnectionId: params.initialProviderConnectionId }),
+    promptHookFeedback?: string,
+  ): void => {
     const activeTurn = pendingTurn;
     if (!activeTurn || activeTurn.failureSettling) return;
     if (activeTurn.compaction) {
@@ -2297,7 +2305,7 @@ export function createCodexAppServerRuntime(
     }
     // The provider's sentence may repeat the conversation: the issue carries it to the person, the log never does.
     const { providerErrorMessage: _providerMessage, ...diagnostic } = readCodexAppServerFailureCause(failure);
-    const issue = buildCodexAppServerTurnFailureIssue(failure, activeTurn);
+    const issue = buildCodexAppServerTurnFailureIssue(failure, activeTurn, promptHookFeedback);
     Object.assign(error, { runtimeIssueV1: issue });
     activeTurn.failureSettling = true;
     publishSteerAvailability();
@@ -2345,6 +2353,16 @@ export function createCodexAppServerRuntime(
 
   const handleTurnCompletedNotification = (notificationParams: unknown): void => {
     const outcome = readCodexTerminalOutcome('turn/completed', notificationParams);
+    const evidence = pendingTurn?.failureEvidence;
+    if ((outcome === 'completed' || outcome === 'failed') && evidence?.kind === 'promptHook') {
+      const completedTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true })
+        ?? readTurnId(notificationParams);
+      if (completedTurnId === evidence.agentTurnId) {
+        if (!canSettleTerminalPendingTurn(notificationParams)) return;
+        failPendingTurn(new Error(CODEX_APP_SERVER_TURN_FAILURE_PREVIEW), undefined, evidence.feedback || undefined);
+        return;
+      }
+    }
     if (outcome === 'failed') {
       if (readCodexAppServerErrorPayload(notificationParams)?.message === 'Incomplete response returned, reason: max_output_tokens') {
         completePendingTurn('completed', notificationParams, {
@@ -2366,7 +2384,7 @@ export function createCodexAppServerRuntime(
       const cause = readCodexAppServerFailureCause(failure);
       // Native retry exhaustion can replace a structured disconnect with Other.
       // An explicit terminal cause still takes precedence.
-      const typedFailure = pendingTurn?.refusedRenewal ?? pendingTurn?.structuredFailureOnRetry;
+      const typedFailure = pendingTurn?.refusedRenewal ?? (evidence?.kind === 'retry' ? evidence.error : undefined);
       failPendingTurn(typedFailure && !cause?.code && cause?.providerErrorCode === 'Other'
         && cause.failureReason === 'unclassified_provider_error' && cause.httpStatus === undefined
         ? typedFailure : failure);
@@ -2659,12 +2677,24 @@ export function createCodexAppServerRuntime(
       if (run?.eventName !== 'userPromptSubmit' || !Array.isArray(run.entries)) return;
       const reasonKind = run.status === 'blocked' ? 'feedback' : run.status === 'stopped' ? 'stop' : null;
       if (!reasonKind) return;
-      for (const entry of run.entries) {
+      const hookTurnId = readTurnId(notificationParams);
+      const blockedTurn = reasonKind === 'feedback' && hookTurnId && readThreadId(notificationParams)
+        && notificationMatchesPendingTurn(notificationParams) ? pendingTurn : null;
+      const messages = run.entries.flatMap(entry => {
         const output = readRecord(entry);
-        if (output?.kind !== reasonKind) continue;
-        const message = trimStringValue(output.text);
-        if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) }, true);
+        const message = output?.kind === reasonKind ? trimStringValue(output.text) : null;
+        return message ? [redactBugReportSensitiveText(message)] : [];
+      });
+      if (blockedTurn && hookTurnId) {
+        // A blocking hook can precede a nominally successful terminal notification.
+        blockedTurn.failureEvidence = {
+          kind: 'promptHook',
+          agentTurnId: hookTurnId,
+          feedback: messages.join(' ').slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH).trim(),
+        };
+        return;
       }
+      for (const message of messages) publishNotice(notificationParams, { type: 'message', message }, true);
     });
     nextClient.registerNotificationHandler('mcpServer/startupStatus/updated', (notificationParams) => {
       const report = readRecord(notificationParams);
@@ -2710,10 +2740,12 @@ export function createCodexAppServerRuntime(
       );
       if (record?.willRetry === true && pendingTurn) {
         if (pendingTurn.agentTurnId === errorTurnId && !pendingTurn.failureSettling) {
-          pendingTurn.structuredFailureOnRetry = (
-            readCodexAppServerProviderError(providerError)?.code === 'provider_endpoint_unreachable'
-            || readCodexAppServerTurnFailureDiagnostic(providerError).httpStatus === 401
-          ) ? providerError : undefined;
+          if (pendingTurn.failureEvidence?.kind !== 'promptHook') {
+            pendingTurn.failureEvidence = (
+              readCodexAppServerProviderError(providerError)?.code === 'provider_endpoint_unreachable'
+              || readCodexAppServerTurnFailureDiagnostic(providerError).httpStatus === 401
+            ) ? { kind: 'retry', error: providerError } : undefined;
+          }
           // Count accepted, correlated native retry notifications for this turn;
           // app-server does not expose its lower-level HTTP attempt counter.
           pendingTurn.retryAttempt = (pendingTurn.retryAttempt ?? 0) + 1;
@@ -2794,7 +2826,7 @@ export function createCodexAppServerRuntime(
         }
         if (pendingTurn?.retrying) {
           pendingTurn.retrying = false;
-          pendingTurn.structuredFailureOnRetry = undefined;
+          if (pendingTurn.failureEvidence?.kind === 'retry') pendingTurn.failureEvidence = undefined;
           publishRuntimeEvent({
             kind: 'turn-progress',
             turnId: pendingTurn.sessionTurnId,

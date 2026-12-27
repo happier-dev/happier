@@ -24,6 +24,7 @@ vi.mock('../../../runtime/appServer/client.js', () => ({
     appServerMocks.createCodexNativeAppServerClient,
 }));
 
+import hooksListRecording from '../../../runtime/appServer/hooksList.recording.json';
 import { createCodexExternalSessionsContribution } from './contribution.js';
 import {
   CODEX_EXTERNAL_SESSION_HOOK_VARIANT_ID,
@@ -336,7 +337,7 @@ describe('Codex External Session hooks contribution', () => {
       },
     });
 
-    for (const installedVersion of ['0.144.0', '0.145.0-alpha.1', '0.146.0']) {
+    for (const installedVersion of ['0.144.0', '0.145.0-alpha.1']) {
       expect(await contribution.resolveInstallation(
         resolveRequest(installedVersion),
         createInvocationContext(invocation.signal, {} as PluginServices['exec']),
@@ -346,6 +347,33 @@ describe('Codex External Session hooks contribution', () => {
       });
     }
     expect(appServerMocks.createCodexNativeAppServerClient).not.toHaveBeenCalled();
+  });
+
+  it('offers monitoring on Codex 0.177.3', async () => {
+    const contribution = createCodexExternalSessionHooksContribution({ env: {} });
+    const result = await contribution.resolveInstallation(
+      resolveRequest('0.177.3'),
+      createInvocationContext(invocation.signal, {} as PluginServices['exec']),
+    );
+    expect(result).toMatchObject({ ok: true, value: { kind: 'supported' } });
+  });
+
+  it.each(Object.entries(hooksListRecording))('keeps monitoring ready with the Codex 0.177.3 %s inventory', async (_name, recording) => {
+    const custodyValue = custody();
+    const owned = hooksListResponse(custodyValue).data[0]!.hooks;
+    const inventory = recording.data[0]!;
+    installAppServerResponse({ data: [{
+      ...inventory,
+      hooks: [...owned, { ...inventory.hooks[0], eventName: null }, ...inventory.hooks],
+    }] });
+    const contribution = createCodexExternalSessionHooksContribution({
+      env: { CODEX_HOME: '/tmp/codex-hooks-list' },
+    });
+    const result = await contribution.resolveInstallation(
+      resolveRequest('0.177.3', 'darwin', custodyValue),
+      createInvocationContext(invocation.signal, {} as PluginServices['exec']),
+    );
+    expect(result).toMatchObject({ ok: true, value: { readiness: { kind: 'ready' } } });
   });
 
   it('returns ready only when every exact custodied handler is enabled and managed or trusted', async () => {
@@ -575,7 +603,7 @@ describe('Codex External Session hooks contribution', () => {
         hooks: [{ ...listedHook(
           custodyValue.targets[0]!.entries[0]!,
           custodyValue.targets[0]!.absolutePath,
-        ), unknownField: true }],
+        ), eventName: null }],
         warnings: [],
         errors: [],
       }],

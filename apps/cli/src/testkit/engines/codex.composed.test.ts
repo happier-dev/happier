@@ -18,6 +18,7 @@ import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
 import { AGENT_STATE_SHARING_DESCRIPTOR as codexStateSharing } from '../../../../../packages/plugins/codex/src/agent/definition';
 import { withCodexEngine, withConnectedCodexEngine } from './codex';
 import childApprovalRecording from './recordings/codex-child-approval.json';
+import stopRecording from './recordings/codex-stop.conversation.json';
 import commandRelayRecording from './recordings/codex-command-relay.json';
 import scriptRefusalRecording from './recordings/codex-script-refusal.json';
 import recording from './recordings/codex.json';
@@ -52,6 +53,44 @@ const { buildChatListItems } = await import('../../../../ui/sources/components/s
 const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation');
 
 describeEngine('Codex', withCodexEngine, recording);
+
+it.each([
+  { surface: 'Session', reported: 'completed', expected: 'failed' },
+  { surface: 'Run', reported: 'completed', expected: 'failed' },
+  { surface: 'Session', reported: 'failed', expected: 'failed' },
+  { surface: 'Run', reported: 'failed', expected: 'failed' },
+  { surface: 'Session', reported: 'interrupted', expected: 'cancelled' },
+  { surface: 'Run', reported: 'interrupted', expected: 'cancelled' },
+] as const)('settles a $surface turn Codex reports as $reported as $expected after a blocking prompt hook', ({ surface, reported, expected }) => withCodexEngine(async engine => {
+  const conversation = surface === 'Session'
+    ? await openSession(engine, 'First message')
+    : await startRun(engine, 'First message');
+  const feedback = 'The workspace is read-only.';
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!([
+      { method: 'hook/completed', params: { threadId: '$conversation', turnId: '$turn',
+        run: { id: 'hook-1', eventName: 'userPromptSubmit', status: 'blocked',
+          entries: [{ kind: 'feedback', text: feedback }, { kind: 'feedback', text: 'Ask its owner.' }] } } },
+    ]);
+    if (expected === 'cancelled') {
+      const stop = stopRecording.steps.find(step => step.onStop)!;
+      await engine.vendor.replay!([stop.frames.find(frame => frame.method === 'turn/completed')!], stop.onStop);
+      await conversation.stop();
+    } else {
+      await engine.vendor.replay!([{ method: 'turn/completed', params: { threadId: '$conversation',
+        turn: { id: '$turn', status: reported, ...(reported === 'failed' ? { error: { message: 'Turn failed' } } : {}) } } }]);
+    }
+    const outcome = await conversation.outcome();
+    expect(outcome.status).toBe(expected);
+    if (expected === 'failed') {
+      expect(outcome.reason).toContain(feedback);
+      expect(outcome.reason).toContain('Ask its owner.');
+    }
+  } finally {
+    await conversation.dispose();
+  }
+}));
 
 const refusedScripts = [
   ['recorded output and exit code', scriptRefusalRecording.beforeApproval[0]!.params.item.input!],
