@@ -134,10 +134,6 @@ export type ClaudeSdkContextUsageResponse = Readonly<{
     [key: string]: unknown;
 }>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isControlRequestRecord(value: unknown): value is ControlRequestRecord {
     return isRecord(value)
         && value.type === 'control_request'
