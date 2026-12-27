@@ -4557,6 +4557,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.retry1FailedRow'
     | 'plugins.design.ui.retryDiscussions'
     | 'plugins.design.ui.retryFailedRows'
+    | 'plugins.design.ui.retryReplacesTheOtherVersion'
     | 'plugins.design.ui.retryRestore'
     | 'plugins.design.ui.review'
     | 'plugins.design.ui.reviewTheFlaggedRowsBefore'
@@ -9401,6 +9402,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.cloud.credential'
     | 'plugins.social.compose.cloud.disclosure'
     | 'plugins.social.compose.cloud.encryptedLogin'
+    | 'plugins.social.compose.cloud.mediaUnavailable'
     | 'plugins.social.compose.cloud.planRequired'
     | 'plugins.social.compose.cloud.site'
     | 'plugins.social.compose.delivery'
@@ -16293,6 +16295,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.retry1FailedRow",
   "plugins.design.ui.retryDiscussions",
   "plugins.design.ui.retryFailedRows",
+  "plugins.design.ui.retryReplacesTheOtherVersion",
   "plugins.design.ui.retryRestore",
   "plugins.design.ui.review",
   "plugins.design.ui.reviewTheFlaggedRowsBefore",
@@ -21137,6 +21140,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.cloud.credential",
   "plugins.social.compose.cloud.disclosure",
   "plugins.social.compose.cloud.encryptedLogin",
+  "plugins.social.compose.cloud.mediaUnavailable",
   "plugins.social.compose.cloud.planRequired",
   "plugins.social.compose.cloud.site",
   "plugins.social.compose.delivery",
