@@ -25,9 +25,17 @@ export async function exportSkillBundlesAsZipV1(items: readonly Readonly<{ name:
   const { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new Uint8ArrayWriter());
   const folders = createPortablePathCollisionRegistry();
-  for (const item of items) {
+  // Reserve source folders before assigning fallbacks, so a fallback cannot displace a linked sibling.
+  const preferredFolders = items.map(item => {
     const folderName = item.sourceFolderName ?? item.name;
-    if (folders.add(folderName, 'directory')) throw Object.assign(new Error('duplicate_skill_name'), { code: 'duplicate_skill_name' });
+    return folders.add(folderName, 'directory') ? undefined : folderName;
+  });
+  for (const [index, item] of items.entries()) {
+    let folderName = preferredFolders[index];
+    if (folderName === undefined) {
+      folderName = item.name;
+      for (let suffix = 2; folders.add(folderName, 'directory'); suffix += 1) folderName = `${item.name}-${suffix}`;
+    }
     for (const file of item.files) {
       await writer.add(`${folderName}/${file.path}`, new Uint8ArrayReader(decodeBase64(file.contentBase64, 'base64')),
         { level: 0, useWebWorkers: false, externalFileAttributes: ((0o100000 | (file.unixMode ?? 0o644)) << 16) >>> 0, msDosCompatible: false });

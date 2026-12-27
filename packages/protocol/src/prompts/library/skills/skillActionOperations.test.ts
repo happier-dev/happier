@@ -1368,25 +1368,28 @@ describe('skills that refer to a sibling skill in the same source tree', () => {
     expect(h.artifacts.get('skill-1')?.body).not.toEqual(h.artifacts.get('skill-3')?.body);
   });
 
-  it('preserves renamed sibling folders and relative links across ZIP export and import', async () => {
+  it('preserves sibling links and exports distinct Skills with colliding source folders', async () => {
     const original = harness();
     const source = { kind: 'upload', files: [
       utf8('first-folder/SKILL.md', skillMd('first', 'See [second](../second-folder/SKILL.md).')),
       utf8('second-folder/SKILL.md', skillMd('second')),
+      utf8('other/SECOND-FOLDER/SKILL.md', skillMd('alternate')),
     ] };
     const installed = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].parse(await original.execute('skills.install', { source }, caller));
     if (!('skillIds' in installed)) throw new Error('Expected installed skills');
-    const skillIds = installed.skillIds;
+    const [first, second, alternate] = installed.skillIds;
+    expect(installed.skillIds).toHaveLength(3);
+    const skillIds = [first!, second!, alternate!];
     const exported = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.export'].parse(await original.execute('skills.export', { skillIds }, caller));
     const archived = await readSkillZipFilesV1(decodeBase64(exported.bytes, 'base64'));
-    expect(archived.map(file => file.path)).toEqual(['first-folder/SKILL.md', 'second-folder/SKILL.md']);
+    expect(archived.map(file => file.path)).toEqual(['first-folder/SKILL.md', 'second-folder/SKILL.md', 'alternate/SKILL.md']);
     const destination = harness();
     const reimport = { kind: 'upload', files: archived };
     expect(await destination.execute('skills.install', { source: reimport, dryRun: true }, caller)).toMatchObject({
       items: [{ path: 'first-folder', siblingSkills: [{ path: 'second-folder', references: ['../second-folder/SKILL.md'] }] },
-        { path: 'second-folder' }],
+        { path: 'second-folder', name: 'second' }, { path: 'alternate', name: 'alternate' }],
     });
-    expect(await destination.execute('skills.install', { source: reimport }, caller)).toMatchObject({ skillIds: ['skill-1', 'skill-2'] });
+    expect(await destination.execute('skills.install', { source: reimport }, caller)).toMatchObject({ skillIds: ['skill-1', 'skill-2', 'skill-3'] });
     const single = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.export'].parse(await original.execute('skills.export', { skillIds: [skillIds[0]!] }, caller));
     expect(single.fileName).toBe('first.zip');
     expect((await readSkillZipFilesV1(decodeBase64(single.bytes, 'base64')))[0]?.path).toBe('first-folder/SKILL.md');
