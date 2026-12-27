@@ -59,6 +59,9 @@ function initialConfigurationFailure(result: Readonly<{
 }>): PluginError {
   const code = result.diagnostic?.code ?? result.status;
   const detail = result.diagnostic?.message;
+  if (code === 'AGENT_RESUME_PROVIDER_STATE_MISSING') {
+    return new PluginError({ code, message: detail, details: result.diagnostic?.details, retryable: false });
+  }
   const message = redactBugReportSensitiveText(
     `Pi rejected its initial configuration (${code})${detail ? `: ${detail}` : ''}`,
   );

@@ -1,11 +1,11 @@
 import type { ConnectedAccountServiceKey } from '@happier-dev/plugin-sdk/connected-accounts';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
-import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentResumeStateMissingDiagnostic, parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createMcpCatalogPermissionChoiceV1, type InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
 import { PI_PROVIDER_ID } from '../../providerBinding.js';
 import { randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
-import { isPluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { PI_PROVIDER_SECRET_ENV_KEY } from '../../launchEnvironment.js';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 import { buildPiModelDiscoveryExtensionSource, parsePiModelDiscoveryRecord } from '../../models/discoveryExtension.js';
@@ -34,6 +34,7 @@ import type {
 import { raceWithTimeout } from '@happier-dev/plugin-sdk/async';
 import {
   normalizeSlashCommandName,
+  readSessionStartupFailurePreview,
   SessionCapabilityNoticeV1Schema,
   type SessionCapabilityNoticeV1,
 } from '@happier-dev/plugin-sdk/sessions';
@@ -350,6 +351,15 @@ function classifyPiRpcSubmissionFailure(error: Error): Error {
   return error instanceof PiRpcNegativeAcknowledgementError
     ? error
     : new PiRpcSubmissionOutcomeUnknownError(error);
+}
+
+function readPiMissingResumeDiagnostic(error: unknown, selector: string | null | undefined): PluginDiagnosticData | undefined {
+  if (!selector || !(error instanceof PiRpcProcessExitError)) return undefined;
+  const startup = error.readStartupStderr();
+  const refusal = redactBugReportSensitiveText(`No session found matching '${selector}'`);
+  if (!startup || !startup.stderrTail.split(/\r?\n/).some(line => line.trim() === refusal)) return undefined;
+  const missing = buildAgentResumeStateMissingDiagnostic({ providerErrorCode: error.code });
+  return { ...missing, message: readSessionStartupFailurePreview(missing.code) ?? missing.code };
 }
 
 /** `reason` is the model provider's own redacted sentence; the text of any other error stays out. */
@@ -1706,7 +1716,7 @@ function createPiConversationRuntime(params: Readonly<{
           // diagnostic available to the initial configuration's startup classifier;
           // transport exceptions retain their independent canonical cause evidence.
           diagnostic: error instanceof PiRpcProcessExitError
-            ? diagnostic(error.code, error.message)
+            ? readPiMissingResumeDiagnostic(error, params.resumeSessionSelector) ?? diagnostic(error.code, error.message)
             : diagnostic('pi_configuration_failed', error instanceof Error ? error.message : String(error),
               error instanceof PiRpcNegativeAcknowledgementError ? undefined : error),
         };
@@ -1852,7 +1862,7 @@ async function createPiConversationRuntimeOperations(
   // substitutes the credential in that same environment slot.
   const environmentVariablePresent = Object.hasOwn(spec.launch.env, PI_PROVIDER_SECRET_ENV_KEY);
   const reportStartupExit = async (error: unknown): Promise<void> => {
-    if (!(error instanceof PiRpcProcessExitError)) return;
+    if (!happierSessionId || !(error instanceof PiRpcProcessExitError)) return;
     const stderr = error.readStartupStderr();
     if (!stderr) return;
     const launchCompatibility = nativeVersion === undefined ? null : resolvePiRequestAuthCompatibility(nativeVersion);
@@ -2070,7 +2080,7 @@ async function createPiConversationRuntimeOperations(
   let nativeTurnRollbackResult: ReturnType<typeof readPiTurnRollbackResult> = null;
   rpc = createPiJsonStreamRpcClient({
     handle,
-    ...(happierSessionId && sessionOpenLifecycle ? { isOpeningSession: sessionOpenLifecycle.isOpening } : {}),
+    ...(sessionOpenLifecycle ? { isOpeningSession: sessionOpenLifecycle.isOpening } : {}),
     onEvent(record) {
       if (record.type === PI_TURN_FORK_RESULT_TYPE) {
         if (params.nativeTurnFork) nativeTurnForkResult = readPiTurnForkResult(record);
@@ -2299,6 +2309,8 @@ async function createPiConversationRuntimeOperations(
     } catch (error) {
       await reportStartupExit(error);
       await runtime.dispose();
+      const missing = readPiMissingResumeDiagnostic(error, params.resumeSessionSelector);
+      if (missing) throw new PluginError({ ...missing, retryable: false });
       throw error;
     }
   }
