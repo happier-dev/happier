@@ -235,36 +235,6 @@ export async function setSessionResponsibility(params: Readonly<{
     }, { isolationLevel: "ReadCommitted" /* The canonical Session audience fence precedes actor and assignee admission. */ });
 }
 
-/**
- * Maintains `responsibleAccountId != null ⇒ that Account is active and can still
- * read the Session`, in the transaction that removed the access.
- *
- * It re-evaluates every current access source rather than reacting to the one
- * that disappeared, so an assignee who keeps another source stays responsible and
- * only a final loss clears. Regaining access later never resurrects the value.
- */
-export async function clearSessionResponsibilityIfNoReadAccessInTx(params: Readonly<{
-    tx: Tx;
-    sessionId: string;
-}>): Promise<Readonly<{ clearedAccountId: string | null }>> {
-    const { tx, sessionId } = params;
-    const session = await tx.session.findUnique({
-        where: { id: sessionId },
-        select: { responsibleAccountId: true },
-    });
-    const responsibleAccountId = session?.responsibleAccountId ?? null;
-    if (responsibleAccountId === null) return { clearedAccountId: null };
-
-    await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
-    const access = await resolveAccessInTx(tx, sessionId, [responsibleAccountId]);
-    if (await isAssignableTargetInTx(tx, { sessionId, accountId: responsibleAccountId, access })) {
-        return { clearedAccountId: null };
-    }
-
-    await clearSessionResponsibilitiesInTx(tx, new Map([[sessionId, responsibleAccountId]]));
-    return { clearedAccountId: responsibleAccountId };
-}
-
 /** Clear assignments matching the transition's confirmed final read losses. */
 export async function clearRevokedSessionResponsibilitiesInTx(
     tx: Tx,

@@ -189,10 +189,6 @@ export const IdentityEligibleProviderAvailabilityV1Schema = lazyZodSchema(() => 
     ]),
   }),
 ]));
-export type TeamIdentityEligibleProviderAvailabilityV1 = z.infer<typeof TeamIdentityEligibleProviderAvailabilityV1Schema>;
-export const TeamIdentityEligibleProviderAvailabilityV1Schema = lazyZodSchema(() => IdentityEligibleProviderAvailabilityV1Schema.check(z.refine((value) => !(value.status === 'available' && value.setupChoice.kind === 'create_managed'
-    && value.setupChoice.actionId === 'home.identity.workos.connection.create'))));
-
 export const IdentityEligibleProviderV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   providerId: z.nullable(ExactIdSchema),

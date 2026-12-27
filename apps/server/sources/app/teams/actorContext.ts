@@ -392,7 +392,7 @@ export async function qualifyTeamOperationAuthenticationsInTx(
 }
 
 /**
- * Qualify the Team summary read that carries an administrator to policy repair.
+ * The Team summary read that carries an administrator to policy repair.
  *
  * A malformed stored policy cannot be satisfied by any credential, but hiding
  * it from the Team owners who can replace it would also hide the sole canonical
@@ -401,23 +401,6 @@ export async function qualifyTeamOperationAuthenticationsInTx(
  * projection. Every mutation and every nested/protected resource read continues
  * through the ordinary fail-closed qualification owner above.
  */
-export async function qualifyTeamProjectionReadAuthenticationInTx(
-    tx: Tx,
-    input: Partial<TeamOperationAuthenticationContext> & Readonly<{
-        context: TeamActorContext;
-    }>,
-): Promise<
-    | Readonly<{ ok: true }>
-    | Readonly<{ ok: false; error: Extract<TeamErrorCodeV1,
-        "team_authentication_required" | "team_authentication_unavailable"
-    > }>
-> {
-    if (isTeamAuthenticationPolicyRepairRead(input.context)) {
-        return { ok: true };
-    }
-    return qualifyTeamOperationAuthenticationInTx(tx, input);
-}
-
 function isTeamAuthenticationPolicyRepairRead(context: TeamActorContext): boolean {
     return context.teamCapabilities.manageAuthentication
         && projectTeamPolicyV1(context.team).authenticationPolicyStatus === "repair_required";

@@ -7,7 +7,6 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionResponsibilityRoutes } from "@/app/api/routes/session/registerSessionResponsibilityRoutes";
 import { deleteSessionAccessGrantInTx as deleteSessionAccessGrantWithAuthenticationInTx } from "./sessionAccessGrantService";
 import {
-    clearSessionResponsibilityIfNoReadAccessInTx,
     setSessionResponsibility as setSessionResponsibilityWithAuthentication,
 } from "./sessionResponsibilityService";
 
@@ -467,37 +466,6 @@ describe("Session responsibility owner (SQLite integration)", () => {
                 subject: { kind: "account", accountId: bystander.id },
             }));
 
-            expect((await readSession(fixture.session.id)).responsibleAccountId)
-                .toBe(fixture.collaborator.id);
-        });
-
-        it("clears the assignment when the responsible Account is suspended", async () => {
-            const fixture = await createFixture();
-            await assign(fixture);
-            await db.account.update({
-                where: { id: fixture.collaborator.id },
-                data: { status: "suspended" },
-            });
-
-            const cleared = await inTx(async (tx) => await clearSessionResponsibilityIfNoReadAccessInTx({
-                tx,
-                sessionId: fixture.session.id,
-            }));
-
-            expect(cleared).toEqual({ clearedAccountId: fixture.collaborator.id });
-            expect((await readSession(fixture.session.id)).responsibleAccountId).toBeNull();
-        });
-
-        it("leaves an eligible assignment untouched when the helper runs", async () => {
-            const fixture = await createFixture();
-            await assign(fixture);
-
-            const cleared = await inTx(async (tx) => await clearSessionResponsibilityIfNoReadAccessInTx({
-                tx,
-                sessionId: fixture.session.id,
-            }));
-
-            expect(cleared).toEqual({ clearedAccountId: null });
             expect((await readSession(fixture.session.id)).responsibleAccountId)
                 .toBe(fixture.collaborator.id);
         });

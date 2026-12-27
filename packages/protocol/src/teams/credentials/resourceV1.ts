@@ -145,21 +145,6 @@ export type TeamCredentialDeliveryModeV1 = z.infer<
   typeof TeamCredentialDeliveryModeV1Schema
 >;
 
-/**
- * The one rule for narrowing a disclosure ceiling to `brokered_only`
- * (Lane 10 child 01 §7.1 rule 5 and the §7.2 "Narrow direct ceiling" row).
- *
- * Broker and direct rights are independent, and narrowing withdraws only the
- * consent to direct disclosure: `both` keeps its broker half, a direct-only
- * grant ends, and no grant gains broker use it did not already carry. The
- * create and edit drafts and the Home's mutations all apply this rule.
- */
-export function narrowTeamCredentialDeliveryModeToBrokeredOnlyV1(
-  mode: TeamCredentialDeliveryModeV1 | null,
-): 'brokered' | null {
-  return mode === 'brokered' || mode === 'both' ? 'brokered' : null;
-}
-
 export type TeamCredentialRequestProtocolKindV1 = z.infer<typeof TeamCredentialRequestProtocolKindV1Schema>;
 export type TeamCredentialRequestPolicyV1 = z.infer<typeof TeamCredentialRequestPolicyV1Schema>;
 
