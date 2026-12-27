@@ -1,8 +1,7 @@
 import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { completeVoiceSession } from "@/app/api/routes/voice/voiceSessionComplete";
 import { db } from "@/storage/db";
-import { getDbProviderFromEnv } from "@/storage/prisma";
-import { storageSql } from "@/storage/storageSql";
+import { sqlTimestampParam, storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { log } from "@/utils/logging/log";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
@@ -29,20 +28,17 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         take: HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE,
         select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
     });
+    const { sql, identifier: id, dialect } = storageSql();
     if (stale.length) {
-        const { sql, identifier: id } = storageSql();
-        const provider = getDbProviderFromEnv(process.env, 'postgres');
-        const timestamp = (date: Date) => provider === 'sqlite' ? date.getTime() : date;
         const matchesObservedValue = (column: string, value: string | Date | null) => value === null
             ? sql.sql`${id(column)} IS NULL`
-            : sql.sql`${id(column)} = ${value instanceof Date ? timestamp(value) : value}`;
+            : sql.sql`${id(column)} = ${value instanceof Date ? sqlTimestampParam(sql, dialect, value) : value}`;
         const candidates = stale.flatMap(lease => {
             const heartbeatAt = lease.lastHeartbeatAt ?? lease.claimedAt;
             if (!heartbeatAt) return [];
             const deadline = new Date(Math.min(lease.expiresAt.getTime(), heartbeatAt.getTime() + voiceHeartbeatGraceMs));
-            const storedDeadline = provider === 'postgres' ? sql.sql`CAST(${deadline} AS TIMESTAMP)` : sql.sql`${timestamp(deadline)}`;
             return [{
-                deadline: sql.sql`WHEN ${lease.id} THEN ${storedDeadline}`,
+                deadline: sql.sql`WHEN ${lease.id} THEN ${sqlTimestampParam(sql, dialect, deadline)}`,
                 unchanged: sql.sql`(${id('id')} = ${lease.id}
                     AND ${matchesObservedValue('providerConversationId', lease.providerConversationId)}
                     AND ${matchesObservedValue('lastHeartbeatAt', lease.lastHeartbeatAt)}
@@ -89,15 +85,10 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
     }
     // Unclaimed reservations can still be claimed before expiry (and /claim calls wake());
     // compute the exact earliest recovery deadline across all remaining leases in one SQL aggregate.
-    const { sql, identifier: id } = storageSql();
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
-    const nowValue = provider === 'sqlite' ? now.getTime() : now;
+    const nowValue = sqlTimestampParam(sql, dialect, now);
     const parseTimestamp = (value: Date | number | bigint | string | null | undefined): number | null => {
         if (value === null || value === undefined) return null;
-        if (value instanceof Date) return value.getTime();
-        if (typeof value === 'bigint') return Number(value);
-        if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-        const parsed = Date.parse(value);
+        const parsed = storedDateTimestamp(value);
         return Number.isFinite(parsed) ? parsed : null;
     };
     const [remaining] = await db.$queryRaw<Array<{

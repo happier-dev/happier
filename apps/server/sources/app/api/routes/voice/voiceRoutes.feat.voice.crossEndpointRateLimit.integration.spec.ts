@@ -1,11 +1,11 @@
 import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
-import Fastify from "fastify";
 import fastifyRateLimit from "@fastify/rate-limit";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { resolveApiRateLimitPluginOptions } from "@/app/api/utils/apiRateLimitPolicy";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
 import { voiceRoutes } from "./voiceRoutes";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -13,20 +13,12 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 // The synthetic bearer token falls back to the fixed app.inject IP.
-async function createTestApp(userId: string): Promise<any> {
-    const app = Fastify();
+async function createTestApp() {
+    const app = createAuthenticatedTestApp();
     await app.register(fastifyRateLimit, resolveApiRateLimitPluginOptions(process.env));
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
-    const typed = app.withTypeProvider<ZodTypeProvider>() as any;
-
-    typed.decorate("authenticate", async (request: any, _reply: any) => {
-        request.userId = userId;
-    });
-
-    voiceRoutes(typed as any, () => true);
+    voiceRoutes(app, () => true);
     await app.ready();
-    return trackApp(typed);
+    return trackApp(app);
 }
 
 describe("voiceRoutes (mint rate limit, sqlite)", () => {
@@ -64,7 +56,7 @@ describe("voiceRoutes (mint rate limit, sqlite)", () => {
     });
 
 
-    async function mint(app: any, url: "/v1/voice/token" | "/v1/voice/lease/mint", userId: string) {
+    async function mint(app: Awaited<ReturnType<typeof createTestApp>>, url: "/v1/voice/token" | "/v1/voice/lease/mint", userId: string) {
         return app.inject({
             method: "POST",
             url,
@@ -73,28 +65,66 @@ describe("voiceRoutes (mint rate limit, sqlite)", () => {
         });
     }
 
-    // A throttled mint returns 429 with the route's `{ allowed:false, reason }`
-    // contract from the Fastify request limiter.
     function expectThrottled(res: { statusCode: number; json: () => unknown }) {
         expect(res.statusCode).toBe(429);
-        expect(res.json()).toMatchObject({ allowed: false, reason: "too_many_sessions" });
+        expect(res.json()).toMatchObject({ statusCode: 429, message: expect.any(String) });
+        expect(res.json()).not.toHaveProperty("reason");
     }
 
-    it("limits the canonical token route and leaves the retired alias unavailable", async () => {
+    it("returns the standard request-limit response without an active call", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-rl" }, select: { id: true } });
-        const app = await createTestApp(user.id);
+        const app = await createTestApp();
 
-        // Exhaust the request budget (max=2).
-        expect((await mint(app, "/v1/voice/token", user.id)).statusCode).toBe(200);
-        expect((await mint(app, "/v1/voice/token", user.id)).statusCode).toBe(200);
+        for (let request = 0; request < 2; request++) {
+            const admission = await mint(app, "/v1/voice/token", user.id);
+            expect(admission.statusCode).toBe(200);
+            const release = await app.inject({
+                method: "POST",
+                url: "/v1/voice/session/release",
+                headers: { "x-test-user-id": user.id },
+                payload: { leaseId: admission.json().leaseId },
+            });
+            expect(release.statusCode).toBe(200);
+        }
+        expect(await db.voiceSessionLease.count({ where: { accountId: user.id, expiresAt: { gt: new Date() } } })).toBe(0);
         expectThrottled(await mint(app, "/v1/voice/token", user.id));
+    });
 
+    it("leaves the retired mint alias unavailable", async () => {
+        const user = await db.account.create({ data: { publicKey: "pk-voice-old-alias" }, select: { id: true } });
+        const app = await createTestApp();
         expect((await mint(app, "/v1/voice/lease/mint", user.id)).statusCode).toBe(404);
+    });
+
+    it("keeps the active call refusal while mint requests still fit the budget", async () => {
+        harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "1", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "4" });
+        const user = await db.account.create({ data: { publicKey: "pk-voice-occupied" }, select: { id: true } });
+        const app = await createTestApp();
+        const callbacks = trackApp(createAuthenticatedTestApp());
+        registerVoiceBridgeLeaseRoutes(callbacks);
+
+        const admission = await mint(app, "/v1/voice/token", user.id);
+        expect(admission.statusCode).toBe(200);
+        const claim = await callbacks.inject({
+            method: "POST",
+            url: `/internal/voice/leases/${admission.json().leaseId}/claim`,
+            headers: { authorization: `Bearer ${hostedVoiceBridgeTestEnv.VOICE_BRIDGE_INTERNAL_SECRET}` },
+            payload: { sessionId: "active-call" },
+        });
+        expect(claim.statusCode).toBe(200);
+        const refusals = await Promise.all([
+            mint(app, "/v1/voice/token", user.id),
+            mint(app, "/v1/voice/token", user.id),
+        ]);
+        for (const response of refusals) {
+            expect(response.statusCode).toBe(429);
+            expect(response.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
+        }
     });
 
     it("does not turn retained successful issuances into a second mint limiter after an API process restart", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-rl-restart" }, select: { id: true } });
-        const firstProcess = await createTestApp(user.id);
+        const firstProcess = await createTestApp();
 
         expect((await mint(firstProcess, "/v1/voice/token", user.id)).statusCode).toBe(200);
         expect((await mint(firstProcess, "/v1/voice/token", user.id)).statusCode).toBe(200);
@@ -104,7 +134,7 @@ describe("voiceRoutes (mint rate limit, sqlite)", () => {
         // The configured limiter is the Fastify request limiter. Its in-memory
         // bucket has the same process lifetime as every other route limiter;
         // lease retention must not silently extend that policy.
-        const restartedProcess = await createTestApp(user.id);
+        const restartedProcess = await createTestApp();
         expect((await mint(restartedProcess, "/v1/voice/token", user.id)).statusCode).toBe(200);
     });
 });
