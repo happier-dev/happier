@@ -52,6 +52,7 @@ import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureErr
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readSessionCreationAgentTools } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec, isActionAboutSessionV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -258,6 +259,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const endSignIn = startsWithoutSignIn && presetCustodian && presetCustodian.accountId !== profile.id && params.context
     ? params.followAdmittedStartSignIn?.(requestId, params.context) : undefined;
   const execution = await dispatchOriginalAccountAction({ credentials: params.credentials, actionId: 'session.spawn_new',
+    resolvedSessionAgent: readSessionCreationAgentTools(params.context?.sessionCreationDefaults),
     input: params.poolAuthoring ?? projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
     serverIdentityId: params.serverIdentityId, requestId,
     // The person's answer, or their "allow", was already given here. The Preset's computer can't ask them again.

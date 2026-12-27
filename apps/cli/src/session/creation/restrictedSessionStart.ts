@@ -11,6 +11,7 @@ import { configuration } from '@/configuration';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { StoredCredentials } from '@/persistence';
 import { createRequesterAgentReads } from './requesterAgentReads';
+import type { SessionCreationAgentTools } from './resolveSessionCreationAgentTarget';
 
 /** Reads what one start on another person's Machine selected, from the requester's own Account. */
 export async function prepareRestrictedSessionStart(input: Readonly<{
@@ -26,6 +27,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   /** The Session gets the requester's sign-in there, and with it their tool servers can start. */
   bringsSignIn?: boolean;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
+  resolvedSessionAgent?: SessionCreationAgentTools;
   admittedPreset?: Parameters<typeof prepareRestrictedSessionStartV1>[0]['admittedPreset'];
   signal?: AbortSignal;
   isCurrent(): Promise<boolean>;
@@ -43,7 +45,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   const prepared = await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,
     admittedPreset: input.admittedPreset,
-    ...(machineId && toolServersServerId ? { toolServers: toolServers(agentTarget, toolServersServerId, input.bringsSignIn === true) } : {}),
+    ...(machineId && toolServersServerId ? { toolServers: toolServers(agentTarget, toolServersServerId, input.bringsSignIn === true, input.resolvedSessionAgent) } : {}),
     readAgentDefinition,
     readLaunchProfile,
     readApprovalProfile: async id => {
@@ -130,11 +132,12 @@ function createCliStartCapabilityReads(input: StartCapabilityContext, readOperat
   return {
     readProjectKey,
     toolServers: (agentTarget: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']['agentTarget'],
-      toolServersServerId: string, canStart: boolean) => {
+      toolServersServerId: string, canStart: boolean, resolvedAgent?: SessionCreationAgentTools) => {
       if (!machineId) throw new Error('A tool server start requires a Machine');
-      const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
-      return { machineId, agentId, canStart,
-        agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
+      const bundledAgentId = !resolvedAgent && agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
+      const delivery = resolvedAgent?.toolDelivery ?? (bundledAgentId ? getAgentCore(bundledAgentId)?.tools.delivery : undefined);
+      return { machineId, agentId: resolvedAgent?.agentId ?? bundledAgentId, canStart,
+        agentAcceptsUserMcp: agentReceivesUserMcpServersV1(delivery),
         readCatalog: async () => {
           const operationContext = await readOperation();
           const { readCurrentMcpServerCatalogForOperation } = await import('@/settings/mcp/mcpServerStore');

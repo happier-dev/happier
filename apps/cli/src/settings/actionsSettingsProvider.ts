@@ -221,6 +221,16 @@ export function createActionSettingsProvider(params: Readonly<{
   };
 }
 
+export async function prepareSessionActionApprovalProfiles(
+  provider: RuntimeActionSettingsProvider,
+  metadata: Parameters<typeof resolveSessionApprovalProfileReferenceV1>[0] | null | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (metadata && resolveSessionApprovalProfileReferenceV1(metadata)) {
+    await provider.prepareApprovalProfiles?.(signal);
+  }
+}
+
 /**
  * A bound Session's advertisement view: the Account settings with that Session's approval
  * profile applied, so a profile's Off hides the tool. Approval routing keeps the Account

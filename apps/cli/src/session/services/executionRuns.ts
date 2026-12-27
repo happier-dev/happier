@@ -375,7 +375,7 @@ async function tryListTranscriptBackedExecutionRuns(
 
 async function buildExecutionRunListFallbackRuns(
     params: ExecutionRunRpcContext & Readonly<{ request: ExecutionRunListRequest }>,
-): Promise<Readonly<{ runs: readonly ExecutionRunPublicState[] }>> {
+): Promise<Readonly<{ runs: readonly ExecutionRunPublicState[]; hasRecoveredRuns: boolean }>> {
     const [markerOutcome, transcriptOutcome, retainedOutcome] = await Promise.allSettled([
         listMarkerBackedExecutionRuns(params),
         tryListTranscriptBackedExecutionRuns(params),
@@ -393,10 +393,10 @@ async function buildExecutionRunListFallbackRuns(
                 markerRuns,
             })
             : markerRuns;
-    const retainedRuns = retainedOutcome.value;
-
+    const recoveredRuns = mergeExecutionRunLists({ primaryRuns: retainedOutcome.value, markerRuns: combinedRuns });
     return {
-        runs: applyExecutionRunListRequest(mergeExecutionRunLists({ primaryRuns: retainedRuns, markerRuns: combinedRuns }), params.request),
+        runs: applyExecutionRunListRequest(recoveredRuns, params.request),
+        hasRecoveredRuns: recoveredRuns.length > 0,
     };
 }
 
@@ -691,7 +691,7 @@ export async function listExecutionRuns(
 
     if (params.skipLiveRpc === true) {
         const fallback = await buildExecutionRunListFallbackRuns({ ...params, request });
-        if (fallback.runs.length > 0) {
+        if (fallback.hasRecoveredRuns) {
             return {
                 ok: true,
                 data: { runs: fallback.runs },
@@ -717,7 +717,7 @@ export async function listExecutionRuns(
             }
 
             const fallback = await buildExecutionRunListFallbackRuns({ ...params, request });
-            if (fallback.runs.length > 0) {
+            if (fallback.hasRecoveredRuns) {
                 return {
                     ok: true,
                     data: { runs: fallback.runs },
@@ -748,7 +748,7 @@ export async function listExecutionRuns(
         }
 
         const fallback = await buildExecutionRunListFallbackRuns({ ...params, request });
-        if (fallback.runs.length > 0) {
+        if (fallback.hasRecoveredRuns) {
             return {
                 ok: true,
                 data: { runs: fallback.runs },

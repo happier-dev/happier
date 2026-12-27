@@ -12,7 +12,7 @@ import { z } from 'zod/mini';
 
 import { bindContextualActionToolInput, projectSessionBoundActionToolInputSchema } from './actionToolContext';
 import { isBuiltInHappierToolAdmitted, listBuiltInHappierTools } from './listBuiltInHappierTools';
-import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
+import { createSessionActionSettingsView, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveActionsSettingsWithEnvironmentOverride } from '@/settings/actionsSettings';
 import { projectMcpToolInputJsonSchema } from '@/mcp/server/projectMcpToolInputJsonSchema';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
@@ -134,6 +134,8 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
   codingPromptBehavior?: CodingPromptBehaviorV1 | null;
   sessionId: string;
   createdAsBot?: boolean;
+  actionsSettingsProvider?: RuntimeActionSettingsProvider;
+  readSessionMetadata?: Parameters<typeof createSessionActionSettingsView>[1];
   happierToolsEnabled?: boolean;
   sessionMachineId?: string | null;
   sessionRootPath?: string | null;
@@ -146,13 +148,13 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
   /** Exact external Action tools admitted by the daemon catalog owner. */
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): readonly AgentSessionNativeToolDescriptor[] {
-  const accountActionsSettings = resolveActionsSettingsWithEnvironmentOverride(params.accountSettings);
+  const provider = params.actionsSettingsProvider ?? { getActionsSettings: () => resolveActionsSettingsWithEnvironmentOverride(params.accountSettings) };
   const behavior = params.codingPromptBehavior === undefined ? resolveEffectiveCodingPromptBehaviorV1({
     settings: params.accountSettings,
     profileId: params.profileId ?? null,
   }) : params.codingPromptBehavior;
-  const actionsSettings = createSessionActionSettingsView({ getActionsSettings: () => accountActionsSettings },
-    () => ({ createdAsBot: params.createdAsBot }), params.surface, () => behavior).getActionsSettings();
+  const actionsSettings = createSessionActionSettingsView(provider,
+    params.readSessionMetadata ?? (() => ({ createdAsBot: params.createdAsBot })), params.surface, () => behavior).getActionsSettings();
   const resolvedSurface = params.surface ?? 'agent';
   const suppressSessionTasks = resolvedSurface === 'agent' && agentHasNativeTaskWorkStateSource(params.agentId);
   const isActionEnabled = (actionId: ActionId) => (

@@ -245,6 +245,8 @@ import { readStoredCredentials } from '@/persistence';
 import { buildHappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { resolveSessionNativeToolDescriptors } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
+import { prepareSessionActionApprovalProfiles, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveSessionDefaultWorkspaceAddress } from '@/agent/tools/happierTools/actionToolContext';
 import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
@@ -700,6 +702,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
     readToolExecutionCapability: () => NonNullable<AgentRuntime['toolExecution']>['capability'] | null;
     beforeToolExecution?: (toolName: string) => void | Promise<void>;
     accountSettings?: Readonly<Record<string, unknown>>;
+    actionsSettingsProvider?: RuntimeActionSettingsProvider;
     profileId?: string | null;
     promptPlan?: SessionPromptPlanResolver;
     readCodingPromptBehavior?: () => CodingPromptBehaviorV1 | null;
@@ -981,7 +984,14 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
                 params.directory,
             ];
             const launch = buildHappyCliSubprocessLaunchSpec(argsPrefix);
-            const happierToolsEnabled = isSessionHappierToolsEnabled(params.session.getMetadataSnapshot?.());
+            const readSessionMetadata = () => params.session.getMetadataSnapshot?.();
+            const happierToolsEnabled = isSessionHappierToolsEnabled(readSessionMetadata());
+            const provider = params.actionsSettingsProvider;
+            if (happierToolsEnabled && provider?.prepareApprovalProfiles) {
+                const prepareProfiles = () => prepareSessionActionApprovalProfiles(provider, readSessionMetadata(), signal);
+                const serverUrl = params.session.getServerBinding?.().serverUrl;
+                await (serverUrl ? runWithServerHttpBaseUrl(serverUrl, prepareProfiles) : prepareProfiles());
+            }
             const pluginToolCatalog = happierToolsEnabled ? await params.owners.happierTools.readPluginToolCatalog(signal) : [];
             assertSessionScopeAvailable('happier-tools');
             signal.throwIfAborted();
@@ -1004,7 +1014,8 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
                     codingPromptBehavior: params.promptPlan ? params.promptPlan.readCodingPromptBehavior?.() ?? null
                         : params.readCodingPromptBehavior?.(),
                     sessionId: params.sessionId,
-                    createdAsBot: params.session.getMetadataSnapshot?.()?.createdAsBot === true,
+                    readSessionMetadata,
+                    actionsSettingsProvider: provider,
                     sessionMachineId: params.sessionMachineId ?? null,
                     sessionRootPath: params.directory,
                     sessionWorkspace: resolveSessionDefaultWorkspaceAddress({
@@ -3322,6 +3333,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         readCodec: () => runtime?.sessions?.transcriptIdentity ?? null,
                     },
                     accountSettings: hostRuntimeParams.accountSettings ?? {},
+                    actionsSettingsProvider: hostRuntimeParams.actionsSettingsProvider,
                     get agentEnvironment() { return hostRuntimeParams.agentEnvironment; },
                     profileId: typeof hostRuntimeParams.metadata.profileId === 'string'
                         ? hostRuntimeParams.metadata.profileId

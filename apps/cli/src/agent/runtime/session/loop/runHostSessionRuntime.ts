@@ -186,6 +186,7 @@ import { generateBackgroundSessionTitle, isSessionTitleInputForAccount, nameSess
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
+import { createMcpActionSettingsProvider } from '@/mcp/server/createMcpActionEnablementCore';
 import type { StructuredInputCatalogReaders } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
@@ -621,6 +622,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   getMcpToolContext?: () => McpToolPolicyContext | null;
   skills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['skills'];
   accountSettings?: AccountSettings | null;
+  actionsSettingsProvider?: RuntimeActionSettingsProvider;
   resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
   /** Explicit scope for Account-settings consumers; Session scope is fail-closed. */
   accountSettingsAuthority?: HostSessionRuntimeAuthority['scope'];
@@ -3115,6 +3117,14 @@ async function runHostedSessionRuntime(
         return admittedRequesterSettings;
       },
     }) : undefined);
+  const nativeToolActionSettingsProvider = agentToolsDelivery === 'native_extension' || agentToolsDelivery === 'shell_bridge'
+    ? agentActionSettingsProvider ?? (runtimeAuthority.accountCredentials ? createMcpActionSettingsProvider({
+      credentials: runtimeAuthority.accountCredentials,
+      sessionCredentials: runtimeAuthority.sessionCredentials,
+      authorityScope: runtimeAuthority.scope,
+      accountSettings: effectiveRunnerMcpAccountSettings,
+    }) : undefined)
+    : undefined;
   const resolveSessionAccountSettingsSnapshot: NonNullable<HostSessionRuntimeFactoryParams['resolveAccountSettingsSnapshot']> = async input => {
     input?.signal?.throwIfAborted();
     startupRegistrationLifetime.signal.throwIfAborted();
@@ -3377,7 +3387,7 @@ async function runHostedSessionRuntime(
         getAccountSettings: runtimeAuthority.scope === 'session'
           ? () => effectiveRunnerMcpAccountSettings
           : () => getActiveAccountSettingsSnapshot()?.settings ?? runnerMcpAccountSettings,
-        ...(agentActionSettingsProvider ? { actionsSettingsProvider: agentActionSettingsProvider } : {}),
+        actionsSettingsProvider: nativeToolActionSettingsProvider ?? agentActionSettingsProvider,
         ...(sessionPluginRuntimeRegistryLease
           ? { pluginRuntimeRegistryLease: sessionPluginRuntimeRegistryLease }
           : {}),
@@ -3665,6 +3675,7 @@ async function runHostedSessionRuntime(
     // A protected Session has no Account snapshot; it starts from its requester's admitted launch choices.
     accountSettings: protectedRequesterLaunch ? accountSettings
       : readSessionOpenAccountOperation()?.readSnapshot()?.settings ?? null,
+    actionsSettingsProvider: nativeToolActionSettingsProvider,
     resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot,
     accountSettingsAuthority: runtimeAuthority.scope,
     ...(runtimeAuthority.scope === 'session'

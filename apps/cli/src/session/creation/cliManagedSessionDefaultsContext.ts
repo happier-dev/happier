@@ -18,13 +18,21 @@ import { readProjectAccountRows, readProjectSessionDefaults } from '@/workspaces
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
+import type { SessionCreationAgentTools } from './resolveSessionCreationAgentTarget';
+
 /** CLI-private data travels with executor context, never with the admitted Action input. */
 export const sessionCreationAccountSettingsContext = Symbol('sessionCreationAccountSettingsContext');
 export const sessionCreationPoolAuthoring = Symbol('sessionCreationPoolAuthoring');
+export const sessionCreationAgentTools = Symbol('sessionCreationAgentTools');
 export type CliSessionCreationDefaults = NonNullable<ActionExecutorContext['sessionCreationDefaults']> & Readonly<{
   [sessionCreationAccountSettingsContext]?: ActiveAccountSettingsSnapshot;
   [sessionCreationPoolAuthoring]?: SessionSpawnNewActionAuthoringInputV2;
+  [sessionCreationAgentTools]?: SessionCreationAgentTools;
 }>;
+
+export function readSessionCreationAgentTools(defaults: ActionExecutorContext['sessionCreationDefaults']): SessionCreationAgentTools | undefined {
+  return (defaults as CliSessionCreationDefaults | undefined)?.[sessionCreationAgentTools];
+}
 
 export function readSessionCreationPoolAuthoring(defaults: ActionExecutorContext['sessionCreationDefaults']) {
   return (defaults as CliSessionCreationDefaults | undefined)?.[sessionCreationPoolAuthoring];

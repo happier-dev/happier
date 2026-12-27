@@ -10131,11 +10131,24 @@ describe('native Agent session host adapter', () => {
         }
     });
 
-    it('does not advertise feature-gated Action tools when the exact Session Home disables them', async ({ onTestFinished }) => {
+    it.each([false, true])('advertises direct Board reads only when the Session profile allows them (allowed: %s)', async allowed => {
         const actionsEnvironment = createEnvKeyScope(['HAPPIER_ACTIONS_SETTINGS_V1']);
         actionsEnvironment.patch({ HAPPIER_ACTIONS_SETTINGS_V1: undefined });
         onTestFinished(() => actionsEnvironment.restore());
         const baseOwners = createSessionHostServiceOwners();
+        const accountSettings = accountSettingsParse({
+            actionsSettingsV1: { v: 1, actions: {
+                'discussion.list': { toolExposureModes: { agent: 'direct' } },
+                'session.board.get': { toolExposureModes: { agent: 'direct' } },
+            } },
+        });
+        const { createActionSettingsProvider } = await import('@/settings/actionsSettingsProvider');
+        const profile = { id: 'board-access', profile: {
+            id: 'board-access', name: 'Board access', actions: { 'session.board.get': { enabled: allowed } },
+        } };
+        const actionsSettingsProvider = createActionSettingsProvider({ accountSettings, admittedApprovalProfiles: [profile] });
+        const session = createMutableApiSessionClientFixture({ sessionId: 'tools-feature-session',
+            metadata: createTestMetadata({ approvalProfileId: profile.id }) });
         const services = createNativeAgentSessionHostServices({
             owners: Object.freeze({
                 ...baseOwners,
@@ -10148,32 +10161,21 @@ describe('native Agent session host adapter', () => {
             directory: '/tmp/acme-tools-feature-agent',
             signal: new AbortController().signal,
             isCurrent: () => true,
-            session: {
-                sessionId: 'tools-feature-session',
-                updateMetadata: async () => undefined,
-                enqueueAgentMessageCommitted: async () => undefined,
-            } as never,
+            session,
+            actionsSettingsProvider,
             publications: {
                 models: Object.freeze({}),
                 activeInput: Object.freeze({}),
             } as never,
             readToolExecutionCapability: () => null,
-            toolsDelivery: 'shell_bridge',
-            accountSettings: {
-                actionsSettingsV1: {
-                    v: 1,
-                    actions: {
-                        'discussion.list': { toolExposureModes: { agent: 'direct' } },
-                        'session.board.get': { toolExposureModes: { agent: 'direct' } },
-                    },
-                },
-            },
+            toolsDelivery: 'native_extension',
+            accountSettings,
         });
 
         const bridge = await services.happierTools?.resolveNativeBridge({ systemPrompt: '' });
         const names = bridge?.tools.map((tool) => tool.name) ?? [];
         expect(names).not.toContain('discussion_list');
-        expect(names).toContain('session_board_get');
+        expect(names.includes('session_board_get')).toBe(allowed);
     });
 
     it('uses Run member auth while preserving the genuine parent Session and transcript custody', async () => {

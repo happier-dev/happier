@@ -9,8 +9,7 @@ import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeatu
 import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
-import { createSessionActionSettingsView, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { createSessionActionSettingsView, prepareSessionActionApprovalProfiles, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createMcpActionEnablementWithServerFeatureAvailability, isSessionWakeControlAvailable, resolveMcpVoiceActionTransport } from './createMcpActionEnablement';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from './projectComputeToolExposure';
 import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
@@ -188,9 +187,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
     let cachedLeaseCatalog: readonly ProjectedPluginToolCatalogEntry[] | undefined;
     const readPluginToolCatalog = async (signal?: AbortSignal): Promise<readonly ProjectedPluginToolCatalogEntry[]> => {
         signal?.throwIfAborted();
-        if (resolveSessionApprovalProfileReferenceV1(params.client.getMetadataSnapshot?.() ?? {})) {
-            await params.actionSettingsProvider.prepareApprovalProfiles?.(signal);
-        }
+        await prepareSessionActionApprovalProfiles(params.actionSettingsProvider, params.client.getMetadataSnapshot?.(), signal);
         if (!(params.happierToolsEnabled ?? isSessionHappierToolsEnabled(params.client.getMetadataSnapshot?.()))) return [];
         if (params.pluginRuntimeRegistryLease) {
             const registry = params.pluginRuntimeRegistryLease.registry;

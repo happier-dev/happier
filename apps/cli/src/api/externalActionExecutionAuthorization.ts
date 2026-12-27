@@ -1047,6 +1047,7 @@ export type ExternalActionHomeBinding = Readonly<{
 }>;
 
 type OriginalAccountActionInput = Readonly<{
+  resolvedSessionAgent?: import('@/session/creation/resolveSessionCreationAgentTarget').SessionCreationAgentTools;
   actionId: string;
   input: unknown;
   requestId: string;
@@ -1968,7 +1969,7 @@ async function prepareOriginalAccountAction(
         serverHttpBaseUrl: homeUrl, serverIdentityId: input.serverIdentityId!, machineId: receiverMachineId,
         custodianAccountId: spawnInstallation?.access?.custodian.accountId, spawnInput: sessionInput.data,
         admittedPreset: input.invocation?.admittedPresetSecretBindingsV1, isCurrent,
-        toolServersServerId: input.serverIdentityId,
+        toolServersServerId: input.serverIdentityId, resolvedSessionAgent: input.resolvedSessionAgent,
         bringsSignIn: encryptedRestrictedSpawn && foreign && spawnInstallation?.accessClass === 'full' && !input.startsWithoutSignIn,
         ...(input.signal ? { signal: input.signal } : {}) }));
       if (!prepared.ok) return prepared;

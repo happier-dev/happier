@@ -746,6 +746,26 @@ describe('listExecutionRuns', () => {
         });
     });
 
+    it.each(['skipped', 'refused', 'thrown'] as const)('returns an empty list when recovered Runs miss the filter and live RPC is %s', async (rpc) => {
+        if (rpc === 'refused') callSessionRpc.mockResolvedValueOnce({
+            ok: false, errorCode: 'execution_run_target_unavailable', error: 'Session runner unavailable',
+        });
+        if (rpc === 'thrown') callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+        listExecutionRunMarkers.mockResolvedValueOnce([]);
+        readRawSessionHistoryRows.mockResolvedValueOnce(createTranscriptRows({
+            runId: 'run_hist_1', callId: 'call_hist_1', status: 'succeeded', startedAtMs: 10,
+        }));
+
+        await expect(listExecutionRuns({
+            token: 'token',
+            sessionId: 'sess-1',
+            mode: 'e2ee',
+            ctx: { encryptionKey: new Uint8Array([1, 2, 3, 4]), encryptionVariant: 'legacy' },
+            request: { status: 'running' },
+            skipLiveRpc: rpc === 'skipped',
+        })).resolves.toEqual({ ok: true, data: { runs: [] } });
+    });
+
     it('reports target unavailable when the rpc method is unavailable and bounded recovery finds no runs', async () => {
         callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
         listExecutionRunMarkers.mockResolvedValueOnce([]);
