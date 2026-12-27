@@ -3,7 +3,7 @@ import { ConnectedAccountSourceReconnectRequiredError, createPurposeTargetResolv
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { readProviderValidationIssues, type ProviderValidationIssue } from './providerValidationFailure';
-import { materializeRecipientOperationRequestV1, normalizeRecipientContractV1, type RecipientContractV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
+import { materializeRecipientOperationRequestV1FromOperation, normalizeRecipientContractV1, type RecipientContractV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
 import { resolveVoiceCredentialOperationAuthorization, type VoiceCredentialAccessPhase, type VoiceCredentialOperationAuthorization, type VoiceCredentialOperationSelectedSource, type VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -647,11 +647,12 @@ export function createAccountVoiceOperationService(input: Readonly<{
         if (operationSignal.signal.aborted || !input.isCurrent()) {
           throw operationError('voice_account_operation_cancelled');
         }
-        let materialized: ReturnType<typeof materializeRecipientOperationRequestV1>;
+        const requestedOperation = recipientContract.operations.find((operation) => operation.id === request.operationId);
+        if (!requestedOperation) throw operationError('voice_account_operation_unauthorized');
+        let materialized: ReturnType<typeof materializeRecipientOperationRequestV1FromOperation>;
         try {
-          materialized = materializeRecipientOperationRequestV1({
-            contract: recipientContract,
-            operationId: request.operationId,
+          materialized = materializeRecipientOperationRequestV1FromOperation({
+            operation: requestedOperation,
             parameters: request.parameters,
           });
         } catch {

@@ -3831,7 +3831,6 @@ export {
   DaemonVoiceInferenceInstallProgressSchema,
   DaemonVoiceInferenceModelInstallStateSchema,
   DaemonVoiceInferenceModelRuntimeStateSchema,
-  DaemonVoiceModelPackArtifactBindingV1Schema,
   DaemonVoiceModelPackLicenseReviewV1Schema,
   DaemonVoiceInferenceModelStatusSchema,
   DaemonVoiceInferenceErrorCodeSchema,
@@ -3888,7 +3887,6 @@ export {
   type DaemonVoiceInferenceInstallProgress,
   type DaemonVoiceInferenceModelInstallState,
   type DaemonVoiceInferenceModelRuntimeState,
-  type DaemonVoiceModelPackArtifactBindingV1,
   type DaemonVoiceModelPackLicenseReviewV1,
   type DaemonVoiceInferenceModelStatus,
   type DaemonVoiceInferenceErrorCode,
@@ -4139,22 +4137,12 @@ export {
   type VoiceProviderSettingsRecordV1,
 } from './voice/realtime/providerSettings.js';
 export {
-  VoiceBundledUiDescriptorV1Schema,
-  VoiceConversationProviderDescriptorV1Schema,
   VoiceReadinessRequirementSchema,
   VoiceReadinessRoleSchema,
   VoiceRuntimePlatformSchema,
-  VoiceProviderSelectionOptionV1Schema,
-  VoiceSpeechEngineDescriptorV1Schema,
-  VoiceTurnSupportDescriptorV1Schema,
-  type VoiceBundledUiDescriptorV1,
-  type VoiceConversationProviderDescriptorV1,
   type VoiceReadinessRequirement,
   type VoiceReadinessRole,
   type VoiceRuntimePlatform,
-  type VoiceProviderSelectionOptionV1,
-  type VoiceSpeechEngineDescriptorV1,
-  type VoiceTurnSupportDescriptorV1,
 } from './voice/realtime/capabilities.js';
 export {
   VoiceRealtimeJsonValueSchema,
