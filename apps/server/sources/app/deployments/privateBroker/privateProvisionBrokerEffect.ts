@@ -86,6 +86,7 @@ async function signReceipt(
 export async function createPrivateProvisionBrokerReceipt(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
     operation: Pick<PrivateProvisionOperation, 'scheduledFor' | 'expiresAt'>;
+    scheduled?: boolean;
     material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
     nativeResult: Extract<AcquireResultV1, { kind: 'bound' }>;
     installation: MachineInstallationPublicFactsV1;
@@ -119,6 +120,7 @@ export async function createPrivateProvisionBrokerReceipt(input: Readonly<{
         // The arm holds the Account state it was made in. The computer compares it with the Home's before it starts.
         const hostedRunDelivery = await useArmedWorkflowRunClaimV1({
             material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness, randomBytes: random,
+            ...(input.scheduled ? { hostedScheduledReceiverMachineId: machineId } : {}),
             // The key that signed the arm also signs the person's answers to its steps that ask.
             use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: { ...claim, stepApprovalAccountMlDsa65Pk: arm.accountSigningPublicKey } }),
         });
@@ -148,6 +150,7 @@ export async function createPrivateProvisionBrokerReceipt(input: Readonly<{
 export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
     operation: PrivateProvisionOperation;
+    scheduled: boolean;
     material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
     env: NodeJS.ProcessEnv;
     retainedResult?: AcquireResultV1;

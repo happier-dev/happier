@@ -632,6 +632,7 @@ export const en = {
         heldByHappierDescription: "Happier runs it while your computers are offline. Protected by TLS in transit. Happier can read what it needs to run it.",
         heldByThisHome: "Held by this Home",
         heldByThisHomeDescription: "This Home runs it while your computers are offline. Protected by TLS in transit. Whoever runs this Home can read what it needs to run it.",
+        copyOnceConsent: ({ folder, computer }: { folder: string; computer: string }) => `Copy once will bring “${folder}” from ${computer} when this schedule starts.`,
         turnOffPending: {
             title: "Not turned off yet",
             reason: "This Home no longer starts this workflow. The service that would run it hasn’t confirmed yet that it’s off. Try again.",

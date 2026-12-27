@@ -1,8 +1,9 @@
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { createFiniteTransferRecipient } from '@happier-dev/transfers/node';
 import { IrohError } from '@happier-dev/iroh-native/node';
 
 import {
@@ -21,6 +22,8 @@ import { createDirectTransferServerLifecycle } from '@/machines/transfer/directT
 import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { createDirectTransferCopy, fetchDirectTransferPayloadViaCarrier } from '@/workspaces/sync/directTransferSeedClient';
+import { publishAdmittedScheduledProjectFiles, receiveScheduledProjectFiles } from '@/daemon/workflows/scheduledProjectFilesTransfer';
+import { createTestGitScmBackendRegistry, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 import type { MachineCarrierTransportOpenInput } from './machineCarrier';
 import { createWorkspaceMachineCarrierTunnelOpen } from './workspaceMachineCarrierTunnelOpen';
 
@@ -49,6 +52,24 @@ async function twoMachines() {
   const admissions: { accountId: string; status: number }[] = [];
   const grants: string[] = [];
   const tunnels: { close(): Promise<void> }[] = [];
+  const sourceEndpoint = { protocolVersions: [1], endpointId: sourceEndpointId, directAddresses: ['10.0.0.2:7777'] };
+  const mintGrant = async (accountId: string, { kind, ttlMs: _ttlMs, ...binding }: Extract<DirectRouteGrantRequestV2, { kind: 'ephemeral_ed25519' }>) => {
+    const grantId = `grant-${accountId}-${grants.length}`;
+    grants.push(grantId);
+    const payload = { ...binding, grantId, accountId, iat: clock.nowMs - 1_000, exp: clock.nowMs + 299_000,
+      aud: 'happier-daemon-route-grant' as const, proofKind: kind };
+    return { payload, signature: { keyId: 'key-1', alg: 'Ed25519' as const, valueBase64Url: base64url(tweetnacl.sign.detached(
+      Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'), signingKeyPair.secretKey)) } };
+  };
+  const admitCopy = async (ephemeralPublicKeyBase64Url: string) => ({
+    endpoint: sourceEndpoint,
+    grant: await mintGrant('source-account', {
+      v: 2, kind: 'ephemeral_ed25519', machineId: 'machine-source', routeKind: 'iroh_peer', flowKind: 'bounded_transfer',
+      endpointFingerprint: sourceEndpointId, ttlMs: 300_000, scope: { kind: 'bounded_transfer', mode: 'carrier' }, ephemeralPublicKeyBase64Url,
+      iroh: { initiator: { kind: 'machine', machineId: 'machine-copying', endpointId: copyingEndpointId },
+        target: { machineId: 'machine-source', endpointId: sourceEndpointId }, operationKind: 'finite_transfer' },
+    }),
+  });
   const openFor = (accountId: string) => createWorkspaceMachineCarrierTunnelOpen({
     accountId, localMachineId: 'machine-copying', nowMs: () => clock.nowMs,
     resolveTrustRoots: () => trustRoots, resolveVerifiedHomeId: async () => 'home-1',
@@ -67,17 +88,10 @@ async function twoMachines() {
         return { ...tunnel, remoteEndpointId: sourceEndpointId };
       } } as never,
     readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
-      irohMachineEndpoint: { protocolVersions: [1], endpointId: sourceEndpointId, directAddresses: ['10.0.0.2:7777'] } } }),
-    mintGrant: async ({ kind, ttlMs: _ttlMs, ...binding }) => {
-      const grantId = `grant-${accountId}-${grants.length}`;
-      grants.push(grantId);
-      const payload = { ...binding, grantId, accountId, iat: clock.nowMs - 1_000, exp: clock.nowMs + 299_000,
-        aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-      return { payload, signature: { keyId: 'key-1', alg: 'Ed25519' as const, valueBase64Url: base64url(tweetnacl.sign.detached(
-        Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'), signingKeyPair.secretKey)) } };
-    },
+      irohMachineEndpoint: sourceEndpoint } }),
+    mintGrant: request => mintGrant(accountId, request),
   });
-  return { clock, directory, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor,
+  return { clock, directory, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor, admitCopy,
     stop: async () => {
       await app.close();
       await Promise.all([sourceLifecycle.stop(), copyingLifecycle.stop(), ...tunnels.map(tunnel => tunnel.close())]);
@@ -185,6 +199,46 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it.each(['plain', 'installation key'] as const)('materializes fresh scheduled files using %s', async mode => {
+    const { directory, sourceLifecycle, admissions, openFor, admitCopy, stop } = await twoMachines();
+    const sourcePath = join(directory, 'project');
+    const registry = createTestGitScmBackendRegistry();
+    const recipient = mode === 'installation key' ? await createFiniteTransferRecipient() : undefined;
+    try {
+      await mkdir(sourcePath);
+      await writeFile(join(sourcePath, 'workspace.txt'), 'original');
+      runGit(sourcePath, ['init', '--initial-branch=main']);
+      runGit(sourcePath, ['add', 'workspace.txt']);
+      runGit(sourcePath, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Initial']);
+      const copy = async (runId: string) => {
+        const operationId = `copy-${runId}`;
+        return await receiveScheduledProjectFiles({
+          runId, operationId, activeServerDir: directory, sourceMachineId: 'machine-source',
+          receiverMachineId: 'machine-copying', openTunnel: openFor('source-account'), recipient, registry,
+          request: async publicKey => ({
+            result: await publishAdmittedScheduledProjectFiles({
+              source: { serverId: 'home-1', machineId: 'machine-source', source: { kind: 'folder', path: sourcePath },
+                materialization: { kind: 'attach' } },
+              operationId, activeServerDir: directory, lifecycle: sourceLifecycle, registry,
+              recipientPublicKeyBase64: recipient?.recipientPublicKeyBase64,
+            }),
+            carrier: await admitCopy(publicKey),
+          }),
+        });
+      };
+      const first = await copy('first');
+      expect(await readFile(join(first, 'workspace.txt'), 'utf8')).toBe('original');
+      await writeFile(join(sourcePath, 'workspace.txt'), 'changed');
+      const second = await copy('second');
+      expect(await readFile(join(second, 'workspace.txt'), 'utf8')).toBe('changed');
+      expect(await readFile(join(first, 'workspace.txt'), 'utf8')).toBe('original');
+      expect(runGit(second, ['rev-parse', '--show-toplevel']).trim()).toBe(second);
+      expect(runGit(second, ['status', '--short']).trim()).toBe('M workspace.txt');
+      expect(admissions.length).toBeGreaterThan(0);
+      expect(admissions.every(admission => admission.status === 204)).toBe(true);
+    } finally { await stop(); }
   });
 
   it('moves a first copy between two Machines of one Account and refuses a Machine of another Account', async () => {

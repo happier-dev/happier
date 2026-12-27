@@ -273,6 +273,7 @@ function hasNoBrowsableEventPayload(when: TriggerWhenValue | null): boolean {
  */
 export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): React.ReactElement {
     const rows = React.useMemo(() => projectWorkflowTriggerRows(props.set, props.draft), [props.draft, props.set]);
+    const hasSchedule = rows.some(row => row.schedule !== null);
     const definitionIds = React.useMemo(() => props.workflowDefinitionId ? [props.workflowDefinitionId] : [], [props.workflowDefinitionId]);
     const shared = useWorkflowDefinitionLibrary({ enabled: definitionIds.length > 0, definitionIds, accountLifetime: props.accountLifetime });
     const sharedTriggers = shared.definitions.flatMap(definition => definition.triggers.flatMap(trigger =>
@@ -718,6 +719,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         {when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings
                             ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                                 runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
+                                copyOnceScheduleWarning
                                 onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null}
                     </> };
             }),
@@ -740,6 +742,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 {controllerField ?? (rows.length > 0 && runsOnDiffers
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
+                        copyOnceScheduleWarning={hasSchedule}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
                 {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
                 {sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
@@ -770,6 +773,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {controllerField ?? (rows.length > 0 && runsOnDiffers ? (
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                     runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
+                    copyOnceScheduleWarning={hasSchedule}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null)}
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
@@ -1027,10 +1031,12 @@ function WorkflowTriggerRunsOnRow(props: Readonly<{
     runsOn: WorkflowRunsOnTargetV1 | null;
     whereTarget: WorkflowTriggerProjectV1 | null;
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
+    copyOnceScheduleWarning?: boolean;
     onChange: (project: WorkflowRunsOnTargetV1) => void;
 }>) {
     return <TriggerRunsOnRow testID={`${props.testIDPrefix}-trigger-runs-on`} accountLifetime={props.accountLifetime}
         target={props.runsOn} executionPlacement={props.executionPlacement} presentation="value" description=""
+        copyOnceScheduleWarning={props.copyOnceScheduleWarning}
         onChange={props.onChange} onUseSame={props.whereTarget === null ? undefined : () => {
             if (props.whereTarget) props.onChange(props.whereTarget);
         }} />;

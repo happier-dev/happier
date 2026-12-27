@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AccountSettingsSchema } from '../account/settings/accountSettings.js';
-import { encodeBase64 } from '../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { randomBytes } from 'node:crypto';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../auth/accountRecoveryRotation.js';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
@@ -14,6 +14,7 @@ import { computeContentPublicKeyFingerprint } from '../machines/identity/content
 import { signMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { resolveVerifiedResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import * as armMaterial from './automationArmedWorkflowMaterialV1.js';
+import { isArmedActionOperandCommittedV1 } from './armedActionCommitmentV1.js';
 import {
   openTeamControllerArmedWorkflowGrantV1,
   prepareAutomationArmingGrantV1,
@@ -120,6 +121,55 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       runKeyCensus: { ...material.runKeyCensus, runId: 'prospective-run', visibleTeamId: null },
       scopedPreset: material.scopedPreset,
     };
+    const sourceInstallation = deriveEd25519KeyPair(new Uint8Array(32).fill(46));
+    const sourceXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(47));
+    const sourceRecipient = { machineId: 'source-machine', installationId: 'source-installation',
+      installationPublicKey: encodeBase64(sourceInstallation.publicKey, 'base64url'),
+      installationXWingPublicKey: encodeBase64(sourceXWing.publicKey, 'base64url') };
+    const sourcePlacement = { kind: 'preset' as const, homeId: scope.homeId, presetId: scope.presetId,
+      projectFiles: { kind: 'copy_once' as const },
+      projectFilesSource: { target: { serverId: scope.homeId, machineId: sourceRecipient.machineId }, directory: '/chosen/project' } };
+    const sourceScopedPreset = { ...material.scopedPreset, content: { ...material.scopedPreset.content,
+      projectFiles: { kind: 'copy_once' as const } } };
+    const sourceProjectionInput = { ...projectionInput,
+      definition: { ...projectionInput.definition, content: { ...recipe.workflow.v,
+        workspace: { ...recipe.workflow.v.workspace, sessionPlacement: sourcePlacement } } },
+      scopedPreset: sourceScopedPreset, projectFilesCopySourceRecipient: sourceRecipient };
+    const sourceMaterial = armMaterial.projectArmedWorkflowRunMaterialV1(sourceProjectionInput);
+    expect(sourceMaterial?.launchFacts.projectFilesCopySourceRecipient).toEqual(sourceRecipient);
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...sourceProjectionInput,
+      projectFilesCopySourceRecipient: undefined })).toBeNull();
+    const directCopy = { ...sourceProjectionInput, definition: { ...sourceProjectionInput.definition,
+      content: { ...sourceProjectionInput.definition.content,
+        workspace: { ...sourceProjectionInput.definition.content.workspace, sessionPlacement: {
+          kind: 'machine' as const, target: { serverId: scope.homeId, machineId: sourceRecipient.machineId },
+          projectFiles: { kind: 'copy_once' as const }, projectFilesSource: sourcePlacement.projectFilesSource,
+        } } } } };
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...directCopy,
+      projectFilesCopySourceRecipient: undefined })?.launchFacts).toEqual(material.launchFacts);
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1(directCopy)).toBeNull();
+
+    const { scopedPreset: _scopedCopy, ...deviceCopy } = directCopy;
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...deviceCopy,
+      projectFilesCopySourceRecipient: undefined })?.launchFacts).toEqual(material.launchFacts);
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1(deviceCopy)).toBeNull();
+    const claimSource = (hostedScheduledReceiverMachineId?: string) => armMaterial.useArmedWorkflowRunClaimV1({
+      material: sourceMaterial!, runId: 'scheduled-copy-once',
+      accountCurrentness: sourceMaterial!.runKeyCensus.ownerAccountCurrentness, randomBytes,
+      hostedScheduledReceiverMachineId,
+      use: async claim => claim.launchFacts,
+    });
+    await expect(claimSource('new-hosted-machine')).resolves.toMatchObject({ projectFilesCopySourceRecipient: sourceRecipient });
+    await expect(claimSource()).resolves.toEqual(material.launchFacts);
+    await expect(claimSource(sourceRecipient.machineId)).resolves.toEqual(material.launchFacts);
+
+    const { projectFiles: _explicitChoice, ...omittedPlacement } = sourcePlacement;
+    const omittedInput = { ...sourceProjectionInput, definition: { ...sourceProjectionInput.definition,
+      content: { ...sourceProjectionInput.definition.content, workspace: { ...sourceProjectionInput.definition.content.workspace,
+        sessionPlacement: omittedPlacement } } } };
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...omittedInput,
+      projectFilesCopySourceRecipient: undefined })?.launchFacts).toEqual(material.launchFacts);
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1(omittedInput)).toBeNull();
     expect(typeof armMaterial.projectArmedWorkflowRunMaterialV1).toBe('function');
     expect(armMaterial.projectArmedWorkflowRunMaterialV1(projectionInput)).toEqual(material);
     const { scopedPreset: _hostedOnly, ...deviceInput } = projectionInput;
@@ -252,6 +302,19 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       teamControllerProof?: Parameters<typeof signRestrictedArmingDelegationV1>[0]['teamControllerProof']) =>
       signRestrictedArmingDelegationV1({ scope: delegationScope, accountMlDsa65Pk: binding.mlDsa65Pk,
         recoverySecret, randomBytes, ...(teamControllerProof ? { teamControllerProof } : {}) });
+    const sourceHosted = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material: sourceMaterial!, resources: [],
+      requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey, randomBytes, signDelegation });
+    const sourceArmedMaterial = armMaterial.ArmedWorkflowRunMaterialV1Schema.parse(sourceHosted?.hostedMaterial);
+    const sourceActionKey = armMaterial.deriveArmedWorkflowProjectFilesCopySourceKeyV1(decodeBase64(sourceArmedMaterial.launchFacts.actionKeySeed!));
+    try {
+      expect(isArmedActionOperandCommittedV1(sourceHosted!.armingDelegation!, 'projects.open', sourceActionKey, {
+        input: { serverId: scope.homeId, machineId: sourceRecipient.machineId,
+          source: { kind: 'folder', path: '/chosen/project' }, materialization: { kind: 'attach' } },
+        projectFiles: { kind: 'copy_once' },
+      })).toBe('verified');
+    } finally {
+      sourceActionKey.fill(0);
+    }
     const hosted = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material, resources: [],
       requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey, randomBytes, signDelegation });
     expect(hosted?.armingDelegation).toMatchObject({ templateVersion: scope.templateVersion, delegate: { kind: 'home' } });

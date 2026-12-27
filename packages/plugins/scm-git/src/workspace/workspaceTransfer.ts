@@ -1,3 +1,5 @@
+import type { WorkspaceTransferEntry, WorkspaceTransferResult } from '@happier-dev/plugin-sdk/scm/backend';
+
 export type ScmWorkspaceIntegrationWorkspaceTransferIncludeIgnoredMode = 'exclude' | 'include_selected';
 export type ScmWorkspaceIntegrationWorkspaceTransferConflictPolicy = 'create_sibling_copy' | 'replace_existing';
 export type ScmWorkspaceIntegrationWorkspaceTransferStrategy = 'transfer_snapshot';
@@ -11,18 +13,14 @@ export type ScmWorkspaceIntegrationWorkspaceTransferRequest = Readonly<{
   exclusionCandidates?: readonly string[];
 }>;
 
-export type ScmWorkspaceIntegrationWorkspaceTransferEntry = Readonly<{
-  relativePath: string;
-  sourcePath: string;
+export type ScmWorkspaceIntegrationWorkspaceTransferEntry = WorkspaceTransferEntry & Readonly<{
   disposeSource?: () => Promise<void> | void;
 }>;
 
 export type ScmWorkspaceIntegrationWorkspaceTransferMetadata = Readonly<Record<string, unknown>>;
 
-export type ScmWorkspaceIntegrationWorkspaceTransferResult = Readonly<{
+export type ScmWorkspaceIntegrationWorkspaceTransferResult = Omit<WorkspaceTransferResult, 'entries'> & Readonly<{
   entries: readonly ScmWorkspaceIntegrationWorkspaceTransferEntry[];
-  excludedPaths?: readonly string[];
-  metadata?: ScmWorkspaceIntegrationWorkspaceTransferMetadata | null;
 }>;
 
 export function createScmWorkspaceIntegrationWorkspaceTransferEntry(
@@ -31,6 +29,7 @@ export function createScmWorkspaceIntegrationWorkspaceTransferEntry(
   return {
     relativePath: input.relativePath,
     sourcePath: input.sourcePath,
+    ...(input.generatedArtifact ? { generatedArtifact: true } : {}),
     ...(input.disposeSource ? { disposeSource: input.disposeSource } : {}),
   };
 }
@@ -41,6 +40,7 @@ export function createScmWorkspaceIntegrationWorkspaceTransferResult(
   return {
     entries: input.entries.map(createScmWorkspaceIntegrationWorkspaceTransferEntry),
     ...(input.excludedPaths ? { excludedPaths: [...input.excludedPaths] } : {}),
+    ...(input.emptyAfterUnreadableSkips ? { emptyAfterUnreadableSkips: true } : {}),
     metadata: input.metadata ?? null,
   };
 }

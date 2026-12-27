@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { parseWorkflowDefinitionRefV1, WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '../workflowOperationErrorCodeV1.js';
 import type { TriggerTargetV1 } from './triggerTargetSchemaV1.js';
+import { WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1 } from '../workflowWorkspaceV1.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 
@@ -16,7 +17,11 @@ export const WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 = 'workflow_trigger_target
 /** The event didn't pass the trigger's own filter, for example a push to another branch. The Run ends as skipped. */
 export const WORKFLOW_START_FILTERED_V1 = 'filtered';
 /** All that a computer without the Account's keys may tell the Home about a start it refused. */
-export const WorkflowStartRefusalCodeV1Schema = lazyZodSchema(() => z.enum([...WORKFLOW_OPERATION_ERROR_CODES_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1]));
+export const WorkflowStartRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
+  ...WORKFLOW_OPERATION_ERROR_CODES_V1,
+  WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1,
+  ...WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1,
+]));
 /** Failure phase of a Trigger saved by an Environment's Previews settings; it is saved again from there. */
 export const WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1 = 'workflow.trigger_admission.preview_source';
 

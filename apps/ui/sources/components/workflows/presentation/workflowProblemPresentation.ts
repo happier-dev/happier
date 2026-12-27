@@ -7,6 +7,7 @@ import {
     readWorkflowOperationProblemCopyV1,
     WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1,
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
+    readWorkflowProjectFilesCopyProblemCopyV1,
     type WorkflowOperationErrorCodeV1,
     type WorkflowTargetUnavailableReasonV1,
     type WorkflowConversationUnavailableDetailsV1,
@@ -617,9 +618,12 @@ const WORKFLOW_WORKSPACE_PROBLEM_KEYS = {
 export function describeWorkflowWorkspaceProblem(
     reason: string | undefined, code: WorkflowOperationErrorCodeV1 | null = 'target_unavailable',
 ): WorkflowProblemPresentation | null {
-    if (reason === undefined || !Object.hasOwn(WORKFLOW_WORKSPACE_PROBLEM_KEYS, reason)) return null;
-    return present(code, { ...workflowProblemShape('target_unavailable'), repair: 'none',
-        messageKey: WORKFLOW_WORKSPACE_PROBLEM_KEYS[reason as keyof typeof WORKFLOW_WORKSPACE_PROBLEM_KEYS] });
+    if (reason === undefined) return null;
+    const messageKey = readWorkflowProjectFilesCopyProblemCopyV1(reason)?.key
+        ?? (Object.hasOwn(WORKFLOW_WORKSPACE_PROBLEM_KEYS, reason)
+            ? WORKFLOW_WORKSPACE_PROBLEM_KEYS[reason as keyof typeof WORKFLOW_WORKSPACE_PROBLEM_KEYS] : undefined);
+    if (!messageKey) return null;
+    return present(code, { ...workflowProblemShape('target_unavailable'), repair: 'none', messageKey });
 }
 
 const GENERIC_RUN_FAILURE: WorkflowProblemShape = {

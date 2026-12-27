@@ -33,6 +33,8 @@ import type {
     RpcAuthorizationResult,
     RpcLocalActionContext,
 } from './types';
+import { SocketRpcWorkflowProjectFilesCopyAdmissionV1Schema } from '@happier-dev/protocol/socketRpc';
+import { WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { RPC_ADMISSION_PREDICATES, type RpcAdmissionPredicate } from './types';
 import type { Socket } from 'socket.io-client';
 import { readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -653,6 +655,17 @@ export class RpcHandlerManager {
         const isWorkspaceSourcePhase = isProjectSource || isFiniteSource;
         const targetMethod = this.readUnprefixedMethod(request.method);
         const isWorkspaceTargetPhase = isWorkspaceSyncTargetMethodV1(targetMethod);
+        const scheduledCopy = targetMethod === RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY;
+        const copyAdmission = scheduledCopy && source === 'authenticated_home_socket'
+            ? SocketRpcWorkflowProjectFilesCopyAdmissionV1Schema.safeParse(request.workflowProjectFilesCopyAdmission) : null;
+        const copyRefusal = { error: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, errorCode: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 };
+        if (scheduledCopy && (!copyAdmission?.success || !machineAdmission?.success
+            || machineAdmission.data.actorAccountId !== machineAdmission.data.custodianAccountId
+            || machineAdmission.data.machineId !== this.scopePrefix
+            || machineAdmission.data.role !== 'manage'
+            || (machineAdmission.data.encryptionMode === 'e2ee') !== isWorkspaceSyncTargetInstalledContent(request.params))) {
+            return await deny('workflow_project_files_copy', copyRefusal);
+        }
         if (workspaceSyncSeedRouting && (!workspaceSyncSeedRouting.success || !machineAdmission?.success
             || !this.authorizeRequest || workspaceSyncSourceRouting || workspaceSyncTargetRouting || workspaceSyncSourceWriterTargetRouting
             || request.method !== `${this.scopePrefix}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`
@@ -672,7 +685,8 @@ export class RpcHandlerManager {
         const archiveProof = archiveExecution?.deploymentChildExecution;
         if (isWorkspaceSyncTargetInstalledContent(request.params)) {
             const installation = readInstallationIdentityIfExistsSync();
-            const installedRouting = workspaceSyncSeedRouting?.success ? workspaceSyncSeedRouting.data
+            const installedRouting = copyAdmission?.success ? copyAdmission.data
+                : workspaceSyncSeedRouting?.success ? workspaceSyncSeedRouting.data
                 : workspaceSyncSourceWriterTargetRouting?.success ? workspaceSyncSourceWriterTargetRouting.data
                 : isWorkspaceSourcePhase && workspaceSyncSourceRouting?.success ? workspaceSyncSourceRouting.data
                 : isWorkspaceTargetPhase && workspaceSyncTargetRouting?.success ? workspaceSyncTargetRouting.data
@@ -682,7 +696,8 @@ export class RpcHandlerManager {
             const content = installation && installedRouting && typeof request.params === 'string'
                 ? await openWorkspaceSyncTargetContent({ ciphertext: request.params, installation, machineId: this.scopePrefix,
                     method: request.method, routing: installedRouting }) : null;
-            if (!content) return await respond(request, { error: 'Installed workspace target content is unavailable', errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
+            if (!content) return await respond(request, scheduledCopy ? copyRefusal
+                : { error: 'Installed workspace target content is unavailable', errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
             rpcContent = content;
         }
         if (workspaceSyncTargetRouting && (!isWorkspaceTargetPhase || !workspaceSyncTargetRouting.success
@@ -1562,6 +1577,7 @@ export class RpcHandlerManager {
             const handlerContext: RpcHandlerContext = Object.freeze({
                 ...(sharedSessionModelRequester ? { sharedSessionModelRequester: true as const } : {}),
                 ...(projectOpenCopyTarget ? { projectOpenCopyTarget } : {}),
+                ...(copyAdmission?.success ? { workflowProjectFilesCopyAdmission: copyAdmission.data } : {}),
                 ...(actingAccountId ? { actingAccountId } : {}),
                 ...(source === 'local_session_channel' ? { verifiedLocalPeer: true as const } : {}),
                 ...(source === 'authenticated_home_socket' && isRawSessionSpawnRpcMethodV1(targetMethod)

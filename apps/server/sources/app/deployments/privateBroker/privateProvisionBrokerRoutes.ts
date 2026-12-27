@@ -281,6 +281,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                 receipt = await provisionPrivateProvisionBrokerOperation({
                     arm,
                     operation: consumed.operation,
+                    scheduled: operation.press === undefined,
                     material,
                     env,
                     ...(consumed.nativeResult ? { retainedResult: consumed.nativeResult } : {}),

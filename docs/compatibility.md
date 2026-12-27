@@ -1646,6 +1646,37 @@ invocation reason already accept codes as strings, so this adds a presentation
 code within the existing records. Structured retryable transport failures retain
 the existing worker recovery path.
 
+An unresolved **Copy once** at workspace preparation settles the Run with the
+content-free `project_files_copy_unavailable` code. A current Home records the
+exact Restricted first-start reason. An older Home can record
+`target_unavailable` through the same route, which carries no detail envelope
+before initialization. A direct Run Action carries the exact cause in
+`target_unavailable` workspace details. The retained Plain start operand keeps
+its strict parser and existing shape across Home and daemon versions.
+
+The daemon chooses the file policy at workspace admission. Explicit Copy once or
+a readable default on the exact enrolled preset requires a current copy or the
+checkout prepared for this Run. When the saved choice is omitted and cannot be
+read, an older start can use its existing authored folder. A missing or empty
+authored folder with a remote source fails before steps. A configured Sandbox
+can copy from its managing computer through its existing opener.
+
+A scheduled remote **Copy once** uses an installed-Machine RPC carrying the
+active Run address. A Plain Account's Home verifies the requested folder and
+copy policy against the frozen input and the exact named preset where applicable.
+An encrypted operand opens on its source installation. An ordinary own receiver
+authenticates with the Account key. A Restricted receiver needs the delegated V2
+installation binding for this Run and the Account-signed commitment to the
+source operand. The export is sealed to the admitted installation.
+
+An explicitly selected hosted Copy once can include the source installation
+recipient in encrypted launch facts for a scheduled Run on another computer.
+Other deliveries omit it, so their launch-facts shape remains readable by older
+installed daemons. Older hosted arms without the required permission need
+rearming. Matching 0.3 App, Protocol, CLI and Home readers support the new scoped
+request. The source distinguishes offline from an unreadable or replaced folder.
+Each fresh Run gets its own current files. Continue uses the accepted checkout.
+
 ## Detached Workflow Project context (unreleased 0.3)
 
 Private detached Workflow correspondence retains the optional, qualified

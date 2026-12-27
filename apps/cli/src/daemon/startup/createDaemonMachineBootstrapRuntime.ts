@@ -350,9 +350,12 @@ export function createDaemonMachineBootstrapRuntime(
     withSessionConfigOptionEnvironment?: BootstrapRuntime['withSessionConfigOptionEnvironment'];
     readSessionConnectedServiceAuthOptions?: BootstrapRuntime['readSessionConnectedServiceAuthOptions'];
     externalActionIngressOwner?: ExternalActionIngressOwner;
+    createScheduledProjectWorkspaceCopy?: (input: Omit<Parameters<typeof import('../workflows/copyScheduledProjectWorkspace').createScheduledProjectWorkspaceCopy>[0],
+      'openTunnel'>) => ReturnType<typeof import('../workflows/copyScheduledProjectWorkspace').createScheduledProjectWorkspaceCopy> | undefined;
     createWorkflowRunCoordinatorForMachine?: (input: Readonly<{
       machineId: string;
       homeMadeOwnComputer?: true;
+      copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: WorkflowSessionStartup;
       runCredentials?: AutomationRunCredentials;
@@ -920,13 +923,24 @@ export function createDaemonMachineBootstrapRuntime(
               machineId: runtimeMachineId, installationId: installation.installationId });
             const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const, encryptionMode: claim.accountCurrentness.mode };
             const enrolledRunAdmission = { machineAdmission: restrictedAdmission, verifyMachineAdmissionCurrent: canStart };
+            const runCredentials = { kind: 'requester' as const, attribution: requesterWorkAttributionV1,
+              credentials: bindRestrictedStartToCredentials(params.credentials, claim.runId, start) };
+            const copyScheduledProjectFiles = params.createScheduledProjectWorkspaceCopy?.({
+              client: automationApiMachine, homeId: scope.homeId, accountId: automationAccountId,
+              machineId: runtimeMachineId, installation, runCredentials,
+              ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home'
+                && confirmedInstallation.hostedInstallationBinding && scope.managedEnrollment ? { hosted: {
+                  binding: confirmedInstallation.hostedInstallationBinding,
+                  managedId: scope.managedEnrollment.managedId, launchFacts: start.launchFacts,
+                } } : {}),
+            });
             const coordinate = await createCoordinator({
               machineId: runtimeMachineId, requesterWorkAttributionV1, enrolledRunAdmission,
+              ...(copyScheduledProjectFiles ? { copyScheduledProjectFiles } : {}),
               onCommittedTransition: releaseCompletedWorkflowRuns,
               ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
               // The sealed start is the person's part in this Run. Its steps run as for a guest, never as this computer's Account.
-              runCredentials: { kind: 'requester', attribution: requesterWorkAttributionV1,
-                credentials: bindRestrictedStartToCredentials(params.credentials, claim.runId, start) },
+              runCredentials,
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
               machineActionDirectTargetTransport: {
                 machineId: runtimeMachineId,
@@ -1004,6 +1018,12 @@ export function createDaemonMachineBootstrapRuntime(
               happyHomeDir,
               homeServerIdentityId: await params.resolveCurrentServerIdentityId?.() ?? undefined,
               fromRunClaim: true, machineAdmission: claim.machineAdmission });
+            const installation = readInstallationIdentityIfExistsSync();
+            const homeId = await params.resolveCurrentServerIdentityId?.();
+            const copyScheduledProjectFiles = homeId && installation && automationAccountId && await isCurrent()
+              ? params.createScheduledProjectWorkspaceCopy?.({ client: automationApiMachine, homeId,
+                accountId: automationAccountId, machineId: runtimeMachineId, installation, runCredentials })
+              : undefined;
             const coordinate = await params.createWorkflowRunCoordinatorForMachine!({
               machineId: runtimeMachineId,
               onCommittedTransition: async transition => {
@@ -1013,6 +1033,7 @@ export function createDaemonMachineBootstrapRuntime(
                 await releaseCompletedWorkflowRuns(transition);
               },
               runCredentials,
+              ...(copyScheduledProjectFiles ? { copyScheduledProjectFiles } : {}),
               savedSecretOperationContext,
               ...(selectedAttribution ? { requesterWorkAttributionV1: selectedAttribution } : {}),
               machineAdmissionTransport: async (request, options) =>

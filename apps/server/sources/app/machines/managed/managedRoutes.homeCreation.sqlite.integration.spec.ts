@@ -1,0 +1,85 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { MANAGED_HOME_CREATION_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import type { ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { storeOpaquePresetLaunch } from './managedRows';
+import { registerManagedMachineRoutes } from './managedRoutes';
+
+describe('Home-created computer reads the retained Plain start', () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'managed-home-creation-', initAuth: true, initEncrypt: true, initFiles: false });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    async function fixture() {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const homeId = await getOrCreateServerIdentityId();
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, active: true, lastActiveAt: new Date(), installationId: randomUUID(), metadata: '{}',
+        } });
+        const agentStart: ManagedAcquireRunStartV1 = {
+            workflowRun: {
+                runId: randomUUID(), metadata: { title: 'Nightly tidy' },
+                source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+                    kind: 'step', id: 'work', document: { text: 'Tidy the README', references: [], attachments: [] },
+                    input: [], result: { kind: 'text' },
+                }] } },
+            },
+            projectFilesSource: { target: { serverId: homeId, machineId: 'offline-source' }, directory: 'C:\\Users\\owner\\project' },
+        };
+        const preset = { v: 1 as const, name: 'Cloud', launch: {
+            provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, name: 'Cloud', choices: {},
+        } };
+        const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: preset } });
+        const managed = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: account.id, admittedActionRequestId: randomUUID(), enrolledMachineId: machine.id,
+            admittedInput: { homeCreation: { pending: true, agentStart } }, presetId: randomUUID(), launch,
+            retention: {}, creationState: 'active', desired: 'start', allocation: 'bound', wakeOnAcceptedMessage: false,
+        } });
+        return { agentStart, launch, preset, managed, ask: {
+            method: 'POST' as const, url: MANAGED_HOME_CREATION_PATH_V1, payload: { homeId, machineId: machine.id },
+            headers: { 'x-test-user-id': account.id, 'x-test-auth-token-kind': 'terminal', 'x-test-auth-machine-id': machine.id },
+        } };
+    }
+
+    it('serves the same authored Windows operand with and without a retained preset choice', async () => {
+        const { agentStart, ask, launch, managed, preset } = await fixture();
+        const creation = { managedId: managed.id, requestId: managed.admittedActionRequestId, agentStart };
+        await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+            const older = await app.inject(ask);
+            expect(older.statusCode).toBe(200);
+            expect(older.json()).toEqual({ creation });
+
+            const projectFiles = { kind: 'none' };
+            await db.managedMachine.update({ where: { id: managed.id }, data: {
+                launch: { ...launch, content: { t: 'plain', v: { ...preset, projectFiles } } },
+            } });
+            const current = await app.inject({ ...ask, headers: { ...ask.headers, ...buildAccountStoredContentCompatibilityHttpHeadersV1(
+                CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+            ) } });
+            expect(current.statusCode).toBe(200);
+            expect(current.json()).toEqual({ creation: { ...creation, projectFiles } });
+        });
+    });
+
+    it('rejects malformed retained Plain preset content before returning the start', async () => {
+        const { ask, launch, managed, preset } = await fixture();
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            launch: { ...launch, content: { t: 'plain', v: { ...preset, projectFiles: { kind: 'invalid' } } } },
+        } });
+        await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+            const response = await app.inject(ask);
+            expect(response.statusCode).toBe(500);
+            expect(response.json()).not.toHaveProperty('creation');
+        });
+    });
+});

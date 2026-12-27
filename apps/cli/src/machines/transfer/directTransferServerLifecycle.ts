@@ -1,6 +1,6 @@
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 import type { PreparedTransferRpcRequestV1, PreparedTransferRpcResponseV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { bindTransferEnvelope, type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindTransferEnvelope, type FiniteCarrierAdmission, type FiniteTransferRecipient, type TransferEnvelope } from '@happier-dev/transfers';
 
 import {
   buildDirectPeerTransferEndpointPath,
@@ -65,6 +65,7 @@ export type DirectTransferServerLifecycle = Readonly<{
   requestPayloadFile: (input: Readonly<{
     transferId: string;
     envelope?: TransferEnvelope | null;
+    recipient?: FiniteTransferRecipient;
     endpointCandidates: readonly TransferEndpointCandidate[];
     destinationPath: string;
     expectedSizeBytes?: number;

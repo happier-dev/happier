@@ -291,6 +291,7 @@ import { resolvePeerMediationTrustRoots as resolvePeerMediationTrustRootsFromSna
 import { readDaemonHomeGatewayRefusal, readSavedHttpHomeWait } from './homeRouteStatus';
 import type { DaemonMachineIrohRuntime } from './peer/iroh/daemonMachineIrohRuntime';
 import { prepareDaemonMachineIrohRuntime, createNativeRuntimeAbsentProviderBrokerError } from './startup/prepareDaemonMachineIrohRuntime';
+import { createScheduledProjectWorkspaceCopy } from './workflows/copyScheduledProjectWorkspace';
 import { createWorkspaceMachineCarrierTunnelOpen } from './peer/iroh/workspaceMachineCarrierTunnelOpen';
 import { createProviderBrokerMachineCarrierTunnelOpen } from './peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import {
@@ -5130,6 +5131,17 @@ export async function startDaemon(
                 process.env,
                 serverFeaturesSnapshotStore.getSnapshot(),
               ),
+              createScheduledProjectWorkspaceCopy: (input) => {
+                if (!machineIrohRuntime) return undefined;
+                const openTunnel = createWorkspaceMachineCarrierTunnelOpen({
+                  accountId: input.accountId, localMachineId: input.machineId, runtime: machineIrohRuntime,
+                  resolveTrustRoots: resolvePeerMediationTrustRoots,
+                  resolveVerifiedHomeId: async () => resolveBoundHomeServerIdentityId(),
+                  readTargetMachine: async () => null,
+                  mintGrant: async () => { throw new Error('Scheduled Project files need an admitted carrier'); },
+                });
+                return createScheduledProjectWorkspaceCopy({ ...input, openTunnel });
+              },
               createWorkflowRunCoordinatorForMachine: async (input) => {
                 const selectedCredentials = input.runCredentials?.credentials ?? credentials;
                 // getWorkflowRuntime is available only with a controller Account.

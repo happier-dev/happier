@@ -24814,6 +24814,7 @@ const pl: WorkflowTriggersCopy = {
         heldByHappierDescription: "Happier uruchamia go, gdy Twoje komputery są offline. Chronione przez TLS podczas przesyłania. Happier może odczytać to, czego potrzebuje do uruchomienia.",
         heldByThisHome: "Przechowywane przez ten Home",
         heldByThisHomeDescription: "Ten Home uruchamia go, gdy Twoje komputery są offline. Chronione przez TLS podczas przesyłania. Osoba prowadząca ten Home może odczytać to, czego potrzebuje do uruchomienia.",
+        copyOnceConsent: ({ folder, computer }) => `Gdy ten harmonogram się uruchomi, „Skopiuj raz” przeniesie „${folder}” z ${computer}.`,
         turnOffPending: {
             title: "Jeszcze nie wyłączono",
             reason: "Ten Home już nie uruchamia tego przepływu pracy. Usługa, która by go wykonywała, nie potwierdziła jeszcze wyłączenia. Spróbuj ponownie.",
@@ -26316,6 +26317,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         workspaceUnavailable: "Wybranego folderu nie ma na tej maszynie lub nie można uzyskać do niego dostępu. Wybierz dostępny folder.",
         workspaceConflict: "Wybrany folder nie odpowiada już temu obszarowi roboczemu. Wybierz obszar roboczy ponownie.",
         committedRevisionUnavailable: "Ten przepływ wymaga rewizji repozytorium zapisanej w commicie. Utwórz commit projektu lub wybierz repozytorium z commitem.",
+        projectFilesCopyUnavailable: "Nie udało się przenieść folderu za pomocą opcji „Skopiuj raz”. Wybierz „Klon Git” albo „Bez folderu”, aby uruchomić przepływ bez plików.",
         waitSelfDependency: 'To zostawiłoby przepływ pracy czekający na rozmowę, która go uruchomiła.',
         updateRequired: 'Maszyna, która to wykonuje, potrzebuje nowszego Happiera, aby przyjąć ten krok.',
         ineligible: 'To uruchomienie poszło dalej, więc nie jest to już możliwe.',

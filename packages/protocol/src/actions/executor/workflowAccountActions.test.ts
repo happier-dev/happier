@@ -62,6 +62,16 @@ describe('workflow Action refusal classification', () => {
     expect(malformed).toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
     expect(malformed).not.toHaveProperty('details');
   });
+  it('explains the Copy once refusal in public direct Run failures', () => {
+    const code = 'target_unavailable';
+    const details = { code, reason: 'workspace_unavailable', errorCode: 'project_files_copy_unavailable' };
+    const result = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code, details }),
+      undefined, true, 'workflow.run.start');
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: code, details });
+    expect(result.error).toContain('Copy once');
+    expect(result.error).toContain('Git clone');
+    expect(result.error).toContain('No folder');
+  });
   it.each([
     [z.string(), 42, ''],
     [z.object({ inputs: z.array(z.object({ 'a~/b': z.string() })) }), { inputs: [{ 'a~/b': 42 }] }, '/inputs/0/a~0~1b'],

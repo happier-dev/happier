@@ -7,6 +7,7 @@ import {
   type AutomationArmingPlacementV1,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -30,7 +31,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { saveUnheldTriggerSet } from '@/sync/domains/workflows/workflowTriggerActions';
 import { workflowBlockCardName, workflowFailingStepName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { projectPresetArmingPlacement, type PendingDeviceArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useProfile } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useProfile, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/store/settings/acpCatalogSnapshot';
 import { getSavedSecretCatalogSnapshot, subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { TranslationKeyNoParams } from '@/text/i18n';
@@ -268,7 +269,7 @@ const styles = StyleSheet.create({
  * The custody a trigger set that runs on a preset states. The save asks the same placement owner
  * (`projectPresetArmingPlacement`) whether to arm, so what is stated and what the save does agree.
  */
-export function useTriggerPresetCustody(props: Readonly<{
+function usePresetCustody(props: Readonly<{
   target: WorkflowRunsOnTargetV1 | null;
   accountLifetime?: ServerAccountScopeLifetime | null;
   /** The saved set's arm, when the shown target is the saved one. */
@@ -385,4 +386,14 @@ export function TriggerPresetCustodyRow(props: Readonly<{
 }>): React.ReactElement | null {
   const custody = useTriggerPresetCustody(props);
   return custody ? <TriggerCustodyItem testID={props.testID} custody={custody} /> : null;
+}
+
+export function useTriggerPresetCustody(props: Parameters<typeof usePresetCustody>[0]): TriggerCustody | null {
+  const custody = usePresetCustody(props);
+  const placement = props.target?.sessionPlacement;
+  const source = placement?.kind === 'preset' ? readSessionProjectFilesCopySourceOperandV1({ placement })?.input : null;
+  const label = useServerScopedMachineLabel(source?.serverId, source?.machineId);
+  if (!custody || custody.cannotStart || props.off || source?.source.kind !== 'folder') return custody;
+  const disclosure = t('workflows.triggers.custody.copyOnceConsent', { folder: source.source.path, computer: label ?? source.machineId });
+  return { ...custody, description: [custody.description, disclosure].join('\n') };
 }

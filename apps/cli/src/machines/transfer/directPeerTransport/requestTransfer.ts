@@ -1,5 +1,5 @@
 import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/transfers/node';
-import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type FiniteTransferRecipient, type TransferEnvelope } from '@happier-dev/transfers';
 import { createTransferPayloadFileSink, type TransferPayloadFileResult } from '../transferPayloadFileSink';
 import {
   resolveDirectPeerTransferChunkBytes,
@@ -539,6 +539,7 @@ function createDirectPeerOpenRequestBodyTransmission(params: Readonly<{
 async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   transferId: string;
   envelope: TransferEnvelope;
+  recipient?: FiniteTransferRecipient;
   endpointCandidates: readonly TransferEndpointCandidate[];
   expectedSizeBytes?: number;
   expectedManifestHash?: string;
@@ -586,7 +587,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   const expirySkewMs = readDirectPeerExpirySkewMs();
   const requestTimeoutMs = resolveDirectPeerRequestTimeoutOverrideMs(params.timeoutMs);
   const context = { ...params.envelope.admission, transferId: params.transferId, direction: 'download' as const };
-  const recipient = await createFiniteTransferRecipient();
+  const recipient = params.recipient ?? await createFiniteTransferRecipient();
   const { recipientPublicKeyBase64 } = recipient;
   let finiteReader: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
   let openBodyTransmission: DirectPeerOpenRequestBodyTransmission | undefined;
@@ -700,6 +701,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
             method: 'GET',
             headers: {
               ...(auth.authorizationHeader ? { authorization: auth.authorizationHeader } : {}),
+              ...(params.recipient ? { [DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER]: recipientPublicKeyBase64 } : {}),
             },
             signal: params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal,
           });
@@ -790,6 +792,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
 export async function requestDirectPeerTransferToFile(params: Readonly<{
   transferId: string;
   envelope?: TransferEnvelope;
+  recipient?: FiniteTransferRecipient;
   endpointCandidates: readonly TransferEndpointCandidate[];
   destinationPath: string;
   expectedSizeBytes?: number;

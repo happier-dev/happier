@@ -24722,6 +24722,7 @@ const ja: WorkflowTriggersCopy = {
         heldByHappierDescription: "コンピューターがオフラインの間は Happier が実行します。転送中は TLS で保護されます。Happier は実行に必要な内容を読み取れます。",
         heldByThisHome: "この Home が保持",
         heldByThisHomeDescription: "コンピューターがオフラインの間はこの Home が実行します。転送中は TLS で保護されます。この Home の運用者は実行に必要な内容を読み取れます。",
+        copyOnceConsent: ({ folder, computer }) => `このスケジュールが開始すると、「1回コピー」は ${computer} から「${folder}」を取り込みます。`,
         turnOffPending: {
             title: "まだオフになっていません",
             reason: "この Home はこのワークフローをもう開始しません。実行元のサービスは、オフになったことをまだ確認していません。もう一度お試しください。",
@@ -26224,6 +26225,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         workspaceUnavailable: "選択したフォルダがこのマシンに存在しないか、アクセスできません。アクセスできるフォルダを選んでください。",
         workspaceConflict: "選択したフォルダはこのワークスペースと一致しなくなりました。ワークスペースを選び直してください。",
         committedRevisionUnavailable: "このワークフローにはコミット済みのリポジトリのリビジョンが必要です。プロジェクトをコミットするか、コミットのあるリポジトリを選んでください。",
+        projectFilesCopyUnavailable: "「1回コピー」でフォルダーを取り込めなかったため、実行できませんでした。「Git クローン」か、ファイルなしで実行するには「フォルダなし」を選んでください。",
         waitSelfDependency: 'これではワークフローが、自分を開始した会話を待つことになります。',
         updateRequired: 'これを実行しているマシンがこのステップを受け付けるには、新しい Happier が必要です。',
         ineligible: 'この実行は先に進んだため、それはもうできません。',

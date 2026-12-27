@@ -155,6 +155,9 @@ import { readRegisteredRpcTargetPresence } from './rpcTargetDiscovery';
 import { resolveSessionBrowserRpcCapabilityV1, type SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { resolveSessionBrowserAdmission } from './sessionBrowserAdmission';
 import { admitSessionRpc, type SessionRpcAdmissionDecision } from './admitSessionRpc';
+import { admitWorkflowProjectFilesCopy } from './admitWorkflowProjectFilesCopy';
+import { createExactMachineInstallationTargetGuard } from './exactMachineTargetGuard';
+import { WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 type SessionRpcCredentialRefusal = Extract<SessionRpcAdmissionDecision, { refusal: unknown }>['refusal'];
 
@@ -458,7 +461,12 @@ const RESERVED_SERVER_ORIGIN_DAEMON_RPC_METHODS = new Set<string>([
     MANAGED_FINITE_WAKE_RPC_METHOD,
     SESSION_SERVER_START_DAEMON_RPC_METHOD_V1,
     MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1,
+    RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY,
 ]);
+
+const workflowProjectFilesCopyRefused = {
+    ok: false, error: 'Workflow Project Files copy unavailable', errorCode: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1,
+} as const;
 
 function readReservedServerOriginTargetMachineId(method: string): string | null {
     const separatorIndex = method.indexOf(":");
@@ -517,6 +525,7 @@ async function canRegisterReservedServerOriginRpcMethod(params: Readonly<{
         isSessionServerStartReservedRpcMethod(params.method)
         || isExternalActionReservedRpcMethod(params.method)
         || params.method.endsWith(`:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`)
+        || params.method.endsWith(`:${RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY}`)
         || params.method.endsWith(`:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`)
     )
         || readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket)) !== null;
@@ -1310,6 +1319,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
         let targetTraceId: string | undefined;
         let method: string | null = null;
         let scope: RpcMethodScope = 'user';
+        let scheduledProjectFilesCopy = false;
         let callerRequestId: string | undefined;
         let cancellation: ActiveSocketRpcCancellation | undefined;
         let cancellationKey: string | undefined;
@@ -1342,11 +1352,14 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 requestId: callerTraceId, callerSocketId: params.socket.id,
                 ...(requestOrigin ? { requestOrigin } : {}),
             }, 'RPC call received');
-            // Runner socket compositions are restricted RPC receivers. A future
-            // Runner-originated call needs its own explicit source authority;
-            // target-side Machine classification cannot grant caller authority.
-            if (params.ephemeralRunnerAdmission && params.ephemeralRunnerAdmission.kind !== "api-token-session-viewer") {
-                callback?.(buildForbiddenRpcResponse());
+            method = normalizeRpcMethodName((data as { method?: unknown } | undefined)?.method);
+            const rawSeparator = method?.indexOf(':') ?? -1;
+            const rawUnscopedMethod = rawSeparator > 0 ? method!.slice(rawSeparator + 1) : method;
+            scheduledProjectFilesCopy = rawUnscopedMethod === RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY;
+            // A restricted receiver may originate this dedicated call only through the exact current Run claim below.
+            if (params.ephemeralRunnerAdmission && params.ephemeralRunnerAdmission.kind !== "api-token-session-viewer"
+                && !(scheduledProjectFilesCopy && params.ephemeralRunnerAdmission.kind === 'restricted-machine')) {
+                callback?.(scheduledProjectFilesCopy ? workflowProjectFilesCopyRefused : buildForbiddenRpcResponse());
                 return;
             }
             let viewer: Extract<RestrictedSocketAdmission, { kind: "api-token-session-viewer" }> | null = null;
@@ -1375,10 +1388,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callback?.({ ok: false, error: 'Invalid RPC cancellation result policy' });
                 return;
             }
-            method = normalizeRpcMethodName((data as { method?: unknown } | undefined)?.method);
-            const rawSeparator = method?.indexOf(':') ?? -1;
-            const rawUnscopedMethod = rawSeparator > 0 ? method!.slice(rawSeparator + 1) : method;
-            const requiresDisconnectCancellation = rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH
+            const requiresDisconnectCancellation = scheduledProjectFilesCopy || rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH
                 || rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST
                 || rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW;
             cancellationKey = callerRequestId ?? (requiresDisconnectCancellation ? `anon:${randomUUID()}` : undefined);
@@ -1406,15 +1416,15 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const rawAnsweringClient = (data as { answeringClient?: unknown } | undefined)?.answeringClient;
             const parsedAnsweringClient = usesAnsweringClientRouting ? SocketRpcAnsweringClientV1Schema.safeParse(rawAnsweringClient) : null;
             if (usesAnsweringClientRouting && !parsedAnsweringClient?.success || !usesAnsweringClientRouting && rawAnsweringClient !== undefined) {
-                callback?.(buildForbiddenRpcResponse());
+                callback?.(scheduledProjectFilesCopy ? workflowProjectFilesCopyRefused : buildForbiddenRpcResponse());
                 return;
             }
             const answeringClient = parsedAnsweringClient?.success ? parsedAnsweringClient.data : undefined;
             if (usesAnsweringClientRouting) {
                 method = normalizeRpcMethodName(`${method!.slice(0, separator + 1)}${method!.slice(separator + 1 + ANSWERING_CLIENT_RPC_PREFIX_V1.length)}`);
             }
-            if (data && typeof data === 'object' && 'machineAdmission' in data) {
-                callback?.(buildForbiddenRpcResponse());
+            if (data && typeof data === 'object' && ('machineAdmission' in data || 'workflowProjectFilesCopyAdmission' in data)) {
+                callback?.(scheduledProjectFilesCopy ? workflowProjectFilesCopyRefused : buildForbiddenRpcResponse());
                 return;
             }
             const parsedTimeout = SocketRpcTimeoutMsSchema.safeParse((data as { timeoutMs?: unknown } | undefined)?.timeoutMs);
@@ -1423,6 +1433,44 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
             const timeoutMs = parsedTimeout.data;
+            if (scheduledProjectFilesCopy) {
+                const sourceMachineId = method && readReservedServerOriginTargetMachineId(method);
+                const receiverMachineId = readMachineScopedSocketMachineId(params.socket);
+                const receiverInstallationId = readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket));
+                if (!method || !sourceMachineId || !receiverMachineId || !receiverInstallationId) {
+                    callback?.({ ...workflowProjectFilesCopyRefused, effectAttempted: false });
+                    return;
+                }
+                const admission = await admitWorkflowProjectFilesCopy({
+                    accountId: params.userId, socket: params.socket, receiverMachineId, receiverInstallationId, sourceMachineId,
+                    rawRequest: (data as { workflowProjectFilesCopy?: unknown })?.workflowProjectFilesCopy, rawOperand: callParams,
+                });
+                if (!admission || cancellation?.controller.signal.aborted) {
+                    callback?.({ ...workflowProjectFilesCopyRefused, effectAttempted: false });
+                    return;
+                }
+                machineAdmission = admission.source;
+                forwardStartedAt = Date.now();
+                const forwarded = await forwardRpcCall({ io: params.io, targetUserId: params.userId, method, callParams, timeoutMs,
+                    machineAdmission, targetGuard: createExactMachineInstallationTargetGuard(machineAdmission),
+                    workflowProjectFilesCopyAdmission: admission.request, callerAuthority: 'account_automation', callerSocketId: params.socket.id,
+                    ...(cancellation ? { cancellation: { targetRequestId: cancellation.targetRequestId,
+                        signal: cancellation.controller.signal, ackSignal: cancellation.ackController?.signal,
+                        onTargetSelected: target => { cancellation!.targetSocketId = target.id; } } } : {}),
+                });
+                forwardCompletedAt = Date.now();
+                if (!forwarded.ok) {
+                    callback?.({ ...forwarded, ...workflowProjectFilesCopyRefused });
+                    return;
+                }
+                const workspaceSyncSeedCarrier = admission.carrierPublicKey ? await mintAdmittedFiniteTransferCarrier({
+                    exporter: machineAdmission,
+                    receiver: { machineId: receiverMachineId, installationId: receiverInstallationId, custodianAccountId: params.userId },
+                    carrierPublicKey: admission.carrierPublicKey,
+                }) : undefined;
+                callback?.({ ok: true, result: forwarded.result, ...(workspaceSyncSeedCarrier ? { workspaceSyncSeedCarrier } : {}) });
+                return;
+            }
             if (method?.endsWith(`:${RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`)
                 && (data as { continuation?: unknown })?.continuation === true) {
                 const forward = params.forwardExternalActionToMachine;
@@ -3001,6 +3049,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ? { ok: true, result: forwarded.result, ...(workspaceSyncSeedCarrier ? { workspaceSyncSeedCarrier } : {}) }
                 : forwarded);
         } catch (error) {
+            if (scheduledProjectFilesCopy) {
+                callback?.({ ...workflowProjectFilesCopyRefused, ...(forwardStartedAt === undefined ? { effectAttempted: false } : {}) });
+                return;
+            }
             if (modelInventoryAccessWithdrawn) {
                 callback?.(buildForbiddenRpcResponse());
                 return;

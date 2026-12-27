@@ -1,8 +1,8 @@
-import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowOperationProblemCopyV1, readWorkflowProjectFilesCopyProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
-import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
@@ -220,7 +220,7 @@ export async function executeClaimedRun(params: {
   registerReviewHoldRefresh?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['registerReviewHoldRefresh'];
   acquireMachineStartCapacity?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['acquireMachineStartCapacity'];
   /** Applies this computer's own unfinished creation setup; its failure ends the Run before any work starts. */
-  finishOwnCreationSetup?: (requestId: string, signal: AbortSignal) => Promise<ActionExecuteFailure | null>;
+  finishOwnCreationSetup?: (requestId: string, signal: AbortSignal) => ReturnType<typeof import('@/machines/setup/managedCreationSetup').finishOwnCreationSetup>;
   claimed: ClaimableRunPayload;
 }): Promise<ExecuteClaimedRunResult> {
   const {
@@ -392,12 +392,14 @@ export async function executeClaimedRun(params: {
           const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
             ? result.agentInstallErrorCode === undefined ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
               : `Could not install the selected Agent on this Machine (${result.agentInstallErrorCode})`
-            : result.reason === WORKFLOW_PR_HEAD_UNAVAILABLE_V1
-              ? readWorkflowOperationProblemCopyV1(WORKFLOW_PR_HEAD_UNAVAILABLE_V1).text
-              : result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1
-                ? previewSaveRequired ? 'Open the Environment and change a Previews setting, for example turn Previews off and on.'
-                  : 'Open the Trigger and save it.'
-                : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`;
+            : readWorkflowProjectFilesCopyProblemCopyV1(result.reason)?.text ?? (
+              result.reason === WORKFLOW_PR_HEAD_UNAVAILABLE_V1
+                ? readWorkflowOperationProblemCopyV1(WORKFLOW_PR_HEAD_UNAVAILABLE_V1).text
+                : result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1
+                  ? previewSaveRequired ? 'Open the Environment and change a Previews setting, for example turn Previews off and on.'
+                    : 'Open the Trigger and save it.'
+                  : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`
+            );
           const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
             ...(result.agentInstallErrorCode === undefined ? {} : { nativeErrorReason: result.agentInstallErrorCode }),

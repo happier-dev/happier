@@ -919,6 +919,7 @@ type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
     frozenInputs: FrozenArmedWorkflowRunInputs;
+    scheduled: boolean;
     /** The person's own computer that may start the Preset's computer for this Run. */
     teamController?: Readonly<{ presetId: string; installation: MachineInstallationBindingPayloadV1; requesterBinding: AccountPqCurrentBindingProof }>;
 }>;
@@ -1074,6 +1075,7 @@ export async function readArmedWorkflowStartForRunInTx(
     return {
         status: 'available',
         grant,
+        scheduled: run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule',
         ...(teamController ? { teamController } : {}),
         frozenInputs: {
             runId,
@@ -1105,7 +1107,7 @@ async function readCurrentHostedWorkflowStartInTx(tx: Tx, job: HostedWorkflowArm
             controllerMachineId: null, controllerInstallationId: null },
     }, replay);
     return current.status === 'available' && current.grant.issuerMode === 'hosted_escrow'
-        && current.grant.armingDelegation ? { grant: current.grant, frozenInputs: current.frozenInputs } : null;
+        && current.grant.armingDelegation ? { grant: current.grant, frozenInputs: current.frozenInputs, scheduled: current.scheduled } : null;
 }
 
 /** Use the same packet verification before assigning a hosted Run and before granting its first lease. */
@@ -1249,7 +1251,9 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         if (!originScope.success) throw new ManagedMachineError('automation_rearm_required');
 
         const packet = await useHostedWorkflowMaterialInTx(tx, target, grant, (material, delegateSigningSeed) =>
-            useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness, randomBytes, use: claim => sealRestrictedWorkflowRunDeliveryV1({
+            useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness, randomBytes,
+                ...(start.scheduled ? { hostedScheduledReceiverMachineId: machineId } : {}),
+                use: claim => sealRestrictedWorkflowRunDeliveryV1({
                 claim, scope: originScope.data, delegation: grant.armingDelegation, delegateSigningSeed, randomBytes,
             }) }));
         if (!packet) throw new ManagedMachineError('automation_rearm_required');

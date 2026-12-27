@@ -24803,6 +24803,7 @@ const ca: WorkflowTriggersCopy = {
         heldByHappierDescription: "Happier l’executa mentre els teus ordinadors estan desconnectats. Protegit amb TLS en trànsit. Happier pot llegir el que necessita per executar-lo.",
         heldByThisHome: "Guardat per aquest Home",
         heldByThisHomeDescription: "Aquest Home l’executa mentre els teus ordinadors estan desconnectats. Protegit amb TLS en trànsit. Qui gestiona aquest Home pot llegir el que necessita per executar-lo.",
+        copyOnceConsent: ({ folder, computer }) => `Quan aquesta programació comenci, «Copia una vegada» portarà «${folder}» des de ${computer}.`,
         turnOffPending: {
             title: "Encara no està desactivat",
             reason: "Aquest Home ja no inicia aquest flux de treball. El servei que l’executaria encara no ha confirmat que estigui desactivat. Torna-ho a provar.",
@@ -26305,6 +26306,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         workspaceUnavailable: "La carpeta seleccionada no existeix o no és accessible en aquesta màquina. Tria una carpeta accessible.",
         workspaceConflict: "La carpeta seleccionada ja no correspon a aquest espai de treball. Torna a seleccionar l’espai de treball.",
         committedRevisionUnavailable: "Aquest flux necessita una revisió confirmada del repositori. Crea un commit del projecte o tria un repositori amb un commit.",
+        projectFilesCopyUnavailable: "Aquesta execució no ha pogut portar la carpeta amb «Copia una vegada». Tria «Clon de Git» o «Sense carpeta» per executar el flux sense fitxers.",
         waitSelfDependency: 'Això deixaria el flux de treball esperant la conversa que el va iniciar.',
         updateRequired: 'La màquina que ho executa necessita un Happier més nou per acceptar aquest pas.',
         ineligible: 'Aquesta execució ha avançat, així que ja no és possible.',

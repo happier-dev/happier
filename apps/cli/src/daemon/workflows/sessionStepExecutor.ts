@@ -632,7 +632,11 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const creationRequest = { ...request, sessionCreationTag: correspondence.sessionCreationTag,
       sessionCreationCorrespondence: correspondence };
     let placement = deps.sessionPlacement;
-    if (placement?.kind === 'machine' && await isCurrentHome(placement.target.serverId)) {
+    if (deps.projectFiles?.kind === 'none' && placement && placement.kind !== 'in_place'
+      && (placement.projectFiles?.kind === 'copy_once' || (placement.projectFiles === undefined && placement.projectFilesSource))) {
+      // Workspace admission already supplied the checkout. The authored placement remains on the Run for rejoin.
+      placement = { kind: 'machine', target: { serverId: deps.serverId, machineId: deps.machineId } };
+    } else if (placement?.kind === 'machine' && await isCurrentHome(placement.target.serverId)) {
       // The saved placement may name this Home by its portable id. Bind it to the
       // same alias as the execution target; another Home stays named and is refused.
       const source = placement.projectFilesSource;

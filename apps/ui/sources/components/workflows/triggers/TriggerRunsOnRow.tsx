@@ -2,7 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
+import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
+import { resolveWorkflowProjectTargetMachineV1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
@@ -18,6 +20,7 @@ import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDat
 import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { isMachineStartedOnlyByOwnDevices } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -27,6 +30,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
+import { describeWorkflowWorkspaceProblem } from '../presentation/workflowProblemPresentation';
 import { TriggerPresetCustodyRow } from './TriggerArmCustodyRow';
 import { FieldSelect } from './TriggerPopover';
 
@@ -84,6 +88,7 @@ export function TriggerRunsOnRow(props: Readonly<{
     presentation?: 'field' | 'value';
     onUseSame?: () => void;
     cloudPlacement?: Readonly<{ selected: boolean; onChange: (selected: boolean) => void }>;
+    copyOnceScheduleWarning?: boolean;
 }>): React.ReactElement {
     const { cloudPlacement } = props;
     if (props.executionPlacement === 'cloud') return <View style={[workflowEditorStyles.actionFieldRow, props.presentation === 'value' ? styles.valueRow : undefined]} testID={props.testID}>
@@ -112,6 +117,24 @@ function TriggerStartsFromYourDevices(props: Pick<React.ComponentProps<typeof Tr
     const applies = useServerScopedMachine(serverId, props.target?.machineId, selectStartedOnlyByOwnDevices);
     return applies ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-starts-from-your-devices`}
         title={t('workflows.triggers.composerSentence.startsFromYourDevices')} /> : null;
+}
+
+/** Said before the save when the selected Copy once recipient is already known to belong to someone else. */
+function TriggerCopyOnceForeignReceiverWarning(props: Pick<React.ComponentProps<typeof TriggerRunsOnRow>, 'testID' | 'target' | 'accountLifetime' | 'copyOnceScheduleWarning'>) {
+    const activeScope = useActiveServerAccountScope();
+    const scope = props.accountLifetime?.scope ?? activeScope;
+    const target = props.target && !isWorkflowPoolProject(props.target) ? resolveWorkflowProjectTargetMachineV1(props.target) : null;
+    const receiverServerId = target?.sessionPlacement?.kind === 'machine' ? target.sessionPlacement.target.serverId : scope?.serverId;
+    const source = props.copyOnceScheduleWarning === true
+        ? readSessionProjectFilesCopySourceOperandV1({ placement: target?.sessionPlacement })
+        : null;
+    const hasCopyOnceSource = source !== null && (source.input.serverId !== receiverServerId || source.input.machineId !== target?.machineId);
+    const selectForeignReceiver = React.useCallback((machine: Machine | null) => hasCopyOnceSource
+        && readForeignMachineRole(machine, scope?.accountId) !== undefined, [hasCopyOnceSource, scope?.accountId]);
+    const foreignReceiver = useServerScopedMachine(receiverServerId, target?.machineId, selectForeignReceiver);
+    const problem = describeWorkflowWorkspaceProblem(WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1);
+    return foreignReceiver && problem ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-copy-once-foreign-receiver`}
+        title={problem.message} /> : null;
 }
 
 /** Said before the save: nobody can hand a new machine an encrypted account's keys while the person is away. */
@@ -143,6 +166,8 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             </View>
             <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime} retention="trigger" />
             <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
+            <TriggerCopyOnceForeignReceiverWarning testID={props.testID} target={props.target} accountLifetime={props.accountLifetime}
+                copyOnceScheduleWarning={props.copyOnceScheduleWarning} />
             {poolNote}</View>
         </WorkflowFieldPair>
     </View>;
@@ -168,6 +193,8 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         <WorkflowRequesterDisclosure machineId={props.target?.machineId}
             accountLifetime={props.accountLifetime} retention="trigger" />
         <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
+        <TriggerCopyOnceForeignReceiverWarning testID={props.testID} target={props.target} accountLifetime={props.accountLifetime}
+            copyOnceScheduleWarning={props.copyOnceScheduleWarning} />
         <TriggerPresetCustodyRow testID={`${props.testID}-custody`} target={props.target} accountLifetime={props.accountLifetime} />
         </>
     );

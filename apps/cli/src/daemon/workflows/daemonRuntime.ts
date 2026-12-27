@@ -361,6 +361,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       machineId: string;
       /** The Home delegated this Account's first start to the computer it made; its sign-in can't read the Home's record. */
       homeMadeOwnComputer?: true;
+      copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
@@ -568,6 +569,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             } : {}),
             ...(savedSecretOperationContext ? { requesterOperationContext: savedSecretOperationContext } : {}),
           }) } : {}),
+        ...(input.copyScheduledProjectFiles ? { copyScheduledProjectFiles: input.copyScheduledProjectFiles } : {}),
         mayStrangersWriteEvent: async ({ pluginId, localId }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {

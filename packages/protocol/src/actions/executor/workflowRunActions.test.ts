@@ -115,8 +115,8 @@ it('admits a private Project files default only with the exact host-issued Workf
     envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
   expect(opened).toMatchObject({ kind: 'available', content: { workspaceTarget: {
     sessionPlacement: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project?.sessionPlacement : undefined,
-    projectFiles: input.managedProjectFiles,
   } } });
+  expect(opened).not.toHaveProperty('content.workspaceTarget.projectFiles');
 });
 
 it('retains validation field paths when admission storage throws a schema error', async () => {

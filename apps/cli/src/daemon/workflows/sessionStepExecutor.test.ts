@@ -328,7 +328,7 @@ function enrolledRunCredentials(runId: string) {
 }
 
 describe('workflow Session step executor', () => {
-  it.each(['preset clone', 'authored repository', 'selected Sync', 'typed transfer refusal'] as const)('materializes a fresh guest checkout before admitting the Workflow (%s)', async scenario => {
+  it.each(['preset clone', 'authored repository', 'selected Sync', 'selected Copy once', 'typed transfer refusal'] as const)('materializes a fresh guest checkout before admitting the Workflow (%s)', async scenario => {
     const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
     const { createWorkflowRunActionOwner } = await import('@/session/actions/workflowRunActions');
     const { createWorkflowActionExecutor } = await import('@/session/actions/workflowActionExecutor');
@@ -389,7 +389,8 @@ describe('workflow Session step executor', () => {
     const placement = { kind: 'preset' as const, homeId: 'server-1', presetId: 'private-preset',
       ...(scenario === 'preset clone' ? {} : scenario === 'authored repository'
         ? { projectFiles: { ...projectFiles, branch: 'feature/authored' } }
-        : { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } }) };
+        : { projectFiles: scenario === 'selected Sync' ? { kind: 'sync' as const, mode: 'keep_synced' as const }
+          : { kind: 'copy_once' as const } }) };
     const project = { machineId: 'machine-1', directory: '~', sessionPlacement: { ...placement,
       ...(scenario === 'authored repository' ? {} : {
         projectFilesSource: { target: { machineId: 'source', serverId: 'server-1' }, directory: sourceDirectory },
@@ -477,8 +478,12 @@ describe('workflow Session step executor', () => {
       } });
     } else {
       expect(opens).toHaveLength(2);
-      expect(opens[1]?.materialization).toMatchObject({ kind: 'sync',
-        workspaceAction: { kind: 'create_relationship', mode: 'keep_synced' } });
+      expect(opens[0]).toMatchObject({ machineId: 'source', source: { kind: 'folder', path: sourceDirectory },
+        materialization: { kind: 'attach' } });
+      expect(opens[1]).toMatchObject({ machineId: 'machine-1', materialization: { kind: 'sync',
+        targetPath: accepted.workspaceTarget.project.directory,
+        workspaceAction: scenario === 'selected Sync' ? { kind: 'create_relationship', mode: 'keep_synced' }
+          : { kind: 'copy_once' } } });
     }
     const materializationCalls = opens.length;
     await fs.writeFile(guestFile, 'guest edits');

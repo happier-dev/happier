@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol/v1';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -49,6 +49,7 @@ import {
   parseWorkflowStoredContentEnvelopeV1,
   prepareWorkflowRunDataKeyV1,
   resolveWorkflowRunDataKeyV1,
+  admitHeldWorkflowRunEncryptionV1,
   WorkflowRunRecipientCensusResponseV1Schema,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealAccountScopedBlobCiphertext,
@@ -80,9 +81,14 @@ import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externa
 import type { AdmittedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { writeDaemonState, type StoredCredentials } from '@/persistence';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
+import { sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { managedMachineActionEndpointPathV1, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1,
+  transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { projectWorkflowPermissionRequests } from '../../../../../apps/ui/sources/components/workflows/run/workflowPermissionRequests';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -92,6 +98,10 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAutomationStoredContentReader } from './openAutomationStoredContent';
+import { runRetainedArmedWorkflow } from './retainedArmedWorkflow';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createRetainedArmedWorkflowFixture } from './retainedArmedWorkflow.testkit';
 import { createMachineAccessReadFixture } from './machineAccessRead.testkit';
 import { decodeBase64, decryptLegacy, encodeBase64, encryptLegacy } from '@/api/encryption';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
@@ -586,6 +596,7 @@ function workflowDaemonProcess(input: Readonly<{
   detachedRun?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['detachedRun'];
   action?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['action'];
   prepareAcceptedWorkspaceTarget?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['prepareAcceptedWorkspaceTarget'];
+  copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
   resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
 }>) {
   const workflowMachineId = input.machineId ?? machineId;
@@ -611,7 +622,13 @@ function workflowDaemonProcess(input: Readonly<{
     token: credentials.token,
     accountId: input.accountId ?? accountId,
     machineId: workflowMachineId,
-    resolveAccountEncryption: async () => input.encryption ?? { kind: 'available', witness: currentness },
+    resolveAccountEncryption: async () => {
+      const encryption = input.encryption ?? { kind: 'available' as const, witness: currentness };
+      if (!credentials.heldWorkflowRun) return encryption;
+      const admitted = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, credentials.heldWorkflowRun);
+      if (admitted.kind !== 'available') throw new Error('test_workflow_run_key_unavailable');
+      return admitted;
+    },
     isAcceptedAuthorizationCurrent: async () => true,
     // Opened Account policy and exact-Machine availability are host boundaries;
     // the canonical materializer and ORC admission decision remain real.
@@ -655,6 +672,7 @@ function workflowDaemonProcess(input: Readonly<{
       ok: true,
       workspaceTarget: { project: { machineId: workflowMachineId, directory: input.directory, checkoutRootPath: input.directory } },
     })),
+    copyScheduledProjectFiles: input.copyScheduledProjectFiles,
     resolveRequesterFolder: input.resolveRequesterFolder,
     workspaceScm: createGitWorkflowWorkspaceTestDependencies(),
     onCommittedTransition: vi.fn(),
@@ -3758,24 +3776,58 @@ describe('composed Automation workflow claim and optional receipt', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it.skipIf(process.platform === 'win32').each(['copy_once', 'none'] as const)(
-    'runs a saved plaintext schedule on a new preset computer with project files set to %s',
+  it.skipIf(process.platform === 'win32').each(['local copy', 'remote copy', 'prepared remote copy', 'manual prepared remote copy',
+    'admitted remote copy', 'prepared remote source offline', 'no folder', 'inherited no folder', 'inherited copy without source',
+    'encrypted inherited no folder', 'encrypted inherited copy without source', 'inherited copy with stale checkout',
+    'older Restricted prepared guest', 'older Pool receiver with a No folder preset', 'older encrypted prepared guest',
+    'older encrypted guest with an empty folder', 'nothing chosen', 'inherited clone without a repository'] as const)(
+    'prepares a saved Workflow workspace with %s',
     async kind => {
+      const restricted = kind === 'older Restricted prepared guest';
+      const pool = kind === 'older Pool receiver with a No folder preset';
+      const emptyLegacyGuest = kind === 'older encrypted guest with an empty folder';
+      const opaquePreset = restricted || kind === 'older encrypted prepared guest' || emptyLegacyGuest;
+      const mode = kind.startsWith('encrypted') || opaquePreset ? 'e2ee' : 'plain';
+      const noFolder = kind === 'inherited no folder' || kind === 'encrypted inherited no folder';
+      const copyWithoutSource = kind === 'inherited copy without source' || kind === 'encrypted inherited copy without source';
+      const cloneWithoutRepository = kind === 'inherited clone without a repository';
+      const nothingChosen = kind === 'nothing chosen' || cloneWithoutRepository;
+      const account = await createDirectRunKeyFixture(mode, null);
       const runId = randomUUID();
-      const sourceMachineId = 'project-source-machine';
+      const sourceMachineId = kind === 'local copy' ? machineId : 'project-source-machine';
       const projectDirectoryOnPreset = await projectDirectory();
+      const preparedGuest = kind === 'prepared remote copy' || kind === 'manual prepared remote copy' || kind === 'prepared remote source offline'
+        || kind === 'inherited copy with stale checkout' || opaquePreset && !emptyLegacyGuest;
+      const sourceDirectory = preparedGuest || kind === 'remote copy' ? projectDirectoryOnPreset : await projectDirectory();
+      const checksGit = kind === 'local copy' || preparedGuest;
+      const transferredDirectory = await projectDirectory();
+      const recurringDirectory = await projectDirectory();
       const requesterFolder = await projectDirectory();
       const defaultFolder = await projectDirectory();
-      if (kind === 'copy_once') {
-        runGit(projectDirectoryOnPreset, ['init', '--initial-branch=main']);
-        runGit(projectDirectoryOnPreset, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+      const presetId = 'cold-computer';
+      const inherited = noFolder || pool ? { kind: 'none' as const } : cloneWithoutRepository ? { kind: 'git_clone' as const }
+        : copyWithoutSource || kind === 'inherited copy with stale checkout' ? { kind: 'copy_once' as const } : undefined;
+      if (checksGit) {
+        runGit(sourceDirectory, ['init', '--initial-branch=main']);
+        runGit(sourceDirectory, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
           'commit', '--allow-empty', '-m', 'Initial commit']);
-        await writeFile(join(projectDirectoryOnPreset, 'preset-file.txt'), 'brought by the preset');
+        await writeFile(join(sourceDirectory, 'preset-file.txt'), 'from the chosen checkout');
       }
-      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      // A prepared-looking guest folder is not proof of receipt from the remote source.
+      if (!preparedGuest && !emptyLegacyGuest) await writeFile(join(projectDirectoryOnPreset, 'unrelated.txt'), 'belongs to the guest');
+      const copyScheduledProjectFiles = vi.fn(async (claim: { runId: string }) => {
+        if (kind !== 'admitted remote copy') return { ok: false as const, code: 'project_files_copy_source_offline' as const };
+        const directory = claim.runId === runId ? transferredDirectory : recurringDirectory;
+        await writeFile(join(directory, 'selected-file.txt'), claim.runId);
+        return { ok: true as const, directory };
+      });
+      // A retained arm without action-signing material can still start and reach a human Wait.
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: restricted ? [
+        { kind: 'wait', id: 'review', execution: {}, document: { text: 'Review the prepared checkout', references: [], attachments: [] } },
+      ] : [
         { kind: 'action', id: 'command', actionId: 'machines.command.run',
-          input: { command: { kind: 'literal', value: 'pwd' } } },
-        ...(kind === 'copy_once' ? [{ kind: 'action' as const, id: 'git-status', actionId: 'scm.status.snapshot' as const, input: {} }] : []),
+          input: { command: { kind: 'literal', value: kind === 'admitted remote copy' ? 'pwd && cat selected-file.txt' : 'pwd' } } },
+        ...(checksGit ? [{ kind: 'action' as const, id: 'git-status', actionId: 'scm.status.snapshot' as const, input: {} }] : []),
       ] };
       let stored: AutomationDefinitionDetail | undefined;
       const unexpected = async (): Promise<never> => { throw new Error('unexpected_automation_effect'); };
@@ -3797,17 +3849,23 @@ describe('composed Automation workflow claim and optional receipt', () => {
           },
           reconcile: unexpected, delete: unexpected,
         },
-        resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
-        resolveSession: unexpected, resolveWorkflow: unexpected, newId: () => randomUUID(),
+        resolveEncryption: async () => account.encryption,
+        resolveSession: unexpected, resolveWorkflow: unexpected, randomBytes, newId: () => randomUUID(),
       });
       const added = await triggers.add({ target: { kind: 'inline', definition },
-        project: {
-          machineId: sourceMachineId, directory: projectDirectoryOnPreset, workspaceRefId: 'saved-project-ref',
-          sessionPlacement: { kind: 'preset', homeId: 'server-1', presetId: 'cold-computer',
-            projectFiles: { kind },
-            ...(kind === 'copy_once' ? { projectFilesSource: {
-              target: { serverId: 'server-1', machineId: sourceMachineId }, directory: projectDirectoryOnPreset,
-            } } : {}),
+        project: pool ? {
+          directory: '~',
+          sessionPlacement: { kind: 'pool', homeId: 'server-1', poolId: '64c30260-70d7-4144-9065-e6adead71f0f',
+            projectFilesSource: { target: { serverId: 'server-1', machineId: sourceMachineId }, directory: sourceDirectory },
+          },
+        } : {
+          machineId: sourceMachineId, directory: nothingChosen ? '/only/on/the/other/computer' : projectDirectoryOnPreset,
+          workspaceRefId: 'saved-project-ref',
+          sessionPlacement: { kind: 'preset', homeId: 'server-1', presetId,
+            ...(inherited || opaquePreset || nothingChosen ? {} : { projectFiles: { kind: kind === 'no folder' ? 'none' : 'copy_once' } }),
+            ...(copyWithoutSource || nothingChosen ? {} : {
+              projectFilesSource: { target: { serverId: 'server-1', machineId: sourceMachineId }, directory: sourceDirectory },
+            }),
           },
         },
         trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000,
@@ -3815,12 +3873,13 @@ describe('composed Automation workflow claim and optional receipt', () => {
       }, { surface: 'ui', authority: 'present_user' });
       if (!added.triggerId || stored?.executionRecipe?.v !== 2) throw new Error('missing_trigger_recipe');
       const recipe = stored.executionRecipe;
-      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule',
-        triggerId: added.triggerId, triggerRevision: 0, occurredAt: 60_001, evidence: { scheduledFor: 60_001 },
+      const cause = AutomationRunCauseSchema.parse(kind === 'manual prepared remote copy' ? { kind: 'manual', invokedAt: 60_001 }
+        : { kind: 'trigger', triggerKind: 'schedule',
+          triggerId: added.triggerId, triggerRevision: 0, occurredAt: 60_001, evidence: { scheduledFor: 60_001 },
         occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: added.triggerId,
           evidence: { v: 1, kind: 'schedule', scheduledFor: 60_001 } }) });
-      const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed',
-        origin: { kind: 'automation', automationId: stored.id } });
+      const automationId = stored.id;
+      const definitionEnvelope = createCanonicalJsonSigningInput(recipe.workflow);
 
       const git = createGitWorkflowWorkspaceTestDependencies();
       const installationId = 'preset-installation';
@@ -3835,9 +3894,50 @@ describe('composed Automation workflow claim and optional receipt', () => {
         readAgentIsolation: () => ({ enabled: false }),
       });
       registerScmHandlers(registrar, defaultFolder, { machineId, registry: createTestGitScmBackendRegistry() });
-      const credentials = { token: 'token', encryption: null };
+      const token = inherited || opaquePreset ? `fixture.${Buffer.from(JSON.stringify({ sub: accountId,
+        ...(restricted ? { sid: 'guest-sign-in', provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+          restrictedMachine: { v: 1, homeId: account.homeId, machineId, installationId } } : {}),
+      })).toString('base64url')}.signature` : 'token';
+      const credentials: StoredCredentials = { token, encryption: mode === 'e2ee' && !restricted
+        ? { type: 'legacy', secret: account.accountSecret } : null };
+      if (opaquePreset && !restricted) {
+        vi.mocked(axios.post).mockImplementation(async (url, body) => {
+          if (!String(url).endsWith(managedMachineActionEndpointPathV1('machines.managed.list'))) return writeSessionReadiness(url, body);
+          return { status: 200, data: ManagedListOutputV1Schema.parse({ machines: [] }) };
+        });
+      }
+      if (inherited) {
+        const launch = { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
+        const preset = sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: {
+          v: 1, name: 'Cold computer', projectFiles: inherited, launch,
+        } });
+        const content = replaceManagedMachinePresetLaunchNameV1({ presetId, mode: 'plain', content: preset.content, launchName: launch.name,
+          nativeResult: { kind: 'bound', resource: { contributionRef: launch.provider, schemaVersion: launch.schemaVersion, value: {} } } });
+        if (!content) throw new Error('missing_admitted_preset');
+        const admittedPlainPreset = { ...preset, content };
+        const admittedPreset = account.enrolled ? await transitionManagedMachinePresetContentEncryptionModeV1({
+          presetId, fromMode: 'plain', toMode: 'e2ee',
+          source: projectManagedMachinePresetForRecipientV1({ ...admittedPlainPreset, recipientAccountId: accountId }),
+          accountId, targetContentPublicKey: null,
+          targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(account.enrolled.signedXWingRecipient.binding),
+          randomBytes,
+        }) : admittedPlainPreset;
+        if (!admittedPreset) throw new Error('missing_encrypted_admitted_preset');
+        const reply = ManagedListOutputV1Schema.parse({ machines: [{
+          machine: { id: 'guest-allocation', homeId: 'server-1', custodianAccountId: accountId, enrolledMachineId: machineId,
+            preset: { id: presetId, revision: 3, contentEncryptionMode: mode }, allocation: 'bound', creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+          presetContent: projectManagedMachinePresetForRecipientV1({ ...admittedPreset, recipientAccountId: accountId }),
+        }] });
+        vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+          if (!String(url).endsWith(managedMachineActionEndpointPathV1('machines.managed.list'))) return writeSessionReadiness(url, body);
+          expect(body).toEqual({ homeId: 'server-1', enrolledMachineId: machineId });
+          expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+          return { status: 200, data: reply };
+        });
+      }
       const deps = createCliActionDeps({
-        token: credentials.token, credentials, sessionId: 'cli-global', serverId: 'server-1', mode: 'plain', ctx: null,
+        token: credentials.token, credentials, sessionId: 'cli-global', serverId: 'server-1', mode, ctx: null,
         machineActionDirectTargetTransport: {
           machineId,
           invoke: async (method, request, options) => {
@@ -3846,47 +3946,119 @@ describe('composed Automation workflow claim and optional receipt', () => {
             const context: RpcHandlerContext = { signal: options?.signal ?? new AbortController().signal,
               ...options?.rpcContext, localActionContext: options?.localActionContext };
             if (method === RPC_METHODS.BASH) {
-              expect(context.machineAdmission).toMatchObject({ machineId, actorAccountId: accountId, encryptionMode: 'plain' });
+              expect(context.machineAdmission).toMatchObject({ machineId, actorAccountId: accountId, encryptionMode: mode });
             }
             return await handler(request, context);
           },
         },
       });
-      const coordinate = workflowDaemonProcess({
-        storage: kit, directory: defaultFolder, credentials,
-        prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
-        resolveRequesterFolder: async () => requesterFolder,
-        action: {
-          executor: createActionExecutor(deps),
-          buildContext: async execution => ({
-            ...buildWorkflowActionContext(execution), serverId: 'server-1', runtimeAccountId: accountId, bypassApprovals: true,
-            // The new computer's receiving admission is the Home transport boundary.
-            machineAdmission: { v: 1, actorAccountId: accountId, custodianAccountId: accountId, machineId,
-              installationId, role: 'manage', encryptionMode: 'plain' },
-            verifyMachineAdmissionCurrent: async () => true,
-            externalActionTarget: { kind: 'machine', machineId,
-              project: { machineId, directory: execution.workspace.directory } },
-          }),
-          observeRun: unexpected,
-        },
-      });
-      const outcome = await coordinate({ runId, automationId: stored.id, attempt: 1, expectedRevision: 0,
-        accountCurrentness: currentness, automationCause: cause, causeWorkDepth: 0,
-        definitionEnvelope: createCanonicalJsonSigningInput(recipe.workflow) });
+      const claimOnPreset = async (claimedRunId: string, automationCause: typeof cause) => {
+        const kit = createWorkflowRunStorageTestkit({ runId: claimedRunId, machineId, state: 'claimed',
+          origin: { kind: 'automation', automationId }, keyCensus: account.admissionCensus(claimedRunId) });
+        const coordinate = (executionCredentials: StoredCredentials) => workflowDaemonProcess({
+          storage: kit, directory: defaultFolder, credentials: executionCredentials, encryption: account.encryption,
+          prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
+          ...(kind === 'admitted remote copy' || kind === 'prepared remote source offline' || opaquePreset || pool
+            ? { copyScheduledProjectFiles } : {}),
+          resolveRequesterFolder: async () => requesterFolder,
+          action: {
+            executor: createActionExecutor(deps),
+            buildContext: async execution => ({
+              ...buildWorkflowActionContext(execution), serverId: 'server-1', runtimeAccountId: accountId, bypassApprovals: true,
+              // The new computer's receiving admission is the Home transport boundary.
+              machineAdmission: { v: 1, actorAccountId: accountId, custodianAccountId: accountId, machineId,
+                installationId, role: 'manage', encryptionMode: mode },
+              verifyMachineAdmissionCurrent: async () => true,
+              externalActionTarget: { kind: 'machine', machineId,
+                project: { machineId, directory: execution.workspace.directory } },
+            }),
+            observeRun: unexpected,
+          },
+        });
+        const claim = { runId: claimedRunId, automationId, attempt: 1, expectedRevision: 0,
+          accountCurrentness: account.encryption.witness, automationCause, causeWorkDepth: 0, definitionEnvelope };
+        const outcome = restricted ? await (async () => {
+          const holder = { homeId: account.homeId, accountId, automationId, triggerId: added.triggerId!, machineId, installationId };
+          const installationSeed = randomBytes(32);
+          const { material } = await createRetainedArmedWorkflowFixture(holder, installationSeed);
+          const reader = createAutomationStoredContentReader(account.encryption);
+          const definition = await reader.open(definitionEnvelope, 'automation_template_payload').finally(() => reader.dispose());
+          const runKeyCensus = account.admissionCensus(claimedRunId);
+          const recipient = await createXWingDraft11Recipient(installationSeed);
+          const sealedStart = await sealRetainedArmedWorkflowV1({ material: { ...material, definition: AutomationStoredWorkflowDefinitionV2ReadSchema.parse(definition),
+            runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: account.encryption.witness,
+              ownerWriteRecipient: 'ownerWriteRecipient' in runKeyCensus ? runKeyCensus.ownerWriteRecipient : undefined } },
+          holder, randomBytes, installationXWingPublicKey: recipient.publicKey }).finally(() => recipient.secretKey.fill(0));
+          return await runRetainedArmedWorkflow({ claim, homeId: account.homeId, happyHomeDir: await projectDirectory(),
+            home: { token: 'token', serverId: 'server-1', serverHttpBaseUrl: 'http://home.test' }, installationXWingSeed: installationSeed,
+            requester: { credentials, attribution: { serverId: account.homeId, accountId, machineId, installationId },
+              armedWorkflow: { triggerId: holder.triggerId, sealedStart } },
+            run: async (start, scopedCredentials) => await coordinate(scopedCredentials)(start),
+          }).finally(() => installationSeed.fill(0));
+        })() : await coordinate(credentials)(claim);
+        return { kit, outcome };
+      };
+      const { kit, outcome } = await claimOnPreset(runId, cause);
+      if (kind === 'remote copy' || emptyLegacyGuest || kind === 'prepared remote copy'
+        || kind === 'manual prepared remote copy' || kind === 'inherited copy with stale checkout') {
+        expect(outcome).toMatchObject({ state: 'failed', admission: 'refused', reason: 'project_files_copy_unavailable' });
+        expect(kit.rows()).toEqual([]);
+        return;
+      }
+      if (kind === 'prepared remote source offline') {
+        expect(outcome).toMatchObject({ state: 'failed', admission: 'refused', reason: 'project_files_copy_source_offline' });
+        expect(kit.rows()).toEqual([]);
+        return;
+      }
+      const resolved = await resolveWorkflowRunDataKeyV1({ encryption: account.encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
+        await kit.execute({ operation: 'run-key.census', runId })) });
+      if (resolved.kind !== 'available') throw new Error(`${resolved.reason}: ${JSON.stringify(outcome)}`);
+      const runCrypto = resolved.encryption.runCrypto;
+      if (restricted) {
+        expect(kit.run(), JSON.stringify(outcome)).toMatchObject({ state: 'waiting_for_review' });
+        expect(rowFor(kit, 'review', runCrypto)).toBeDefined();
+        expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()),
+        })).toMatchObject({ kind: 'available', content: { workspaceTarget: { project: {
+          machineId, directory: sourceDirectory, checkoutRootPath: sourceDirectory,
+        } } } });
+        expect(copyScheduledProjectFiles).not.toHaveBeenCalled();
+        return;
+      }
       const reasons = kit.rows().map(({ index }) => {
-        const { invocationPath, reason } = openRowProgress(kit, index);
+        const { invocationPath, reason } = openRowProgress(kit, index, runCrypto);
         return { blockId: invocationPath.blockId, reason };
       });
       expect(outcome, JSON.stringify({ outcome, reasons })).toMatchObject({ state: 'succeeded' });
-      expect(openRowProgress(kit, rowFor(kit, 'command')!).result).toMatchObject({
-        exitCode: 0, stdout: `${kind === 'copy_once' ? projectDirectoryOnPreset : requesterFolder}\n`,
+      expect(openRowProgress(kit, rowFor(kit, 'command', runCrypto)!, runCrypto).result).toMatchObject({
+        exitCode: 0,
+        stdout: kind === 'admitted remote copy' ? `${transferredDirectory}\n${runId}`
+          : `${checksGit ? sourceDirectory : requesterFolder}\n`,
       });
-      if (kind === 'copy_once') {
-        expect(openRowProgress(kit, rowFor(kit, 'git-status')!).result).toMatchObject({
-          success: true, snapshot: { repo: { rootPath: projectDirectoryOnPreset }, entries: [
-            expect.objectContaining({ path: 'preset-file.txt' }),
-          ] },
+      if (checksGit) expect(openRowProgress(kit, rowFor(kit, 'git-status', runCrypto)!, runCrypto).result).toMatchObject({
+        success: true, snapshot: { repo: { rootPath: sourceDirectory }, entries: [
+          expect.objectContaining({ path: 'preset-file.txt' }),
+        ] },
+      });
+      if (opaquePreset || pool) expect(copyScheduledProjectFiles).not.toHaveBeenCalled();
+      // A Session working as another user would look for the repository of a folder nobody chose.
+      if (cloneWithoutRepository) expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()),
+      })).toMatchObject({ kind: 'available', content: { workspaceTarget: { projectFiles: { kind: 'none' } } } });
+      if (kind === 'admitted remote copy') {
+        const scheduledFor = 120_001;
+        const nextRunId = randomUUID();
+        const recurring = await claimOnPreset(nextRunId, AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule',
+          triggerId: added.triggerId, triggerRevision: 0, occurredAt: scheduledFor, evidence: { scheduledFor },
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: added.triggerId,
+            evidence: { v: 1, kind: 'schedule', scheduledFor } }) }));
+        expect(recurring.outcome).toMatchObject({ state: 'succeeded' });
+        expect(openRowProgress(recurring.kit, rowFor(recurring.kit, 'command')!).result).toMatchObject({
+          exitCode: 0, stdout: `${recurringDirectory}\n${nextRunId}`,
         });
+        expect(copyScheduledProjectFiles.mock.calls.map(([claim]) => claim.runId)).toEqual([runId, nextRunId]);
       }
     },
   );

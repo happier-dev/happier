@@ -1,4 +1,10 @@
-import { readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import {
+    readWorkflowOperationProblemCopyV1,
+    WORKFLOW_OPERATION_PROBLEM_COPY_V1,
+    WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1,
+    WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1,
+    WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1,
+} from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { describeRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { workflowBuiltinTranslationsEnglish as workflowBuiltinTranslations } from './workflowBuiltinTranslations.shared';
@@ -1392,6 +1398,9 @@ export const en = {
         workspaceUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { errorCode: 'workspace_unavailable' }).text,
         workspaceConflict: 'The selected folder no longer matches this workspace. Choose the workspace again.',
         committedRevisionUnavailable: 'The required commit is unavailable in this repository. Make the commit available and try again.',
+        projectFilesCopyUnavailable: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1.text as string,
+        projectFilesCopySourceOffline: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1.text as string,
+        projectFilesCopySourceUnreadable: WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1.text as string,
         waitSelfDependency: 'This would leave the workflow waiting on the conversation that started it.',
         updateRequired: 'The machine running this needs a newer Happier before it can accept this step.',
         ineligible: 'This run has moved on, so that is no longer possible.',

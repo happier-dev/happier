@@ -38,12 +38,14 @@ export async function listWorkspaceExportFallbackEntries(params: Readonly<{
 }>): Promise<Readonly<{
     entries: readonly ScmWorkspaceIntegrationWorkspaceExportTransferEntry[];
     unsupportedFilePaths: readonly string[];
+    unreadableDirectoryPaths: readonly string[];
 }>> {
     const entries: ScmWorkspaceIntegrationWorkspaceExportTransferEntry[] = [];
     const unsupportedFilePaths: string[] = [];
     const pendingDirectories: string[] = [params.prefix ?? ''];
     let queueHead = 0;
     let activeWorkers = 0;
+    const unreadableDirectoryPaths: string[] = [];
     let hasError = false;
     let firstError: unknown = null;
 
@@ -73,7 +75,10 @@ export async function listWorkspaceExportFallbackEntries(params: Readonly<{
                         try {
                             directoryEntries = await params.readDirectory(directory);
                         } catch (error) {
-                            if (isIgnorableWorkspaceExportAccessError(error)) return;
+                            if (isIgnorableWorkspaceExportAccessError(error)) {
+                                unreadableDirectoryPaths.push(currentPrefix);
+                                return;
+                            }
                             throw error;
                         }
 
@@ -111,5 +116,5 @@ export async function listWorkspaceExportFallbackEntries(params: Readonly<{
     entries.sort((left, right) => compareCodeUnits(left.relativePath, right.relativePath));
     unsupportedFilePaths.sort(compareCodeUnits);
 
-    return { entries, unsupportedFilePaths };
+    return { entries, unsupportedFilePaths, unreadableDirectoryPaths };
 }

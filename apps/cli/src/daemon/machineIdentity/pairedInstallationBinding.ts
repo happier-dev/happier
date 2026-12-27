@@ -9,6 +9,7 @@ import {
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
     type MachineInstallationBindingV1,
+    type MachineInstallationBindingV2,
     type MachineInstallationPairingCandidateV1,
     type MachineInstallationPublicFactsV1,
     type MachineInstallationStoredBinding,
@@ -246,8 +247,9 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
     installation: MachineInstallationIdentityV1;
 }> & (
     | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1;
+        hostedInstallationBinding: MachineInstallationBindingV2;
         installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
-    | Readonly<{ hostedDelegation?: never }>
+    | Readonly<{ hostedDelegation?: never; hostedInstallationBinding?: never }>
 ) | null> {
     const { scope } = params;
     const confirmed = await readHomeConfirmedInstallation(params);
@@ -279,12 +281,12 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
                 delegated: { scope: { ...runScope, ...installationPublicFacts },
                     currentArm: { ...facts.delegation, armingDelegation: facts.delegation },
                     presetId: facts.delegation.presetId, delegate } });
-            return verified ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
+            return verified ? { accountId, installation, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
         }
         return managedEnrollment && facts.delegation.delegate.kind === 'home'
             && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
             && namesThisInstallation(facts, installation, installationXWingPk)
-            ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
+            ? { accountId, installation, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
     }
     if (!accountMlDsa65Pk) return null;
     const verified = await verifyMachineInstallationBindingV1({

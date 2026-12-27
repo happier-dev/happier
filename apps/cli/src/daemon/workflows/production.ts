@@ -61,7 +61,6 @@ import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { ArmedWorkflowCopyV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -96,6 +95,9 @@ import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectRes
 import { getRandomBytes } from '@/api/encryption';
 import { isAxiosError } from 'axios';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
+import { readManagedMachineReads } from '@/machines/managed/readManagedMachine';
+import { isManagedOpaquePresetReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
@@ -2266,6 +2268,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     admitLeaf: Extract<MaterializeWorkflowAcceptedSnapshotV1Input['admission'], { kind: 'trigger' }>['admitLeaf'];
   }>>;
   prepareAcceptedWorkspaceTarget?: typeof prepareWorkflowAcceptedWorkspaceTarget;
+  copyScheduledProjectFiles?: (claim: WorkflowClaimForCoordination,
+    copy: Parameters<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>[0]) => ReturnType<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>;
   restoreManagedWorkspaceSource?: import('./resolveWorkflowWorkspace').RestoreManagedWorkflowWorkspaceSource;
   openRunSandbox?: OpenWorkflowRunSandbox;
   resolveRequesterFolder?: import('./resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder;
@@ -2731,8 +2735,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (restricted && sessionPlacement?.kind === 'in_place') return { ok: false, code: 'workspace_unavailable' } as const;
         // A preset runs on the computer made for this claim. Its source Project belongs to another computer.
         const onPreset = sessionPlacement?.kind === 'preset';
-        const claimDirectory = onPreset && !readSessionPlacementProjectFilesV1(sessionPlacement).projectFilesSource
-          ? WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 : directory;
         // A Restricted computer also can't open the person's list of Projects.
         const claimWorkspaceRefId = onPreset || restricted ? undefined : workspaceRefId;
         if (claimWorkspaceRefId || sessionPlacement?.kind === 'in_place') {
@@ -2747,18 +2749,37 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // Setup may have been what makes this folder. No step will look for it.
         const unused = claim.creationSetupFailure === undefined ? undefined
           : { definition: { ...source.definition, blocks: [] }, pathIsDirectory: async () => true, inspectLocation: async () => null };
+        const copyScheduledProjectFiles = params.copyScheduledProjectFiles;
+        const readPresetProjectFiles = async (presetId: string) => {
+          const credentials = params.execution.credentials;
+          const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+          const reads = await readManagedMachineReads({ credentials, serverHttpBaseUrl, homeId: workspaceServerId,
+            enrolledMachineId: params.machineId, signal: claim.signal });
+          const read = reads.find(candidate => isManagedOpaquePresetReadV1(candidate) && candidate.machine.preset.id === presetId);
+          if (!read) return undefined;
+          const opened = await createManagedPresetHydrator({ credentials, serverUrl: serverHttpBaseUrl })
+            .openReadWithPresetFiles(read, claim.signal);
+          return opened.presetProjectFiles;
+        };
         return await (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
-          projectTarget: sessionPlacement?.kind === 'pool'
+          projectTarget: sessionPlacement?.kind === 'pool' && unused === undefined
             ? placeWorkflowPoolRunV1({ serverId: workspaceServerId, machineId: params.machineId }, sessionPlacement)
-            : { machineId: params.machineId, directory: claimDirectory,
+            : { machineId: params.machineId, directory: onPreset && unused ? WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 : directory,
               ...(claimWorkspaceRefId ? { workspaceRefId: claimWorkspaceRefId } : {}),
-              ...(sessionPlacement ? { sessionPlacement } : {}) },
+              ...(sessionPlacement && sessionPlacement.kind !== 'pool' && unused === undefined ? { sessionPlacement } : {}) },
+          ...(onPreset && !unused ? { presetClaim: {
+            ...(accountEncryption ? { readProjectFiles: () => readPresetProjectFiles(sessionPlacement.presetId) } : {}) } } : {}),
           executionTargetKind: storedDefinition.data.executionTarget.kind,
           definition: source.definition,
           currentServerId: workspaceServerId,
+          currentServerProfileId: params.execution.serverId,
           accountId: params.accountId,
           restoreManagedWorkspaceSource: restricted ? undefined : params.restoreManagedWorkspaceSource,
           signal: claim.signal,
+          ...(copyScheduledProjectFiles && claim.automationCause?.kind === 'trigger'
+            && claim.automationCause.triggerKind === 'schedule' ? {
+              copyScheduledProjectFiles: (copy: Parameters<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>[0]) => copyScheduledProjectFiles(claim, copy),
+            } : {}),
           ...(params.resolveRequesterFolder ? { resolveRequesterFolder: params.resolveRequesterFolder } : {}),
           resolveWorkspaceRef: (workspaceRefId) => resolveWorkspaceRefById(workspaceRefs, workspaceRefId, workspaceServerId),
           ...unused,
@@ -3541,7 +3562,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (!runCancelCleanup || managedCreationId) {
           runSandbox = await params.openRunSandbox({ runId: claim.runId, managedCreationId,
             selection: placement.configuredSandbox, project: accepted.workspaceTarget.project,
-            projectFiles: placement.projectFiles ?? accepted.workspaceTarget.projectFiles,
+            projectFiles: accepted.workspaceTarget.projectFiles ?? placement.projectFiles,
             settledProjectFiles: durableStore.checkpoint.runSandboxProjectFiles,
             retainProjectFiles: async projectFiles => {
               currentRun = await durableStore.retainRunSandboxProjectFiles(projectFiles);

@@ -24771,6 +24771,7 @@ const pt: WorkflowTriggersCopy = {
         heldByHappierDescription: "A Happier executa-o enquanto os teus computadores estão offline. Protegido por TLS em trânsito. A Happier pode ler o que precisa para o executar.",
         heldByThisHome: "Guardado por este Home",
         heldByThisHomeDescription: "Este Home executa-o enquanto os teus computadores estão offline. Protegido por TLS em trânsito. Quem gere este Home pode ler o que precisa para o executar.",
+        copyOnceConsent: ({ folder, computer }) => `Quando este agendamento iniciar, «Copiar uma vez» trará «${folder}» de ${computer}.`,
         turnOffPending: {
             title: "Ainda não desativado",
             reason: "Este Home já não inicia este fluxo de trabalho. O serviço que o executaria ainda não confirmou que está desativado. Tente novamente.",
@@ -26273,6 +26274,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         workspaceUnavailable: "A pasta selecionada não existe ou não está acessível nesta máquina. Escolhe uma pasta acessível.",
         workspaceConflict: "A pasta selecionada já não corresponde a este espaço de trabalho. Seleciona novamente o espaço de trabalho.",
         committedRevisionUnavailable: "Este fluxo precisa de uma revisão confirmada no repositório. Cria um commit do projeto ou escolhe um repositório com um commit.",
+        projectFilesCopyUnavailable: "Esta execução não conseguiu trazer a pasta com «Copiar uma vez». Escolhe «Clone Git» ou «Sem pasta» para executar o fluxo sem ficheiros.",
         waitSelfDependency: 'Isto deixaria o fluxo de trabalho à espera da conversa que o iniciou.',
         updateRequired: 'A máquina que executa isto precisa de um Happier mais recente para aceitar este passo.',
         ineligible: 'Esta execução avançou, por isso já não é possível.',

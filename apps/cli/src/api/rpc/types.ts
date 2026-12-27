@@ -11,6 +11,7 @@ import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWor
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type {
     SocketRpcRequestPayload,
+    SocketRpcWorkflowProjectFilesCopyAdmissionV1,
     SessionActionRpcOriginV1,
     SocketRpcTransportAcknowledgementV1,
     SocketRpcMachineAdmissionContextV1,
@@ -89,6 +90,7 @@ export type RpcOperationDiagnostics = Readonly<{
 }>;
 
 export type RpcHandlerContext = Readonly<{
+    workflowProjectFilesCopyAdmission?: SocketRpcWorkflowProjectFilesCopyAdmissionV1;
     /** Established only by the authenticated Home RPC ingress. */
     authenticatedHomeSocket?: true;
     /** Acting Account admitted by Home for this Session write. */

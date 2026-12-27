@@ -131,7 +131,7 @@ export async function preparePortableGitWorkspaceTransfer(
             bundlePath,
         });
         const selection = await resolveGitWorkspaceTransferSelection(repositoryInput);
-        const { entries, excludedPaths } = selection;
+        const { entries, ...selectionDetails } = selection;
         if (!metadata) {
             throw selectionUnavailable('Git workspace has no portable checkout metadata');
         }
@@ -143,12 +143,13 @@ export async function preparePortableGitWorkspaceTransfer(
         }
 
         return createScmWorkspaceIntegrationWorkspaceTransferResult({
-            excludedPaths,
+            ...selectionDetails,
             entries: [
                 ...entries,
                 createScmWorkspaceIntegrationWorkspaceTransferEntry({
                     relativePath: PORTABLE_BUNDLE_RELATIVE_PATH,
                     sourcePath: bundlePath,
+                    generatedArtifact: true,
                     disposeSource: async () => await rm(bundleDirectory, { recursive: true, force: true }),
                 }),
             ],

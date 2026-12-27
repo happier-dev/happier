@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { openAutomationRunSignInsV1, type HandedOverRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { isWorkflowProjectFilesCopyRefusalV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
@@ -112,9 +113,16 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
     : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
   logger.warnLocalFile('[Workflow] This computer refused the Run\'s start', { runId: claimed.run.id, ...outcome });
   input.signal?.throwIfAborted();
+  const report = { protocol: 'v3' as const, runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
+    accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, ...outcome };
   try {
-    await input.failRun({ protocol: 'v3', runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
-      accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, ...outcome });
+    await input.failRun(report).catch(error => {
+      // Older Homes reject the new codes on this credential before recording any outcome.
+      if (!isWorkflowProjectFilesCopyRefusalV1(report.errorCode)
+        || !isHomeRefusal(error) || readAxiosResponseErrorCode(error) !== 'credential_scope_denied') throw error;
+      input.signal?.throwIfAborted();
+      return input.failRun({ ...report, errorCode: 'target_unavailable' });
+    });
   } catch (error) {
     if (!isHomeRefusal(error)) throw error;
     // A Run that has begun can't end this way. It goes on from its saved steps once the connection is back.

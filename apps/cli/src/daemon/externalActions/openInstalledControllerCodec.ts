@@ -26,7 +26,7 @@ export async function withInstallationXWingIdentity<T>(installation: Pick<Machin
   try {
     const recipient = await createXWingDraft11Recipient(seed);
     try {
-      return open({ recipient, kem: await loadXWingDraft11() });
+      return await open({ recipient, kem: await loadXWingDraft11() });
     } finally { recipient.secretKey.fill(0); }
   } finally { seed.fill(0); }
 }

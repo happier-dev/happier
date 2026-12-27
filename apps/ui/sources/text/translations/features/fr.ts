@@ -24863,6 +24863,7 @@ const fr: WorkflowTriggersCopy = {
         heldByHappierDescription: "Happier l’exécute pendant que vos ordinateurs sont hors ligne. Protégé par TLS pendant le transfert. Happier peut lire ce dont il a besoin pour l’exécuter.",
         heldByThisHome: "Conservé par ce Home",
         heldByThisHomeDescription: "Ce Home l’exécute pendant que vos ordinateurs sont hors ligne. Protégé par TLS pendant le transfert. Quiconque gère ce Home peut lire ce dont il a besoin pour l’exécuter.",
+        copyOnceConsent: ({ folder, computer }) => `Lorsque cette planification démarre, « Copier une fois » apportera « ${folder} » depuis ${computer}.`,
         turnOffPending: {
             title: "Pas encore désactivé",
             reason: "Ce Home ne démarre plus ce workflow. Le service qui l’exécuterait n’a pas encore confirmé qu’il est désactivé. Réessayez.",
@@ -26365,6 +26366,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         workspaceUnavailable: "Le dossier sélectionné est introuvable ou inaccessible sur cette machine. Choisissez un dossier accessible.",
         workspaceConflict: "Le dossier sélectionné ne correspond plus à cet espace de travail. Sélectionnez à nouveau l’espace de travail.",
         committedRevisionUnavailable: "Ce workflow nécessite une révision enregistrée dans le dépôt. Créez un commit du projet ou choisissez un dépôt contenant un commit.",
+        projectFilesCopyUnavailable: "Cette exécution n’a pas pu récupérer le dossier avec « Copier une fois ». Choisissez « Clone Git » ou « Sans dossier » pour exécuter le workflow sans fichiers.",
         waitSelfDependency: 'Cela laisserait le flux de travail en attente de la conversation qui l’a lancé.',
         updateRequired: 'La machine qui exécute ceci a besoin d’un Happier plus récent pour accepter cette étape.',
         ineligible: 'Cette exécution a avancé, ce n’est donc plus possible.',

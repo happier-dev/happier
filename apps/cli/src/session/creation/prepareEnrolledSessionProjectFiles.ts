@@ -80,7 +80,7 @@ export async function resolveSessionProjectFiles(input: Readonly<{
 type CopiedProjectFiles = Extract<SessionProjectFilesV1, { kind: 'copy_once' | 'sync' }>;
 
 /** A folder without a repository has no ignore rules to select by: all of it is the chosen folder. */
-function selectWholeFolder<T extends CopiedProjectFiles>(projectFiles: T): T {
+export function selectWholeFolder<T extends CopiedProjectFiles>(projectFiles: T): T {
   const { policyDigest: _digest, ...chosen } = projectFiles.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
   const policy = { ...chosen, selection: 'all_files' as const };
   return { ...projectFiles, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };

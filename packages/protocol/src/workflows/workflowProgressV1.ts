@@ -67,7 +67,15 @@ import {
   WorkflowWaitMetadataV1Schema,
   type WorkflowAcceptedStepExecutionSelectionV1,
 } from './workflowV1.js';
-import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema, type WorkflowWorkspaceDescriptorV1 } from './workflowWorkspaceV1.js';
+import {
+  WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1,
+  WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1,
+  WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1,
+  isWorkflowProjectFilesCopyRefusalV1,
+  WorkflowProjectTargetV1Schema,
+  WorkflowWorkspaceProgressV1Schema,
+  type WorkflowWorkspaceDescriptorV1,
+} from './workflowWorkspaceV1.js';
 import { ResolvedSessionProjectFilesV1Schema } from '../machines/machineIsolationV1.js';
 import { WorkflowDefinitionContentUnavailableReasonV1Schema } from './workflowDefinitionRefV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
@@ -1124,6 +1132,30 @@ export {
 
 export const WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 = 'restore_account_recipient_then_start_new_run';
 
+export const WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1 = {
+  key: 'workflows.problem.projectFilesCopyUnavailable',
+  text: 'This run couldn’t bring the folder with Copy once. Choose Git clone, or choose No folder to run with no files.',
+} as const;
+export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1 = {
+  key: 'workflows.problem.projectFilesCopySourceOffline',
+  text: 'Copy once couldn’t bring the folder because the source computer is offline. Switch it on before running again.',
+} as const;
+
+export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1 = {
+  key: 'workflows.problem.projectFilesCopySourceUnreadable',
+  text: 'Copy once couldn’t read the source folder. Check that the folder is still there and readable on the source computer before running again.',
+} as const;
+
+const workflowProjectFilesCopyProblemCopy = {
+  [WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1]: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1,
+  [WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1]: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1,
+  [WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1]: WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1,
+};
+
+export function readWorkflowProjectFilesCopyProblemCopyV1(code: string | undefined) {
+  return isWorkflowProjectFilesCopyRefusalV1(code) ? workflowProjectFilesCopyProblemCopy[code] : undefined;
+}
+
 // The same closed meaning selects localized app copy and the Action's plain-text explanation.
 export const AUTOMATION_ASSIGNMENT_REQUIRED = 'automation_assignment_required';
 
@@ -1349,6 +1381,12 @@ export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorC
   if (code === 'run_access_denied' && details && typeof details === 'object' && 'reason' in details
     && details.reason === 'credential_not_current') {
     return workflowProblemCopy.credentialNotCurrent;
+  }
+  if (code === 'target_unavailable' && details && typeof details === 'object'
+    && 'reason' in details && details.reason === 'workspace_unavailable'
+    && 'errorCode' in details && typeof details.errorCode === 'string') {
+    const copy = readWorkflowProjectFilesCopyProblemCopyV1(details.errorCode);
+    if (copy) return copy;
   }
   return WORKFLOW_OPERATION_PROBLEM_COPY_V1[code];
 }

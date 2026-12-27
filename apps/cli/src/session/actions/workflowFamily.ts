@@ -593,6 +593,7 @@ export function createCliWorkflowFamily(
         const placement = projectTarget.sessionPlacement;
         if (!projectTarget.workspaceRefId && placement?.kind !== 'in_place') {
           return await admitWorkflowProjectWorkspace({ projectTarget, withoutFolder, executionTargetKind, signal,
+            currentServerProfileId: projectHomeId, resolveCurrentServerId: resolveProjectHomeIdentity,
             ...(params.resolveWorkflowRequesterFolder ? { resolveRequesterFolder: (work, scope) =>
               params.resolveWorkflowRequesterFolder!(encryptionCaller.context, work, scope) } : {}) });
         }
@@ -607,6 +608,7 @@ export function createCliWorkflowFamily(
           : { authorization, effectActionId: args.actionId };
         const currentServerId = await resolveProjectHomeIdentity();
         return await admitWorkflowProjectWorkspace({ projectTarget, executionTargetKind, accountId, currentServerId, signal,
+          currentServerProfileId: projectHomeId,
           resolveWorkspaceRef: async id => {
             const { readProjectAccountRows } = await import("@/workspaces/projectAccountRows");
             const { workspaceRefs } = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,

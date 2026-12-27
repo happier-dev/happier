@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 
 import { deriveArmedActionKeyV1 } from '../crypto/keyDerivation.js';
-import { commitArmedActionsV1, isArmedActionV1 } from './armedActionCommitmentV1.js';
+import { commitArmedActionOperandV1, commitArmedActionsV1, isArmedActionOperandCommittedV1, isArmedActionV1 } from './armedActionCommitmentV1.js';
 
 const scope = { homeId: 'srv_home', accountId: 'person', automationId: 'trigger', armingGrantId: 'first-save' };
 const seed = new Uint8Array(32).fill(3);
@@ -32,4 +32,19 @@ it('knows exactly the Actions of one save by the key each of them has there', ()
     expect(isArmedActionV1({ ...armed, ...elsewhere }, list, deriveArmedActionKeyV1(seed, list)), JSON.stringify(elsewhere)).toBe(false);
   }
   expect(isArmedActionV1(scope, list, deriveArmedActionKeyV1(seed, list))).toBe(false);
+});
+
+it('commits one exact opaque operand and distinguishes an older arm that has no commitments', () => {
+  const actionKey = deriveArmedActionKeyV1(seed, 'projects.open');
+  const operand = {
+    input: { serverId: 'srv_home', machineId: 'source', source: { kind: 'folder', path: '/chosen/project' }, materialization: { kind: 'attach' } },
+    projectFiles: { kind: 'copy_once' },
+  };
+  const armed = { ...scope, actionCommitments: [commitArmedActionOperandV1(scope, 'projects.open', actionKey, operand)] };
+
+  expect(isArmedActionOperandCommittedV1(armed, 'projects.open', actionKey, operand)).toBe('verified');
+  expect(isArmedActionOperandCommittedV1(armed, 'projects.open', actionKey, {
+    ...operand, input: { ...operand.input, source: { kind: 'folder', path: '/other/project' } },
+  })).toBe('invalid');
+  expect(isArmedActionOperandCommittedV1(scope, 'projects.open', actionKey, operand)).toBe('missing');
 });

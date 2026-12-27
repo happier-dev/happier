@@ -24682,6 +24682,7 @@ const zhHant: WorkflowTriggersCopy = {
         heldByHappierDescription: "你的電腦離線時由 Happier 執行。傳輸過程受 TLS 保護。Happier 可以讀取執行所需的內容。",
         heldByThisHome: "由此 Home 保管",
         heldByThisHomeDescription: "你的電腦離線時由此 Home 執行。傳輸過程受 TLS 保護。營運此 Home 的人可以讀取執行所需的內容。",
+        copyOnceConsent: ({ folder, computer }) => `此排程開始時，「複製一次」會從 ${computer} 帶入「${folder}」。`,
         turnOffPending: {
             title: "尚未關閉",
             reason: "此 Home 不會再啟動此工作流程。原本會執行它的服務尚未確認它已關閉。請再試一次。",
@@ -26184,6 +26185,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         workspaceUnavailable: "所選資料夾在此機器上不存在或無法存取。請選擇可存取的資料夾。",
         workspaceConflict: "所選資料夾已不再符合此工作區。請重新選擇工作區。",
         committedRevisionUnavailable: "此工作流程需要已提交的儲存庫版本。請提交專案，或選擇已有提交的儲存庫。",
+        projectFilesCopyUnavailable: "本次執行無法透過「複製一次」帶入資料夾。請選擇「Git 複製」，或選擇「無資料夾」以在沒有檔案的情況下執行。",
         waitSelfDependency: '這會讓工作流程等待啟動它的那個對話。',
         updateRequired: '執行它的機器需要更新版的 Happier 才能接受這一步。',
         ineligible: '該執行已經往下走了，所以這一步不再可行。',

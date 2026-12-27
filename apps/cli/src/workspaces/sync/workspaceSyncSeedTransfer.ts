@@ -195,6 +195,7 @@ export async function createWorkspaceSyncSeedExport(input: Readonly<{
   }>;
   blobTransferIds: readonly string[];
   excludedPaths?: readonly string[];
+  emptyAfterUnreadableSkips: boolean;
 }>> {
   const source = (await import('@/workspaces/source/workspaceSource')).currentWorkspaceSource();
   const built = await (await import('@/scm/workspace/workspaceTransferResolution')).buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration(input);
@@ -213,6 +214,7 @@ export async function createWorkspaceSyncSeedExport(input: Readonly<{
   const bufferSource = createBufferTransferPayloadSource(Buffer.from(JSON.stringify(envelope), 'utf8'));
   return {
     blobTransferIds: [...digestByTransferId.keys()],
+    emptyAfterUnreadableSkips: built.emptyAfterUnreadableSkips,
     ...(built.workspaceExportArtifacts.excludedPaths ? { excludedPaths: built.workspaceExportArtifacts.excludedPaths } : {}),
     payloadSource: built.blobProvider?.dispose ? { ...bufferSource, dispose: () => built.blobProvider?.dispose?.() } : bufferSource,
     onDemandScope: {

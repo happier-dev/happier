@@ -60,6 +60,7 @@ describe('own Machine installation self-binding', () => {
             installationKeySelfBindingV1: binding });
         const read = (machine: ReturnType<typeof row>) => readOwnMachineRecipientV1({ homeId: target.homeId, accountId: target.accountId, contentRoot, machine });
         expect(read(row(installationXWingPublicKey))).toEqual({ machineId: target.machineId, installationId: target.installationId,
+            installationPublicKey: encodeBase64(target.installationPublicKey, 'base64url'),
             installationXWingPublicKey: encodeCanonicalBase64Url(installationXWingPublicKey) });
         expect(read(row(otherRecipient))).toBeNull();
     });

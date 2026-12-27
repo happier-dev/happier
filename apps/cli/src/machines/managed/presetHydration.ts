@@ -326,13 +326,20 @@ export function createManagedPresetHydrator(input: Readonly<{
      * selected this Account's envelope; it must not be re-selected as a
      * custodian carrier or retained as a report-capable snapshot.
      */
-    async function openRead(read: ManagedMachineReadV1, signal?: AbortSignal): Promise<ManagedMachineFullV1> {
-        if (!isManagedOpaquePresetReadV1(read)) return ManagedMachineFullV1Schema.parse(read);
+    async function openReadWithPresetFiles(read: ManagedMachineReadV1, signal?: AbortSignal): Promise<Readonly<{
+        machine: ManagedMachineFullV1;
+        presetProjectFiles?: ManagedMachinePresetContentV1['projectFiles'];
+    }>> {
+        if (!isManagedOpaquePresetReadV1(read)) return { machine: ManagedMachineFullV1Schema.parse(read) };
         const opened = await openRecipientProjection({ presetId: read.machine.preset.id,
             mode: read.machine.preset.contentEncryptionMode, projection: read.presetContent, signal });
         const full = hydrateManagedOpaquePresetMachineV1({ machine: read.machine, opened });
         if (!full) throw new ManagedMachineControllerError('credential_unavailable');
-        return full;
+        return { machine: full, presetProjectFiles: opened.projectFiles };
+    }
+
+    async function openRead(read: ManagedMachineReadV1, signal?: AbortSignal): Promise<ManagedMachineFullV1> {
+        return (await openReadWithPresetFiles(read, signal)).machine;
     }
 
     /** The Home's current preset audience and persisted Account mode; null when it is unreadable. */
@@ -731,7 +738,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         return projectManagedEnrollmentCorrelationV1(structural(machine), correlation);
     }
 
-    return { open, openSnapshot, retainOpenedSnapshot, withPresetDefinition, openRecipientProjection, openRead, withE2eePresetRecipientOpener, withE2eeAccountKey, withPreparationCustody, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
+    return { open, openSnapshot, retainOpenedSnapshot, withPresetDefinition, openRecipientProjection, openRead, openReadWithPresetFiles, withE2eePresetRecipientOpener, withE2eeAccountKey, withPreparationCustody, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
         preparePresetAcquireContent, replacePreparation, rememberReviewedFacts, readReviewedFacts, readSetupDefinition, readPresetDefinition, isOpaque, structural, projectEnrollmentCorrelation };
 }
 

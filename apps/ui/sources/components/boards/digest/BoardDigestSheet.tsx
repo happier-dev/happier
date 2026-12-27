@@ -299,6 +299,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     accessibilityRole="checkbox" accessibilityChecked={value.attachPdf} showChevron={false}
                     onPress={() => change({ attachPdf: !value.attachPdf })} />
                 <TriggerRunsOnRow testID="board-digest.runs-on" target={value.project} onChange={next => change({ project: next })}
+                    copyOnceScheduleWarning={value.when.kind === 'schedule'}
                     description={t('boards.digest.runsOnDescription')} />
                 {showEstimate ? <ScheduledQueryEstimateRow key={JSON.stringify([machineId, chosen.widgets])}
                     testID="board-digest.query-estimate" accountLifetime={accountLifetime}

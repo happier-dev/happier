@@ -120,6 +120,72 @@ describe('trigger Runs on', () => {
         for (const line of goesAlong) expect(shown.includes(line)).toBe(accessClass !== 'restricted');
         expect(shown.includes(t('errors.restrictedMachineOperationUnsupported'))).toBe(accessClass === 'restricted');
     });
+    it('warns before saving Copy once to a known other-person computer', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const receiver = createMachineFixture({ id: 'other-persons-computer', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready',
+        } });
+        storage.getState().applyMachines([receiver], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const target: NonNullable<React.ComponentProps<typeof TriggerRunsOnRow>['target']> = {
+            machineId: receiver.id,
+            directory: '/repo',
+            sessionPlacement: {
+                kind: 'machine', target: { serverId: home.home.id, machineId: receiver.id },
+                projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: home.home.id, machineId: 'source-computer' }, directory: '/source/repo' },
+            },
+        };
+        const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-runs-on" target={target}
+            onChange={vi.fn()} description="Where this trigger runs" copyOnceScheduleWarning />);
+
+        expect(screen.getTextContent()).toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+    });
+    it('does not show the Copy once warning outside a known schedule save', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const receiver = createMachineFixture({ id: 'other-persons-computer', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready',
+        } });
+        storage.getState().applyMachines([receiver], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const target: NonNullable<React.ComponentProps<typeof TriggerRunsOnRow>['target']> = {
+            machineId: receiver.id,
+            directory: '/repo',
+            sessionPlacement: {
+                kind: 'machine', target: { serverId: home.home.id, machineId: receiver.id },
+                projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: home.home.id, machineId: 'source-computer' }, directory: '/source/repo' },
+            },
+        };
+        const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-non-schedule-runs-on" target={target}
+            onChange={vi.fn()} description="Where this trigger runs" />);
+
+        expect(screen.getTextContent()).not.toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+    });
+    it('does not warn when Copy once already opens the selected computer\'s folder', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const receiver = createMachineFixture({ id: 'other-persons-computer', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready',
+        } });
+        storage.getState().applyMachines([receiver], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const target: NonNullable<React.ComponentProps<typeof TriggerRunsOnRow>['target']> = {
+            machineId: receiver.id,
+            directory: '/repo',
+            sessionPlacement: {
+                kind: 'machine', target: { serverId: home.home.id, machineId: receiver.id },
+                projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: home.home.id, machineId: receiver.id }, directory: '/source/repo' },
+            },
+        };
+        const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-local-runs-on" target={target}
+            onChange={vi.fn()} description="Where this trigger runs" copyOnceScheduleWarning />);
+
+        expect(screen.getTextContent()).not.toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+    });
     it('says when the copy kept on another person\'s Machine is older than the Workflow, until the trigger is off', async () => {
         if (!home) throw new Error('Expected a bound Home');
         const shared = createMachineFixture({ id: 'studio', access: {

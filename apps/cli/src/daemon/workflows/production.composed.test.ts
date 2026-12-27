@@ -1732,7 +1732,7 @@ describe('production workflow coordinator', () => {
     expect(storage.run().state).toBe(placement === 'run failure' ? 'failed' : 'succeeded');
   });
 
-  it('rejoins a committed Start without creating another Session while its selected model step is running', async () => {
+  it.each(['existing folder', 'Copy once', 'Copy once via Home alias'] as const)('rejoins a committed Start with %s while its selected model step is running', async files => {
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const definition: WorkflowDefinitionV1 = { version: 1, defaults: {},
@@ -1747,11 +1747,16 @@ describe('production workflow coordinator', () => {
       resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
       normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
       randomBytes: () => { throw new Error('plain_has_no_keys'); },
-      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, currentServerId: 'server-1', currentServerProfileId: 'local-home-profile',
+        pathIsDirectory: async () => true, inspectLocation: async () => null }),
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
+    const executionTarget = { serverId: files === 'Copy once via Home alias' ? 'local-home-profile' : 'server-1', machineId };
     const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
-      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo',
+        ...(files !== 'existing folder' ? { sessionPlacement: { kind: 'machine', target: executionTarget,
+          projectFiles: { kind: 'copy_once' }, projectFilesSource: { target: executionTarget, directory: '/repo' } } } : {}),
+      } } } as const;
     const start = { actionId: 'workflow.run.start', context,
       input: { runId, source: { kind: 'inline', definition }, inputs: { chosen: { kind: 'model', launch } } } } as const;
     const modelRunning = createDeferred<string>();

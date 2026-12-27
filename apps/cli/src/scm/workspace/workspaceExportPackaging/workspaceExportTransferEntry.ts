@@ -1,5 +1,1 @@
-export type WorkspaceExportTransferEntry = Readonly<{
-    relativePath: string;
-    sourcePath: string;
-    disposeSource?: () => Promise<void> | void;
-}>;
+export type { ScmWorkspaceIntegrationWorkspaceTransferEntry as WorkspaceExportTransferEntry } from '../workspaceTransfer';

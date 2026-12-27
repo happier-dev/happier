@@ -24302,6 +24302,7 @@ const de: WorkflowTriggersCopy = {
         heldByHappierDescription: "Happier führt es aus, während deine Computer offline sind. Bei der Übertragung durch TLS geschützt. Happier kann lesen, was zur Ausführung nötig ist.",
         heldByThisHome: "Von diesem Home verwahrt",
         heldByThisHomeDescription: "Dieses Home führt es aus, während deine Computer offline sind. Bei der Übertragung durch TLS geschützt. Wer dieses Home betreibt, kann lesen, was zur Ausführung nötig ist.",
+        copyOnceConsent: ({ folder, computer }) => `Wenn dieser Zeitplan startet, bringt „Einmal kopieren“ „${folder}“ von ${computer}.`,
         turnOffPending: {
             title: "Noch nicht ausgeschaltet",
             reason: "Dieses Home startet diesen Workflow nicht mehr. Der Dienst, der ihn ausführen würde, hat noch nicht bestätigt, dass er ausgeschaltet ist. Versuche es noch einmal.",
@@ -25804,6 +25805,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         workspaceUnavailable: "Der ausgewählte Ordner fehlt oder ist auf diesem Rechner nicht zugänglich. Wähle einen zugänglichen Ordner.",
         workspaceConflict: "Der ausgewählte Ordner entspricht diesem Arbeitsbereich nicht mehr. Wähle den Arbeitsbereich erneut aus.",
         committedRevisionUnavailable: "Dieser Workflow benötigt einen Commit im Repository. Erstelle einen Commit des Projekts oder wähle ein Repository mit einem Commit.",
+        projectFilesCopyUnavailable: "Dieser Lauf konnte den Ordner mit „Einmal kopieren“ nicht übernehmen. Wähle „Git-Klon“, um ein Repository zu verwenden, oder „Kein Ordner“, um den Lauf ohne Dateien zu starten.",
         waitSelfDependency: 'Damit würde der Workflow auf die Unterhaltung warten, die ihn gestartet hat.',
         updateRequired: 'Der Rechner, der das ausführt, braucht ein neueres Happier, bevor er diesen Schritt annehmen kann.',
         ineligible: 'Dieser Lauf ist weitergelaufen, deshalb ist das nicht mehr möglich.',

@@ -47,6 +47,8 @@ export type ScmWorkspaceIntegrationWorkspaceReplicationSourceInputs = Readonly<{
     entries: readonly ScmWorkspaceIntegrationWorkspaceTransferEntry[];
     excludedPaths?: readonly string[];
     unsupportedFilePaths?: readonly string[];
+    skippedUnreadableEntries?: boolean;
+    emptyAfterUnreadableSkips?: true;
     workspaceIntegrationMetadata: ScmWorkspaceIntegrationWorkspaceTransferMetadata | null;
     safeFilterPolicy: WorkspaceManifestSafeFilterPolicy;
     isNestedRepoSourcePath: boolean;
@@ -254,14 +256,20 @@ export async function buildWorkspaceExportArtifactsWithBlobProviderFromWorkspace
 }>): Promise<Readonly<{
     workspaceExportArtifacts: ScmWorkspaceIntegrationWorkspaceExportArtifacts;
     blobProvider?: WorkspaceExportBlobProvider;
+    emptyAfterUnreadableSkips: boolean;
 }>> {
     const sourceInputs = await resolveWorkspaceReplicationSourceInputsWithScmWorkspace({
         ...input,
         ...(input.workspaceTransfer.contentOnly ? {} : { artifactDirectory: input.activeServerDir }),
     });
+    let skippedUnreadableEntries = sourceInputs.skippedUnreadableEntries ?? false;
     const workspaceExportArtifacts = await buildWorkspaceExportArtifactsWithSourcePathBlobProviderFromTransferEntries({
         entries: sourceInputs.entries,
-        shouldIgnoreAccessError: isIgnorableWorkspaceExportAccessError,
+        shouldIgnoreAccessError: (error) => {
+            if (!isIgnorableWorkspaceExportAccessError(error)) return false;
+            skippedUnreadableEntries = true;
+            return true;
+        },
     });
     return {
         workspaceExportArtifacts: createScmWorkspaceIntegrationWorkspaceExportArtifacts({
@@ -270,6 +278,8 @@ export async function buildWorkspaceExportArtifactsWithBlobProviderFromWorkspace
             workspaceIntegrationMetadata: input.workspaceTransfer.contentOnly ? null : sourceInputs.workspaceIntegrationMetadata,
         }),
         blobProvider: workspaceExportArtifacts.blobProvider,
+        emptyAfterUnreadableSkips: sourceInputs.emptyAfterUnreadableSkips === true
+            || (skippedUnreadableEntries && !workspaceExportArtifacts.hasProjectContent),
     };
 }
 
@@ -303,6 +313,7 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
                 entries,
                 selectionSource: 'scm',
                 ...(resolved.transfer.excludedPaths ? { excludedPaths: resolved.transfer.excludedPaths } : {}),
+                ...(resolved.transfer.emptyAfterUnreadableSkips ? { emptyAfterUnreadableSkips: true } : {}),
                 ...(unsupportedFilePaths.length ? { unsupportedFilePaths } : {}),
                 workspaceIntegrationMetadata: input.workspaceTransfer.contentOnly ? null : resolved.transfer.metadata ?? null,
                 safeFilterPolicy: await resolveWorkspaceManifestSafeFilterPolicyFromEntries(entries, resolved.registry),
@@ -310,21 +321,18 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
             };
         }
 
-        try {
-            await currentWorkspaceSource().readdir(input.sourcePath);
-        } catch (error) {
-            if (isIgnorableWorkspaceExportAccessError(error)) {
-                throw new WorkspaceTransferSourcePathError({
-                    sourcePath: input.sourcePath,
-                    cause: error,
-                });
-            }
-            throw error;
-        }
-
         const fallback = await listWorkspaceExportFallbackEntries({
             root: input.sourcePath,
-            readDirectory: async (directory) => await currentWorkspaceSource().readdir(directory),
+            readDirectory: async (directory) => {
+                try {
+                    return await currentWorkspaceSource().readdir(directory);
+                } catch (error) {
+                    if (directory === input.sourcePath && isIgnorableWorkspaceExportAccessError(error)) {
+                        throw new WorkspaceTransferSourcePathError({ sourcePath: directory, cause: error });
+                    }
+                    throw error;
+                }
+            },
         });
         // A plain folder has no SCM owner to apply the relationship's custom
         // ignores, so the selection owner applies them here (Git exclude syntax).
@@ -343,6 +351,7 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
             }
             candidateEntries = kept;
         }
+        const skippedUnreadableEntries = fallback.unreadableDirectoryPaths.some(relativePath => !ignoreMatcher?.ignores(`${relativePath}/`));
         const entries = await selectWorkspaceTransferContentEntries({
             entries: candidateEntries,
             sourceRoot: input.sourcePath, contentOnly: input.workspaceTransfer.contentOnly, registry });
@@ -351,6 +360,7 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
             selectionSource: 'filesystem',
             ...(excludedPaths.length ? { excludedPaths } : {}),
             ...(fallback.unsupportedFilePaths.length ? { unsupportedFilePaths: fallback.unsupportedFilePaths } : {}),
+            ...(skippedUnreadableEntries ? { skippedUnreadableEntries: true } : {}),
             workspaceIntegrationMetadata: null,
             safeFilterPolicy: entries.length > 0
                 ? await resolveWorkspaceManifestSafeFilterPolicyFromEntries(entries, resolved.registry)

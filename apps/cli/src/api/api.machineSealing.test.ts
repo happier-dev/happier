@@ -281,6 +281,26 @@ async function startAndReadPin(f: Awaited<ReturnType<typeof fixture>>, daemon: S
   return { pin, published: { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(publicKey), installationXWingPublicKey }, installationKeySelfBindingV1 };
 }
 
+it('pins the source of a scheduled copy using the Account root held by a paired computer', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.enroll();
+  f.markUnregistered();
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(f.secret);
+  const credentials: StoredCredentials = { token: f.token, encryption: {
+    type: 'dataKey', machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
+    contentRoot: deriveAccountContentRootV2(f.secret),
+  } };
+  const { published, installationKeySelfBindingV1 } = await startAndReadPin(f, credentials, credentials);
+  expect(installationKeySelfBindingV1).toBeTypeOf('string');
+  const api = await ApiClient.create(credentials);
+  const machine = await f.run(() => api.machineSyncClient({ id: 'receiver', encryptionMode: 'e2ee', encryptionKey: machineKey,
+    encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+  undefined, { resolveCurrentServerIdentityId: () => f.homeId }));
+  await expect(machine.readOwnScheduledProjectFilesSource({ machineId: 'machine', homeId: f.homeId, accountId: f.accountId, credentials }))
+    .resolves.toMatchObject({ machineId: 'machine', installationXWingPublicKey: published.installationXWingPublicKey });
+}, 90_000);
+
 it('accepts a 0.2 computer for sign-in hand-over once the person\'s own device gave it the Account key and it started again', async () => {
   const f = await fixture();
   await f.useHomeProfile();

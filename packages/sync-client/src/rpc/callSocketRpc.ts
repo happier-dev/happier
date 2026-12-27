@@ -1,3 +1,4 @@
+import { SocketRpcWorkflowProjectFilesCopyV1Schema, type SocketRpcWorkflowProjectFilesCopyV1 } from '@happier-dev/protocol/socketRpc';
 import { createRequestOrigin, encodeRequestOrigin, type RequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { resolveSessionBrowserRpcCapabilityV1, resolveSocketRpcSessionAuthorization, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, SocketRpcTimeoutMsSchema } from '@happier-dev/protocol/socketRpc';
@@ -255,6 +256,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   workspaceSyncSourceExecution?: WorkspaceSyncSourceExecutionV1;
   workspaceSyncSeedRouting?: WorkspaceSyncSeedRoutingV1;
   originalActionEnvelope?: ExternalActionRequestEnvelope;
+  workflowProjectFilesCopy?: SocketRpcWorkflowProjectFilesCopyV1;
   signal?: AbortSignal; onIssued?: () => void; requestId?: string;
   retainNativeAnswer?: true;
   origin?: RequestOrigin;
@@ -298,6 +300,11 @@ export async function callSocketRpc<R>(params: Readonly<{
       ? undefined : WorkspaceSyncSourceExecutionV1Schema.parse(params.workspaceSyncSourceExecution);
     const workspaceSyncSeedRouting = params.workspaceSyncSeedRouting === undefined
       ? undefined : WorkspaceSyncSeedRoutingV1Schema.parse(params.workspaceSyncSeedRouting);
+    const workflowProjectFilesCopy = params.workflowProjectFilesCopy === undefined
+      ? undefined : SocketRpcWorkflowProjectFilesCopyV1Schema.parse(params.workflowProjectFilesCopy);
+    if (workflowProjectFilesCopy && (params.target.kind !== 'machine' || params.method !== RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY)) {
+      throw new Error('Project files copy does not match the RPC target');
+    }
     if (workspaceSyncSeedRouting && (params.target.kind !== 'machine' || params.method !== RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE
       || !params.createExternalActionExecution || workspaceSyncSourceRouting
       || workspaceSyncTargetRouting || workspaceSyncSourceWriterTargetRouting || originalActionEnvelope || transferRouting)) {
@@ -352,6 +359,7 @@ export async function callSocketRpc<R>(params: Readonly<{
       ...(workspaceSyncSourceWriterTargetRouting ? { workspaceSyncSourceWriterTargetRouting } : {}),
       ...(workspaceSyncSourceExecution ? { workspaceSyncSourceExecution } : {}),
       ...(workspaceSyncSeedRouting ? { workspaceSyncSeedRouting } : {}),
+      ...(workflowProjectFilesCopy ? { workflowProjectFilesCopy } : {}),
       ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
       // requestId also opts into cancellation custody. Ordinary calls need an
       // observational identity without changing their disconnect semantics.

@@ -6,7 +6,7 @@ import {
   TransferEndpointCandidateSchema,
   type TransferEndpointCandidate,
 } from '@happier-dev/protocol/machines/transfer/transferStream';
-import { bindTransferEnvelope, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindTransferEnvelope, type FiniteTransferRecipient, type TransferEnvelope } from '@happier-dev/transfers';
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { buildDirectPeerTransferEndpointPath } from '@/machines/transfer/directPeerTransport';
 import { isRetryableDirectPeerTransferRequestError } from '@/machines/transfer/directPeerTransport/requestTransfer';
@@ -36,6 +36,7 @@ export type DirectTransferPayloadEnvelope = TransferEnvelope | null;
 type DirectTransferPayloadFileFetcher<T> = (input: Readonly<{
   transferId: string;
   envelope: DirectTransferPayloadEnvelope;
+  recipient?: FiniteTransferRecipient;
   endpointCandidates: readonly TransferEndpointCandidate[];
   destinationPath: string;
   expectedSizeBytes?: number;
@@ -198,6 +199,7 @@ export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
   expectedManifestHash?: string;
   requireCommitment?: boolean;
   createInvalidCommitmentError?: (message: string) => Error;
+  recipient?: FiniteTransferRecipient;
   fetchPayloadFile: DirectTransferPayloadFileFetcher<T>;
   signal?: AbortSignal;
 }>): Promise<T> {
@@ -217,6 +219,7 @@ export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
           transferId: input.transferId, envelope: opened.envelope, endpointCandidates: opened.endpointCandidates, destinationPath: input.destinationPath,
           ...(sizeBytes === undefined ? {} : { expectedSizeBytes: sizeBytes }),
           ...(manifestHash === undefined ? {} : { expectedManifestHash: manifestHash }),
+          ...(input.recipient ? { recipient: input.recipient } : {}),
           ...(input.signal ? { signal: input.signal } : {}),
         });
       } catch (error) {

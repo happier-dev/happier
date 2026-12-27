@@ -28,7 +28,11 @@ afterEach(() => { vi.useRealTimers(); });
 
 type Home = { attempt: number; state: string; heldUntil: number; begun: boolean; reachable: boolean };
 /** A computer that the Home made for one Run. The Home and the steps are stand-ins; the claim is opened for real. */
-async function createComputer(coordinate: (claim: WorkflowClaimForCoordination, home: Home) => Promise<unknown>, canStart: () => boolean = () => true) {
+async function createComputer(
+  coordinate: (claim: WorkflowClaimForCoordination, home: Home) => Promise<unknown>,
+  canStart: () => boolean = () => true,
+  acceptReport: (errorCode?: string | null) => boolean = () => true,
+) {
   const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId: 'account-1', machineId: 'machine-1', installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
     managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1', templateVersion: 4, armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7' };
   const { homeId, accountId, machineId, installationId, managedId, automationRunId: _run, ...plain } = scope;
@@ -60,6 +64,7 @@ async function createComputer(coordinate: (claim: WorkflowClaimForCoordination, 
   });
   const failRun = vi.fn(async (_request: { errorCode?: string | null }) => {
     if (!home.reachable) throw lostConnection();
+    if (!acceptReport(_request.errorCode)) throw answered(403, 'credential_scope_denied');
     if (home.state !== 'claimed' || home.begun) throw answered(404, 'automation_run_not_found_or_not_claimed');
     home.state = 'failed';
   });
@@ -91,6 +96,22 @@ it('ends the Run with the Home\'s own reason when the Home refuses the start', a
   await expect(worker.liveWorkProducer.read()).resolves.toMatchObject({ coverage: 'complete' });
   await vi.advanceTimersByTimeAsync(10 * lease);
   expect(home.attempt).toBe(1);
+});
+
+it('reports an unresolved Copy once to the Home as a content-free refusal', async () => {
+  const reason = 'project_files_copy_unavailable';
+  const { home, failRun } = await createComputer(async () => ({ state: 'failed', reason, admission: 'refused' }));
+  expect(home).toMatchObject({ state: 'failed', attempt: 1 });
+  expect(failRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ errorCode: reason, errorDetailEnvelope: null, attempt: 1 }));
+});
+
+it('records the refused start on a Home that only accepts the earlier reason codes', async () => {
+  const reason = 'project_files_copy_unavailable';
+  const refused = { state: 'failed', reason, admission: 'refused' };
+  const { home, failRun, results } = await createComputer(async () => refused, undefined, code => code === 'target_unavailable');
+  expect(home).toMatchObject({ state: 'failed', attempt: 1 });
+  expect(failRun.mock.calls.map(([report]) => report.errorCode)).toEqual([reason, 'target_unavailable']);
+  expect(results).toEqual([refused]);
 });
 
 it('tells the person that the start failed when the Home\'s answer isn\'t for them', async () => {

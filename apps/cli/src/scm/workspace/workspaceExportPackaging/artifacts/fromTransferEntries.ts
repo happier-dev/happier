@@ -13,6 +13,7 @@ import { hashWorkspaceFile } from '../hashWorkspaceFile';
 export type WorkspaceExportArtifactsWithSourcePathBlobProviderResult = Readonly<{
     manifest: WorkspaceManifest;
     blobProvider: WorkspaceExportBlobProvider;
+    hasProjectContent: boolean;
 }>;
 
 function normalizeRelativePath(value: string): string {
@@ -124,14 +125,19 @@ export async function buildWorkspaceExportArtifactsWithSourcePathBlobProviderFro
     const blobSourcePathsByDigest = new Map<string, string>();
     const blobSourceDisposersByDigest = new Map<string, () => Promise<void> | void>();
     const disposedDigests = new Set<string>();
+    let hasProjectContent = false;
 
     const builtEntries = await mapWithConcurrency(
         params.entries,
         16,
-        async (entry) => await buildWorkspaceExportManifestEntryWithSourcePath({
-            entry,
-            shouldIgnoreAccessError: params.shouldIgnoreAccessError,
-        }),
+        async (entry) => {
+            const built = await buildWorkspaceExportManifestEntryWithSourcePath({
+                entry,
+                shouldIgnoreAccessError: params.shouldIgnoreAccessError,
+            });
+            if (built && !entry.generatedArtifact) hasProjectContent = true;
+            return built;
+        },
     );
 
     for (const manifestEntryWithSourcePath of builtEntries) {
@@ -173,6 +179,7 @@ export async function buildWorkspaceExportArtifactsWithSourcePathBlobProviderFro
 
     return {
         manifest,
+        hasProjectContent,
         blobProvider: {
             getBlobFilePath: (digest) => blobSourcePathsByDigest.get(digest),
             disposeBlobFilePath: async (digest) => {

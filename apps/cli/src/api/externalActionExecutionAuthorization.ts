@@ -937,7 +937,7 @@ export async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine
     installationPublicKey: metadata.installationPublicKey });
 }
 
-function readOwnContentRoot(credentials: StoredCredentials): Readonly<{ accountId: string; contentRoot: Uint8Array }> | null {
+export function readOwnContentRoot(credentials: StoredCredentials): Readonly<{ accountId: string; contentRoot: Uint8Array }> | null {
   const accountId = readAccountIdFromToken(credentials.token);
   const contentRoot = readAccountE2eeCustody(credentials) === 'active'
     ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined;

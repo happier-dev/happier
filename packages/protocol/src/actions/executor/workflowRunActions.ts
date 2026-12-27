@@ -17,7 +17,6 @@ import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import type { SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
-import { readSessionPlacementProjectFilesV1 } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 import type { ActionAutomationWaitV1, ActionAutomationCancelV1, ActionAutomationRunObservationV1 } from './actionAutomationAdmission.js';
 import { isTerminalAutomationRunStateV3 } from '../../automations/automationRunStateV3.js';
 import type { KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
@@ -2206,8 +2205,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         assertRunResourceRestriction({ externalActionTarget: { kind: 'machine', machineId: combinedPlacement.project.machineId,
           project: combinedPlacement.project } }, { machineId: project.machineId, project }, deps.normalizeAbsolutePath);
       }
-      const { projectFiles } = readSessionPlacementProjectFilesV1(preparedWorkspace.workspaceTarget.sessionPlacement,
-        preparedWorkspace.workspaceTarget.projectFiles ?? (managedWorkspace ? undefined : input.managedProjectFiles));
       const controller = readController();
       materialization = { ...materialization, effects: { ...materialization.effects,
         admitSessionAuthority: async target => {
@@ -2344,7 +2341,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(metadata ? { metadata } : {}), source, inputs: resolvedInputs, machineId: projectTarget.machineId,
         ...(subject === undefined ? {} : { subject }),
         executionTarget,
-        workspaceTarget: { ...preparedWorkspace.workspaceTarget, ...(projectFiles ? { projectFiles } : {}) },
+        workspaceTarget: preparedWorkspace.workspaceTarget,
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
           ...(discussionOrigin ? { discussion: discussionOrigin } : {}),
           ...(authenticatedStarter ? { authenticatedStarterV1: authenticatedStarter } : {}),

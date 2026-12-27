@@ -629,6 +629,7 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
           hostComplete={project !== null && controller !== null && !snapshot.retired}
           setRows={<TriggerRunsOnRow target={project} onChange={setProject} testID={`${props.testID}.project`}
             currentUiContextCommandScope={`${props.testID}.project`}
+            copyOnceScheduleWarning
             description={t('workflows.triggers.editor.runsOnDescription')} />}
           onSubmit={async (_value, write, context) => {
             if (!controller || !project || write.trigger?.kind !== 'schedule') throw new Error(t('usage.board.coach.actionFailed'));

@@ -412,6 +412,33 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         }
     });
 
+    it('names the Copy once folder and source computer at the existing switch-on grant', async () => {
+        const home = await createArmingHome();
+        storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        await act(async () => {
+            storage.getState().applyMachines([createMachineFixture({ id: 'm1' })], true,
+                { sourceServerId: home.serverId, sourceAccountId: accountId });
+            storage.getState().markMachineListSettled(home.serverId);
+        });
+        const copyOnceProject = {
+            ...project,
+            sessionPlacement: {
+                ...project.sessionPlacement,
+                projectFiles: { kind: 'copy_once' as const },
+                projectFilesSource: { target: { serverId: homeId, machineId: 'm1' }, directory: '/source/repo' },
+            },
+        };
+        try {
+            const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={copyOnceProject} />);
+            await vi.waitFor(() => expect(row.getTextContent()).toContain(
+                t('workflows.triggers.custody.copyOnceConsent', { folder: '/source/repo', computer: 'tester.local' })));
+            await vi.waitFor(() => expect(row.findByTestId('custody-allow')).not.toBeNull());
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('says before the save which step cannot run in what this Home holds, and turns nothing on there', async () => {
         const home = await createArmingHome();
         storeHostedEscrow(home.serverId, true);

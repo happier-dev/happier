@@ -149,7 +149,16 @@ import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspace
 import { isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedCarrierV1Schema,
     type WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncCommittedCopyPreviewResultV1Schema, WorkspaceSyncCommittedCopyTargetResultV1Schema, WorkspaceSyncCommittedCopyInspectV1Schema, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
-import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { proveMachineRpcAccountRequestV1, readProvenMachineRpcAccountRequestV1, verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import {
+    SocketRpcWorkflowProjectFilesCopyOperandV1Schema,
+    type SocketRpcWorkflowProjectFilesCopyAdmissionV1,
+    type SocketRpcWorkflowProjectFilesCopyV1,
+} from '@happier-dev/protocol/socketRpc';
+import { MachineInstallationBindingV2Schema, readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { verifyArmedWorkflowProjectFilesCopySourceV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { isOwnWorkspaceSyncProjectOpenV1, isWorkspaceSyncPreparationRoot, sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -169,7 +178,7 @@ import { isV2ChangesSyncEnabled } from '@/api/session/sessionChangesSyncOnConnec
 import { createMachineSkillHostService, resolveMachineSkillInstallTarget } from '@/prompts/skills/machineInstall/machineSkillHost';
 import { createMachineSkillActionExecutor } from '@/prompts/skills/machineInstall/machineSkillActionExecutor';
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
-import { createExternalActionMachineRpcExecution, readRecipientMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
+import { createExternalActionMachineRpcExecution, readOwnContentRoot, readRecipientMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
 import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -202,7 +211,7 @@ import { isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncPrepareBetweenResultV1Schema, type WorkspaceSyncPrepareBetweenRequestV1, type WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { decodeBase64, getRandomBytes } from './encryption';
+import { decodeBase64, encodeBase64, getRandomBytes } from './encryption';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { resolveWorkspaceSyncTransportAddress } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
@@ -461,6 +470,8 @@ import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/a
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
 import { attestTeamControllerArmingKeyV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { readPairedAccountSigningKey } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import {
     emitSocketWithAck,
     SocketAckAbortError,
@@ -2401,6 +2412,77 @@ export class ApiMachineClient {
             observeExecution: this.actionOperationRuntime.observeExecution,
             resolveActionExecutor: request => this.hostResourceRoutes?.resolveLauncherActionExecutor?.(request)
                 ?? { execute: async () => ({ ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' }) },
+        });
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY, async (raw, context) => {
+            const { publishAdmittedScheduledProjectFiles, scheduledProjectFilesUnavailable } = await import('@/daemon/workflows/scheduledProjectFilesTransfer');
+            const admission = context?.machineAdmission;
+            const copy = context?.workflowProjectFilesCopyAdmission;
+            const lifecycle = this.lifecycleDependencies.directPeerServerLifecycle;
+            const credentials = this.lifecycleDependencies.installedCredentials;
+            const homeId = await this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+            if (!copy || !admission || !context?.signal || !lifecycle || !credentials || !homeId
+                || readRestrictedMachineCredentialScope(credentials.token) !== undefined
+                || admission.installationId !== this.machineRuntimeInstallationId
+                || copy.receiverMachineId === this.machine.id
+                || admission.custodianAccountId !== await this.readCustodianAccountId(context.signal)) {
+                throw scheduledProjectFilesUnavailable();
+            }
+            const currentness = await this.accountEncryptionCurrentness?.readWitness(context.signal);
+            if (!currentness || currentness.mode !== admission.encryptionMode) throw scheduledProjectFilesUnavailable();
+            let operand: unknown = raw;
+            let recipientPublicKeyBase64: string | undefined;
+            if (currentness.mode === 'e2ee' && copy.receiverManagedId) {
+                if (!raw || typeof raw !== 'object' || Reflect.get(raw, 'kind') !== 'hosted') throw scheduledProjectFilesUnavailable();
+                const binding = MachineInstallationBindingV2Schema.safeParse(Reflect.get(raw, 'binding'));
+                const parsed = SocketRpcWorkflowProjectFilesCopyOperandV1Schema.safeParse(Reflect.get(raw, 'operand'));
+                const actionKeyBase64 = Reflect.get(raw, 'actionKey');
+                const installation = readInstallationIdentityIfExistsSync();
+                if (!binding.success || !parsed.success || typeof actionKeyBase64 !== 'string'
+                    || !installation || installation.installationId !== admission.installationId) throw scheduledProjectFilesUnavailable();
+                const accountId = admission.custodianAccountId;
+                const accountMlDsa65Pk = await readPairedAccountSigningKey({ homeId, accountId, machineId: this.machine.id });
+                if (!accountMlDsa65Pk) throw scheduledProjectFilesUnavailable();
+                const sourceRecipient = { machineId: this.machine.id, installationId: installation.installationId,
+                    installationPublicKey: installation.publicKey, installationXWingPublicKey: await readInstallationXWingPublicKey(installation) };
+                const actionKey = decodeBase64(actionKeyBase64, 'base64');
+                if (actionKey.byteLength !== 32) throw scheduledProjectFilesUnavailable();
+                try {
+                    const verification = await verifyArmedWorkflowProjectFilesCopySourceV1({
+                        arm: { launchFacts: { projectFilesCopySourceRecipient: sourceRecipient } },
+                        actionKey, binding: binding.data, accountMlDsa65Pk,
+                        operand: { input: parsed.data.source, projectFiles: { kind: 'copy_once',
+                            ...(parsed.data.contentPolicy ? { contentPolicy: parsed.data.contentPolicy } : {}) } },
+                        expected: { homeId, accountId, sourceRecipient, runId: copy.runId, managedId: copy.receiverManagedId,
+                            receiverMachineId: copy.receiverMachineId, receiverInstallationId: copy.receiverInstallationId },
+                    });
+                    if (verification.kind !== 'verified') {
+                        if (verification.reason === 'commitment_missing') {
+                            throw Object.assign(new Error('automation_rearm_required'), { code: 'automation_rearm_required' });
+                        }
+                        throw scheduledProjectFilesUnavailable();
+                    }
+                    operand = parsed.data;
+                    recipientPublicKeyBase64 = encodeBase64(verification.receiverXWingPublicKey, 'base64');
+                } finally { actionKey.fill(0); }
+            } else if (currentness.mode === 'e2ee') {
+                const proven = readProvenMachineRpcAccountRequestV1({
+                    machineId: this.machine.id, method: RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY,
+                }, raw);
+                const request = proven.request?.request;
+                const xWing = MachineInstallationXWingPublicKeySchema.safeParse(request?.receiverXWingPublicKey);
+                if (!request || !xWing.success || !isDeepStrictEqual(request.admission, copy)
+                    || !verifyRequesterAccountKeyProofV1({ request: proven.request, proof: proven.proof, accepts: resolveAccountProofKeys(credentials) })) {
+                    throw scheduledProjectFilesUnavailable();
+                }
+                operand = request.operand;
+                recipientPublicKeyBase64 = encodeBase64(decodeBase64(xWing.data, 'base64url'), 'base64');
+            }
+            const parsed = SocketRpcWorkflowProjectFilesCopyOperandV1Schema.safeParse(operand);
+            if (!parsed.success || parsed.data.source.machineId !== this.machine.id || parsed.data.source.serverId !== homeId) {
+                throw scheduledProjectFilesUnavailable();
+            }
+            return await publishAdmittedScheduledProjectFiles({ ...parsed.data, recipientPublicKeyBase64,
+                activeServerDir: configuration.activeServerDir, operationId: copy.operationId, lifecycle, signal: context.signal });
         });
         this.rpcHandlerManager.registerHandler(RPC_METHODS.MACHINES_SECURITY_INSPECT, async (raw, context) => {
             const request = MachineSecurityInspectInputV1Schema.safeParse(raw);
@@ -5646,6 +5728,66 @@ export class ApiMachineClient {
             originalMachineId: b.source.sourceMachineId, accountServerId: b.source.accountServerId,
             requireCurrentAdmission: true, routing: { workspaceSyncSeedRouting },
             ...(input.carrier ? { seedCarrier: input.carrier } : {}) });
+    }
+
+    /** The installed socket carries only the active Run address to the Home. An encrypted operand opens on its source. */
+    async callScheduledProjectFilesCopy(input: Readonly<{
+        sourceMachineId: string;
+        route: SocketRpcWorkflowProjectFilesCopyV1;
+        receiver: SocketRpcWorkflowProjectFilesCopyAdmissionV1;
+        operand: import('@happier-dev/protocol/socketRpc').SocketRpcWorkflowProjectFilesCopyOperandV1;
+        encrypted?: Readonly<{
+            source: Readonly<{ machineId: string; installationId: string; installationPublicKey: string; installationXWingPublicKey: string }>;
+            request: unknown;
+        }>;
+        signal?: AbortSignal;
+    }>): Promise<Readonly<{ result: unknown; carrier: WorkspaceSyncSeedCarrierV1 }>> {
+        const { scheduledProjectFilesUnavailable } = await import('@/daemon/workflows/scheduledProjectFilesTransfer');
+        const socket = this.socket;
+        if (!socket?.connected || this.projectionSchedulingClosed || configuration.activeServerId !== this.machineRuntimeServerId) {
+            throw scheduledProjectFilesUnavailable();
+        }
+        const method = RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY;
+        const content: SocketRpcContent = input.encrypted
+            ? createWorkspaceSyncTargetContent({ destination: input.encrypted.source,
+                recipient: await loadInstallationKeysV1(input.encrypted.source),
+                method: `${input.sourceMachineId}:${method}`, routing: input.receiver })
+            : { mode: 'plain' };
+        let carrier: WorkspaceSyncSeedCarrierV1 | undefined;
+        let sourceOffline = false;
+        try {
+            const result = await callSocketRpc({
+                socket, origin: cliRequestOrigin(), target: { kind: 'machine', id: input.sourceMachineId },
+                method, params: input.encrypted ? input.encrypted.request : input.operand, content,
+                timeoutMs: null, signal: input.signal, workflowProjectFilesCopy: input.route,
+                onResponse: response => {
+                    if (!response || typeof response !== 'object') return;
+                    const parsed = WorkspaceSyncSeedCarrierV1Schema.safeParse(Reflect.get(response, 'workspaceSyncSeedCarrier'));
+                    if (parsed.success) carrier = parsed.data;
+                    const availability = Reflect.get(response, 'machineAvailabilityDiagnostic');
+                    sourceOffline = Reflect.get(response, 'ok') === false && typeof availability === 'object' && availability !== null
+                        && Reflect.get(availability, 'reason') === 'machine_offline';
+                },
+            });
+            if (result && typeof result === 'object' && typeof Reflect.get(result, 'errorCode') === 'string') {
+                throw Object.assign(new Error('Scheduled Project files unavailable'), { code: Reflect.get(result, 'errorCode') });
+            }
+            if (!carrier) throw scheduledProjectFilesUnavailable();
+            return { result, carrier };
+        } catch (error) {
+            if (sourceOffline) throw Object.assign(new Error(WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1), { code: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 });
+            throw error;
+        }
+    }
+
+    async readOwnScheduledProjectFilesSource(input: Readonly<{ machineId: string; homeId: string; accountId: string;
+        credentials: StoredCredentials; signal?: AbortSignal }>) {
+        const own = readOwnContentRoot(input.credentials);
+        if (!own || own.accountId !== input.accountId) return null;
+        const machine = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl,
+            () => readPublishedMachineRow(input.machineId, input.credentials, { signal: input.signal, includeAccessClass: true }));
+        return machine?.id === input.machineId && (!machine.access || machine.access.custodian.accountId === input.accountId)
+            ? readOwnMachineRecipientV1({ ...own, homeId: input.homeId, machine }) : null;
     }
 
     private async callWorkspaceSyncPhysicalMachineRpc(input: Readonly<{

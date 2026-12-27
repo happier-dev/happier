@@ -81,8 +81,9 @@ export function needsEnrolledSessionProjectFilesOpenV1(input: Readonly<{
     || source.target.serverId !== input.executionTarget.serverId);
 }
 
-export function buildSessionProjectFilesSourceOpenInputV1(placement: SessionPlacementSelectionV1): OpenProjectInputV1 | null {
-  const { projectFilesSource: source } = readSessionPlacementProjectFilesV1(placement);
+export function buildSessionProjectFilesSourceOpenInputV1(placement: SessionPlacementSelectionV1,
+  projectFiles?: SessionProjectFilesV1): OpenProjectInputV1 | null {
+  const { projectFilesSource: source } = readSessionPlacementProjectFilesV1(placement, projectFiles);
   if (!source) return null;
   if ('workspace' in source) {
     const { workspace } = source;
@@ -95,6 +96,29 @@ export function buildSessionProjectFilesSourceOpenInputV1(placement: SessionPlac
   return OpenProjectInputV1Schema.parse({
     ...source.target, source: { kind: 'folder', path: source.directory }, materialization: { kind: 'attach' },
   });
+}
+
+/**
+ * The one source operand a saved Workflow may use for an unattended plain copy: the selected folder attachment and
+ * its effective copy policy. Managed workspaces and clone-source opens have their own reviewed-child authority.
+ */
+export type SessionProjectFilesCopySourceOperandV1 = Readonly<{
+  input: OpenProjectInputV1;
+  projectFiles: Extract<SessionProjectFilesV1, { kind: 'copy_once' }>;
+}>;
+
+export function readSessionProjectFilesCopySourceOperandV1(input: Readonly<{
+  placement?: SessionPlacementSelectionV1;
+  /** Trusted preset default when the authored placement left this choice absent. */
+  projectFiles?: SessionProjectFilesV1;
+}>): SessionProjectFilesCopySourceOperandV1 | null {
+  if (!input.placement) return null;
+  const { projectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(input.placement, input.projectFiles);
+  if (projectFiles?.kind !== 'copy_once' || !projectFilesSource || 'workspace' in projectFilesSource) return null;
+  const source = buildSessionProjectFilesSourceOpenInputV1(input.placement, input.projectFiles);
+  return source?.source.kind === 'folder' && source.materialization.kind === 'attach' && source.cloneSource === undefined
+    ? { input: source, projectFiles }
+    : null;
 }
 
 /** Source attachment has its own Machine admission; destination spawn grants no source reads.

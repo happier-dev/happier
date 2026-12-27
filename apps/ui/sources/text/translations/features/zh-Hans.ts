@@ -24662,6 +24662,7 @@ const zhHans: WorkflowTriggersCopy = {
         heldByHappierDescription: "你的电脑离线时由 Happier 运行。传输过程受 TLS 保护。Happier 可以读取运行所需的内容。",
         heldByThisHome: "由此 Home 保管",
         heldByThisHomeDescription: "你的电脑离线时由此 Home 运行。传输过程受 TLS 保护。运营此 Home 的人可以读取运行所需的内容。",
+        copyOnceConsent: ({ folder, computer }) => `此计划开始时，“复制一次”会从 ${computer} 带入“${folder}”。`,
         turnOffPending: {
             title: "尚未关闭",
             reason: "此 Home 不会再启动此工作流。本应运行它的服务尚未确认它已关闭。请重试。",
@@ -26164,6 +26165,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         workspaceUnavailable: "所选文件夹在此机器上不存在或无法访问。请选择可访问的文件夹。",
         workspaceConflict: "所选文件夹已不再匹配此工作区。请重新选择工作区。",
         committedRevisionUnavailable: "此工作流需要已提交的仓库版本。请提交项目，或选择已有提交的仓库。",
+        projectFilesCopyUnavailable: "本次运行未能通过“复制一次”带入文件夹。请选择“Git 克隆”，或选择“无文件夹”以在不带文件的情况下运行。",
         waitSelfDependency: '这会让工作流等待启动它的那个对话。',
         updateRequired: '运行它的机器需要更新的 Happier 才能接受这一步。',
         ineligible: '该运行已经继续往下走了，所以这一步不再可行。',

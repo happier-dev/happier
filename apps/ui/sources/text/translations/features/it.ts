@@ -24786,6 +24786,7 @@ const it: WorkflowTriggersCopy = {
         heldByHappierDescription: "Happier lo esegue mentre i tuoi computer sono offline. Protetto da TLS in transito. Happier può leggere ciò che serve per eseguirlo.",
         heldByThisHome: "Custodito da questo Home",
         heldByThisHomeDescription: "Questo Home lo esegue mentre i tuoi computer sono offline. Protetto da TLS in transito. Chi gestisce questo Home può leggere ciò che serve per eseguirlo.",
+        copyOnceConsent: ({ folder, computer }) => `Quando questa pianificazione si avvia, «Copia una volta» porterà «${folder}» da ${computer}.`,
         turnOffPending: {
             title: "Non ancora disattivato",
             reason: "Questo Home non avvia più questo workflow. Il servizio che lo eseguirebbe non ha ancora confermato che è disattivato. Riprova.",
@@ -26288,6 +26289,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         workspaceUnavailable: "La cartella selezionata non esiste o non è accessibile su questa macchina. Scegli una cartella accessibile.",
         workspaceConflict: "La cartella selezionata non corrisponde più a questo spazio di lavoro. Seleziona di nuovo lo spazio di lavoro.",
         committedRevisionUnavailable: "Questo workflow richiede una revisione del repository con un commit. Crea un commit del progetto o scegli un repository che ne contenga uno.",
+        projectFilesCopyUnavailable: "Questa esecuzione non è riuscita a importare la cartella con «Copia una volta». Scegli «Clone Git» oppure «Nessuna cartella» per eseguire il workflow senza file.",
         waitSelfDependency: 'Così il flusso di lavoro resterebbe in attesa della conversazione che lo ha avviato.',
         updateRequired: 'La macchina che lo esegue ha bisogno di un Happier più recente per accettare questo passaggio.',
         ineligible: 'Questa esecuzione è andata avanti, quindi non è più possibile.',

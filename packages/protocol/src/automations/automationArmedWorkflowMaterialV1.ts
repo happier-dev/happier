@@ -13,7 +13,7 @@ import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretRe
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/sessionAgentStartAllowListsV1.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
-import { deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '../crypto/keyDerivation.js';
+import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
@@ -29,8 +29,9 @@ import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
 import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '../auth/accountApiTokenCredentialV1.js';
 import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
-import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
+import { MachineInstallationBindingV1Schema, readMachineInstallationDelegationContextV1, verifyMachineInstallationBindingV1,
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
+import { MachineInstallationPublicIdentityV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
 import { MachineSetupV1Schema } from '../machines/managed/machineSetupV1.js';
 import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetV1 } from '../machines/managed/managedMachinePresetV1.js';
@@ -45,8 +46,10 @@ import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../prompts/roles/
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import type { HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
 import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
+import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readSessionProjectFilesCopySourceOperandV1,
+  type SessionProjectFilesCopySourceOperandV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
-import { commitArmedActionsV1 } from './armedActionCommitmentV1.js';
+import { commitArmedActionOperandV1, commitArmedActionsV1, isArmedActionOperandCommittedV1 } from './armedActionCommitmentV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
   type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
@@ -67,6 +70,13 @@ function requireCompleteSettingsObject<T extends z.ZodMiniObject>(schema: T) {
 
 const dataKeySchema = z.string().check(z.refine(value => readCanonicalPaddedBase64DecodedLength(value) === 32));
 
+/** The Account content-root-bound recipient the source uses only to seal an approved copy. */
+export const ArmedWorkflowProjectFilesCopySourceRecipientV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineInstallationPublicIdentityV1Schema.shape,
+  installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+}));
+export type ArmedWorkflowProjectFilesCopySourceRecipientV1 = z.infer<typeof ArmedWorkflowProjectFilesCopySourceRecipientV1Schema>;
+
 export const WorkflowMaterializationLaunchFactsSchema = lazyZodSchema(() => z.strictObject({
   policy: requireCompleteSettingsObject(SessionAgentSpawnPolicyV1StrictSchema),
   workDepthLimit: z.number().check(z.int(), z.nonnegative()),
@@ -79,6 +89,8 @@ export const WorkflowMaterializationLaunchFactsSchema = lazyZodSchema(() => z.st
   actionChoices: z.optional(ActionsSettingsV1Schema),
   /** Proves to the Home, for one Action at a time, that this start holds it. It never leaves the sealed start. */
   actionKeySeed: z.optional(dataKeySchema),
+  /** The verified source installation key. Kept only in sealed material so the Home never learns the selected folder. */
+  projectFilesCopySourceRecipient: z.optional(ArmedWorkflowProjectFilesCopySourceRecipientV1Schema),
 }));
 export type WorkflowMaterializationLaunchFacts = z.infer<typeof WorkflowMaterializationLaunchFactsSchema>;
 
@@ -300,7 +312,44 @@ export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
   scopedPreset?: ArmedWorkflowRunMaterialV1['scopedPreset'];
   hostedWakeCredential?: ArmedWorkflowRunMaterialV1['hostedWakeCredential'];
   signIns?: ArmedWorkflowRunMaterialV1['signIns'];
+  /** Resolved from `readOwnMachineRecipientV1` while the person saves a plain copy-once source. */
+  projectFilesCopySourceRecipient?: ArmedWorkflowProjectFilesCopySourceRecipientV1;
 }>;
+
+/**
+ * The one exact Projects Open child operand a copy-once arm may commit. It uses
+ * the preset's private default only when it is the exact saved placement's
+ * preset.
+ */
+export function readArmedWorkflowProjectFilesCopySourceOperandV1(
+  material: Pick<ArmedWorkflowRunMaterialV1, 'definition' | 'scopedPreset'>,
+): SessionProjectFilesCopySourceOperandV1 | null {
+  const placement = material.definition.workspace?.sessionPlacement;
+  if (placement?.kind === 'pool') return null;
+  const preset = material.scopedPreset;
+  const inherited = placement?.kind === 'preset' && preset !== undefined && placement.homeId === preset.homeId && placement.presetId === preset.id
+    && placement.projectFiles === undefined ? preset.content.projectFiles : undefined;
+  return readSessionProjectFilesCopySourceOperandV1({ placement, projectFiles: inherited });
+}
+
+/** Restricted guests cannot resolve an omitted file choice from the private preset. */
+export function readHostedArmedWorkflowProjectFilesCopySourceOperandV1(
+  material: Pick<ArmedWorkflowRunMaterialV1, 'definition' | 'scopedPreset'>,
+): SessionProjectFilesCopySourceOperandV1 | null {
+  const placement = material.definition.workspace?.sessionPlacement;
+  const preset = material.scopedPreset;
+  if (placement?.kind !== 'preset' || !preset?.copyDataKey || placement.homeId !== preset.homeId
+    || placement.presetId !== preset.id || placement.projectFiles?.kind !== 'copy_once') return null;
+  const operand = readArmedWorkflowProjectFilesCopySourceOperandV1(material);
+  return operand?.input.serverId === preset.homeId ? operand : null;
+}
+
+function hasExactArmedWorkflowProjectFilesCopySourceRecipientV1(material: Pick<ArmedWorkflowRunMaterialV1,
+  'definition' | 'scopedPreset' | 'launchFacts'>): boolean {
+  const operand = readHostedArmedWorkflowProjectFilesCopySourceOperandV1(material);
+  const recipient = material.launchFacts.projectFilesCopySourceRecipient;
+  return operand ? recipient?.machineId === operand.input.machineId : recipient === undefined;
+}
 
 /** Project the exact Workflow definition and Home census admitted for the selected preset. */
 export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRunMaterialV1Input): ArmedWorkflowRunMaterialV1 | null {
@@ -319,7 +368,8 @@ export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRun
     definition: definition.content,
     ...(input.workflowCopy ? { workflowCopy: input.workflowCopy } : {}),
     ...(input.roles ? { roles: input.roles } : {}),
-    launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
+    launchFacts: { ...projectArmedWorkflowLaunchFactsV1(input.settings),
+      ...(input.projectFilesCopySourceRecipient ? { projectFilesCopySourceRecipient: input.projectFilesCopySourceRecipient } : {}) },
     runKeySeed,
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId,
       ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness, ownerWriteRecipient: runKeyCensus.ownerWriteRecipient },
@@ -327,7 +377,7 @@ export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRun
     ...(hostedWakeCredential ? { hostedWakeCredential } : {}),
     ...(input.signIns ? { signIns: input.signIns } : {}),
   });
-  return material.success ? material.data : null;
+  return material.success && hasExactArmedWorkflowProjectFilesCopySourceRecipientV1(material.data) ? material.data : null;
 }
 
 function readJsonPlaintext(plaintext: Uint8Array): unknown {
@@ -421,14 +471,92 @@ async function signArmDelegation(input: ArmAuthoring, scope: RestrictedArmingDel
     ? signed.data : null;
 }
 
+/** Derive only the source-child proof key from the arm key the receiver already has. */
+export function deriveArmedWorkflowProjectFilesCopySourceKeyV1(actionKeySeed: Uint8Array): Uint8Array {
+  return deriveArmedActionKeyV1(actionKeySeed, SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.action);
+}
+
+export type ArmedWorkflowProjectFilesCopySourceVerificationV1 =
+  | Readonly<{ kind: 'verified'; receiverXWingPublicKey: Uint8Array; projectFiles: SessionProjectFilesCopySourceOperandV1['projectFiles'] }>
+  | Readonly<{ kind: 'refused'; reason: 'commitment_missing' | 'commitment_invalid' | 'receiver_binding_invalid' | 'source_recipient_invalid' }>;
+
+/**
+ * Source-side admission for one unattended plain copy. It authenticates the receiver from its V2 binding, then uses
+ * the Account-signed arm commitment to admit only the exact saved folder attachment and copy policy.
+ */
+export async function verifyArmedWorkflowProjectFilesCopySourceV1(input: Readonly<{
+  arm: Readonly<{ launchFacts: Pick<WorkflowMaterializationLaunchFacts, 'projectFilesCopySourceRecipient'> }>;
+  actionKey: Uint8Array;
+  operand: SessionProjectFilesCopySourceOperandV1;
+  binding: unknown;
+  /** The source's trusted current Account signing key, never a key supplied by the Home or receiver. */
+  accountMlDsa65Pk: string;
+  expected: Readonly<{
+    homeId: string;
+    accountId: string;
+    sourceRecipient: ArmedWorkflowProjectFilesCopySourceRecipientV1;
+    runId: string;
+    managedId: string;
+    receiverMachineId: string;
+    receiverInstallationId: string;
+  }>;
+}>): Promise<ArmedWorkflowProjectFilesCopySourceVerificationV1> {
+  const { operand, expected } = input;
+  const sourceRecipient = input.arm.launchFacts.projectFilesCopySourceRecipient;
+  if (!sourceRecipient || sourceRecipient.machineId !== expected.sourceRecipient.machineId
+    || sourceRecipient.installationId !== expected.sourceRecipient.installationId
+    || sourceRecipient.installationPublicKey !== expected.sourceRecipient.installationPublicKey
+    || sourceRecipient.installationXWingPublicKey !== expected.sourceRecipient.installationXWingPublicKey
+    || operand.input.serverId !== expected.homeId || operand.input.machineId !== expected.sourceRecipient.machineId
+    || operand.input.source.kind !== 'folder' || operand.input.materialization.kind !== 'attach' || operand.input.cloneSource !== undefined
+    || operand.projectFiles.kind !== 'copy_once') {
+    return { kind: 'refused', reason: 'source_recipient_invalid' };
+  }
+  const delegated = readMachineInstallationDelegationContextV1(input.binding, {
+    runId: expected.runId, managedId: expected.managedId,
+  });
+  if (!delegated || delegated.scope.homeId !== expected.homeId || delegated.scope.accountId !== expected.accountId
+    || delegated.scope.machineId !== expected.receiverMachineId || delegated.scope.installationId !== expected.receiverInstallationId) {
+    return { kind: 'refused', reason: 'receiver_binding_invalid' };
+  }
+  const verified = await verifyMachineInstallationBindingV1({
+    binding: input.binding,
+    expected: { v: 1, homeId: delegated.scope.homeId, accountId: delegated.scope.accountId,
+      machineId: delegated.scope.machineId, installationId: delegated.scope.installationId,
+      installationEd25519Pk: delegated.scope.installationEd25519Pk, installationXWingPk: delegated.scope.installationXWingPk },
+    accountMlDsa65Pk: input.accountMlDsa65Pk, delegated,
+  });
+  if (!verified || verified.v !== 2) return { kind: 'refused', reason: 'receiver_binding_invalid' };
+  const commitment = isArmedActionOperandCommittedV1(verified.delegation,
+    SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.action, input.actionKey, operand);
+  if (commitment === 'missing') return { kind: 'refused', reason: 'commitment_missing' };
+  if (commitment !== 'verified') return { kind: 'refused', reason: 'commitment_invalid' };
+  return { kind: 'verified', receiverXWingPublicKey: decodeBase64(verified.installationXWingPk, 'base64url'),
+    projectFiles: operand.projectFiles };
+}
+
 /** A new seed at every save, so a key from an older start proves nothing about this one. */
 function commitArmActions(material: ArmedWorkflowRunMaterialV1, randomBytes: ArmAuthoring['randomBytes']) {
   const actionIds = listArmedWorkflowActionIdsV1(material);
-  if (actionIds.length === 0) return { material };
+  const sourceOperand = readArmedWorkflowProjectFilesCopySourceOperandV1(material);
+  if (actionIds.length === 0 && !sourceOperand) return { material };
   const seed = randomBytes(32);
   try {
+    let sourceCommitment: string | undefined;
+    if (sourceOperand) {
+      const sourceActionKey = deriveArmedWorkflowProjectFilesCopySourceKeyV1(seed);
+      try {
+        sourceCommitment = commitArmedActionOperandV1(material.scope, SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.action,
+          sourceActionKey, sourceOperand);
+      } finally {
+        sourceActionKey.fill(0);
+      }
+    }
     return { material: { ...material, launchFacts: { ...material.launchFacts, actionKeySeed: encodeBase64(seed) } },
-      actionCommitments: commitArmedActionsV1(material.scope, actionIds, seed) };
+      actionCommitments: [
+        ...commitArmedActionsV1(material.scope, actionIds, seed),
+        ...(sourceCommitment ? [sourceCommitment] : []),
+      ].sort() };
   } finally {
     seed.fill(0);
   }
@@ -448,6 +576,8 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
   const { recipient } = await requireOwnAccountSealRecipientV1({ homeId, signedXWingRecipient: requesterBinding,
     own: { accountId, xWingPublicKey: input.requesterXWingPublicKey } });
   if (!matchesArmedWorkflowRunMaterial(parsed.data, parsed.data.scope, recipient)) return null;
+  if (input.kind === 'hosted-workflow' ? !hasExactArmedWorkflowProjectFilesCopySourceRecipientV1(parsed.data)
+    : parsed.data.launchFacts.projectFilesCopySourceRecipient !== undefined) return null;
   const { material, actionCommitments } = commitArmActions(parsed.data, input.randomBytes);
   const fields = { v: 1 as const, homeId, automationId, templateVersion, armingGrantId, resources };
   const commonScope = { v: 1 as const, ...material.scope, resources, ...(actionCommitments ? { actionCommitments } : {}),
@@ -676,6 +806,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
   runId: string;
   accountCurrentness: RestrictedWorkflowFirstStart['accountCurrentness'];
   trigger?: ArmedRunTrigger;
+  hostedScheduledReceiverMachineId?: string;
   randomBytes: (length: number) => Uint8Array;
   use: (claim: RestrictedWorkflowFirstStart) => Promise<T>;
 }>): Promise<T | null> {
@@ -696,9 +827,14 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
         publicKey: decodeBase64(ownerWriteRecipient.publicKey), bindingFingerprint: ownerWriteRecipient.bindingFingerprint } },
       purpose: 'workflow-run', dataKey: runDataKey, randomBytes,
     });
+    const { projectFilesCopySourceRecipient, ...launchFacts } = material.launchFacts;
+    const remoteCopy = input.hostedScheduledReceiverMachineId && projectFilesCopySourceRecipient
+      && projectFilesCopySourceRecipient.machineId !== input.hostedScheduledReceiverMachineId
+      && readHostedArmedWorkflowProjectFilesCopySourceOperandV1({ definition: material.definition, scopedPreset });
     return await input.use({
       v: 1, accountId, automationId, templateVersion, armingGrantId, runId, automationRunId: runId, accountCurrentness,
-      definition: material.definition, launchFacts: material.launchFacts,
+      definition: material.definition, launchFacts: { ...launchFacts,
+        ...(remoteCopy ? { projectFilesCopySourceRecipient } : {}) },
       ...(material.workflowCopy ? { workflowCopy: material.workflowCopy } : {}),
       ...(material.roles ? { roles: material.roles } : {}),
       ...('launchProfiles' in material && material.launchProfiles ? { launchProfiles: material.launchProfiles } : {}),

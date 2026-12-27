@@ -429,6 +429,8 @@ export type WorkspaceCheckoutRealizationResult = Readonly<{
 export type WorkspaceTransferEntry = Readonly<{
     relativePath: string;
     sourcePath: string;
+    /** Backend-generated checkout data rather than a path selected from the project. */
+    generatedArtifact?: true;
 }>;
 
 export type WorkspaceTransferMetadata = Readonly<Record<string, unknown>>;
@@ -449,6 +451,8 @@ export type WorkspaceTransferResult = Readonly<{
     entries: readonly WorkspaceTransferEntry[];
     /** Exact omitted file paths, including supplied baseline candidates that remain Git-ignored. */
     excludedPaths?: readonly string[];
+    /** The selected project content was empty after the backend skipped unreadable paths. */
+    emptyAfterUnreadableSkips?: true;
     metadata?: WorkspaceTransferMetadata | null;
 }>;
 
