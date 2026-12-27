@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { ScmCredentialFreeRepositorySelectorV1Schema, type ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protocol/scm/repositoryClone';
@@ -73,15 +74,19 @@ export async function readGithubRepositoryDirectory(input: Readonly<{
     };
 }
 
+export function filterConnectedGithubAccounts(listed: AccountProfile['connectedAccountsV4']) {
+    return listed.filter(account => account.status === 'connected'
+        && account.authenticationModeId !== GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID
+        && account.ref.service.pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId
+        && account.ref.service.localId === GITHUB_CONNECTED_ACCOUNT_SERVICE.localId);
+}
+
 /** The Account's connected GitHub accounts that can read a directory (an App installation only serves its Channel): the active Account's own profile, or a read of the selected Home's. */
 export function useConnectedGithubAccounts(scope: ServerAccountScope | null, profileMatchesTarget: boolean) {
     const profileAccounts = useProfile(profile => profile.connectedAccountsV4 ?? [], ['connectedAccountsV4']);
     const background = useScopedConnectedAccounts(scope, Boolean(scope && !profileMatchesTarget));
     // Signed-out accounts keep their number, so a name here is the same as in Settings.
     const listed = profileMatchesTarget ? profileAccounts : background.accounts;
-    const connected = React.useMemo(() => scope ? listed.filter(account => account.status === 'connected'
-        && account.authenticationModeId !== GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID
-        && account.ref.service.pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId
-        && account.ref.service.localId === GITHUB_CONNECTED_ACCOUNT_SERVICE.localId) : [], [listed, scope]);
+    const connected = React.useMemo(() => scope ? filterConnectedGithubAccounts(listed) : [], [listed, scope]);
     return { listed, connected, background };
 }

@@ -15,7 +15,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/dom
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
-import { githubRepositorySelector, readGithubRepositoryDirectory, repositoryDirectoryFailure, useConnectedGithubAccounts } from '@/components/projects/sources/githubRepositoryDirectory';
+import { filterConnectedGithubAccounts, githubRepositorySelector, readGithubRepositoryDirectory, repositoryDirectoryFailure, useConnectedGithubAccounts } from '@/components/projects/sources/githubRepositoryDirectory';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
 import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
@@ -129,15 +129,20 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             kind: 'github', deployment: 'https://github.com', repository: nameWithOwner });
         return { id: `project-account:${choice.id}`, title: choice.label, sections: [{
             kind: 'dynamic', id: `project-sources:${choice.id}`,
-            resolverKey: JSON.stringify([scope, choice.source, connectedAccounts.map(account => account.ref)]),
+            resolverKey: JSON.stringify([scope, choice.source,
+                props.profileMatchesTarget ? connectedAccounts.map(account => account.ref) : null]),
             retryLabel: t('common.retry'),
             async resolve(_input, signal) {
-                if (!props.profileMatchesTarget && backgroundAccounts.status !== 'ready') {
-                    throw repositoryDirectoryFailure(backgroundAccounts.errorCode ?? 'profile_unavailable');
+                const background = props.profileMatchesTarget ? null : await backgroundAccounts.read();
+                if (signal.aborted) return { options: [] };
+                if (background && background.status !== 'ready') {
+                    throw repositoryDirectoryFailure(background.errorCode ?? 'profile_unavailable');
                 }
+                const listed = background?.accounts ?? listedAccounts;
+                const connected = background ? filterConnectedGithubAccounts(listed) : connectedAccounts;
                 const context = { surface: 'ui' as const, authority: 'present_user' as const,
                     actionCaller: { kind: 'host' as const }, signal };
-                const accountMatches = await Promise.all(connectedAccounts.map(async account => {
+                const accountMatches = await Promise.all(connected.map(async account => {
                     const matches: Readonly<{ label: string; value: CloudCodeRepositoryChoice }>[] = [];
                     let cursor: string | undefined;
                     do {
@@ -146,7 +151,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                         if (!page) return [];
                         if (page.partial) throw repositoryDirectoryFailure('github_repository_directory_partial');
                         const label = presentQualifiedConnectedAccountTarget({
-                            target: { kind: 'account', account: account.ref }, accounts: listedAccounts,
+                            target: { kind: 'account', account: account.ref }, accounts: listed,
                             groups: [], labelsByKey, serviceTitle: t('settings.github'), presentIdentity: present,
                             serviceNamedBySurface: true,
                         }).primaryLabel;
