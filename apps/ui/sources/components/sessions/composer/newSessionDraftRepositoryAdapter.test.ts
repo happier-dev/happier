@@ -91,6 +91,37 @@ function cataloguedNewSessionAuthoring(
 }
 
 describe('newSessionDraftRepositoryAdapter', () => {
+    it('reopens the selected workspace after switching from a managed directory', async () => {
+        const draftId = '00000000-0000-4000-8000-000000001083';
+        const address = { kind: 'newSession', draftId } as const;
+        writeNewSessionDraftToRepository({ scope, draftId, draft: authoringDraft({
+            directoryKind: 'managed',
+            executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId: 'machine-b' } },
+            selectedPath: '',
+        }) });
+        await flushSessionDraft({ scope, address });
+        const before = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(before?.directoryKind).toBe('managed');
+        if (!before) throw new Error('Missing draft');
+
+        writeNewSessionAuthoringDraftToRepository({
+            scope, draftId,
+            draft: { ...before, directoryKind: 'path', selectedPath: '/repo' },
+        });
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+
+        const reopened = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(reopened?.selectedPath).toBe('/repo');
+        if (!reopened) throw new Error('Missing reopened draft');
+        expect(reopened.directoryKind).not.toBe('managed');
+        const launch = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened),
+            creationKey: 'manual:workspace', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        });
+        expect(launch.directory).toMatchObject({ kind: 'path', path: '/repo' });
+    });
+
     it.each(['custom:removed', null, undefined])('retains the source approval profile through durable same-setup custody and Session birth (%s)', async (approvalProfileId) => {
         const draftId = approvalProfileId === undefined ? '00000000-0000-4000-8000-000000001032'
             : approvalProfileId === null ? '00000000-0000-4000-8000-000000001031'

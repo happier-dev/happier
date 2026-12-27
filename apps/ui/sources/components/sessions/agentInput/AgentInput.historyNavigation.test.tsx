@@ -798,6 +798,42 @@ describe('AgentInput (history navigation)', () => {
     expect(mocks.historyReset).not.toHaveBeenCalled();
   });
 
+  it.each(['MacIntel', 'Win32'])('only sends ordinary text and the next queued message when steering is unavailable on %s', async (webPlatform) => {
+    const { AgentInput } = await import('./AgentInput');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { decideSessionMessageDelivery, resolveSessionComposerSendActions } = await import('@/sync/domains/session/control/submitMode');
+    const baseSession = createSessionFixture();
+    const session = createSessionFixture({
+      active: true, latestTurnStatus: 'in_progress', pendingVersion: 2,
+      metadata: { ...baseSession.metadata!, version: '999.0.0' },
+      agentState: { capabilities: { inFlightSteerSupported: false, inFlightSteerAvailable: false } },
+    });
+    const options = { session, configuredMode: 'agent_queue' as const };
+    const composer = (value: string) => <AgentInput sessionId={session.id} value={value}
+      placeholder="Type" onChangeText={mocks.onChangeText} onSend={mocks.onSend} canSendNextQueued
+      alternateSendMode={resolveSessionComposerSendActions(options).alternateMode}
+      autocompleteKinds={[]} autocompleteSuggestions={async () => []} />;
+    const key = { key: 'Enter', platformOS: 'web', webPlatform,
+      metaKey: webPlatform === 'MacIntel', ctrlKey: webPlatform === 'Win32' };
+    const screen = await renderScreen(composer('Check the workspace'));
+    try {
+      await act(async () => { findMultiTextInput(screen).props.onKeyPress?.(key); });
+      expect(mocks.onSend).toHaveBeenCalledExactlyOnceWith(undefined);
+
+      mocks.onSend.mockClear();
+      await act(async () => { screen.pressByTestId('session-composer-send'); });
+      expect(mocks.onSend).toHaveBeenCalledExactlyOnceWith(undefined);
+      expect(decideSessionMessageDelivery(options).requestedAction).toEqual({ v: 1, kind: 'enqueue' });
+    } finally { await screen.unmount(); }
+
+    mocks.onSend.mockClear();
+    const empty = await renderScreen(composer(''));
+    try {
+      await act(async () => { findMultiTextInput(empty).props.onKeyPress?.(key); });
+      expect(mocks.onSend).toHaveBeenCalledExactlyOnceWith({ deliveryIntent: 'agent_queue', sendNextQueued: true });
+    } finally { await empty.unmount(); }
+  });
+
   it.each(['agent_queue', 'server_pending'] as const)('uses the resolved %s alternative for a typed draft', async (alternateSendMode) => {
     const { AgentInput } = await import('./AgentInput');
     const screen = await renderScreen(<AgentInput sessionId="s1" value="draft" placeholder="p"

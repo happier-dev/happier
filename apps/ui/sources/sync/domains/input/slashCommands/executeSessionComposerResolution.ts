@@ -1,5 +1,5 @@
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { SIDE_QUESTION_START_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 
@@ -119,6 +119,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
   openGoalControls?: () => void;
   setSessionGoal?: SetSessionGoal;
   clearSessionGoal?: ClearSessionGoal;
+  throwOnActionRefusal?: boolean;
   modalAlert: (title: string, message: string) => void;
 }>): Promise<boolean> {
   const accountScope = args.accountLifetime
@@ -135,6 +136,14 @@ export async function executeSessionComposerResolution(args: Readonly<{
       serverId: accountScope.serverId,
       expectedAccountId: accountScope.accountId,
     } : {}),
+  };
+
+  const throwActionRefusal = (result: ActionExecuteFailure, message: string): never => {
+    throw Object.assign(createActionExecuteFailureError(result), { message });
+  };
+  const reportActionRefusal = (result: ActionExecuteResult, title: string, message: string): void => {
+    if (args.throwOnActionRefusal && !result.ok) throwActionRefusal(result, message);
+    args.modalAlert(title, message);
   };
 
   if (args.resolved.kind === 'goal') {
@@ -233,6 +242,10 @@ export async function executeSessionComposerResolution(args: Readonly<{
     });
     if (outcome.kind === 'retired' || !isAccountCurrent()) return true;
     if (outcome.kind === 'refused') {
+      if (args.throwOnActionRefusal) {
+        const message = resolveActionExecutionFailureMessage(outcome.failure, t('common.error'));
+        throwActionRefusal(outcome.failure, message ?? t('common.error'));
+      }
       restorePreviousComposerSnapshot(args);
       return true;
     }
@@ -256,7 +269,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const error = resolveActionExecutionFailureMessage(result, t('common.error'));
     if (error) {
       restorePreviousComposerSnapshot(args);
-      args.modalAlert(t('common.error'), error);
+      reportActionRefusal(result, t('common.error'), error);
       return true;
     }
     args.clearSemanticDraftValues?.();
@@ -272,7 +285,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const resetError = resolveActionExecutionFailureMessage(reset, 'Failed to reset voice');
     if (resetError) {
       restorePreviousComposerSnapshot(args, previousMessage);
-      args.modalAlert('Error', resetError);
+      reportActionRefusal(reset, 'Error', resetError);
       return true;
     }
     args.clearSemanticDraftValues?.();
@@ -289,7 +302,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
   if (actionId === 'ui.pet.choose') {
     const result = await args.actionExecutor.execute('ui.pet.choose', {}, ctx);
     const error = resolveActionExecutionFailureMessage(result, t('common.error'));
-    if (error) { args.modalAlert(t('common.error'), error); return true; }
+    if (error) { reportActionRefusal(result, t('common.error'), error); return true; }
     clearAcceptedComposer(args);
     return true;
   }
@@ -335,7 +348,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const startError = resolveActionExecutionFailureMessage(started, 'Failed to start execution run');
     if (startError) {
       restorePreviousComposerSnapshot(args, previousMessage);
-      args.modalAlert('Error', startError);
+      reportActionRefusal(started, 'Error', startError);
       return true;
     }
     args.clearSemanticDraftValues?.();
@@ -383,7 +396,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const startError = resolveActionExecutionFailureMessage(started, 'Failed to start execution run');
     if (startError) {
       restorePreviousComposerSnapshot(args, previousMessage);
-      args.modalAlert('Error', startError);
+      reportActionRefusal(started, 'Error', startError);
       return true;
     }
     args.clearSemanticDraftValues?.();

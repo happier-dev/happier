@@ -164,7 +164,7 @@ export function resolveComposerSendShortcutAction(
 }
 
 export function buildComposerSendShortcutLabels(input: ComposerShortcutSettings & Readonly<{
-    alternateMode: MessageSendMode;
+    alternateMode: MessageSendMode | null;
     permissionRedirect?: PermissionRedirectShortcuts;
     platformOS?: string;
     webPlatform?: string;
@@ -174,9 +174,10 @@ export function buildComposerSendShortcutLabels(input: ComposerShortcutSettings 
         disabledCommandIds: input.keyboardShortcutDisabledCommandIdsV1,
         singleKeyShortcutsEnabled: input.keyboardSingleKeyShortcutsEnabled,
     });
+    const immediateMode = input.permissionRedirect ? 'server_pending' : input.alternateMode;
     return {
         ...(labels['composer.sendPending'] ? { server_pending: labels['composer.sendPending'] } : {}),
-        ...(labels['composer.sendImmediate'] ? { [input.permissionRedirect ? 'server_pending' : input.alternateMode]: labels['composer.sendImmediate'] } : {}),
+        ...(immediateMode && labels['composer.sendImmediate'] ? { [immediateMode]: labels['composer.sendImmediate'] } : {}),
         ...(labels['composer.sendInterrupt'] ? { interrupt: labels['composer.sendInterrupt'] } : {}),
     };
 }

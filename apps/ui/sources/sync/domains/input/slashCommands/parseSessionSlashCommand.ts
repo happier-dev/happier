@@ -27,9 +27,9 @@ function readSlashTokenToActionId(): ReadonlyMap<string, ActionId> {
 function tokenize(input: string): { command: string; rest: string } | null {
     const trimmed = input.trim();
     if (!trimmed.startsWith('/')) return null;
-    const firstSpace = trimmed.indexOf(' ');
-    if (firstSpace === -1) return { command: trimmed, rest: '' };
-    return { command: trimmed.slice(0, firstSpace), rest: trimmed.slice(firstSpace + 1).trim() };
+    const separator = trimmed.search(/\s/);
+    if (separator === -1) return { command: trimmed, rest: '' };
+    return { command: trimmed.slice(0, separator), rest: trimmed.slice(separator + 1).trim() };
 }
 
 export function parseSessionSlashCommand(input: string): ParsedSessionSlashCommand | null {

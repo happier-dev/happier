@@ -7,6 +7,7 @@ import {
     migrateLegacySessionDraftScope,
     parseSessionDraftScopeEnvelope,
     SESSION_DRAFT_RECORD_UNREAD,
+    sessionDraftHasWithheldLocalEdits,
     sessionDraftRecordReplaces,
     sessionDraftStoredRecordsEqual,
 } from './sessionDraftSerializedScope';
@@ -44,7 +45,7 @@ function isRecognizedDraftRecord(raw: string): boolean {
 
 /** Another tab stored a newer copy of these drafts; this tab's edits of them stay in memory, unsaved. Every other draft was saved. */
 export class SessionDraftChangedInAnotherTabError extends Error {
-    constructor(readonly recordKeys: ReadonlySet<string>) {
+    constructor(readonly recordKeys: ReadonlyMap<string, boolean>) {
         super('This draft changed in another tab. Stored drafts and your unsaved edits were preserved.');
         this.name = 'SessionDraftChangedInAnotherTabError';
     }
@@ -140,7 +141,7 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
             return;
         }
         flushing = (async () => {
-            const withheld = new Set<string>();
+            const withheld = new Map<string, boolean>();
             for (;;) {
                 const batch = new Map([...dirty].filter(([key]) => !withheld.has(key)));
                 if (batch.size === 0) break;
@@ -151,10 +152,11 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
                         if (stored === value) continue;
                         // Another tab may have written the same value or one this draft already
                         // builds on, but its own unsent edits are never written over.
-                        if (!sessionDraftStoredRecordsEqual(stored, previousRequested.get(key))
+                        const previous = previousRequested.get(key);
+                        if (!sessionDraftStoredRecordsEqual(stored, previous)
                             && !sessionDraftStoredRecordsEqual(stored, value)
                             && !sessionDraftRecordReplaces(value, stored)) {
-                            withheld.add(key);
+                            withheld.set(key, sessionDraftHasWithheldLocalEdits(value, previous, stored));
                             continue;
                         }
                         changes.set(key, value);

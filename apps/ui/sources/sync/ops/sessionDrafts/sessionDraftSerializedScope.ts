@@ -115,6 +115,25 @@ export function sessionDraftStoredRecordsEqual(left: string | undefined, right: 
     }
 }
 
+/** Whether a withheld write carries local-only edits absent from the stored copy. */
+export function sessionDraftHasWithheldLocalEdits(
+    next: string | undefined,
+    previous: string | undefined,
+    stored: string | undefined,
+): boolean {
+    const localSupplement = (raw: string | undefined): unknown => {
+        const row: unknown = raw === undefined ? undefined : JSON.parse(raw);
+        return isRecord(row) ? row.localSupplement ?? {} : {};
+    };
+    try {
+        const proposed = localSupplement(next);
+        return !sessionDraftJsonValuesEqual(proposed, localSupplement(previous))
+            && !sessionDraftJsonValuesEqual(proposed, localSupplement(stored));
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Whether `next` can take the place of another tab's `stored` copy of the same draft without losing
  * anything: every edit in that copy is already in the Home's version `next` started from, and it keeps

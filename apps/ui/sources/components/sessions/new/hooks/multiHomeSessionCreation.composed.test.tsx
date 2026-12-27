@@ -5665,6 +5665,64 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('keeps the draft after its first action is declined', async () => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const sessionId = 'created-for-review';
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { readActionFailureEnvelope } = await import('@happier-dev/protocol/actions/executor/actionFailureEnvelope');
+        const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const review = vi.fn(async () => ({
+            ok: false as const, errorCode: 'no_changes_in_scope', error: 'There are no changes to review.', effectAttempted: false,
+        }));
+        const reviewHttp = await createExternalActionAccountHttpBoundary({
+            serverUrl: homeA.serverUrl, serverIdentityId: homeA.serverIdentityId!, accountId: scope.accountId,
+            machineId: 'machine-b', sessionId, tokenEpoch: 1, actionId: 'review.start',
+            custodian: { accountId: scope.accountId, displayName: 'Machine owner' }, accessClass: 'full',
+            failure: readActionFailureEnvelope, execute: review,
+        });
+        const row = createPlainSessionCurrentProjectionRecordFixture({
+            id: sessionId, metadata: { path: '/workspace/project', machineId: 'machine-b', host: 'home-b-machine' },
+        });
+        sessionHttpBoundary = (url, init) => {
+            const target = new URL(url);
+            if (target.pathname === `/v2/sessions/${sessionId}`) return Response.json({ session: row });
+            if (target.pathname.startsWith('/v1/actions/review.start')) return reviewHttp.handle(target, init);
+            return null;
+        };
+        routeBoundary.params = { machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId };
+        const text = '/h.review Review this workspace.';
+        const promptStack = [{ id: 'session.instructions', ref: { kind: 'doc', serverId: scope.serverId, artifactId: 'review-context' },
+            enabled: true, required: true, placement: 'system_append' }] as const;
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: text, promptStack: [...promptStack],
+            selectedMachineId: 'machine-b', selectedPath: '/workspace/project', targetServerId: scope.serverId,
+            selectedProfileId: null, selectedSecretId: null, agentType: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
+            permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+        } });
+        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId, draftId });
+        try {
+            socketBoundary.result = {
+                type: 'success', disposition: 'created', sessionId,
+                executionTarget: { serverId: scope.serverId, machineId: 'machine-b' },
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+            };
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ input: text, promptStack });
+            modalBoundary.alert.mockClear();
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+
+            expect(sessionSpawnCalls(), JSON.stringify(modalBoundary.alert.mock.calls)).toHaveLength(1);
+            expect(review, JSON.stringify(modalBoundary.alert.mock.calls)).toHaveBeenCalledOnce();
+            expect(modalBoundary.alert).toHaveBeenCalledOnce();
+            expect(modalBoundary.alert.mock.calls[0]?.[1]).toBe('reviewWalkthrough.detail.noChangesToReview');
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ input: text, promptStack });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('preserves the creator after an accepted spawn when attachment follow-up fails', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();

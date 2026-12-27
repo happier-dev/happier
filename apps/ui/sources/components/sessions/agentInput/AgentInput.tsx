@@ -508,7 +508,7 @@ interface AgentInputProps {
      * and second send key then offer the other choice. Absent where only one outcome exists.
      */
     newSessionAfterSendMode?: NewSessionAfterSendMode;
-    alternateSendMode?: MessageSendMode;
+    alternateSendMode?: MessageSendMode | null;
     canSendNextQueued?: boolean;
     /** The Session submit owner admits reset-bound text for its current recipient. */
     resetStartEnabled?: boolean;
@@ -1630,12 +1630,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 : t('agentInput.permissionRedirect.submitBatch', { count: redirectTargets.length })
         : undefined;
     const redirectBlocked = redirectTargets !== null && redirect?.attachmentState !== 'ready';
+    const { alternateSendMode = 'agent_queue' } = props;
     const sendMenuShortcuts = React.useMemo(() => buildComposerSendShortcutLabels({
-        alternateMode: props.alternateSendMode ?? 'agent_queue',
+        alternateMode: alternateSendMode,
         permissionRedirect: redirectShortcuts,
         keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1,
         platformOS: Platform.OS,
-    }), [props.alternateSendMode, redirectShortcuts, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1]);
+    }), [alternateSendMode, redirectShortcuts, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1]);
     const afterSendShortcut = React.useMemo(() => buildComposerAfterSendShortcutLabel({
         keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1,
         platformOS: Platform.OS,
@@ -4415,7 +4416,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (sendShortcutAction) {
             const deliveryIntent = sendShortcutAction === 'sendInterrupt' ? 'interrupt'
                 : sendShortcutAction === 'sendPending' ? 'server_pending'
-                    : hasSendableInput ? (props.alternateSendMode ?? 'agent_queue') : 'agent_queue';
+                    : hasSendableInput ? alternateSendMode : 'agent_queue';
+            // Without another way to deliver, the second send key sends as Send does.
+            if (deliveryIntent === null) { handleSend(); return true; }
             if (!hasSendableInput) {
                 if (deliveryIntent === 'server_pending') return false;
                 onSendProp?.({ deliveryIntent, sendNextQueued: true });
@@ -4714,7 +4717,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             fillsRow={namedSubmitFillsRow}
             // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
             submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
-                : withShortcut(props.submitTooltipLabel, sendMenuShortcuts[props.alternateSendMode ?? 'agent_queue'])}
+                : withShortcut(props.submitTooltipLabel, alternateSendMode === null ? undefined : sendMenuShortcuts[alternateSendMode])}
             submitDisabledReason={props.submitDisabledReason}
             disabled={submitButtonDisabled}
             isSending={props.isSending}

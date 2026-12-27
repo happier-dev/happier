@@ -475,7 +475,7 @@ export function resolveSessionComposerSendActions(opts: {
     busySteerSendPolicy?: BusySteerSendPolicy;
     session: Session | null;
     nowMs?: number;
-}): Readonly<{ alternateMode: MessageSendMode; modes: readonly MessageSendMode[]; steeringUnsupported: boolean;
+}): Readonly<{ alternateMode: MessageSendMode | null; modes: readonly MessageSendMode[]; steeringUnsupported: boolean;
     /** Pressing Send now lets the message wait for the running turn. */
     queues: boolean }> {
     const decision = decideSessionMessageDelivery(opts);
@@ -484,7 +484,7 @@ export function resolveSessionComposerSendActions(opts: {
     const steerAvailable = canSteerWithRuntimeState(opts.session, state);
     return {
         alternateMode: queueAvailable && (decision.requestedAction?.kind === 'steer_if_active' || decision.requestedAction?.kind === 'steer_now')
-            ? 'server_pending' : 'agent_queue',
+            ? 'server_pending' : steerAvailable ? 'agent_queue' : null,
         modes: queueAvailable ? (steerAvailable ? COMPOSER_SEND_MODES : COMPOSER_SEND_MODES_WITHOUT_STEER)
             : steerAvailable ? COMPOSER_STEER_ONLY : NO_COMPOSER_SEND_MODES,
         steeringUnsupported: queueAvailable && state.isBusy && !state.inFlightSteerSupported,

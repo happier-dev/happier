@@ -521,7 +521,7 @@ type ScopeState = {
     /** The replica object each draft record last held; a persist writes only the replicas that differ. */
     persisted: Map<string, PersistedReplica>;
     /** The drafts another tab holds a newer copy of, by record key; `true` when storage itself failed. */
-    persistenceError?: true | ReadonlySet<string>;
+    persistenceError?: true | ReadonlyMap<string, boolean>;
     unreadableRetainedContent?: boolean;
 };
 type Listener = () => void;
@@ -1374,13 +1374,13 @@ export class SessionDraftRepository {
         }
     }
 
-    private setPersistenceError(scope: SessionDraftRepositoryScope, failure: true | ReadonlySet<string> | undefined): void {
+    private setPersistenceError(scope: SessionDraftRepositoryScope, failure: true | ReadonlyMap<string, boolean> | undefined): void {
         const scopeKey = this.scopeKey(scope);
         const state = this.scopeStates.get(scopeKey);
         if (!state) return;
         const previous = state.persistenceError;
-        if (previous === failure || (previous instanceof Set && failure instanceof Set
-            && previous.size === failure.size && [...failure].every((key) => previous.has(key)))) return;
+        if (previous === failure || (previous instanceof Map && failure instanceof Map
+            && previous.size === failure.size && [...failure].every(([key, localEdits]) => previous.get(key) === localEdits))) return;
         state.persistenceError = failure;
         const addresses = [...state.replicas.values()].map((replica) => replica.address);
         if (addresses.some(isNewSessionListAddress)) this.newListProjectionCache.delete(scopeKey);
@@ -1415,9 +1415,9 @@ export class SessionDraftRepository {
     private isUnsaved(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): boolean {
         const failure = this.getScopeState(scope).persistenceError;
         if (failure === true) return true;
-        // Once the Home has every edit, the copy another tab keeps of this draft hides nothing.
-        return failure?.has(this.recordKey(scope, address)) === true
-            && this.readReplica(scope, address)?.pendingFieldMutations.length !== 0;
+        const localEdits = failure?.get(this.recordKey(scope, address));
+        return localEdits === true || (localEdits === false
+            && this.readReplica(scope, address)?.pendingFieldMutations.length !== 0);
     }
 
     private recordKey(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): string {

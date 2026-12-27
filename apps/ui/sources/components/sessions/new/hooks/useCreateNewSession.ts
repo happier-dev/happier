@@ -3379,6 +3379,7 @@ export function useCreateNewSession(params: Readonly<{
                             navigateToRuns: () => {
                                 postSpawnSessionRouteSuffix = '/runs';
                             },
+                            throwOnActionRefusal: true,
                             modalAlert: (title, message) => launchDialogs.alert(title, message),
                         });
                     }
