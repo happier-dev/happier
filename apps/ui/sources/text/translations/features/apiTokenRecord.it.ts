@@ -40,6 +40,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     disconnect: "Disconnetti",
     disconnectDetail: "Disattivare i contenuti cifrati, scollegare {label} o limitarne l’accesso ha effetto tramite il tuo Home, che potrebbe ignorare la modifica e continuare a inoltrare richieste secondo le regole che avevi approvato.",
     saveAccessToChangeEncryptedContent: "Apri Modifica accesso e salva questa connessione prima di modificare l’accesso ai contenuti cifrati.",
+    saveAccessForComputerCalls: "Il tuo computer rifiuta le sue chiamate finché non apri Modifica accesso e salvi questa connessione.",
     revokeNamed: "Revoca {label}",
     ownSelection: "Solo {label} usa questa selezione.",
     savedNotUsed: "Il profilo è stato salvato, ma {label} usa ancora la propria selezione.",

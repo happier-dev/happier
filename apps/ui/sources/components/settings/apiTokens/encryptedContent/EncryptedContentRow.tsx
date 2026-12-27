@@ -52,6 +52,7 @@ export type EncryptedContentRowProps = Readonly<{
     pending?: boolean;
     /** The host's last save refusal or uncertain outcome, translated for the row. */
     failureMessage?: string;
+    recoveryMessage?: string;
     disabled?: boolean;
     /**
      * Whether the row announces its changed statement (default true). A host that already announces the change itself
@@ -73,7 +74,7 @@ export const EncryptedContentRow = React.memo(function EncryptedContentRow(props
         : t('settingsApiTokens.encryptedContentConsent.body', { home: props.home });
     const reach = props.computerReach === 'reaches' ? t('settingsApiTokens.encryptedContentConsent.reachesComputer')
         : props.computerReach === 'unknown' ? t('settingsApiTokens.encryptedContentConsent.mayReachComputer') : '';
-    const description = [lead, operatorSentence(props.resource), t('settingsApiTokens.encryptedContentConsent.computer'), reach]
+    const description = [lead, operatorSentence(props.resource), t('settingsApiTokens.encryptedContentConsent.computer'), reach, props.recoveryMessage]
         .filter(Boolean).join(' ');
     return (
         <Item

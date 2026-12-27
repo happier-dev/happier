@@ -40,6 +40,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     disconnect: "Desconnecta",
     disconnectDetail: "Desactivar el contingut xifrat, desconnectar {label} o limitar-ne l’accés té efecte a través del teu Home, que podria ignorar el canvi i continuar transmetent sol·licituds amb les regles que havies aprovat.",
     saveAccessToChangeEncryptedContent: "Obre Edita l’accés i desa aquesta connexió abans de canviar l’accés al contingut xifrat.",
+    saveAccessForComputerCalls: "El teu ordinador rebutja les seves crides fins que obris Edita l’accés i desis aquesta connexió.",
     revokeNamed: "Revoca {label}",
     ownSelection: "Només {label} fa servir aquesta selecció.",
     savedNotUsed: "El perfil s’ha desat, però {label} encara fa servir la seva selecció.",

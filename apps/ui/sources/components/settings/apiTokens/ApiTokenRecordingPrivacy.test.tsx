@@ -127,9 +127,9 @@ describe('API token consent write traffic', () => {
             expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/list')).toHaveLength(listCount);
         });
 
-    it.each([true, false])('keeps an unproven connection unchanged when switching encrypted content to %s', async allow => {
+    it('requires a current connection to allow encrypted content', async () => {
         const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.status.get'] },
-            oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp', ...(!allow ? { encryptedContent: 'via_home' } : {}) } };
+            oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp' } };
         const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee' });
         const { createCurrentAccountApiTokenEncryptedContentProof } = await import('@/sync/api/account/apiTokens');
         const proof = await createCurrentAccountApiTokenEncryptedContentProof(tokenId, grant);
@@ -137,9 +137,37 @@ describe('API token consent write traffic', () => {
             oauth: { ...grant.oauth!, encryptedContentProof: proof! } } } satisfies Pick<import('@happier-dev/protocol/auth/accountApiTokens').AccountApiTokenSummaryV1, 'tokenId' | 'grant'>;
         const { useEncryptedContentConsentWrite } = await import('./encryptedContent/useEncryptedContentConsentWrite');
         const consent = await renderHook(() => useEncryptedContentConsentWrite(harness.controller, row, harness.scope));
-        await React.act(async () => { await consent.getCurrent().write(allow); });
+        await React.act(async () => { await consent.getCurrent().write(true); });
         expect(harness.requests.filter(({ path }) => path === '/v1/auth/api-tokens/update')).toEqual([]);
         expect(consent.getCurrent()).toMatchObject({ pending: false, failure: { errorCode: 'client_required' } });
+    });
+
+    it('turns off encrypted content while a profile update is waiting and keeps it off on reload', async () => {
+        const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.status.get'] },
+            approvalProfile: { profileId: '33333333-3333-4333-8333-333333333333', profileRevision: { headerVersion: 1, bodyVersion: 1 } },
+            oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp', encryptedContent: 'via_home' } };
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee' });
+        const { createCurrentAccountApiTokenEncryptedContentProof } = await import('@/sync/api/account/apiTokens');
+        const proof = await createCurrentAccountApiTokenEncryptedContentProof(tokenId, grant);
+        const row = apiTokenReadWireFixture({ tokenId, label: 'Assistant', displayPrefix: 'hap_v1_11111111',
+            createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false,
+            hasUnattendedTeamAccess: false, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+            grant: { ...grant, approvalProfileUpdating: true, oauth: { ...grant.oauth!, encryptedContentProof: proof! } } });
+        harness.putRow(row);
+        await harness.controller.refresh();
+        const current = harness.controller.getState().tokens[0];
+        expect(current?.grant.approvalProfileUpdating).toBe(true);
+        if (!current) throw new Error('The Home fixture did not open the connection');
+        const { useEncryptedContentConsentWrite } = await import('./encryptedContent/useEncryptedContentConsentWrite');
+        const consent = await renderHook(() => useEncryptedContentConsentWrite(
+            harness.controller, current, harness.scope));
+        await React.act(async () => { await consent.getCurrent().write(false); });
+        expect(consent.getCurrent()).toMatchObject({ pending: false, failure: null });
+        await harness.controller.refresh();
+        const saved = harness.controller.getState().tokens[0]!.grant;
+        expect(saved.approvalProfileUpdating).toBe(true);
+        expect(saved.oauth?.encryptedContent).toBeUndefined();
+        expect(saved.oauth?.encryptedContentProof).toBeUndefined();
     });
 
     it('shows the Home refusal when lending encrypted content is unavailable', async () => {

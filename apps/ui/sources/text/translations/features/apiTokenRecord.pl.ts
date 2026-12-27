@@ -40,6 +40,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     disconnect: "Rozłącz",
     disconnectDetail: "Wyłączenie zaszyfrowanej treści, odłączenie {label} lub ograniczenie dostępu odbywa się za pośrednictwem Home, który może zignorować zmianę i nadal przekazywać żądania według wcześniej zatwierdzonych reguł.",
     saveAccessToChangeEncryptedContent: "Otwórz Edytuj dostęp i zapisz to połączenie przed zmianą dostępu do zaszyfrowanej treści.",
+    saveAccessForComputerCalls: "Twój komputer odrzuca jego wywołania, dopóki nie otworzysz Edytuj dostęp i nie zapiszesz tego połączenia.",
     revokeNamed: "Unieważnij {label}",
     ownSelection: "Tylko {label} używa tego wyboru.",
     savedNotUsed: "Profil został zapisany, ale {label} nadal używa własnego wyboru.",

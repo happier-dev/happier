@@ -40,6 +40,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     disconnect: "Disconnect",
     disconnectDetail: "Turning off encrypted content, disconnecting {label}, or narrowing its access takes effect through your Home, which could ignore the change and keep passing along requests under the rules you previously approved.",
     saveAccessToChangeEncryptedContent: "Open Edit access and save this connection before changing encrypted-content access.",
+    saveAccessForComputerCalls: "Your computer refuses its calls until you open Edit access and save this connection.",
     revokeNamed: "Revoke {label}",
     ownSelection: "Only {label} uses this selection.",
     savedNotUsed: "The profile was saved, but {label} still uses its own selection.",

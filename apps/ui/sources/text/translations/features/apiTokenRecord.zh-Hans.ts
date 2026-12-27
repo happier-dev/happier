@@ -40,6 +40,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     disconnect: "断开连接",
     disconnectDetail: "关闭加密内容、断开 {label} 的连接或缩小其访问范围，需要通过你的 Home 才能生效，而 Home 可能忽略更改，并按你之前批准的规则继续转发请求。",
     saveAccessToChangeEncryptedContent: "请先打开「编辑访问权限」并保存此连接，再更改加密内容的访问权限。",
+    saveAccessForComputerCalls: "在你打开「编辑访问权限」并保存此连接之前，你的电脑会拒绝它的调用。",
     revokeNamed: "撤销 {label}",
     ownSelection: "只有 {label} 使用此选择。",
     savedNotUsed: "配置已保存，但 {label} 仍使用自己的选择。",

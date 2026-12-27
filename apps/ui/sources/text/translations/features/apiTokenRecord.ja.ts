@@ -40,6 +40,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     disconnect: "接続解除",
     disconnectDetail: "暗号化されたコンテンツをオフにする、{label} の接続を解除する、またはアクセスを制限すると、その変更は Home を通じて反映されますが、Home が変更を無視して以前に承認したルールでリクエストを転送し続ける可能性があります。",
     saveAccessToChangeEncryptedContent: "暗号化されたコンテンツへのアクセスを変更する前に、「アクセスを編集」を開いてこの接続を保存してください。",
+    saveAccessForComputerCalls: "「アクセスを編集」を開いてこの接続を保存するまで、コンピュータはこの接続からの呼び出しを拒否します。",
     revokeNamed: "{label} を取り消す",
     ownSelection: "この選択を使うのは {label} だけです。",
     savedNotUsed: "プロファイルは保存されましたが、{label} はまだ自分の選択を使っています。",

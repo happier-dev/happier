@@ -238,6 +238,7 @@ function ApiTokenEncryptedContentSwitch(props: Readonly<{ token: ApiTokenSetting
             home={home}
             value={recorded}
             pending={consent.pending}
+            recoveryMessage={oauth?.encryptedContentProof === undefined ? t('apiTokenRecord.saveAccessForComputerCalls') : undefined}
             failureMessage={consent.failure ? t(resolveApiTokenOperationErrorMessageKey(consent.failure.errorCode, 'consent')) : undefined}
             onValueChange={(next) => { void consent.write(next); }}
         />

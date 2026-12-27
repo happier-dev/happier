@@ -40,6 +40,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     disconnect: "Trennen",
     disconnectDetail: "Wenn du verschlüsselte Inhalte deaktivierst, {label} trennst oder den Zugriff einschränkst, setzt dein Home die Änderung um, könnte sie aber ignorieren und Anfragen nach den zuvor genehmigten Regeln weiterleiten.",
     saveAccessToChangeEncryptedContent: "Öffne „Zugriff bearbeiten“ und speichere diese Verbindung, bevor du den Zugriff auf verschlüsselte Inhalte änderst.",
+    saveAccessForComputerCalls: "Dein Computer lehnt ihre Aufrufe ab, bis du „Zugriff bearbeiten“ öffnest und diese Verbindung speicherst.",
     revokeNamed: "{label} widerrufen",
     ownSelection: "Nur {label} verwendet diese Auswahl.",
     savedNotUsed: "Das Profil wurde gespeichert, aber {label} verwendet weiter die eigene Auswahl.",

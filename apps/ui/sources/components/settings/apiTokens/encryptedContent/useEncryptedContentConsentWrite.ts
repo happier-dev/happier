@@ -23,15 +23,21 @@ export function useEncryptedContentConsentWrite(controller: ApiTokenSettingsCont
         let failure: ActionExecuteFailure | null = null;
         try {
             if (!grant.oauth) return;
-            if (!await isCurrentAccountRemoteAssistantGrantProven({ tokenId, grant }, { lifetime })) {
-                failure = { ok: false, errorCode: 'client_required', error: 'client_required' };
-                return;
-            }
             const { encryptedContent: _consent, ...oauth } = grant.oauth;
             const choice = allow ? 'via_home' as const : null;
-            const proof = await createCurrentAccountApiTokenEncryptedContentProof(tokenId, {
-                ...grant, oauth: { ...oauth, ...(choice ? { encryptedContent: choice } : {}) },
-            }, { lifetime });
+            let proof: string | null = null;
+            try {
+                if (await isCurrentAccountRemoteAssistantGrantProven({ tokenId, grant }, { lifetime })) {
+                    proof = await createCurrentAccountApiTokenEncryptedContentProof(tokenId, {
+                        ...grant, oauth: { ...oauth, ...(choice ? { encryptedContent: choice } : {}) },
+                    }, { lifetime });
+                } else if (allow) {
+                    failure = { ok: false, errorCode: 'client_required', error: 'client_required' };
+                    return;
+                }
+            } catch (error) {
+                if (allow) throw error;
+            }
             if (!lifetime.isCurrent()) return;
             const result = await updateCurrentAccountApiToken({
                 tokenId, oauthEncryptedContent: choice,

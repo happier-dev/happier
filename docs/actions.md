@@ -6048,6 +6048,12 @@ token with no selection gets `e2ee_machine_required` with `retryWith: "machineId
 when it needs a Machine. Plain Accounts keep Home's own read when the grant
 allows it and no Machine is given.
 
+An Account owner can withdraw encrypted-content consent while its connection
+proof is unavailable. Home then removes consent and the saved proof, including
+any earlier profile rules carried for that proof. Permitted clear reads on Home
+can still run. Calls that reach the owner's E2EE Machine need a new proof from
+saving Edit access. Saving access keeps encrypted-content consent off.
+
 Standalone MCP admits External Session Actions through the shared CLI executor before
 calling the addressed Machine's existing ActionSpec RPC method. Discovery, deletion and
 linking use the parsed Machine selector; operation controls and materialization resolve

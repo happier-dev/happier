@@ -40,6 +40,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     disconnect: "Déconnecter",
     disconnectDetail: "Désactiver les contenus chiffrés, déconnecter {label} ou restreindre son accès prend effet via votre Home, qui pourrait ignorer le changement et continuer à transmettre des requêtes selon les règles que vous aviez approuvées.",
     saveAccessToChangeEncryptedContent: "Ouvrez Modifier l’accès et enregistrez cette connexion avant de modifier l’accès aux contenus chiffrés.",
+    saveAccessForComputerCalls: "Votre ordinateur refuse ses appels tant que vous n’avez pas ouvert Modifier l’accès et enregistré cette connexion.",
     revokeNamed: "Révoquer {label}",
     ownSelection: "Seul {label} utilise cette sélection.",
     savedNotUsed: "Le profil a été enregistré, mais {label} utilise toujours sa propre sélection.",

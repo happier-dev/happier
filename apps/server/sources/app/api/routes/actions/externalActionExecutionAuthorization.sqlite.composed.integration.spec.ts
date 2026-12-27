@@ -20021,7 +20021,10 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('keeps the encrypted Artifact update preparation read after a Connect rules refresh', async () => {
+    it.each([
+        { title: 'keeps the encrypted Artifact update preparation read after a Connect rules refresh', withdraw: false },
+        { title: 'turns off encrypted content while added profile rules wait for renewal', withdraw: true },
+    ])('$title', async ({ withdraw }) => {
         const { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
         const { isApiTokenStatementCurrentV2, signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } =
             await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2');
@@ -20130,6 +20133,7 @@ describe("external Action execution authorization", () => {
             const profileFor = (ask: boolean) => ({ name: 'Artifact writer', unlistedDefault: 'off' as const, actions: {
                 [actionId]: { enabled: true, approvalRequiredSurfaces: ask ? ['mcp' as const] : [] },
                 ...(ask ? { 'session.status.get': { enabled: true } } : {}),
+                ...(withdraw ? { 'artifact.get': { enabled: true } } : {}),
             } });
             const saved = await own(() => executeApprovalProfileArtifactChangeV1(store, { kind: 'create', profile: profileFor(true) }));
             if (!saved.ok || !saved.profile) throw new Error(`Could not save profile: ${JSON.stringify(saved)}`);
@@ -20193,6 +20197,45 @@ describe("external Action execution authorization", () => {
                     serverId: homeId, serverIdentityId: homeId, runtimeAccountId: accountId }));
             expect.soft(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
             expect.soft(await read()).toMatchObject({ body: 'after Inbox' });
+            if (withdraw) {
+                const currentProfile = profileFor(true);
+                const expanded = await own(() => executeApprovalProfileArtifactChangeV1(store, { kind: 'update',
+                    id: linkedProfile.id, expectedRevision: linkedProfile.revision,
+                    profile: { ...currentProfile, actions: { ...currentProfile.actions, 'session.list': { enabled: true } } } }));
+                if (!expanded.ok || !expanded.profile) throw new Error('Could not widen the profile');
+                const prepared = prepareApiTokenApprovalProfileUpdateV1('retry', expanded.profile.id, expanded.profile);
+                if (!prepared.ok) throw new Error(prepared.error);
+                const update = (payload: object) => app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+                    headers: person, payload: { tokenId, ...payload } });
+                const readGrant = async () => AccountApiTokensListActionOutputV1Schema.parse((await app.inject({ method: 'POST',
+                    url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: person, payload: { tokenId } })).json()).tokens[0]!.grant;
+                const readViaMcp = async () => {
+                    const reply = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
+                        headers: { authorization: "Bearer " + issued.json().access_token },
+                        payload: { jsonrpc: '2.0', id: 2, method: 'tools/call',
+                            params: { name: 'action_execute', arguments: { actionId: 'artifact.get', machineId, input: { artifactId } } } } }));
+                    expect(reply.statusCode, reply.body).toBe(200);
+                    return reply.json().result;
+                };
+                const failedRefresh = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
+                    headers: person, payload: { profileUpdate: prepared.update } });
+                expect(failedRefresh.json()).toEqual({ updatedCount: 0 });
+                const waiting = await readGrant();
+                expect(waiting).toMatchObject({ approvalProfileUpdating: true, oauth: { encryptedContent: 'via_home' } });
+                expect((await update({ oauthEncryptedContent: null, grant: waiting })).statusCode).toBe(403);
+                const withdrawn = await update({ oauthEncryptedContent: null });
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                const reloaded = await readGrant();
+                expect(reloaded.approvalProfileUpdating).toBe(true);
+                expect(reloaded.oauth?.encryptedContent).toBeUndefined();
+                expect(reloaded.oauth?.encryptedContentProof).toBeUndefined();
+                const refused = await readViaMcp();
+                expect(refused.isError).toBe(true);
+                expect(JSON.parse(refused.content[0].text)).toMatchObject({
+                    errorCode: expect.stringMatching(/^(e2ee_machine_required|client_required)$/),
+                });
+                return;
+            }
             const edited = await own(() => executeApprovalProfileArtifactChangeV1(store, { kind: 'update',
                 id: linkedProfile.id, expectedRevision: linkedProfile.revision, profile: profileFor(false) }));
             if (!edited.ok || !edited.profile) throw new Error(`Could not edit profile: ${JSON.stringify(edited)}`);

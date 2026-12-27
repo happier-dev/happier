@@ -2467,17 +2467,22 @@ class AuthModule {
                     }
                 }
             }
+            // The Account owner can withdraw consent without proving a new grant.
+            const withdrawWithoutProof = row.Account.encryptionMode === 'e2ee'
+                && params.oauthEncryptedContent === null && params.oauthEncryptedContentProof === undefined
+                && params.grant === undefined && profileUpdate === undefined && params.deployment === undefined;
             if (params.oauthEncryptedContent !== undefined || params.oauthEncryptedContentProof !== undefined) {
-                if (!storedGrant.oauth || (row.Account.encryptionMode === 'e2ee' && params.oauthEncryptedContentProof === undefined)) {
+                if (!storedGrant.oauth || (row.Account.encryptionMode === 'e2ee' && params.oauthEncryptedContentProof === undefined
+                    && !withdrawWithoutProof)) {
                     throw new ApiTokenOperationError('credential_scope_denied');
                 }
                 const { encryptedContent, encryptedContentProof, profileProofRules, ...oauth } = storedGrant.oauth;
                 const consent = params.oauthEncryptedContent === undefined ? encryptedContent : params.oauthEncryptedContent;
-                const proof = params.oauthEncryptedContentProof ?? encryptedContentProof;
+                const proof = withdrawWithoutProof ? undefined : params.oauthEncryptedContentProof ?? encryptedContentProof;
                 grant = { ...(grant ?? storedGrant), oauth: { ...oauth,
                     ...(consent ? { encryptedContent: consent } : {}),
                     ...(proof ? { encryptedContentProof: proof } : {}),
-                    ...(params.oauthEncryptedContentProof === undefined && profileProofRules ? { profileProofRules } : {}) } };
+                    ...(!withdrawWithoutProof && params.oauthEncryptedContentProof === undefined && profileProofRules ? { profileProofRules } : {}) } };
             }
             try {
                 if (params.deployment !== undefined) {
@@ -2486,7 +2491,7 @@ class AuthModule {
                 }
             } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
             const grantChanged = grant !== undefined && !isDeepStrictEqual(grant, storedGrant);
-            if (grant && grantChanged && storedGrant.oauth && row.Account.encryptionMode === 'e2ee'
+            if (grant && grantChanged && storedGrant.oauth && row.Account.encryptionMode === 'e2ee' && !withdrawWithoutProof
                 && !isSameRemoteAssistantGrantV2(storedGrant, grant)
                 && (params.oauthEncryptedContentProof === undefined
                     || params.oauthEncryptedContentProof === storedGrant.oauth.encryptedContentProof)) {
