@@ -244,6 +244,15 @@ describe('resolveActionSettingsTargetControlState', () => {
             .toMatchObject({ value: expected.value, approvalRequiredByPolicy: true });
     });
 
+    it('keeps Ask first in the App for an Action whose own button runs without a question', () => {
+        const input = { actionId: 'agents.acp.backends.installFromRegistry', targetId: 'contextual_ui' } as const;
+        const allowed = applyControlState({ ...input, settings: DEFAULT_ACTIONS_SETTINGS_V1, value: 'allowed' });
+        const asking = applyControlState({ ...input, settings: allowed, value: 'ask_first' });
+        expect(getActionTargetApprovalOverride({ ...input, settings: asking })).toBe(true);
+        const reset = applyControlState({ ...input, settings: asking, value: 'default' });
+        expect(getActionTargetApprovalOverride({ ...input, settings: reset })).toBeNull();
+    });
+
     it('restores a direct UI default while preserving other audience and Action preferences', () => {
         const actionId = 'mcp.servers.tools.set';
         const neighbour = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId: 'review.start', targetId: 'cli', value: 'off' });
