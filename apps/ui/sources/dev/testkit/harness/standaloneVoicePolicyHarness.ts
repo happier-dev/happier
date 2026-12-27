@@ -111,7 +111,7 @@ export async function createStandaloneVoicePolicyHarness(params: Readonly<{
     settings?: SettingsWriteDelta;
     /** Explicit live daemon census; rows retain their own active/inactive truth. */
     machines?: readonly Machine[];
-    capabilities?: z.input<typeof FeaturesResponseSchema>['capabilities'];
+    capabilities?: Readonly<Record<string, unknown>>;
     /** Additional genuine Home HTTP leaves; core Account and Session routes stay owned above. */
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;
 }>) {

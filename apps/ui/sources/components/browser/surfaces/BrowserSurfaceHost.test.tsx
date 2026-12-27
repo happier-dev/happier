@@ -1539,7 +1539,7 @@ describe('BrowserSurfaceHost', () => {
         const serverId = accountLifetime.scope.serverId;
         let previewController: ReturnType<typeof useLocalServicePreviewStateController> | undefined;
         const openingSettings = normalizeActionsSettingsV1({ v: 1, actions: { 'browser.workspace.open': { enabled: entry !== 'refused' } } });
-        let runtimeActionExecute = createBrowserRuntimeActionExecutor({});
+        let runtimeActionExecute: ReturnType<typeof createLocalServicesRuntimeActionExecutor> = createBrowserRuntimeActionExecutor({});
         const opener = createBrowserWorkspaceOpeningFixture({
             scope: 'sessionDetails', platform: 'web', accountLifetime,
             browserFeatureDecision: enabledBrowserDecision,

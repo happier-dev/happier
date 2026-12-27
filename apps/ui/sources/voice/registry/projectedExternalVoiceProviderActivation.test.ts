@@ -1138,7 +1138,7 @@ describe('projected external Voice provider activation', () => {
     if (stream) {
       vi.stubGlobal('window', new EventTarget());
       vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
-      onTestFinished(() => vi.unstubAllGlobals());
+      onTestFinished(() => { vi.unstubAllGlobals(); });
     }
     await adapter.start({
       sessionId: target.id,

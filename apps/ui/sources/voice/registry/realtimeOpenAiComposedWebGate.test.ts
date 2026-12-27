@@ -3140,7 +3140,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
       const { ensureBundledPluginUiDeclarationsLoaded, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
         await import('@/sync/domains/plugins/availability/projection');
-      const target = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.[0]?.authentication.account;
+      const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.[0] as Readonly<{
+        authentication: { account?: Parameters<typeof createPortableAccountExecutableArtifact>[0] };
+      }> | undefined;
+      const target = descriptor?.authentication.account;
       const accountLifetime = captureActiveServerAccountScopeLifetime();
       if (!target || !accountLifetime) throw new Error('Expected the bundled Account executable and an active Account');
       const manifest = await projectBundledPluginUiDeclaration({

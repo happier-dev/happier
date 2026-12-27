@@ -821,7 +821,7 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
       const session = createSessionFixture({
         id: sessionId,
         encryptionMode: 'plain',
-        metadata: { summary: { text: title, updatedAt: 1 } },
+        metadata: { path: '/tmp/project', host: 'localhost', summary: { text: title, updatedAt: 1 } },
       });
       const snapshot = composeCurrentUiContextSnapshot({
         route: projectParameterFreeRoute(['session', '[id]']),

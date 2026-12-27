@@ -105,7 +105,7 @@ describe('saved MCP server header menu', () => {
       binding: bindingA,
       ready: true,
       isCurrent: () => true,
-      execute: vi.fn(async () => await new Promise((resolve) => { resolveInFlight = resolve; })),
+      execute: vi.fn(async () => await new Promise<any>((resolve) => { resolveInFlight = resolve; })),
     };
     let readLink!: () => Promise<string | undefined>;
     function Probe({ exec }: { exec: typeof execution }) {
