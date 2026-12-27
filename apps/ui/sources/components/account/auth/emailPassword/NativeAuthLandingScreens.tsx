@@ -344,15 +344,9 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
             };
         }
         void (async () => {
-            // A transferable-invitation verification operation is valid on an
-            // invitation-only Home even when ordinary public provisioning is
-            // closed. Ask the existing invitation entry owner for the exact
-            // admission actions instead of reinterpreting Home policy here.
-            const entry = await landingTarget.readEntry(abortController.signal, verificationContinuation?.admission
-                ? { kind: 'invitation', token: verificationContinuation.admission.token }
-                : readyPreview.continuation === 'account_admission' && props.token
-                    ? { kind: 'native_email_verification', token: props.token }
-                    : undefined);
+            const entry = await landingTarget.readEntry(abortController.signal, readyPreview.continuation === 'account_admission' && props.token
+                ? { kind: 'native_email_verification', token: props.token }
+                : undefined);
             if (!active) return;
             const invited = entry.kind === 'ready' && entry.projection.scope.kind === 'invitation';
             if (entry.kind !== 'ready'
@@ -379,7 +373,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
             active = false;
             abortController.abort();
         };
-    }, [authenticationRead.attempt, verificationContinuation?.admission?.token, landingTarget, props.token, readyPreview?.continuation]);
+    }, [authenticationRead.attempt, landingTarget, props.token, readyPreview?.continuation]);
 
     React.useEffect(() => {
         setProblem(null);
@@ -411,7 +405,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
         && authActions?.provision
         && authActions.provision.execution.kind === 'email_password'
         && props.purpose === 'account_service'
-        && !verificationContinuation?.admission) {
+        && !authActions.invited) {
         const provision = authActions.provision.execution;
         const resolved = resolveHomeAuthenticationTarget(landingTarget.target);
         // ③ Password: the Account is created on this service and this device signs in to it as
@@ -472,9 +466,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                     target={landingTarget.target}
                     actions={[authActions.provision]}
                     returnTo="/"
-                    nativeAdmission={verificationContinuation?.admission
-                        ? { ...verificationContinuation.admission, emailVerificationToken: props.token }
-                        : { kind: 'native_email_verification', token: props.token }}
+                    nativeAdmission={{ kind: 'native_email_verification', token: props.token }}
                     // The mailbox this landing just proved. Without it the panel asks for the
                     // address again on the very screen that verified it.
                     {...(verificationContinuation ? { initialEmail: verificationContinuation.normalizedEmail } : {})}

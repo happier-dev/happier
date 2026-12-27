@@ -347,13 +347,10 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             }));
             if (!isCurrent()) return;
             setResent(view.kind === 'verification_sent');
-            // Self-service creation proves the same mailbox as an invitation does, so the
-            // verified address is retained either way; only the invitation bearer is optional.
             rememberNativeEmailVerificationContinuation({
                 homeServerIdentityId: props.target.serverIdentityId,
                 normalizedEmail: validated.normalizedEmail,
                 ...(signInEntry ? { returnTo: signInEntry.returnTo } : {}),
-                ...(transferableInvitation ? { admission: transferableInvitation } : {}),
             });
             setView({ kind: 'verification_sent', email: validated.email });
             return;

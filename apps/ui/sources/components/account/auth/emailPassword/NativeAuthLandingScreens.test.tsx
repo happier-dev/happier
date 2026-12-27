@@ -124,7 +124,10 @@ async function requestVerification(returnTo?: string, admission?: TeamInvitation
     ));
     await fill('email-password-email', 'person@example.test');
     await screen.pressByTestIdAsync('email-password-create');
-    expect(homes.requestsFor(verificationPath)).toHaveLength(1);
+    expect(homes.requestsFor(verificationPath).at(-1)?.input).toMatchObject({
+        email: 'person@example.test',
+        ...(admission ? { admission } : {}),
+    });
     await screen.unmount();
     screen = null;
 }
@@ -266,16 +269,21 @@ it('recovers sign-in discovery after a completed reset without resetting the pas
     await screen!.pressByTestIdAsync('native-auth-reset-sign-in'); await chooseLoginMethod();
     expect(homes.requestsFor(RESET_SUBMIT)).toHaveLength(1); expect(homes.requestsFor(RESET_PREVIEW)).toHaveLength(1);
 });
-it('resumes transferable invitation provision with the unchanged admission and exact mailbox bearer', async () => {
-    const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
-    rememberNativeEmailVerificationContinuation({ homeServerIdentityId: SAVED_HOME_IDENTITY, normalizedEmail: 'person@example.test', admission });
-    await mountVerify(); await openProvision(); await createAccount('team-a');
-    expect(NativeEmailPasswordProvisionRequestV1Schema.parse(homes.requestsFor(PROVISION)[0]?.input).admission).toEqual({ ...admission, emailVerificationToken: VERIFY });
+it('uses the opened mail for discovery and provision when a later request was made for the same address', async () => {
+    await requestVerification(undefined, { kind: 'team_invitation', token: 'I'.repeat(43) });
+    await requestVerification(undefined, { kind: 'team_invitation', token: 'J'.repeat(43) });
+    answerEntry({ invited: true });
+    await mountVerify({ bearer: OLD }); await openProvision(); await createAccount('team-a');
+    const openedMail = { kind: 'native_email_verification', token: OLD };
+    expect(AuthEntryRequestV1Schema.parse(homes.requestsFor(ENTRY)[0]?.input).scope).toEqual(openedMail);
+    expect(NativeEmailPasswordProvisionRequestV1Schema.parse(homes.requestsFor(PROVISION)[0]?.input).admission).toEqual(openedMail);
+    expect(router.replace).toHaveBeenCalledWith(`/settings/teams/${SAVED_HOME_IDENTITY}/team-a`);
     expect(currentContinuation()).toBeNull();
 });
 it('says the invited Account waits for its seat when the Home admitted it to no Team yet', async () => {
     const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
     await requestVerification(PROTECTED_RETURN, admission);
+    answerEntry({ invited: true });
     await mountVerify(); await openProvision(); await createAccount(null, 'native-auth-verify-seat-pending');
     expect(screen!.getTextContent()).toContain(t('teams.billing.requestedTitle'));
     expect(screen!.getTextContent()).toContain(t('teams.seats.joinPending'));
@@ -304,11 +312,10 @@ it('brings the mailbox it just verified back to self-service Account creation', 
     await mountVerify(); await openProvision();
     expect(screen!.findByTestId('email-password-email')?.props.value).toBe('person@example.test');
 });
-it('uses invitation-scoped admission actions when the ordinary Home is invitation-only', async () => {
-    const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
-    rememberNativeEmailVerificationContinuation({ homeServerIdentityId: SAVED_HOME_IDENTITY, normalizedEmail: 'person@example.test', admission });
-    answerEntry({ publicClosed: true }); await mountVerify(); await openProvision();
-    expect(AuthEntryRequestV1Schema.parse(homes.requestsFor(ENTRY)[0]?.input).scope).toEqual({ kind: 'invitation', token: admission.token });
+it('uses the opened link on an invitation-only Home', async () => {
+    await requestVerification(undefined, { kind: 'team_invitation', token: 'I'.repeat(43) });
+    answerEntry({ publicClosed: true, invited: true }); await mountVerify({ bearer: NEW }); await openProvision();
+    expect(AuthEntryRequestV1Schema.parse(homes.requestsFor(ENTRY)[0]?.input).scope).toEqual({ kind: 'native_email_verification', token: NEW });
     expect(homes.requestsFor(ENTRY)[0]?.serverId).toBe(savedHomeProfileId);
 });
 it('uses the verification-scoped entry after a fresh-document invitation link and routes its Team result', async () => {

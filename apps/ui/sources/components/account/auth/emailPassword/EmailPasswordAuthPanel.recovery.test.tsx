@@ -90,7 +90,6 @@ it('binds a transferable invitation to the verification request and retains its 
     expect(continuation()).toEqual({
         homeServerIdentityId: 'srv_home_a',
         normalizedEmail: 'person@example.test',
-        admission,
     });
     expect(homes.requestsFor('/v1/auth/email/provision')).toHaveLength(0);
 });
