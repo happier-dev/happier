@@ -2649,6 +2649,47 @@ describe('voice tool handlers', () => {
     expect(sessionDetailReads).toContain(targetSessionId);
   });
 
+  it('publishes readable rows once per page when Voice opens a Session by name', async () => {
+    const other = createSessionFixture({ id: 'other-ledger', serverId: homeA, active: false,
+      metadata: { summaryText: 'Other ledger', path: '/work/other', host: 'm1', machineId: 'm1' } });
+    const target = createSessionFixture({ id: 'last-ledger', serverId: homeA, active: false,
+      metadata: { summaryText: 'Last ledger', path: '/work/last', host: 'm1', machineId: 'm1' } });
+    sessionDetailReplies.set(target.id, target);
+    const cursors: (string | null)[] = [];
+    const answers = account.request.getMockImplementation()!;
+    account.request.mockImplementation(createCompactSessionListFetchBoundary(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname !== '/v2/sessions' || url.origin !== homeUrlA) return answers(input, init);
+      const cursor = url.searchParams.get('cursor');
+      cursors.push(cursor);
+      const row = cursor === null ? other : target;
+      return Response.json(createSessionListSourceFixture({ sessions: [sessionHttpRecord(row.id, homeA, row)],
+        hasNext: cursor === null, nextCursor: cursor === null ? 'last-ledger-page' : null }));
+    }));
+
+    const otherTitles: (string | null)[] = [];
+    const stop = storage.subscribe((next, previous) => {
+      const row = next.sessionListRowsByServerId[homeA]?.[other.id];
+      if (row && row !== previous.sessionListRowsByServerId[homeA]?.[other.id]) {
+        otherTitles.push(row.metadata?.summaryText ?? null);
+      }
+    });
+    try {
+      const result = JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null })
+        .openSession({ sessionTitle: 'Last ledger' }));
+      expect(result, JSON.stringify({ result, cursors, otherTitles })).toMatchObject({ ok: true, sessionId: target.id });
+      expect(cursors).toEqual([null, 'last-ledger-page']);
+      expect(otherTitles).toEqual(['Other ledger']);
+      expect(routerNavigate).toHaveBeenCalledTimes(1);
+      const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+      const navigation = new URL(String(routerNavigate.mock.calls[0]?.[0]), 'https://app.example.test');
+      expect(navigation.pathname).toBe(`/session/${target.id}`);
+      expect(areServerProfileIdentifiersEquivalent(navigation.searchParams.get('serverId'), homeA)).toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
   it('resolves a unique natural Session title through the complete mounted Sessions corpus', async () => {
     retainVoiceSessionReferenceCorpus({
       addresses: [{ serverId: homeA, sessionId: 's_matrix' }],

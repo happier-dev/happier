@@ -372,6 +372,7 @@ import { hydrateSessionMetadataForHome } from './engine/sessions/sessionRealtime
 import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from './domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
+    captureServerProfileScopeResolver,
     getServerProfileById,
     getServerProfileLegacyServerIds,
     resolveServerProfileScopeIdForIdentifier,
@@ -9019,6 +9020,7 @@ class Sync {
             && this.appliedServerTarget.generation === capturedAppliedServer.generation
         );
         const firstPage = this.readSessionListQueryPageOne(capturedAppliedServer, page, credentials, sessionRequest);
+        const resolveProfileScopeId = captureServerProfileScopeResolver();
         const result = await fetchAndApplySessions({
             clientEncryptionRequirement: resolveUiClientEncryptionRequirement({
                 syncedSettings: storage.getState().settings,
@@ -9045,9 +9047,8 @@ class Sync {
             // demanding the same row share one physical read instead of each going fresh.
             readTransport: this.createAppliedReadTransport(capturedAppliedServer),
             getExistingSession: () => null,
-            getCurrentSessionListRenderable: (sessionId) => (
-                storage.getState().sessionListRowsByServerId?.[serverId]?.[sessionId]
-                ?? null
+            getCurrentSessionListRenderable: (sessionId) => readSessionListRowForServerId(
+                storage.getState().sessionListRowsByServerId, serverId, sessionId, resolveProfileScopeId,
             ),
             shouldContinue,
             applySessionListRenderables: (sessions) => {

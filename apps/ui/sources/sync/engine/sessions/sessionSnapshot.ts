@@ -1953,7 +1953,14 @@ async function fetchAndApplySessionsWithOwnerContent(
     });
     // Descriptor demand changes no opened document, tuple, or publication clock.
     if (observedSessions.length) params.applySessions(observedSessions, 'projection');
-    const queryDisplayBases = isQuerySource && params.getCurrentSessionListRenderable
+    // Whole-page projection reads already await every row, so stage their inline displays
+    // with the page rows.
+    const readCurrentRenderable = params.getCurrentSessionListRenderable;
+    const stageInlineDisplays = isQuerySource
+        || (params.contentDemand === 'list-projection'
+            && params.awaitSessionListHydration === true
+            && params.requiredHydrationSessionIds === 'all');
+    const pageDisplayBases = stageInlineDisplays && readCurrentRenderable
         ? new Map<string, Readonly<{
             renderable: SessionListRenderableSession;
             previous: ReturnType<CurrentSessionListRenderableLookup>;
@@ -1961,11 +1968,11 @@ async function fetchAndApplySessionsWithOwnerContent(
         : undefined;
     const readPageRow = (row: SessionListRow) => {
         const previous = params.getCurrentSessionListRenderable?.(row.id);
-        const staged = queryDisplayBases?.get(row.id);
+        const staged = pageDisplayBases?.get(row.id);
         if (staged && staged.previous === previous) return staged.renderable;
         const renderable = buildRenderableFromRowAndCache(row, credentials, accountCurrentness, cachedSessionListEntries[row.id],
             params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader, readRowAdmission(row));
-        queryDisplayBases?.set(row.id, { renderable, previous });
+        pageDisplayBases?.set(row.id, { renderable, previous });
         return renderable;
     };
     const publishRenderablePage = (renderables: SessionListRenderableSession[]) => {
@@ -2011,7 +2018,7 @@ async function fetchAndApplySessionsWithOwnerContent(
             ...cachedIds.map(id => buildRenderableFromCachedEntry(cachedSessionListEntries[id]!)),
         ],
     );
-    if (shouldApplyRenderables && !queryDisplayBases) {
+    if (shouldApplyRenderables && !pageDisplayBases) {
         publishRenderablePage(buildRenderablePage(sessions, retainedCachedSessionIds, readPageRow));
     }
 
@@ -2041,7 +2048,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     const openedDisplayRows = new Map<string, SessionListRenderableSession>();
     const readCurrentDisplay = (id: string) => openedDisplayRows.get(id) ?? params.getCurrentSessionListRenderable?.(id);
     const readInlineDisplayBase = (row: SessionListRow) =>
-        queryDisplayBases ? readPageRow(row) : readCurrentDisplay(row.id);
+        pageDisplayBases ? readPageRow(row) : readCurrentDisplay(row.id);
     const encryptionScope: EncryptionScopeInput = typeof params.serverId === 'string' && params.serverId.trim().length > 0
         ? { serverId: params.serverId.trim() } : {};
     let capturedEncryptionGeneration = encryption?.getCurrentEncryptionGenerationScope?.(encryptionScope) ?? null;
@@ -2175,7 +2182,7 @@ async function fetchAndApplySessionsWithOwnerContent(
         openedDisplayRows.set(row.id, buildSessionListRenderableFromSession(source, previous ?? undefined, undefined, undefined,
             { shared: shared.display, ...(owner?.ok ? { owner: owner.display } : {}) }));
     }
-    if (shouldApplyRenderables && queryDisplayBases) {
+    if (shouldApplyRenderables && pageDisplayBases) {
         if (!isDataKeyHydrationCurrent()) return buildFetchResult();
         // Only inline displays need a base before this point. Build the remaining rows
         // against the live store once, after any overlapping reads have been admitted.
@@ -2188,7 +2195,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 return opened ? applySessionListRenderablePatch(base, opened) : base;
             },
         );
-        queryDisplayBases.clear();
+        pageDisplayBases.clear();
         openedDisplayRows.clear();
         publishRenderablePage(renderables);
     }

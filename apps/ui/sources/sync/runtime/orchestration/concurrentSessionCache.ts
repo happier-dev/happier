@@ -42,6 +42,7 @@ import {
 import type { ServerSelectionSettingsLike } from '@/sync/domains/server/selection/serverSelectionTypes';
 import {
     areServerProfileIdentifiersEquivalent,
+    captureServerProfileScopeResolver,
     getServerProfileById,
     listServerProfiles,
     resolveServerProfileScopeId,
@@ -134,6 +135,7 @@ import {
 } from '@/sync/engine/account/syncAccount';
 import { expireFailedServerFeaturesSnapshotForConnect, refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveSessionListQueryPageDemand, type SessionListQueryPageRequest } from '@/sync/domains/session/listing/sessionListQueryController';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { HappyError } from '@/utils/errors/errors';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -1124,6 +1126,7 @@ export async function fetchConcurrentSessionListQueryPage(
         && managedServers.get(entry.id) === entry
         && entry.reachabilityState.phase === 'online'
     );
+    const resolveProfileScopeId = captureServerProfileScopeResolver();
     const result = await fetchAndApplySessions({
         clientEncryptionRequirement: resolveEntryClientEncryptionRequirement(entry),
         serverId,
@@ -1145,9 +1148,8 @@ export async function fetchConcurrentSessionListQueryPage(
         readTransport: createCapturedServerReadTransport({ serverId: entry.id, profile: entry, credentials: entry.credentials,
             accountEncryptionObservation: entry.accountEncryptionObservation?.binding, superviseReachability: true }),
         getExistingSession: () => null,
-        getCurrentSessionListRenderable: (sessionId) => (
-            storage.getState().sessionListRowsByServerId?.[serverId]?.[sessionId]
-            ?? null
+        getCurrentSessionListRenderable: (sessionId) => readSessionListRowForServerId(
+            storage.getState().sessionListRowsByServerId, serverId, sessionId, resolveProfileScopeId,
         ),
         shouldContinue,
         applySessionListRenderables: (sessions) => {
