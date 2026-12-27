@@ -73,9 +73,9 @@ export function createAutomationRunLifecycleObservers(deps: Readonly<{
             }
           } catch (error) {
             if (controller.signal.aborted) return;
-            // Incumbent assignment refresh/reconnect retries from the retained terminal owner.
-            if (observers.get(key) === controller) observers.delete(key);
             deps.onError(error, source);
+          } finally {
+            if (observers.get(key) === controller) observers.delete(key);
           }
         })();
       }
