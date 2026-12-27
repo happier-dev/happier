@@ -6,6 +6,8 @@ import { mkdtemp, mkdir, rm, writeFile, readFile, access, cp, chmod, realpath } 
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveCodingToolDeliveryBlocks } from '@/agent/prompting/coding/toolDeliveryPromptRegistry';
+import { resolveSessionProjectComputeGuidance } from '@/agent/prompting/coding/resolveProjectComputeGuidance';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
 import { logger } from '@/ui/logger';
@@ -2180,6 +2182,35 @@ describe('authenticated finite Project Action owner', () => {
         await expect.poll(() => h.spawned.length).toBe(1);
         expect(h.spawned[0]!.params).toMatchObject({ file: '/managed/echo', args: ['one argument', 'two'], options: { cwd: h.root } });
         h.spawned[0]!.pty.exit(0); await turn(); await turn();
+    });
+
+    it('runs the exact manifest script named in the coding prompt', async () => {
+        const oversizedName = 'oversized'.repeat(10);
+        const h = await harness({ version: 1, scripts: {
+            'test integration': { execution: 'portable', source: { kind: 'command', command: 'echo single' } },
+            'test  integration': { execution: 'portable', source: { kind: 'command', command: 'echo double' } },
+            [oversizedName]: { execution: 'portable', source: { kind: 'command', command: 'echo oversized' } },
+        } });
+        const guidance = await resolveSessionProjectComputeGuidance({
+            directory: h.root, serverId: h.address.serverId, machineId: h.address.machineId, workspaceId: h.address.workspaceId,
+        });
+        const block = resolveCodingToolDeliveryBlocks({ delivery: 'native_mcp', sessionId: 'session', directory: h.root,
+            projectComputeGuidance: guidance }).find(candidate => candidate.id === 'tool_delivery.project_compute_guidance');
+        const scriptList = /^Portable scripts .*: (.*)$/m.exec(block?.text ?? '')?.[1];
+        if (!scriptList) throw new Error('Expected the portable script list in the coding prompt');
+        const names: string[] = JSON.parse(`[${scriptList.replace(/, \+\d+ more$/, '')}]`);
+
+        try {
+            const result = await h.invoke('projects.script.run', { workspace: h.address, selection: { kind: 'named', name: names[1] } });
+            expect(result).toMatchObject({ operation: { operationId: 'operation' } });
+            await expect.poll(() => h.spawned.length).toBe(1);
+            expect(h.spawned[0]!.params.args).toEqual(['-c', 'echo double']);
+            expect(names).toEqual(['test integration', 'test  integration']);
+            expect(scriptList).toMatch(/, \+1 more$/);
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
     });
 
     it('revalidates the exact script after queued admission and refuses changed native bytes without a second launch', async () => {
