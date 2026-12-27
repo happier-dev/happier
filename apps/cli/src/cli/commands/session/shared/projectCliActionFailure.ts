@@ -22,6 +22,7 @@ import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/rol
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
 import { configuration } from '@/configuration';
+import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -90,6 +91,8 @@ export function resolveActionFailureMessage(
   if (failureCause?.phase === 'home.authorization.mint' && failureCause.errorCode === 'client-upgrade-required') {
     return 'This CLI does not understand this Home’s answer. Update the Happier CLI, then try again. If it is already up to date, the Home needs an update.';
   }
+  const sessionLookup = describeSessionIdLookupFailure(errorCode);
+  if (sessionLookup) return sessionLookup;
   const certificate = describeHomeCertificateActionFailure(failureCause, configuration.activeServerId);
   if (certificate) return certificate;
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });

@@ -49,6 +49,7 @@ import { resolveCliApiTokenForSdk } from '@/auth/cliApiToken';
 import type { StoredCredentials } from '@/persistence';
 import { selectApprovalReplayCredentials } from '@/session/actions/approvals/replayCredentials';
 import type { SessionSelectorListPage } from '@/session/query/resolveSessionId';
+import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 
 export type PatActionTransportPlan =
@@ -116,7 +117,7 @@ function actionResolutionFailure(params: Readonly<{
   return {
     ok: false,
     errorCode: params.code,
-    error: params.code,
+    error: describeSessionIdLookupFailure(params.code) ?? params.code,
     ...(params.details || (params.candidates && params.candidates.length > 0)
       ? { details: { ...params.details, ...(params.candidates?.length ? { candidates: params.candidates } : {}) } }
       : {}),

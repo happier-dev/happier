@@ -6,3 +6,9 @@ export function resolveSessionIdPrefixScanMaxPages(env: NodeJS.ProcessEnv = sess
     const parsed = raw ? Number.parseInt(raw, 10) : NaN;
     return Number.isFinite(parsed) && parsed > 0 ? Math.min(50, parsed) : 10;
 }
+
+export function describeSessionIdLookupFailure(code: string | undefined): string | undefined {
+    return code === 'session_lookup_timeout'
+        ? 'The Session prefix could not be confirmed as unique. Use the full Session ID.'
+        : undefined;
+}

@@ -14,6 +14,7 @@ import { readSessionCreationCorrespondence } from '@happier-dev/protocol/session
 import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import { fetchSessionById, fetchSessionsPage, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import {
   readSessionRowsPredecessorHistory,
   resolveSessionStoredContentEncryptionMode,
@@ -255,9 +256,8 @@ export async function handleResumeCommand(
         if (resolved.code === 'session_id_ambiguous') {
           throw new Error(`Session id is ambiguous (${resolved.candidates?.join(', ') ?? 'multiple matches'})`);
         }
-        if (resolved.code === 'session_lookup_timeout') {
-          throw new Error('Session lookup timed out; try again');
-        }
+        const lookupFailure = describeSessionIdLookupFailure(resolved.code);
+        if (lookupFailure) throw new Error(lookupFailure);
         throw new Error('Session not found');
       }
       fetched = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId });

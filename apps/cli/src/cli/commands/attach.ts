@@ -13,6 +13,7 @@ import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { configuration } from '@/configuration';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import type { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import type { fetchSessionById, RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
@@ -293,9 +294,8 @@ async function resolveAttachContext(
     const resolveSessionIdOrPrefixFn = deps.resolveSessionIdOrPrefixFn ?? (await import('@/session/query/resolveSessionId')).resolveSessionIdOrPrefix;
     const resolved = await resolveSessionIdOrPrefixFn({ reason: 'session-control', credentials, idOrPrefix: sessionIdOrPrefix });
     if (!resolved.ok) {
-      if (resolved.code === 'session_lookup_timeout') {
-        throw new Error('Session lookup timed out; try again');
-      }
+      const lookupFailure = describeSessionIdLookupFailure(resolved.code);
+      if (lookupFailure) throw new Error(lookupFailure);
       return null;
     }
     rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId });

@@ -132,15 +132,17 @@ export async function cmdSessionActionsExecute(
     });
     const sessionTarget = await patExecutor.resolveSessionTarget(idOrPrefix);
     if (!sessionTarget.ok) {
+      const failure = projectCliActionFailure({ errorCode: sessionTarget.code,
+        ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) });
       if (json) {
         await printJsonEnvelope({
           ok: false,
           kind: 'session_actions_execute',
-          error: { code: sessionTarget.code, ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) },
+          error: failure,
         });
         return;
       }
-      throw new Error(sessionTarget.code);
+      throw new Error(failure.message ?? failure.code);
     }
     sessionId = sessionTarget.sessionId;
     executor = patExecutor;
@@ -182,15 +184,17 @@ export async function cmdSessionActionsExecute(
       }),
     );
     if (!sessionTarget.ok) {
+      const failure = projectCliActionFailure({ errorCode: sessionTarget.code,
+        ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) });
       if (json) {
         await printJsonEnvelope({
           ok: false,
           kind: 'session_actions_execute',
-          error: { code: sessionTarget.code, ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) },
+          error: failure,
         });
         return;
       }
-      throw new Error(sessionTarget.code);
+      throw new Error(failure.message ?? failure.code);
     }
     sessionId = sessionTarget.sessionId;
     const locality = readSessionOwnerLocality({

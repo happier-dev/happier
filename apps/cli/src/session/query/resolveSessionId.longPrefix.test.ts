@@ -77,6 +77,37 @@ describe('resolveSessionIdOrPrefix', () => {
     });
   });
 
+  it.each([
+    { selector: 'list', archivedOnly: false },
+    { selector: 'list', archivedOnly: true },
+    { selector: 'http', archivedOnly: false },
+    { selector: 'http', archivedOnly: true },
+  ] as const)('requires a full ID after an incomplete $selector scan (archived: $archivedOnly)', async ({ selector, archivedOnly }) => {
+    const { resolveSessionIdOrPrefix, resolveSessionIdOrPrefixFromSessionList } = await import('./resolveSessionId');
+    const first = 'cprefix-first';
+    const second = 'cprefix-second';
+    async function listPage(input: { archivedOnly: boolean; cursor?: string }) {
+      if (input.archivedOnly !== archivedOnly) return { sessions: [], hasNext: false, nextCursor: null };
+      return input.cursor
+        ? { sessions: [{ id: second }], hasNext: false, nextCursor: null }
+        : { sessions: [{ id: first }], hasNext: true, nextCursor: 'page-2' };
+    }
+    mockAxiosGet.mockImplementation(async (url: string) => {
+      const request = new URL(url);
+      const page = await listPage({ archivedOnly: request.pathname.endsWith('/archived'), cursor: request.searchParams.get('cursor') ?? undefined });
+      return { status: 200, data: { ...page, sessions: page.sessions.map(({ id }) =>
+        createCompactSessionListRowFixture(createSessionNotificationContextFixture(id))) } };
+    });
+    const resolve = (pages: string) => runAddedHostedSession({
+      environment: { HAPPIER_SESSION_ID_PREFIX_SCAN_MAX_PAGES: pages }, workingDirectory: '/session', end: () => {},
+    }, () => selector === 'list'
+      ? resolveSessionIdOrPrefixFromSessionList({ idOrPrefix: 'cprefix', listPage })
+      : resolveSessionIdOrPrefix({ reason: 'session-query', credentials: { token: 'scope-token', encryption: null }, idOrPrefix: 'cprefix' }));
+
+    await expect(resolve('2')).resolves.toEqual({ ok: false, code: 'session_id_ambiguous', candidates: [first, second] });
+    await expect(resolve('1')).resolves.toEqual({ ok: false, code: 'session_lookup_timeout' });
+  });
+
   describe('current Home access scope', () => {
     const credentials = {
       token: 'token_test',

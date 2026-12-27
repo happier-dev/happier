@@ -1,4 +1,5 @@
 import { sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import type { AccountSettings } from '@happier-dev/protocol';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { dispatchBuiltInHappierTool } from './dispatchBuiltInHappierTool';
@@ -89,13 +90,8 @@ export async function callBuiltInHappierTool(params: Readonly<{
         ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}),
       };
     }
-    if (sessionTarget.code === 'session_lookup_timeout') {
-      return {
-        ok: false,
-        errorCode: sessionTarget.code,
-        error: 'Session lookup timed out; try again',
-      };
-    }
+    const lookupFailure = describeSessionIdLookupFailure(sessionTarget.code);
+    if (lookupFailure) return { ok: false, errorCode: sessionTarget.code, error: lookupFailure };
     return {
       ok: false,
       errorCode: sessionTarget.code,

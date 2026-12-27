@@ -89,15 +89,17 @@ export async function runBackendTargetStartWorkflow(
   });
   const sessionTarget = await executor.resolveSessionTarget(idOrPrefix);
   if (!sessionTarget.ok) {
+    const failure = projectCliActionFailure({ errorCode: sessionTarget.code,
+      ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) });
     if (json) {
       await printJsonEnvelope({
         ok: false,
         kind: workflow.kind,
-        error: { code: sessionTarget.code, ...(sessionTarget.candidates ? { candidates: sessionTarget.candidates } : {}) },
+        error: failure,
       });
       return;
     }
-    throw new Error(sessionTarget.code);
+    throw new Error(failure.message ?? failure.code);
   }
   const { sessionId } = sessionTarget;
 
