@@ -484,16 +484,18 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     expect(JSON.stringify(await own('artifact.get', { artifactId }))).toContain(ARTIFACT_CANARY);
 
     const connect = async (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>, grant = API_TOKEN_FULL_GRANT_V1) => {
-      const person = encryptedContent === true ? account : encryptedContent;
+      // On an encrypted Account the App proves every connection, also one that may not read encrypted content.
+      const person = encryptedContent === true || (!encryptedContent && token === account.token) ? account : encryptedContent;
+      const consent = encryptedContent ? { encryptedContent: 'via_home' as const } : {};
       const tokenId = randomUUID();
       const verifier = `mcp-session-pkce-verifier-${randomUUID()}-${randomUUID()}`;
       const approved = await app.inject({ method: 'POST', url: '/oauth/mcp/authorize', headers: { authorization: `Bearer ${token}` },
         payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
           code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
           scope: 'mcp:tools', resource, grant,
-          ...(person ? { encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: createRemoteAssistantConsentProofV2({
+          ...(person ? { ...(encryptedContent ? { encrypted_content: 'via_home' } : {}), token_id: tokenId, encrypted_content_proof: createRemoteAssistantConsentProofV2({
             accountContentRoot: person.encryption.contentRoot, serverIdentityId, accountId: person.id, tokenId,
-            grant: { ...grant, oauth: { resource, scope: 'mcp:tools', encryptedContent: 'via_home' } } }) } : {}) } });
+            grant: { ...grant, oauth: { resource, scope: 'mcp:tools', ...consent } } }) } : {}) } });
       expect(approved.statusCode, approved.body).toBe(200);
       const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
