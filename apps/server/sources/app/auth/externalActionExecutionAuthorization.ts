@@ -3165,8 +3165,11 @@ async function verifyCommon(
         ?? (declaredPreparationRead
             ? await readDeploymentPreparationHttpReadPurpose(db, binding, declaredPreparationRead, acceptedDeployment || undefined) : null);
     // Reading a platform's status or logs starts no job. Its root names one receipt, which may have finished.
+    // The live check signs only its Environment, so it may name any receipt there.
     const receiptRead = binding.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
         ? { environmentId: binding.environmentId, deploymentId: binding.deploymentObservationReceiptId }
+        : isDeploymentObservationReadActionIdV1(binding.actionId)
+            ? { environmentId: binding.environmentId, deploymentId: platformMaterial?.consumer.deploymentId }
         : binding.deploymentReadAdmission?.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? binding.deploymentReadAdmission : undefined;
     const receiptReadMaterial = platformMaterial && receiptRead?.deploymentId !== undefined && verifyBoundMachineKey()
         && platformMaterial.consumer.deploymentId === receiptRead.deploymentId
@@ -6943,7 +6946,7 @@ export async function verifyExternalActionDomainExecutionRequest(
         || verified.signedChildPurpose.deploymentReferenceRead
         || verified.actionMaterialAdmission || verified.actionBrokerAdmission || verified.quotaBrokerAdmission) {
         // verifyCommon already consumed the one purpose + admitted-job result.
-    } else if (verified.signedChildPurpose.receiptReadMaterial && verified.binding.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1) {
+    } else if (verified.signedChildPurpose.receiptReadMaterial && !isDeploymentReadActionIdV1(verified.binding.actionId)) {
         // Mint admitted this Environment's reader; the credential route still checks the requester's own grant.
         backupHttpPurpose = { acceptedDeploymentReceipt: { platformMaterial: verified.signedChildPurpose.receiptReadMaterial } };
     } else if (domainPreparation === true) {

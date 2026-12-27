@@ -231,13 +231,14 @@ describe('Team platform Home operation binding', () => {
             await expectUnavailable(foreignOperationId, foreign.id);
             await expectUnavailable(receipt.actionOperationId, 'unknown-deployment');
             // Reading a platform's status or logs opens the same Team credential for this exact receipt, also once it finished.
-            const readActions = ['deployments.logs.read', 'deployments.receipts.observe'] as const;
+            const readActions = ['deployments.observation.get', 'deployments.logs.read', 'deployments.receipts.observe'] as const;
             const mintRead = (actionId: typeof readActions[number], bearer: string) => app.inject({ method: 'POST',
                 url: `/v1/actions/${actionId}/execution-authorization`, headers: { authorization: `Bearer ${bearer}` },
                 payload: { v: 1, machineId: 'controller', envelope: { v: 1, requestId: `read-${actionId}`,
                     target: { kind: 'machine', machineId: 'controller' }, input: { serverId: homeIdentity,
                         environmentId: stored.environmentId, deploymentId: stored.id,
-                        ...(actionId === 'deployments.logs.read' ? { kind: 'build' } : {}) } } } });
+                        ...(actionId === 'deployments.logs.read' ? { kind: 'build' }
+                            : actionId === 'deployments.observation.get' ? { targetLinkId: stored.targetLinkId, live: true } : {}) } } } });
             const stranger = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
             const strangerMember = await db.teamMembership.create({ data: { teamId: team.id, accountId: stranger.id, role: 'member' } });
             await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
@@ -245,6 +246,10 @@ describe('Team platform Home operation binding', () => {
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: 'controller',
                 principal: { kind: 'account', accountId: stranger.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
             const strangerToken = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
+            const elsewhere = await db.deployment.create({ data: { environmentId: otherEnvironment.id, targetLinkId: stored.targetLinkId,
+                operation: stored.operation, state: 'succeeded', requestKey: 'elsewhere-request', actionOperationId: 'elsewhere-operation',
+                requestedByAccountId: actorAccountId, contentArtifactId: stored.contentArtifactId,
+                contentHeaderVersion: stored.contentHeaderVersion, contentBodyVersion: stored.contentBodyVersion } });
             for (const actionId of readActions) {
                 const mintedRead = await mintRead(actionId, token);
                 expect(mintedRead.statusCode, mintedRead.body).toBe(200);
@@ -268,9 +273,13 @@ describe('Team platform Home operation binding', () => {
                     expect(read.status).toBe(actor === 'ungranted-source-owner' ? 'unavailable' : 'ready');
                     if (read.status === 'unavailable') expect(read.reason).toBe('access_removed');
                 }
-                // Another receipt, Environment or operation, another Action and another computer's key stay refused.
+                // The live check signs only its Environment; status and logs also sign their receipt.
+                const sibling = await openRead({ deploymentId: foreign.id, operationId: foreignOperationId });
+                expect(sibling.statusCode, sibling.body).toBe(actionId === 'deployments.observation.get' ? 200 : 401);
+                // Another Environment or operation, another Action and another computer's key stay refused.
                 for (const refused of [
-                    await openRead({ deploymentId: foreign.id, operationId: foreignOperationId }),
+                    await openRead({ deploymentId: elsewhere.id, operationId: elsewhere.actionOperationId! }),
+                    await openRead({ deploymentId: elsewhere.id, operationId: elsewhere.actionOperationId!, environmentId: otherEnvironment.id }),
                     await openRead({ deploymentId: foreign.id }), await openRead({ operationId: foreignOperationId }),
                     await openRead({ environmentId: otherEnvironment.id }),
                     await openRead({}, 'deployments.deploy'), await openRead({}, 'deployments.rollback'),
