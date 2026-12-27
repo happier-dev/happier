@@ -384,16 +384,18 @@ export function McpServerMachinesAndDetails(
   const { snapshot } = detail;
   const rows = detail.onMachines.map((machine): CapabilityMachineTruthRow => {
     const test = detail.tests.results[machine.machineId];
-    const snapshotCount = snapshot && (server.transport === 'stdio' || snapshot.machineId === machine.machineId)
+    const failed = test?.ok === false;
+    // Beside a failed check only this machine's own earlier count may stand, named as the earlier one.
+    const snapshotCount = snapshot && ((server.transport === 'stdio' && !failed) || snapshot.machineId === machine.machineId)
       ? snapshot.tools.length
       : undefined;
     const count = test?.ok ? test.toolCount : snapshotCount;
+    const earlierTools = failed && count !== undefined ? formatLastSuccessfulTools(count) : null;
+    // The row's note names the earlier count; an offline machine's note is its date already.
     const who = [
-      count !== undefined
-        ? server.transport !== 'stdio' && test?.ok === false
-          ? formatLastSuccessfulTools(count)
-          : t('capabilities.mcp.detail.toolsOn', { count })
-        : null,
+      earlierTools !== null
+        ? machine.online ? null : earlierTools
+        : count !== undefined ? t('capabilities.mcp.detail.toolsOn', { count }) : null,
       !machine.online
         ? null
         : test
@@ -413,6 +415,7 @@ export function McpServerMachinesAndDetails(
       // Offline is said once by the section's offline row; the row keeps its last-known tools and date.
       status: machine.online === false ? null : rowStatus(detail.machineStatuses.get(machine.machineId)),
       ...(machine.online === null ? { note: t('common.unknown') } : {}),
+      ...(machine.online && earlierTools !== null ? { note: earlierTools } : {}),
       ...(machine.online === false && machine.lastSeenAt
         ? {
             note: t('capabilities.mcp.detail.lastKnown', {

@@ -169,6 +169,8 @@ const { useMcpServerDetail } = await import('./detail/McpServerDetailBody');
 const { McpAddModal } = await import('./add/openMcpAddModal');
 const { CapabilityAddModalBody } = await import('@/components/capabilities/add/CapabilityAddModal');
 const { CapabilityBlockingBanner } = await import('@/components/capabilities/detail/CapabilityBlockingBanner');
+const { CapabilityMachineTruth } = await import('@/components/capabilities/detail/CapabilityMachineTruth');
+const { t } = await import('@/text');
 const { resolveSavedSecretReference } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
 const { useMcpServerMachineTests } = await import('./status/useMcpServerMachineTests');
 const { useMcpHome } = await import('./home/useMcpHome');
@@ -493,16 +495,24 @@ describe('MCP servers collection and tools', () => {
         storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!,
             agentInventory: { checkedAt: Date.now(), installedAgentIds: ['claude'] },
         } }], true, { sourceServerId: scope.serverId });
-        const server = settingsState.value.servers[0]!;
+        const server = { ...settingsState.value.servers[0]!,
+            toolsSnapshot: { checkedAt: 1, machineId: machine.id, tools: [{ name: 'inspect', tokens: 10 }] } };
         const screen = await renderSettingsView(<McpServerDetailPage server={server} draftServer={server}
             catalogRevision={catalogRevision} secrets={[]} secretAvailability={{ resolveReference: ref => resolveSavedSecretReference(scope, [], ref) }}
             scope={scope} onCommitConfiguration={() => {}} configurationSaveState="idle" onRemove={() => {}}
             approvalNotice={null} onDuplicate={() => {}} onChangeServer={() => {}} />);
+        const machineRow = () => screen.findByType(CapabilityMachineTruth).props.rows[0] as Readonly<{ who: string; note?: string }>;
+        expect(machineRow().who.split(' · ')[0]).toBe(t('capabilities.mcp.detail.toolsOn', { count: 1 }));
         await screen.pressByTestIdAsync('mcp.server.machines:action');
         await vi.waitFor(() => expect(screen.findByType(McpServerWhereAndTools).props.detail.tests.results).toMatchObject({
             [machine.id]: { ok: false, errorCode: 'mcp_connect_failed', runtimeMissing: 'npx', message: 'Runtime unavailable' },
         }));
         await vi.waitFor(() => expect(screen.findByType(CapabilityBlockingBanner).props.status).toMatchObject({ kind: 'cantrun', detail: 'npx' }));
+        // The failed check says only when it ran; the tools of the earlier one stand apart, named as such.
+        expect(machineRow()).toMatchObject({
+            who: t('capabilities.mcp.detail.checked', { time: '' }),
+            note: t('capabilities.mcp.detail.remoteTest.lastSuccessful', { tools: t('capabilities.mcp.detail.toolsOn', { count: 1 }) }),
+        });
         await screen.pressByTestIdAsync('mcp.server.banner.action');
         expect(routerPushSpy).toHaveBeenCalledWith(`/machines/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(scope.serverId)}&tab=setup&page=tools`);
     });
@@ -935,7 +945,6 @@ describe('MCP servers collection and tools', () => {
 
     it('keeps a rejected Registry Add in the modal with its draft and no saved-page follow-up', async () => {
         const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
-        const { t } = await import('@/text');
         const environment = projectHappierUiEnvironment(createPluginSurfaceContextFixture());
         const renderInPresentation = (content: React.ReactNode) => renderSettingsView(
             <HappierUiEnvironmentProvider environment={environment}>{content}</HappierUiEnvironmentProvider>,
@@ -1007,8 +1016,10 @@ describe('MCP servers collection and tools', () => {
             storage.getState().applyMachines([primary, ...accountMachines], true,
                 { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
         });
-        const other = { ...settingsState.value.servers[0]!, id: 'other-server', name: 'other' };
-        settingsState.value = { ...settingsState.value, servers: [...settingsState.value.servers, other],
+        const toolsSnapshot = { checkedAt: 1, machineId: primary.id, tools: [{ name: 'inspect', tokens: 10 }] };
+        const other = { ...settingsState.value.servers[0]!, id: 'other-server', name: 'other', toolsSnapshot };
+        settingsState.value = { ...settingsState.value,
+            servers: [...settingsState.value.servers.map(server => ({ ...server, toolsSnapshot })), other],
             bindings: [...settingsState.value.bindings, { ...settingsState.value.bindings[0]!, id: 'other-rule', serverId: other.id }] };
         await refreshCatalogFixture();
         const home = await renderHook(() => useMcpHome());
@@ -1026,9 +1037,13 @@ describe('MCP servers collection and tools', () => {
         expect(home.getCurrent().model.attention.map(server => server.id)).toEqual(['server-1']);
         expect(home.getCurrent().model.servers.find(server => server.id === other.id)).toBe(unchanged);
         const collection = await renderSettingsView(<McpServerCollection variant="page" />);
-        const row = () => collection.findAll(node => node.props.testID === 'mcp.server.card.server-1'
+        const rowOf = (id: string) => collection.findAll(node => node.props.testID === `mcp.server.card.${id}`
             && typeof node.props.whereSummary === 'string')[0];
+        const row = () => rowOf('server-1');
         expect(row()?.props.status).toMatchObject({ kind: 'cantrun', machineName: expect.any(String) });
+        // A failed server shows only its failure; a healthy one keeps its tool count.
+        expect(row()?.props.count ?? null).toBeNull();
+        expect(rowOf(other.id)?.props.count).toBe(t('capabilities.facts.toolCount', { count: 1, shown: '1' }));
         expect(row()?.props.status.fix).toBeUndefined();
         await act(async () => { collection.findAll(node => node.props.testID === 'mcp.home.needs.server-1.fix'
             && typeof node.props.onPress === 'function')[0]!.props.onPress(); });
