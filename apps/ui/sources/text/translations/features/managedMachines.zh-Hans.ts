@@ -58,6 +58,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         days: ({ count }: { count: number }) => (count === 1 ? `1 天` : `${count} 天`),
         wakes: "可唤醒",
         wake: "为新消息和运行启动它",
+        wakeFromYourDevices: "让你的设备为新消息启动它",
         wakeHelp: "打开它不会启动它。",
         startingBills: ({ price }: { price: string }) => `启动后按 ${price} 计费。`,
         storageFrom: ({ rate }: { rate: string }) => `${rate} 起`,

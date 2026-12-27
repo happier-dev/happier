@@ -503,6 +503,14 @@ describe('buildMachineCollection', () => {
             expect(rows.get('asleep')).toEqual({ managedId: 'two', payer, power: 'resume' });
         });
 
+        it('say one nobody deletes stays on, whatever Delete rule it was saved with', () => {
+            const retention = { kind: 'unused', afterMs: 3_600_000, effect: 'delete' } as const;
+            const stops = (overrides: Partial<ManagedMachinePublicFullV1>) => rowsOf(build([machine('awake')],
+                [cloud('one', { enrolledMachineId: 'awake', controller: undefined, retention, ...overrides })]), cloudTitle)[0]?.cloud?.stops;
+            expect(stops({})).toBe(t('managedRetention.untilDelete'));
+            expect(stops({ homePower: true })).toBe(t('managedRetention.deleteAfterUnused', { duration: formatRetentionDuration(3_600_000) }));
+        });
+
         it('say that the person\'s hours pay for one the Home provides, not its provider account', async () => {
             const provided = await openHomeProvidedComputer({ enrolledMachineId: 'awake', custodianAccountId: 'collection-account' });
             const row = rowsOf(build([machine('awake')], [provided as ManagedMachinePublicFullV1]), cloudTitle)[0];

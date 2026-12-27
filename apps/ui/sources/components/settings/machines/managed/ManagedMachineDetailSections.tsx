@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { describeRetention, keepOffersWake } from './managedRetentionPresentation';
+import { describeRetention, isDeleteNobodyCarriesOut, keepOffersWake, retentionWakeLabel } from './managedRetentionPresentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -52,6 +52,8 @@ export const ManagedMachinePolicySection = React.memo(
     }>,
   ) {
     const keep = props.keep;
+    // Shown as one line, a saved Delete nobody carries out says there what really happens.
+    const reality = isDeleteNobodyCarriesOut(keep.policy.retention, keep.leftToItsPerson) ? keep.consequence(keep.policy.retention) : undefined;
     return (
       <ItemGroup
         title={t('managedRetention.keepIt')}
@@ -64,6 +66,7 @@ export const ManagedMachinePolicySection = React.memo(
               title={t('managedRetention.whenUnused')}
               subtitle={[
                 keep.finiteOnly ? keep.nativeExpiry : describeRetention(keep.policy.retention, undefined, keep.parking),
+                reality,
                 keep.unavailableReason,
               ].filter(Boolean).join('\n')}
               subtitleLines={0}
@@ -73,7 +76,7 @@ export const ManagedMachinePolicySection = React.memo(
             {!keep.finiteOnly && keepOffersWake(keep.policy.retention) && keep.canWake !== false ? (
               <Item
                 testID={`${props.testID}.wake`}
-                title={t('managedRetention.wake')}
+                title={retentionWakeLabel(keep.leftToItsPerson)}
                 detail={t(keep.policy.wakeOnAcceptedMessage ? 'common.on' : 'common.off')}
                 mode="info"
                 showChevron={false}
@@ -85,7 +88,7 @@ export const ManagedMachinePolicySection = React.memo(
             <Item
               testID={`${props.testID}.whenUnused`}
               title={t('managedRetention.whenUnused')}
-              subtitle={[props.compactSummary.summary, keep.unavailableReason].filter(Boolean).join('\n')}
+              subtitle={[props.compactSummary.summary, reality, keep.unavailableReason].filter(Boolean).join('\n')}
               subtitleLines={0}
               onPress={props.compactSummary.onPress}
             />
@@ -123,12 +126,12 @@ function WakeRow(
   return (
     <Item
       testID={props.testID}
-      title={t('managedRetention.wake')}
+      title={retentionWakeLabel(keep.leftToItsPerson)}
       subtitle={keep.costs?.starting}
       showChevron={false}
       rightElement={
         <Switch
-          accessibilityLabel={t('managedRetention.wake')}
+          accessibilityLabel={retentionWakeLabel(keep.leftToItsPerson)}
           value={keep.policy.wakeOnAcceptedMessage}
           disabled={keep.disabled}
           onValueChange={async (wake) => {

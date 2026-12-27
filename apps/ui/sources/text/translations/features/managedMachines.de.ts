@@ -58,6 +58,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         days: ({ count }: { count: number }) => (count === 1 ? `1 Tag` : `${count} Tage`),
         wakes: "weckt",
         wake: "Für neue Nachrichten und Läufe starten",
+        wakeFromYourDevices: "Deine Geräte starten ihn bei neuen Nachrichten",
         wakeHelp: "Öffnen startet sie nie.",
         startingBills: ({ price }: { price: string }) => `Ein Start kostet ${price}.`,
         storageFrom: ({ rate }: { rate: string }) => `ab ${rate}`,

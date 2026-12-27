@@ -10,7 +10,7 @@ import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1, type ManagedGuestDiagnosticsV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
-import { isMachineRetainedWakeEligibleV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isMachineRetainedWakeEligibleV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -71,7 +71,8 @@ import { projectMachineManagedPresence, type MachineManagedPresence } from '@/ut
 import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
 import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
-import { describeKeepCosts, describeProviderStopDeletion, describeRetention, describeRetentionConsequence, formatRetentionDuration, retentionParking } from './managedRetentionPresentation';
+import { describeKeepCosts, describeProviderStopDeletion, describeRetention, describeRetentionConsequence, formatRetentionDuration, isDeleteNobodyCarriesOut,
+    isManagedMachineLeftToItsPerson, offeredRetentionEffects, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -811,9 +812,13 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // The consequence says what the rule means for the bill, from the provider's own billing facts.
     // A provider that parks by suspending says Suspend, from the same resolver that picks the native intent.
     const parking = retentionParking(supportedIntents);
+    const leftToItsPerson = isManagedMachineLeftToItsPerson(machine, capabilities?.finiteOnly);
+    const offeredEffects = offeredRetentionEffects(supportedIntents, leftToItsPerson);
     // On included hours nothing is billed here: what a rule means is the hours it uses, or what it deletes.
     const consequence = (retention: MachineRetentionPolicyV1['retention']) => {
-        const description = includedHours
+        const description = isDeleteNobodyCarriesOut(retention, leftToItsPerson)
+            ? describeRetentionConsequence(retention, { location: billing?.location ?? 'unknown', stoppedBilling: billing?.stoppedBilling ?? 'unknown',
+                provider: providerName ?? '', leftToItsPerson }) : includedHours
             ? retention.kind !== 'until-delete' && retention.effect === 'delete'
                 ? describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' }) : t('cloudComputers.hoursWhileOn')
             : billing && providerName
@@ -866,8 +871,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ? t('managedRetention.waitsForProvider', { provider: providerName ?? t('common.machine') }) : undefined),
         unavailableDetails: controllerGone || othersController ? undefined : policyFailurePresentation?.technicalDetails,
         nativeExpiry: nativeExpiryDescription,
-        effects: supportedMachineRetentionEffectsV1(supportedIntents), parking,
-        canWake: isMachineRetainedWakeEligibleV1(policy.retention, { supportedIntents }),
+        effects: offeredEffects, leftToItsPerson, parking,
+        canWake: isMachineRetainedWakeEligibleV1({ kind: 'until-delete' }, { supportedIntents }),
         // The provider's latest rates, else the reviewed ones it was created at.
         costs: describeKeepCosts(includedHours ? undefined : machine.observation?.prices ?? machine.reviewedFacts?.prices),
         // A live machine is where an explicit, reviewed deadline is set (plan 52); the Action still asks first.
@@ -1095,7 +1100,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         {/* A request canceled before anything was made has no session rule to follow: its state row is the whole story. */}
         {attached || isManagedCreationCanceledBeforeMade(machine) ? null
             : <ManagedCreationScopeRuleSection machine={machine} serverId={props.serverId} binding={props.binding}
-                disabled={!canMutate || pending !== null} supportedEffects={supportedMachineRetentionEffectsV1(supportedIntents)}
+                disabled={!canMutate || pending !== null} supportedEffects={offeredEffects}
                 onChange={effect => { fireAndForget(run('machines.managed.retention.update', { ...target,
                     expectedIntentRevision: machine.intentRevision, creationScopeRetention: effect === 'keep' ? null : { effect } }),
                     { tag: 'ManagedMachineSections.scopePolicy' }); }} />}

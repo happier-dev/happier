@@ -4,8 +4,9 @@ import {
   type MachineRetentionDefaultsV1,
   type MachineRetentionPolicyV1,
 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
-import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isManagedHomeOwnedControlV1, type ManagedMachineV1, type RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { describeRetention as describeSharedRetention, formatRetentionDuration as formatSharedRetentionDuration,
   type ManagedDurationLabels } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -36,6 +37,32 @@ const UNUSED_DURATIONS_MS: readonly number[] = [
 ];
 
 export type RetentionEffect = 'stop' | 'delete';
+
+/**
+ * Whether a computer is left to its person: no machine of theirs manages it and their Home doesn't look after it. Its
+ * own Happier can stop it, but nobody deletes it, and only one of the person's devices starts it again, for a message.
+ * One that can only end is ended by its provider.
+ */
+export function isLeftToItsPerson(input: Readonly<{ managed: boolean; homeLooksAfter: boolean; finiteOnly?: boolean }>): boolean {
+  return !input.managed && !input.homeLooksAfter && input.finiteOnly !== true;
+}
+
+export function isManagedMachineLeftToItsPerson(machine: ManagedMachineV1, finiteOnly: boolean | undefined): boolean {
+  return isLeftToItsPerson({ managed: machine.controller !== undefined, finiteOnly,
+    homeLooksAfter: isManagedHomeOwnedControlV1(machine, MANAGED_DELETE_ACTION_ID_V1, {}) });
+}
+
+/** The effects a rule may offer: what the provider can do, without a Delete that nobody would carry out. */
+export function offeredRetentionEffects(
+  supportedIntents: Parameters<typeof supportedMachineRetentionEffectsV1>[0], leftToItsPerson: boolean,
+): readonly RetentionEffect[] {
+  return supportedMachineRetentionEffectsV1(supportedIntents).filter(effect => effect !== 'delete' || !leftToItsPerson);
+}
+
+/** A saved rule of deleting that nobody carries out. */
+export function isDeleteNobodyCarriesOut(retention: RetentionV1 | undefined, leftToItsPerson: boolean | undefined): boolean {
+  return leftToItsPerson === true && retention !== undefined && retention.kind !== 'until-delete' && retention.effect === 'delete';
+}
 
 /**
  * The person's defaults for a computer that neither a machine of theirs nor their Home looks after. Its own Happier can
@@ -105,6 +132,8 @@ export type RetentionConsequenceFacts = Readonly<{
   kind?: string;
   /** What the provider bills for storage it keeps while stopped; said as a short rate, never its label. */
   storageCharges?: readonly ProviderPrice[];
+  /** {@link isLeftToItsPerson}: a Delete rule is said as what really happens. */
+  leftToItsPerson?: boolean;
 }>;
 
 /**
@@ -135,6 +164,8 @@ export function describeRetentionConsequence(
     return billed && facts.stoppedBilling !== 'unknown'
       ? t('managedRetention.consequence.untilDeleteBilled')
       : t('managedRetention.consequence.untilDelete');
+  if (isDeleteNobodyCarriesOut(retention, facts.leftToItsPerson))
+    return `${t('managedOneOff.neverDeletedForYou')} ${describeRetentionConsequence({ kind: 'until-delete' }, facts)}`;
   if (retention.effect === 'delete') {
     if (retention.kind === 'unused') {
       const when = { duration: formatRetentionDuration(retention.afterMs) };
@@ -189,6 +220,11 @@ export function describeArchiveChoiceConsequence(choice: 'keep' | 'stop' | 'dele
  */
 export function keepOffersWake(retention: RetentionV1): boolean {
   return retention.kind !== 'until-delete' && isMachineRetainedWakeEligibleV1(retention);
+}
+
+/** The wake switch's words. A scheduled Run may find none of the person's devices on, so then it promises only messages. */
+export function retentionWakeLabel(leftToItsPerson: boolean | undefined): string {
+  return t(leftToItsPerson ? 'managedRetention.wakeFromYourDevices' : 'managedRetention.wake');
 }
 
 /**
@@ -296,7 +332,8 @@ export function describeFiniteRetention(retention: RetentionV1): string {
 
 /**
  * The three choices the configurator and receipt offer as radios: Until I delete it, Stop and Delete
- * after the current idle duration (D21's hour unless the policy chose another).
+ * after the current idle duration (D21's hour unless the policy chose another). A saved rule that isn't
+ * offered stays in view, so the page never shows no rule at all.
  */
 export function buildRetentionKindChoices(
   input: Readonly<{
@@ -318,7 +355,8 @@ export function buildRetentionKindChoices(
       effect,
     })),
   ];
-  if (input.current.kind === 'deadline') retentions.push(input.current);
+  if (input.current.kind === 'deadline' || input.current.kind === 'unused' && !effects.includes(input.current.effect))
+    retentions.push(input.current);
   return retentions.map((retention) => ({
     id: retentionChoiceId(retention),
     retention,

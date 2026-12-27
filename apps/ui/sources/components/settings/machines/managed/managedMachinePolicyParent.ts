@@ -20,6 +20,7 @@ import { createMachinePresetCollectionClient } from './machinePresetCollectionCl
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { MachinePresetCollectionSettledResult } from './machinePresetCollectionClient';
 import { readManagedProvisionerOptionsInput } from './useManagedProvisionerOptionsInput';
+import { isDeleteNobodyCarriesOut, isManagedMachineLeftToItsPerson, withoutDeleteDefaults } from './managedRetentionPresentation';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, managedConfiguratorFacts,
     managedConfiguratorCapabilities, managedConfiguratorProjection, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
 
@@ -160,9 +161,13 @@ export async function readManagedMachinePolicyParent(input: ManagedMachineNative
         // The Home gave a computer it made for a Run its own default, not this person's.
         const homeDefault = isManagedHomeOwnedControlV1(machine, 'machines.managed.delete', {})
             ? resolveHomeMadeMachineRetentionV1(currentPreset?.retention, currentPreset?.stopWhenQuiet) : undefined;
+        // As in the create form: Reset never picks a Delete that nobody would carry out.
+        const leftToItsPerson = isManagedMachineLeftToItsPerson(machine, capabilities.finiteOnly);
+        const ownRetention = homeDefault ?? currentPreset?.retention;
         const policy = resolveMachineRetentionPolicyV1({ billing, nativeCapabilities: capabilities,
-            categoryPreferences: settings.machineRetentionDefaultsV1,
-            ...(currentPreset || homeDefault ? { presetOverride: { retention: homeDefault ?? currentPreset?.retention,
+            categoryPreferences: leftToItsPerson ? withoutDeleteDefaults(settings.machineRetentionDefaultsV1, capabilities.supportedIntents)
+                : settings.machineRetentionDefaultsV1,
+            ...(currentPreset || homeDefault ? { presetOverride: { retention: isDeleteNobodyCarriesOut(ownRetention, leftToItsPerson) ? undefined : ownRetention,
                 wakeOnAcceptedMessage: currentPreset?.wakeOnAcceptedMessage } } : {}) });
         // The parent is the policy itself; its resolution record (category, sources) would never equal a machine's rule.
         return { kind: 'ready', parent: { policy: { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage },

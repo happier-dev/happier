@@ -37,8 +37,10 @@ import {
   describeDefaultPolicy,
   describeRetention,
   describeFiniteRetention,
+  isDeleteNobodyCarriesOut,
   keepOffersWake,
   retentionChoiceId,
+  retentionWakeLabel,
   type RetentionEffect,
   type RetentionParking,
 } from './managedRetentionPresentation';
@@ -60,11 +62,13 @@ export type ManagedMachineKeepControlProps = Readonly<{
   presentation: 'field' | 'choices' | 'flow';
   /** The effects this provider can carry out; an unsupported one is never offered. */
   effects?: readonly RetentionEffect[];
+  /** Nobody deletes it, and only its person's devices start it again (`isLeftToItsPerson`). */
+  leftToItsPerson?: boolean;
   /** How this provider parks for Stop, so a suspend reads as Suspend. Defaults (no provider) say Stop. */
   parking?: RetentionParking;
   /** What the selected choice does, in the provider's billing words; `field` shows one line for the category. */
   consequence: (retention: RetentionV1) => string;
-  /** False when the provider cannot start the same machine again, so wake is not offered. */
+  /** False when the provider cannot start the same machine again, so wake is not offered. About the provider, never the current rule. */
   canWake?: boolean;
   /**
    * The provider's own rates, already said (`describeKeepCosts`): Always on's cost in its row, and what a
@@ -178,7 +182,7 @@ function keepEditors(props: ManagedMachineKeepControlProps) {
 export function ManagedMachineKeepWake(props: ManagedMachineKeepControlProps) {
   const { wakeShown, setWake } = keepEditors(props);
   if (props.finiteOnly || props.capabilitiesAvailable === false || !wakeShown) return null;
-  return <ManagedFlowSwitchLine testID={`${props.testID}:wake:switch`} label={t('managedRetention.wake')}
+  return <ManagedFlowSwitchLine testID={`${props.testID}:wake:switch`} label={retentionWakeLabel(props.leftToItsPerson)}
     description={props.costs?.starting ?? t('managedRetention.wakeHelp')} value={props.policy.wakeOnAcceptedMessage}
     disabled={props.disabled === true} onChange={setWake} />;
 }
@@ -341,14 +345,14 @@ function KeepField(props: InnerProps) {
       {props.wakeShown ? (
         <Item
           testID={`${props.testID}:wake`}
-          title={t('managedRetention.wake')}
+          title={retentionWakeLabel(props.leftToItsPerson)}
           subtitle={props.costs?.starting}
           showChevron={false}
           disabled={props.disabled}
           rightElement={
             <Switch
               testID={`${props.testID}:wake:switch`}
-              accessibilityLabel={t('managedRetention.wake')}
+              accessibilityLabel={retentionWakeLabel(props.leftToItsPerson)}
               value={props.policy.wakeOnAcceptedMessage}
               disabled={props.disabled}
               onValueChange={props.setWake}
@@ -510,7 +514,7 @@ function KeepChoices(props: InnerProps) {
         <Text testID={`${props.testID}:consequence`} style={[styles.consequence, styles.reserved]} accessibilityLiveRegion="polite">
           {props.unavailableReason ?? props.nativeExpiry ?? t('managedMachines.options.unavailable')}
         </Text>
-      ) : props.deadline && current.kind === 'deadline' ? (
+      ) : props.deadline && current.kind === 'deadline' && !isDeleteNobodyCarriesOut(current, props.leftToItsPerson) ? (
         // The chosen row already says when; what stays worth saying is that it will not wait for work.
         <View style={[styles.reserved, styles.deadlineNote]} accessibilityLiveRegion="polite">
           <InterruptsNote testID={`${props.testID}:consequence`} />
@@ -528,13 +532,13 @@ function KeepChoices(props: InnerProps) {
       {props.wakeShown && !shownDraft ? (
         <View style={styles.wake}>
           <View style={styles.wakeText}>
-            <Text style={styles.choiceText}>{t('managedRetention.wake')}</Text>
+            <Text style={styles.choiceText}>{retentionWakeLabel(props.leftToItsPerson)}</Text>
             {/* One rule: what a start bills when the price is known, else only that opening never starts it. */}
             <Text testID={`${props.testID}:wake:help`} style={styles.quiet}>{props.costs?.starting ?? t('managedRetention.wakeHelp')}</Text>
           </View>
           <Switch
             testID={`${props.testID}:wake:switch`}
-            accessibilityLabel={t('managedRetention.wake')}
+            accessibilityLabel={retentionWakeLabel(props.leftToItsPerson)}
             value={props.policy.wakeOnAcceptedMessage}
             disabled={disabled}
             onValueChange={props.setWake}

@@ -6,7 +6,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 import { t } from '@/text';
 import { ManagedMachinePolicySection } from './ManagedMachineDetailSections';
 import { ManagedMachineKeepControl } from './ManagedMachineKeepControl';
-import { buildRetentionChoices } from './managedRetentionPresentation';
+import { buildRetentionChoices, describeRetention } from './managedRetentionPresentation';
 
 installSettingsViewCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text') });
 afterEach(() => standardCleanup());
@@ -32,6 +32,26 @@ describe('retained wake choices', () => {
         expect(screen.getTextContent().split(price)).toHaveLength(3);
         await screen.update(render());
         expect(screen.getTextContent()).not.toContain(price);
+        await screen.unmount();
+    });
+    it.each([{ kind: 'unused', afterMs: 3_600_000, effect: 'delete' }, { kind: 'deadline', at: 4_070_908_800_000, effect: 'delete' }] as const)(
+        'keeps a saved Delete nobody carries out in view with what really happens, and lets it be changed ($kind)', async retention => {
+        const onChange = vi.fn();
+        const truth = 'Nobody deletes it';
+        const keep = { policy: { retention, wakeOnAcceptedMessage: false }, inherited: false, effects: ['stop'] as const, leftToItsPerson: true,
+            canWake: true, deadline: true, consequence: () => truth, onChange, onReset: vi.fn() };
+        const screen = await renderScreen(<ManagedMachineKeepControl {...keep} presentation="choices" testID="keep" />);
+        const id = retention.kind === 'deadline' ? 'deadline' : 'unused:delete:3600000';
+        expect(screen.findByTestId(`keep:choice:${id}`)?.props.accessibilityState).toMatchObject({ checked: true });
+        expect(screen.getTextContent()).toContain(describeRetention(retention));
+        expect(screen.findByTestId('keep:consequence')?.props.children).toBe(truth);
+        await screen.pressByTestIdAsync('keep:choice:unused:stop:3600000');
+        expect(onChange).toHaveBeenCalledWith({ retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true });
+        // Phone and read-only pages show the rule as a line, so what really happens stands in that line.
+        for (const view of [{ compactSummary: { summary: describeRetention(retention), onPress: vi.fn() } }, { readOnly: true }]) {
+            await screen.update(<ManagedMachinePolicySection description="Keep" keep={keep} {...view} testID="policy" />);
+            expect(screen.getTextContent()).toContain(truth);
+        }
         await screen.unmount();
     });
     it('offers the input wake beside a Stop rule on the compact detail, never beside Always on or a destruction rule', async () => {

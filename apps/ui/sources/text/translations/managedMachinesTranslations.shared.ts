@@ -73,6 +73,7 @@ export const managedMachinesEn = {
         days: ({ count }: { count: number }) => (count === 1 ? `1 day` : `${count} days`),
         wakes: "wakes",
         wake: "Start it for new messages and runs",
+        wakeFromYourDevices: "Let your devices start it for new messages",
         wakeHelp: "Opening it never starts it.",
         startingBills: ({ price }: { price: string }) => `Starting it bills at ${price}.`,
         storageFrom: ({ rate }: { rate: string }) => `from ${rate}`,

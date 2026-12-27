@@ -109,7 +109,7 @@ import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
     managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorStoredChoices, managedConfiguratorFieldDimension, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
     managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDimension, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
-import { describeKeepCosts, describeRetentionConsequence, withoutDeleteDefaults } from './managedRetentionPresentation';
+import { describeKeepCosts, describeRetentionConsequence, isLeftToItsPerson, offeredRetentionEffects, withoutDeleteDefaults } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
 import { countryName } from './managedMachineDisplay';
 import { formatProviderAmount, formatPriceUnit, presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
@@ -1324,8 +1324,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const receiptCaption = props.presetOnly ? t('machinePresets.receiptCaption') : undefined;
     const draftCost = resolveManagedConfigurationCost({ billing: billing ?? presentation.billing, provider: title });
     // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
-    // Its own Happier can stop such a computer. Deleting takes a machine of the person's or their Home.
-    const nobodyDeletes = accountAcquire && !homeCreates && !createsFromSavedPreset && !finiteOnly;
+    const leftToItsPerson = isLeftToItsPerson({ managed: !accountAcquire, homeLooksAfter: homeCreates || createsFromSavedPreset, finiteOnly });
     const flowPrimaryLabel = !managedFlowIsForSession(props)
         // From Settings there is no Session to start in: Start names the machine (REREVIEW-E-1208 #5).
         ? t('managedOneOff.startPrimaryMachine', { kind: presentation.kindTitle ?? '' })
@@ -1375,12 +1374,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             } } : {}),
             ...(nativeExpiry ? { nativeExpiry: t('managedRetention.nativeExpiry', { provider: title,
                 time: nativeExpiry.kind === 'deadline' ? formatAsOfTime(nativeExpiry.at) : formatRetentionDuration(nativeExpiry.afterMs) }) } : {}),
-            effects: retentionCapabilities && supportedMachineRetentionEffectsV1(retentionCapabilities.supportedIntents)
-                .filter(effect => effect !== 'delete' || !nobodyDeletes),
+            effects: retentionCapabilities && offeredRetentionEffects(retentionCapabilities.supportedIntents, leftToItsPerson),
+            leftToItsPerson,
             ...(archiveEffects.length ? { archive: { effect: reviewedArchiveEffect, effects: archiveEffects, scope: props.creationScope ?? 'session', onChange: setArchiveEffect } } : {}),
-            canWake: retentionCapabilities !== undefined && isMachineRetainedWakeEligibleV1(keepPolicy.retention, retentionCapabilities),
+            canWake: retentionCapabilities !== undefined && isMachineRetainedWakeEligibleV1({ kind: 'until-delete' }, retentionCapabilities),
             costs: describeKeepCosts(receiptFacts?.prices),
-            consequence: retention => describeRetentionConsequence(retention, { ...(receiptFacts?.billing ?? billing ?? { location: 'unknown', stoppedBilling: 'unknown' }), provider: title }),
+            consequence: retention => describeRetentionConsequence(retention, { ...(receiptFacts?.billing ?? billing ?? { location: 'unknown', stoppedBilling: 'unknown' }), provider: title, leftToItsPerson }),
             onChange: policy => setDraft(current => current ? { ...current, override: policy } : current),
             onReset: () => setDraft(current => current ? { ...current, override: undefined,
                 preset: props.presetOnly && current.preset ? { id: current.preset.id, revision: current.preset.revision, name: current.preset.name } : current.preset } : current), disabled: !catalogPlacementAvailable || !catalogProvisioner || busy } : undefined,
@@ -1912,7 +1911,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 ? t('managedOneOff.noMachineNeededHome', { home: resolveHomeSentenceLabel(getServerProfileById(props.serverId), props.serverId), provider: title }) : billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
-            {nobodyDeletes && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.starts-from-your-devices"
+            {leftToItsPerson && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.starts-from-your-devices"
                 text={`${t((keepPolicy ?? defaultPolicy)?.retention.kind === 'until-delete' ? 'managedOneOff.neverStoppedForYou' : 'managedOneOff.neverDeletedForYou')} ${t('managedOneOff.restartsFromYourDevices')}`} /> : null}
             {nothingToConfigure ? null : <>
             <ManagedFlowMoreSettings testID="managed-config.flow.more" hint={moreHint} open={flowMoreOpen || advancedNeedsYou} onToggle={setFlowMoreOpen}>

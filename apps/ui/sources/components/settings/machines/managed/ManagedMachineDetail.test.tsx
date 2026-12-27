@@ -69,6 +69,7 @@ import { openExternalActionRequesterAccountContextV1, openManagedControllerActio
 import { ManagedCreationProgress } from './ManagedCreationProgress';
 import { ManagedMachineSections, ManagedMachineResizeResult, ManagedEnrolledMachineSections, useManagedMachineHeaderIdentity, type ManagedMachineHeaderIdentity } from './ManagedMachineSections';
 import { ManagedReceiptPageLayout } from './ManagedReceiptPageLayout';
+import { ManagedMachineKeepControl, type ManagedMachineKeepControlProps } from './ManagedMachineKeepControl';
 import { ManagedMachinePolicySection, ManagedMachineControllerSection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
 import { MachineConfigurationReceipt } from './MachineConfigurationReceipt';
 import { ManagedMachineFullV1Schema, ManagedMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -484,13 +485,15 @@ describe('managed Machine detail', () => {
         const resource = { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'account-native' } };
         const common = { id: 'account-owned', homeId, custodianAccountId: 'owner',
             allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
-            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as const;
+            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'delete' }, wakeOnAcceptedMessage: false } as const;
         const funded = placement === 'Home-funded';
         const read = funded ? {
             machine: { ...common, homeStop: true, preset: { id: 'funded-preset', revision: 1, contentEncryptionMode: 'plain' } },
             presetContent: { recipientEnvelope: null, content: { t: 'plain', v: { v: 1, name: launch.name, launch,
                 funding: { kind: 'home', size: 'small' }, nativeResult: { kind: 'bound', resource } } } },
         } : ManagedMachineFullV1Schema.parse({ ...common, resource, launch,
+            reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' }, prerequisites: [],
+                retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention: common.retention, wakeOnAcceptedMessage: false },
             ...(placement === 'Home-made with the person’s provider'
                 ? { homePower: true, enrolledMachineId: 'home-made-guest', enrollmentAccountId: 'owner' } : {}),
         });
@@ -517,6 +520,22 @@ describe('managed Machine detail', () => {
             expect(screen.findByTestId('managed-machine.controller')).toBeNull();
             expect(screen.findByTestId('managed-machine.controller.pending')).toBeNull();
             expect(screen.findByTestId('managed-machine.controller-unavailable:move')).toBeNull();
+            if (funded) return;
+            // Its own Happier can stop it and the Home deletes what it looks after. Nobody deletes the others, so their page
+            // offers no Delete, and one saved earlier says what really happens.
+            const ownRule = placement === 'App-managed';
+            const keep = screen.tree.findByType(ManagedMachinePolicySection).props.keep as ManagedMachineKeepControlProps;
+            expect(keep.effects).toEqual(ownRule ? ['stop'] : ['stop', 'delete']);
+            // Changing the saved Delete to a Stop takes the usual wake default with it.
+            expect(keep.canWake).toBe(true);
+            expect(keep.consequence(common.retention)).toBe(ownRule
+                ? `${t('managedOneOff.neverDeletedForYou')} ${t('managedRetention.consequence.untilDeleteBilled')}`
+                : t('managedRetention.deleteAfterUnused', { duration: t('managedRetention.hours', { count: 1 }) }));
+            const wakes = await renderScreen(<ManagedMachineKeepControl {...keep} presentation="choices" testID="keep" capabilitiesAvailable
+                canWake policy={{ retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true }} />);
+            expect(wakes.getTextContent().includes(t('managedRetention.wakeFromYourDevices'))).toBe(ownRule);
+            expect(wakes.getTextContent().includes(t('managedRetention.wake'))).toBe(!ownRule);
+            await wakes.unmount();
         } finally { await screen.unmount(); }
     });
     it.each(['succeeded', 'failed', 'cancelled'] as const)('settles a %s managed command while the original reply is held', async settlement => {

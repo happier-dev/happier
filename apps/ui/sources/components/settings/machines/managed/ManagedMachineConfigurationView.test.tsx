@@ -1525,6 +1525,9 @@ describe('mounted managed configurator', () => {
       if (!allow) {
         expect(keep.value).toBe('unused:stop:3600000');
         expect(screen.getTextContent()).toContain(t('managedOneOff.neverDeletedForYou'));
+        // The device that sends a message starts it again; a scheduled Run may find none on, so the switch promises only messages.
+        expect(screen.getTextContent()).toContain(t('managedRetention.wakeFromYourDevices'));
+        expect(screen.getTextContent()).not.toContain(t('managedRetention.wake'));
       }
       await footer(rendered => rendered.pressByTestIdAsync(primary));
       await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/create'), screen.getTextContent()).toHaveLength(1));

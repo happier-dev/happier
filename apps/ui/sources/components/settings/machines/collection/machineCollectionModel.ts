@@ -18,7 +18,7 @@ import { canPresentManagedMachineControl, canStartManagedMachine, canRetryManage
     managedReceiptPowerIntents } from '../managed/managedCreationPresentation';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from '../managed/managedProvisionerKind';
 import { describeCloudComputerPayer } from '../managed/cloudComputerPresentation';
-import { describeRetention, retentionParking } from '../managed/managedRetentionPresentation';
+import { describeRetention, isDeleteNobodyCarriesOut, isManagedMachineLeftToItsPerson, retentionParking } from '../managed/managedRetentionPresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import type { MachinesDoor } from '@/components/machines/page/machinesDoor';
 import { isMachineSubPageId } from '@/components/machines/page/machineSubPages';
@@ -224,8 +224,10 @@ function readCloudFacts(machine: ManagedMachineV1, input: Readonly<{
     const payer = hours?.kind && !hours.teamId ? describeCloudComputerPayer({}) : hours ? t('managedMachines.receipt.paidByIncludedHours')
         : providerName && machine.allocation === 'bound' ? t('managedMachines.receipt.paidByAccount', { provider: providerName }) : undefined;
     const running = machine.observation?.power === 'running' || input.enrolled?.online === true;
+    const retention = isDeleteNobodyCarriesOut(machine.retention, isManagedMachineLeftToItsPerson(machine, machine.reviewedFacts?.retentionCapabilities.finiteOnly))
+        ? { kind: 'until-delete' as const } : machine.retention;
     return { managedId: machine.id, ...(payer ? { payer } : {}),
-        ...(running ? { stops: describeRetention(machine.retention, undefined, retentionParking(supported)) } : {}),
+        ...(running ? { stops: describeRetention(retention, undefined, retentionParking(supported)) } : {}),
         ...(power ? { power } : {}) };
 }
 
