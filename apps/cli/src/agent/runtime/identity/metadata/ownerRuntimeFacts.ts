@@ -24,6 +24,7 @@ import { SessionModelRefSchema } from '@happier-dev/protocol/providers/selection
 import {
   applyPermissionModeIntentSessionMetadata,
   applyProviderSessionIdSessionMetadata,
+  clearModelIntentSessionMetadata,
   createModelIntentMetadataCasCandidate,
   createModelIntentV2MetadataCasCandidate,
 } from '@happier-dev/agents/session/state/metadataWriters';
@@ -195,13 +196,22 @@ type ModelMutationScope = NonNullable<Parameters<typeof createModelIntentMetadat
  * The one model-intent compare-and-set, built from the runner's input by the runner when it holds
  * the owner key and by its daemon otherwise; the scope is the writer's own Account and Session.
  */
+type SessionModelIntentWrite = NonNullable<SessionOwnerRuntimeFacts['modelIntent']>;
+
 export function createSessionModelIntentCandidate(
-  input: NonNullable<SessionOwnerRuntimeFacts['modelIntent']>,
+  input: SessionModelIntentWrite | Readonly<{
+    selection: null;
+    expected: NonNullable<SessionModelIntentWrite['expected']>;
+    notBefore: number;
+    requiredBefore?: never;
+  }>,
   ownerScope: ModelMutationScope | undefined,
 ) {
   const nowMs = () => Math.max(Date.now(), input.notBefore);
   const { selection, expected, requiredBefore } = input;
-  const candidate = 'source' in selection
+  const candidate = selection === null
+    ? { update: clearModelIntentSessionMetadata, readState: () => ({ accepted: true, updatedAt: null }) }
+    : 'source' in selection
     ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 0, ref: selection }, nowMs })
     : createModelIntentMetadataCasCandidate({
       selection,

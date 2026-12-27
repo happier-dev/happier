@@ -54,7 +54,6 @@ export async function saveNamedModelForStart(input: Readonly<{
     metadata: saved.metadata,
     selection: 'source' in named ? { v: 2, updatedAt, ref: named } : { v: 1, updatedAt, ref: named },
     undo: async () => {
-      if (!before) return;
       try {
         const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: target.token, sessionId: target.sessionId });
         if (rawSession) await write(rawSession, { selection: before, notBefore: 0,

@@ -2539,6 +2539,7 @@ export async function sendSessionMessage(
       ? readProvenPreWriteHttpAdmissionRejectionCode(error, status)
       : null;
     const reachDenial = status === 403 && !machineAdmissionInvoked ? readHttpMachineReachDenial(error) : null;
+    if (reachDenial || admissionRejectionCode !== null) await namedModel?.undo();
     if (reachDenial) return {
       ok: false,
       code: 'admission_rejected',

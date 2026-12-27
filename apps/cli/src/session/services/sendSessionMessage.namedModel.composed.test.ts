@@ -40,11 +40,11 @@ const readSaved = (): SessionModelRef | null => {
     ?? resolveModelSelectionIntentFromSessionMetadata(metadata, agentTargetKey)?.selection ?? null;
 };
 
-const stopOn = (ref: SessionModelRef) => {
+const stopOn = (ref: SessionModelRef | null, updatedAt = 10) => {
   const converted = createSessionOwnerMetadataV1({ metadata: { flavor: 'claude', machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-1',
     runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
-    ...('source' in ref ? { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref } }
-      : { modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: ref } }) } });
+    ...(ref && ('source' in ref ? { modelSelectionIntentV2: { v: 2, updatedAt, ref } }
+      : { modelSelectionIntentV1: { v: 1, updatedAt, selection: ref } })) } });
   if (!converted.ok) throw new Error('Invalid owner fixture');
   raw = { id: sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: false, activeAt: 1, archivedAt: null, share: null, dataEncryptionKey: null,
     metadataLayoutVersion: 1, encryptionMode: 'plain', metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
@@ -92,6 +92,29 @@ it.each([
   expect(starts).toEqual([named]);
   expect(readSaved()).toEqual(named);
   expect(binding?.resourceId).toBe(resourceId);
+});
+
+it.each(['saved', 'inherited', 'newer', 'lost'] as const)('keeps the right model after Pending refuses or loses Send (%s)', async mode => {
+  const prior = mode === 'inherited' ? null : team('prior');
+  const named = own('temporary');
+  const newer = native('newer');
+  stopOn(prior);
+  post.mockImplementationOnce(async () => {
+    if (mode === 'newer') {
+      const current = raw;
+      stopOn(newer, Date.now() + 1_000);
+      const version = Number(current.ownerMetadataVersion) + 1;
+      raw = { ...current, ownerMetadata: raw.ownerMetadata, metadataVersion: version, ownerMetadataVersion: version };
+    }
+    if (mode === 'lost') throw new Error('Pending acknowledgement disconnected');
+    throw Object.assign(new Error('Session no longer available'), {
+      response: { status: 404, data: { error: 'session_not_found' } },
+    });
+  });
+  const start = vi.fn<Parameters<typeof send>[1]>();
+  expect(await send(named, start)).toMatchObject({ ok: false, code: mode === 'lost' ? 'timeout' : 'admission_rejected' });
+  expect(start).not.toHaveBeenCalled();
+  expect(readSaved()).toEqual(mode === 'lost' ? named : mode === 'newer' ? newer : prior);
 });
 
 it('still delivers a message that names a model to a stopped Session from 0.2', async () => {
