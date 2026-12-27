@@ -83,7 +83,7 @@ import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 import { buildOpenCodeSessionScopedPermissionRuleset, type OpenCodeToolPolicy, readOpenCodePermissionIntentChangeRefusal } from '../../permissions/policy.js';
 import type { OpenCodeRuntimeEvent, OpenCodeRuntimeScope } from './runtimeEvents.js';
 import type { OpenCodeServerDialect } from './dialect.js';
-import { normalizeSlashCommandName, readLeadingSlashCommandName } from '@happier-dev/plugin-sdk/sessions';
+import { normalizeSlashCommandName, readLeadingSlashCommandName, type SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 function readOpenCodeProviderErrorMessage(error: unknown): string {
@@ -406,17 +406,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const resolveRequiredPromptModel = async (modelId: string): Promise<OpenCodePromptModel> => {
     const resolvedModel = await resolvePromptModel(modelId);
     if (!resolvedModel) {
-      throw new PluginError({
+      const failureCause = {
         code: 'provider_model_not_found',
-        message: 'The selected model is not selectable.',
+        phase: 'turn_start',
+        failureReason: 'model_selection_invalid',
         retryable: false,
+      } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>;
+      throw new PluginError({
+        code: failureCause.code,
+        message: 'The selected model is not selectable.',
+        retryable: failureCause.retryable,
         effectAttempted: false,
-        failureCause: {
-          code: 'provider_model_not_found',
-          phase: 'turn_start',
-          failureReason: 'model_selection_invalid',
-          retryable: false,
-        },
+        details: { failureCause },
       });
     }
     return resolvedModel;

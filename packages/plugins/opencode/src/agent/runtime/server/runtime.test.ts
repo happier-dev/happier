@@ -39,6 +39,7 @@ import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engin
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readAssistantTurnFailure, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
@@ -505,14 +506,17 @@ describe('OpenCode catalog observation', () => {
     client.providersList = async () => [{ id: 'example', models: { text: { id: 'text', capabilities: { input: ['text'] } } } }];
     const operations = await createStartedRuntime({ client });
     try {
-      await expect(operations.updateSessionRuntimeConfig({ modelId: 'example/missing' })).rejects.toMatchObject({
+      const error: unknown = await operations.updateSessionRuntimeConfig({ modelId: 'example/missing' })
+        .catch((error: unknown) => error);
+      expect(error).toMatchObject({
         code: 'provider_model_not_found',
-        data: {
-          retryable: false,
-          effectAttempted: false,
-          failureCause: { code: 'provider_model_not_found', phase: 'turn_start', failureReason: 'model_selection_invalid' },
-        },
+        data: { retryable: false, effectAttempted: false },
       });
+      expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'turn_start' }))
+        .toMatchObject({
+          code: 'provider_model_not_found',
+          failureCause: { phase: 'turn_start', failureReason: 'model_selection_invalid', retryable: false },
+        });
       await operations.updateSessionRuntimeConfig({ modelId: 'example/text' });
     } finally { await operations.resetOrDisposeRuntime(); }
   });
