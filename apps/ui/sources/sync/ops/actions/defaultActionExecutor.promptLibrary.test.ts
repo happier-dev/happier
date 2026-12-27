@@ -1390,6 +1390,31 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                 await hook.rerender();
                 await vi.waitFor(() => expect(hook.getCurrent().items.some(item => item.skillId === pluginSkills[0]!.skillId)).toBe(false));
             } finally { holdListResponses = false; for (const held of heldListResponses) held.resolve(); await hook.unmount(); }
+
+            const { useSkillDetail } = await import('@/components/settings/skills/detail/useSkillDetail');
+            projected = installedProjection;
+            const skillId = pluginSkills[0]!.skillId;
+            const detail = await renderHook(() => useSkillDetail(skillId), { wrapper: Wrapper });
+            try {
+                await vi.waitFor(() => expect(detail.getCurrent().read?.skillMd).toContain('Updated instructions'));
+                await flushHookEffects();
+                const listRequests = homes.requestsFor('/v1/actions/skills.list').length;
+                const readRequests = homes.requestsFor('/v1/actions/skills.read').length;
+                const [selected, other] = Object.values(installedProjection!.skillsById);
+                const changedSource = (entry: typeof selected) => ({ ...entry!, definition: { ...entry!.definition, directory: './changed' } });
+                projected = { ...installedProjection!, skillsById: { ...installedProjection!.skillsById, [other!.id]: changedSource(other) } };
+                await detail.rerender();
+                await flushHookEffects();
+                expect(homes.requestsFor('/v1/actions/skills.list')).toHaveLength(listRequests);
+                expect(homes.requestsFor('/v1/actions/skills.read')).toHaveLength(readRequests);
+
+                const [instructions, ...otherFiles] = pluginSkills[0]!.files;
+                pluginSkills[0] = { ...pluginSkills[0]!, files: [{ ...instructions!, contentBase64:
+                    Buffer.from('---\nname: acme-check\ndescription: Current plugin source\n---\nRefreshed instructions').toString('base64') }, ...otherFiles] };
+                projected = { ...projected, skillsById: { ...projected.skillsById, [selected!.id]: changedSource(selected) } };
+                await detail.rerender();
+                await vi.waitFor(() => expect(detail.getCurrent().read?.skillMd).toContain('Refreshed instructions'));
+            } finally { await detail.unmount(); }
         } finally { stop(); account.dispose(); }
     });
 
