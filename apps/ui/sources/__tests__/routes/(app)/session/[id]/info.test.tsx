@@ -2644,8 +2644,10 @@ describe('/session/[id]/info', () => {
             pathname: '/new',
             params: {
                 draftId: expect.any(String),
-                draftServerId: expect.any(String),
+                draftServerId: sessionInfoProjectionHomeIdentity,
                 draftAccountId: 'viewer-account',
+                machineId: 'machine-target',
+                spawnServerId: sessionInfoProjectionHomeIdentity,
             },
         });
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
