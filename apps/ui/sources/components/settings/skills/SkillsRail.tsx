@@ -89,12 +89,6 @@ function selectedSkillId(pathname: string): string | null {
   return rest && !rest.includes('/') && rest !== 'new' ? rest : null;
 }
 
-/** The Machine a route link hands the column (`?machine=`), which the column filter takes as its Machine condition. */
-function useSkillsRouteMachineId(): string | null {
-  const params = useGlobalSearchParams<{ machine?: string | string[] }>();
-  return readParam(params.machine);
-}
-
 /**
  * The Skills list: All skills, then In use and Off. `rail` is the column beside the open detail;
  * `page` is the same list as the phone's Skills page under its hero.
@@ -156,7 +150,11 @@ export const SkillsListView = React.memo(function SkillsListView(
   const { library } = props;
   const makerFor = useSkillMakers(library.items, library.scope);
   const { machines, placeMachines, agentIds } = props.reach;
-  const routeMachineId = useSkillsRouteMachineId();
+  const { machine: routeMachineParam } = useGlobalSearchParams<{ machine?: string | string[] }>();
+  const routeMachineId = readParam(routeMachineParam);
+  React.useEffect(() => {
+    if (routeMachineParam !== undefined) router.setParams({ machine: undefined });
+  }, [routeMachineParam, router]);
   const foundCount = useFoundSkillsCount(
     React.useMemo(() => machines.map((machine) => machine.machineId), [machines]),
   );

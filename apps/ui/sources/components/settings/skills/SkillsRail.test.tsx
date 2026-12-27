@@ -18,11 +18,17 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/auto
 const dataReads = (requests: readonly Readonly<{ path: string }>[]) =>
     requests.filter((request) => request.path !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1);
 
-const navigation = vi.hoisted(() => ({ params: {} as { machine?: string }, push: vi.fn(), replace: vi.fn() }));
+const navigation = vi.hoisted(() => ({
+    pathname: '/settings/skills', params: {} as { machine?: string },
+    push: vi.fn(), replace: vi.fn(), resetParams: () => {},
+    setParams: (params: { machine?: string }) => { navigation.params = { ...navigation.params, ...params }; },
+}));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: '/settings/skills', params: () => navigation.params,
-        router: { push: navigation.push, replace: navigation.replace } }).module;
+    const mock = createExpoRouterMock({ pathname: () => navigation.pathname, params: () => navigation.params,
+        router: { push: navigation.push, replace: navigation.replace, setParams: navigation.setParams } });
+    navigation.resetParams = mock.resetParams;
+    return mock.module;
 });
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -52,7 +58,7 @@ function groupOf(screen: Awaited<ReturnType<typeof renderScreen>>, rowId: string
     return undefined;
 }
 
-afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); resetPromptLibraryCatalogSnapshotsForTests(); navigation.params = {}; vi.clearAllMocks(); });
+afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); resetPromptLibraryCatalogSnapshotsForTests(); navigation.params = {}; navigation.pathname = '/settings/skills'; navigation.resetParams(); vi.clearAllMocks(); });
 
 it('announces the built-in skill reach default when the Account has no rule', async () => {
     const builtIn = skill('happier:happier', { provenance: { kind: 'first_party' }, rules: [] });
@@ -389,38 +395,71 @@ it('keeps maker tokens bound to creator ids across Session rename and loss, with
     } finally { await screen.unmount(); await home.dispose(); }
 });
 
-it('keeps source and Action query when clearing the route Machine token, with Updates still reachable', async () => {
+it('uses the route Machine once and keeps Source and search through Back and Machine edits', async () => {
     const home = await createSkillsSurfaceHarness('https://skills-independent-conditions.test');
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { skillSourceId } = await import('./skillSource');
-    const on = skill('postgres-on', { upstream: { state: 'update_available' } });
-    const elsewhere = skill('postgres-away', { rules: [{ ...skill('postgres-away').rules[0]!,
-        target: { t: 'machine', machineId: 'away' } }] });
-    navigation.params = { machine: 'nl2' };
-    const screen = await renderScreen(<SkillsList variant="rail" library={library([on, elsewhere, skill('notes')])} />);
+    const onMachine = (id: string, machineId: string) => skill(id, {
+        rules: [{ ...skill(id).rules[0]!, target: { t: 'machine', machineId } }],
+    });
+    const on = { ...onMachine('postgres-on', 'nl2'), upstream: { state: 'update_available' as const } };
+    const away = onMachine('postgres-away', 'away');
+    const items = [on, away, skill('notes'), skill('postgres-built-in', { provenance: { kind: 'first_party' } })];
+    const page = () => <SkillsList variant="rail" library={library(items)} />;
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const screen = await renderScreen(page());
     const executor = createDefaultActionExecutor();
     const target = { column: 'skills' as const, ...home.scope };
     const context = { surface: 'agent' as const, serverId: home.scope.serverId, runtimeAccountId: home.scope.accountId };
     const source = { include: [skillSourceId(on)], exclude: [] };
-    try {
-        await act(async () => {
-            expect(await executor.execute('settings.column.filter.set', { ...target,
-                filters: { machine: { include: ['nl2'], exclude: [] }, source }, searchQuery: 'postgres' }, context))
+    const machine = (id: string) => ({ include: [id], exclude: [] });
+    const set = (filters: { source: typeof source; machine?: ReturnType<typeof machine> }) =>
+        act(async () => {
+            expect(await executor.execute('settings.column.filter.set', { ...target, filters, searchQuery: 'postgres' }, context))
                 .toMatchObject({ ok: true });
         });
-        expect(screen.findHostByTestId('skills.rail.search')?.props.value).toBe('postgres');
-        expect(screen.findByTestId('skills.rail.row.postgres-on')).not.toBeNull();
-        expect(screen.findByTestId('skills.rail.row.postgres-away')).toBeNull();
-        expect(screen.findByTestId('skills.rail.updates')).not.toBeNull();
-        await act(async () => { screen.pressByTestId('skills.rail-filter-token:machine:remove'); });
+    const expectFilters = async (filters: { source: typeof source; machine?: ReturnType<typeof machine> }) => {
         expect(await executor.execute('settings.column.filter.get', target, context)).toMatchObject({ ok: true,
-            result: { filters: { source }, searchQuery: 'postgres' } });
-        expect(screen.findByTestId('skills.rail-filter-token:machine')).toBeNull();
+            result: { filters, searchQuery: 'postgres' } });
+        expect(screen.findHostByTestId('skills.rail.search')?.props.value).toBe('postgres');
         expect(screen.findByTestId('skills.rail-filter-token:source')).not.toBeNull();
-        expect(screen.findByTestId('skills.rail.row.postgres-on')).not.toBeNull();
-        expect(screen.findByTestId('skills.rail.row.postgres-away')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.notes')).toBeNull();
+        expect(screen.findByTestId('skills.rail.row.postgres-built-in')).toBeNull();
         expect(screen.findByTestId('skills.rail.updates')).not.toBeNull();
+    };
+    try {
+        await set({ source });
+        navigation.params = { machine: 'nl2' };
+        await screen.update(page());
+        await expectFilters({ source, machine: machine('nl2') });
+        expect(screen.findByTestId('skills.rail.row.postgres-away')).toBeNull();
+
+        await act(async () => { screen.pressByTestId('skills.rail.row.postgres-on'); });
+        expect(navigation.push).toHaveBeenCalledWith('/settings/skills/postgres-on');
+        const backParams = navigation.params;
+        navigation.pathname = '/settings/skills/postgres-on';
+        navigation.params = {};
+        navigation.resetParams();
+        await screen.update(page());
+        navigation.pathname = '/settings/skills';
+        navigation.params = backParams;
+        await screen.update(page());
+
+        await act(async () => { screen.pressByTestId('skills.rail-filter-token:machine:remove'); });
+        expect(screen.findByTestId('skills.rail-filter-token:machine')).toBeNull();
+        await expectFilters({ source });
+        expect(screen.findByTestId('skills.rail.row.postgres-away')).not.toBeNull();
+
+        await checkCollectionFilterValue(screen.root, 'skills.rail-filter-open', 'machine', 'nl2');
+        await expectFilters({ source, machine: machine('nl2') });
+        expect(screen.findByTestId('skills.rail.row.postgres-away')).toBeNull();
+        await set({ source });
+        expect(screen.findByTestId('skills.rail-filter-token:machine')).toBeNull();
+        await checkCollectionFilterValue(screen.root, 'skills.rail-filter-open', 'machine', 'away');
+        await expectFilters({ source, machine: machine('away') });
+        expect(screen.findByTestId('skills.rail.row.postgres-away')).not.toBeNull();
+        expect(screen.findByTestId('skills.rail.row.postgres-on')).toBeNull();
+        expect(backParams.machine).toBeUndefined();
     } finally { await screen.unmount(); await home.dispose(); }
 });
 

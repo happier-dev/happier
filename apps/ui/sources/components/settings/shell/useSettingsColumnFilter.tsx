@@ -60,8 +60,8 @@ export function useSettingsColumnFilter<Field extends string>(
     /** The existing query owner; inputs and Actions write this same transient draft. */
     search?: Readonly<{ value: string; set: (query: string) => void }>;
     /**
-     * A condition the route hands the column (Skills' `?machine=`). The column starts with it and takes the
-     * new one whenever its key changes; the person removes it like any other token.
+     * Conditions the route hands the column (Skills' `?machine=`). They replace only the supplied fields
+     * whenever the route supplies a new seed; the person edits them like any other conditions.
      */
     seed?: Readonly<{ key: string | null; filter: SettingsCollectionFilter }>;
     /** Fields another control on the page already states; they get no token (one indicator per condition). */
@@ -87,7 +87,8 @@ export function useSettingsColumnFilter<Field extends string>(
   }
   if (seedKey !== appliedSeedKey) {
     setAppliedSeedKey(seedKey);
-    if (seedKey !== null && input.seed) setFilters(input.seed.filter);
+    const seedFilter = input.seed?.filter;
+    if (seedKey !== null && seedFilter) setFilters((current) => ({ ...current, ...seedFilter }));
   }
   const fieldWords = input.fields;
 
