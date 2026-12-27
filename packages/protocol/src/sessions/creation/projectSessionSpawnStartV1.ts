@@ -6,7 +6,7 @@ import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.
 import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1, type SessionStartRowV1 } from './resolveSessionStartV1.js';
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
-import type { SessionSetupConnectedAccountsV1, SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
+import { readSessionStartConnectedAccountLayersV1, type SessionSetupConnectedAccountsV1, type SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
@@ -27,10 +27,10 @@ export function readSessionStartSetupConnectedAccountsV1(
   documents: SessionStartDocumentsV1 | undefined,
 ) {
   const profile = documents?.preset;
-  if (input.connectedServices === null || input.connectedServicesAuthIntent && input.connectedServicesAuthIntent.kind !== 'default') return undefined;
-  const choices = (profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined)
-    ?? documents?.row?.connectedAccounts;
-  return input.useOwnAccountForPurpose && choices === undefined ? [] : choices;
+  return readSessionStartConnectedAccountLayersV1(
+    profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined,
+    documents?.row?.connectedAccounts, input,
+  );
 }
 
 /**
@@ -123,7 +123,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     projectContext: input.projectContext,
     secretReferences: input.secretReferenceOverlay,
     connectedServiceOverrides: input,
-    useSetupConnectedServices: readSessionStartSetupConnectedAccountsV1(input, facts.documents) !== undefined,
+    setupConnectedAccounts: readSessionStartSetupConnectedAccountsV1(input, facts.documents),
   });
   if (!prepared.ok) return prepared;
   return { ...prepared, complete: (completion: NonNullable<Parameters<typeof prepared.complete>[0]> = {}) => {

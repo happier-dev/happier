@@ -64,9 +64,9 @@ function crewRowFacts(context: ActionExecutorContext, account: 'team' | 'own' | 
     mode: 'plain', sessionId: 'lead', ctx: null, ...home, serverIdentityId: home.serverId,
     externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey });
   return deps.readCrewRunSetupConnectedServiceFacts!({ agentTarget, machineId: machine.machineId, context,
-    choices: [{ purpose: purpose.purpose, choice: account === 'own' ? { account }
+    choices: { row: [{ purpose: purpose.purpose, choice: account === 'own' ? { account }
       : account === 'team' ? { account, resourceId: 'shared' }
-        : { account, target: { kind: 'account', account: { service: purpose.service, accountId: 'work' } } } }] });
+        : { account, target: { kind: 'account', account: { service: purpose.service, accountId: 'work' } } } }] } });
 }
 
 const shared = { id: 'shared', teamId: 'team', displayName: { content: { t: 'plain', v: 'Shared' }, recipientEnvelope: null }, resourceRevision: 1,

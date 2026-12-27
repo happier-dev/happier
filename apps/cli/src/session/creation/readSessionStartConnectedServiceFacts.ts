@@ -4,7 +4,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
-import { readSessionSetupConnectedResourceIdsV1, readSessionStartSourceV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
+import { readSessionSetupConnectedResourceIdsV1, readSessionStartSourceV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionStartConnectedAccountLayersV1,
   type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { createAccountServerActionDeps, type AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -27,7 +27,7 @@ type AccountRead = Readonly<{
   executionMachineId?: string;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome;
-type Input = AccountRead & Readonly<{ choices: SessionSetupConnectedAccountsV1; heldAgentTarget?: AgentExecutionTargetV1 }>;
+type Input = AccountRead & Readonly<{ choices: SessionStartConnectedAccountLayersV1; heldAgentTarget?: AgentExecutionTargetV1 }>;
 
 /** The start as the token's owner, or null when this start's API token doesn't stand for the owner of this computer. */
 export async function readTokenOwnerContext(input: Pick<Input, 'context' | 'executionMachineId' | 'credentials' | 'serverHttpBaseUrl'
@@ -126,7 +126,7 @@ export async function readUnchosenSessionStartAccounts(input: AccountRead) {
   const own = ({ purpose }: SessionStartConnectedServiceFactsV1['purposes'][number]) => ({ purpose, choice: { account: 'own' as const } });
   const declared = readAgentPurposeDefaults({ agentId: input.agentId, sessionSource: readSessionStartSourceV1(input.overrides) });
   if (!declared.length) return undefined;
-  const facts = await readSessionStartConnectedServiceFacts({ ...input, choices: declared.map(own) });
+  const facts = await readSessionStartConnectedServiceFacts({ ...input, choices: { row: declared.map(own) } });
   const saved = facts.purposes.filter(({ target, teamResource }) => target || teamResource);
   return saved.length ? { facts, choices: saved.map(own) } : undefined;
 }

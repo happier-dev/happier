@@ -59,6 +59,7 @@ import { CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { CREW_GET_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRowV1 } from '../../sessions/creation/resolveSessionStartV1.js';
+import { readSessionStartConnectedAccountLayersV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
 import { readNonEmptyString } from '../../inputs/inputRecords.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { resolveManagedSessionDefaults } from '../../teams/managedDefaults.js';
@@ -441,7 +442,8 @@ export async function openCrewRunStartV1(
         && (input.modelSelection !== undefined || input.modelId !== undefined || input.teamCredentialModel !== undefined);
     const authoredCredentials = input.connectedServices !== undefined || input.connectedServicesByBackendTargetKey !== undefined
         || input.connectedServicesDefaultServiceIds !== undefined || input.childSelection !== undefined;
-    const connectedSetup = authoredCredentials ? undefined : preset?.connectedAccounts ?? opened.row?.connectedAccounts;
+    const connectedSetup = authoredCredentials ? undefined
+        : readSessionStartConnectedAccountLayersV1(preset?.connectedAccounts, opened.row?.connectedAccounts);
     const selection = prepareSessionStartV1({
         composer: { target: authoredTarget, capabilitySelection: SessionCapabilitySelectionAuthoringV1Schema.safeParse(input.capabilitySelection).data },
         preset,
@@ -450,7 +452,7 @@ export async function openCrewRunStartV1(
         role: opened.role ? { ok: true, selection: takesSessionAgent ? { ...opened.role, engine: undefined } : opened.role } : undefined,
         parent: { target: attachedRouting },
         account: {}, managed: {}, routingFor, suppressInheritedAutomations: true,
-        useSetupConnectedServices: connectedSetup !== undefined,
+        setupConnectedAccounts: connectedSetup,
     });
     if (!selection.ok) return { ok: false as const, error: selection.refusal.code, errorCode: selection.refusal.code,
         effectAttempted: false, details: selection.refusal };

@@ -3,7 +3,7 @@ import { QualifiedConnectedAccountPurposeV1Schema, type QualifiedConnectedAccoun
 import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
 import { findConflictingConnectedAccountAlternative, withoutNamedConnectedAccountAlternatives } from '../../connect/connectedAccountPurposes.js';
 import type { ConnectedServicesLaunchAuthIntentV1 } from '../../connect/connectedServicesLaunchAuthIntentV1.js';
-import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import type { ConnectedServiceBindingsV2, TeamResourceConnectedServiceSelectionV2 } from '../../connect/connectedServiceBindings.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { ManagedConnectedServiceDefaultV1 } from '../../teams/managedSessionDefaultsV1.js';
 import type { ManagedDefaultDecision } from '../../teams/managedDefaults.js';
@@ -17,6 +17,16 @@ import type { SessionSetupBodyV1 } from './sessionSetupBodyV1.js';
 export type SessionSetupConnectedAccountsV1 = NonNullable<SessionSetupBodyV1['connectedAccounts']> | null;
 type Choices = SessionSetupConnectedAccountsV1 | undefined;
 type Choice = NonNullable<Choices>[number]['choice'];
+export type SessionStartConnectedAccountLayersV1 = Readonly<{ preset?: Choices; row?: Choices }>;
+
+/** Native sign-in in the Preset settles every purpose before a Crew row can supply a fallback. */
+export function readSessionStartConnectedAccountLayersV1(
+  preset: Choices, row: Choices, overrides?: SessionStartConnectedServiceOverridesV1,
+): SessionStartConnectedAccountLayersV1 | undefined {
+  if (overrides?.connectedServices === null || overrides?.connectedServicesAuthIntent && overrides.connectedServicesAuthIntent.kind !== 'default') return undefined;
+  if (preset === null) return { preset };
+  return preset === undefined && row === undefined && !overrides?.useOwnAccountForPurpose ? undefined : { preset, row };
+}
 export type TeamRefusal = NonNullable<ReturnType<typeof readTeamCredentialLaunchReadinessRefusal>> | 'resource_unavailable';
 export type SessionStartConnectedServiceOverridesV1 = Pick<SessionSpawnNewSelectionV2, 'teamCredentialBindings' | 'configuration'>
   & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -45,11 +55,10 @@ export type SessionStartConnectedServiceFactsV1 = Readonly<{
 }>;
 
 export function readSessionSetupConnectedResourceIdsV1(
-  choices: SessionSetupConnectedAccountsV1, purposes: readonly StartPurpose[],
+  layers: SessionStartConnectedAccountLayersV1, purposes: readonly StartPurpose[],
   overrides?: SessionStartConnectedServiceOverridesV1,
 ): readonly string[] {
-  const eligible = openPurposes(purposes, overrides, choices);
-  const selected = choicesByPurpose(choices, eligible);
+  const { purposes: eligible, choices: selected } = selectSetupAccounts(purposes, layers, overrides);
   const resources = new Set<string>();
   const ownKey = overrides?.useOwnAccountForPurpose && qualifiedPurposeKey(overrides.useOwnAccountForPurpose);
   for (const purpose of eligible) {
@@ -86,11 +95,10 @@ function namesAccount(choices: Choices) {
 }
 
 export function usesRequesterSessionSetupConnectedAccountsV1(
-  choices: SessionSetupConnectedAccountsV1, purposes: readonly StartPurpose[],
+  layers: SessionStartConnectedAccountLayersV1, purposes: readonly StartPurpose[],
   overrides?: SessionStartConnectedServiceOverridesV1,
 ): boolean {
-  const eligible = openPurposes(purposes, overrides, choices);
-  const selected = choicesByPurpose(choices, eligible);
+  const { purposes: eligible, choices: selected } = selectSetupAccounts(purposes, layers, overrides);
   const ownKey = overrides?.useOwnAccountForPurpose && qualifiedPurposeKey(overrides.useOwnAccountForPurpose);
   return eligible.some(({ purpose }) => {
     const key = qualifiedPurposeKey(purpose);
@@ -104,9 +112,42 @@ function choicesByPurpose(choices: Choices, purposes: readonly StartPurpose[]): 
     : choices.map(({ purpose, choice }) => [qualifiedPurposeKey(purpose), choice] as const));
 }
 
+function selectSetupAccounts(
+  declared: readonly StartPurpose[], layers?: SessionStartConnectedAccountLayersV1,
+  overrides?: SessionStartConnectedServiceOverridesV1,
+) {
+  const { preset, row } = layers ?? {};
+  const purposes = openPurposes(declared, overrides, preset, row);
+  const choices = new Map([...choicesByPurpose(row, purposes), ...choicesByPurpose(preset, purposes)]);
+  return { purposes, choices };
+}
+
+function resolveResourceSelection(
+  resource: TeamCredentialResourceCatalogEntryV1,
+  service: StartPurpose['service'],
+  candidates: readonly TeamResourceConnectedServiceSelectionV2[],
+): TeamResourceConnectedServiceSelectionV2 | null {
+  for (const candidate of candidates) {
+    const offered = resolveTeamResourceConnectedServiceSelectionV1({
+      resource, teamId: resource.teamId, selection: candidate, services: [service],
+    });
+    if (offered) return offered;
+  }
+  return null;
+}
+
+/** A setup keeps how the account is delivered; which shared member that reaches is each recipient's own. */
+export function resolveSessionSetupTeamConnectedServiceSelectionV1(
+  resource: TeamCredentialResourceCatalogEntryV1,
+  service: StartPurpose['service'],
+  choice: Extract<Choice, { account: 'team' }>,
+): TeamResourceConnectedServiceSelectionV2 | null {
+  return resolveResourceSelection(resource, service, resource.connectedServiceSelections
+    .filter(({ deliveryMode }) => choice.deliveryMode === undefined || choice.deliveryMode === deliveryMode));
+}
+
 export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
-  preset?: Choices;
-  row?: Choices;
+  layers?: SessionStartConnectedAccountLayersV1;
   facts?: SessionStartConnectedServiceFactsV1;
   overrides?: SessionStartConnectedServiceOverridesV1;
 }>) {
@@ -114,14 +155,13 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
   const refusals = new Map<string, TeamRefusal>();
   const revisions = new Map<string, TeamCredentialResourceCatalogEntryV1>();
   const { facts } = input;
-  const purposes = openPurposes(facts?.purposes ?? [], input.overrides, input.preset, input.row);
-  const choices = new Map([...choicesByPurpose(input.row, purposes), ...choicesByPurpose(input.preset, purposes)]);
+  const { purposes, choices } = selectSetupAccounts(facts?.purposes ?? [], input.layers, input.overrides);
   const own = input.overrides?.useOwnAccountForPurpose;
   const ownKey = own && qualifiedPurposeKey(own);
   let personalChoice: ManagedConnectedServiceDefaultV1 | undefined;
   // Only one setup can still name two alternatives here, and nothing says which of them it means.
-  const namedByPreset = namesAccount(input.preset);
-  const namedByRow = namesAccount(input.row);
+  const namedByPreset = namesAccount(input.layers?.preset);
+  const namedByRow = namesAccount(input.layers?.row);
   const conflict = findConflictingConnectedAccountAlternative(purposes, entry => namedByPreset(entry) || namedByRow(entry));
   const authIntent = input.overrides?.connectedServicesAuthIntent;
   for (const { exclusiveGroup: _group, ...purpose } of purposes) {
@@ -156,11 +196,10 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
       continue;
     }
     const resource = facts?.resources?.find(item => item.id === resourceId);
-    const offered = purpose.teamResource && choice.account === 'own'
-      ? [purpose.teamResource.selection] : resource?.connectedServiceSelections ?? [];
-    const selection = resource && offered.map(candidate => resolveTeamResourceConnectedServiceSelectionV1({
-      resource, teamId: resource.teamId, selection: candidate, services: [purpose.service],
-    })).find(candidate => candidate !== null);
+    const selection = resource && (choice.account === 'team'
+      ? resolveSessionSetupTeamConnectedServiceSelectionV1(resource, purpose.service, choice)
+      : resolveResourceSelection(resource, purpose.service,
+        purpose.teamResource ? [purpose.teamResource.selection] : resource.connectedServiceSelections));
     const refusal = resource && (selection || resource.connectedServiceSelections.length === 0)
       ? readTeamCredentialLaunchReadinessRefusal(resource, selection?.deliveryMode)
       : 'resource_unavailable';

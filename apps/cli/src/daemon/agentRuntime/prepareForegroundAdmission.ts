@@ -19,6 +19,7 @@ import { parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier
 import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
+import { readSessionStartConnectedAccountLayersV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readRoleStartKindRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
@@ -875,14 +876,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
     }
     const target = request.agentTarget ?? (selectedAgent?.identity ? { kind: 'agent' as const, identity: selectedAgent.identity } : undefined);
     const routing = target ? { target, key: resolveBackendTargetKeyV2(target) } : undefined;
-    const choices = preset?.connectedAccounts;
     const overrides = { connectedServices: request.connectedServices, teamCredentialBindings: request.sessionBirth?.teamCredentialBindings };
+    const choices = readSessionStartConnectedAccountLayersV1(preset?.connectedAccounts, undefined, overrides);
     const preparedStart = preset && routing ? prepareSessionStartV1({
       // The foreground command already selected the native executable.
       composer: { target: routing, modelSelection: request.selection,
         permissionMode: parseAgentPermissionIntentV1Alias(request.permissionMode ?? '') ?? undefined },
       preset, role, managed: {}, account: {}, connectedServiceOverrides: overrides,
-      useSetupConnectedServices: choices !== undefined,
+      setupConnectedAccounts: choices,
       routingFor: key => readBackendTargetKeyV2(key) === routing.key ? routing : undefined,
     }) : undefined;
     if (preparedStart?.ok === false) {

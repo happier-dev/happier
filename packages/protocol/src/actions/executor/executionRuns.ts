@@ -24,7 +24,7 @@ import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { SavedSecretReferenceV1Schema, SecretReferenceOverlayV1Schema, type AdmittedPresetSecretBindingsV1,
   type SavedSecretReferenceV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { ReviewReviewerSelectionV1Schema, type ReviewStartInput } from '../../reviews/reviewStart.js';
-import type { SessionSetupConnectedAccountsV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
+import { readSessionStartConnectedAccountLayersV1, type SessionStartConnectedAccountLayersV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 import { isApiTokenGrantActionAllowedV1, isModelRefGrantedByConstraintsV1, isPermissionModeGrantedV1, type CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
 import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
@@ -74,14 +74,15 @@ async function selectRunPresetV1(
   const explicitRoute = authored.connectedServices !== undefined || authored.connectedServicesByBackendTargetKey !== undefined
     || authored.connectedServicesDefaultServiceIds !== undefined || authored.childSelection !== undefined;
   const startPreset = preset && projectSessionStartPresetV1(preset);
-  const accounts = explicitRoute || startPreset?.connectedAccounts?.length === 0 ? undefined : startPreset?.connectedAccounts;
+  const accounts = explicitRoute || startPreset?.connectedAccounts?.length === 0 ? undefined
+    : readSessionStartConnectedAccountLayersV1(startPreset?.connectedAccounts, undefined);
   const prepared = prepareSessionStartV1({
     composer: { target, modelSelection: explicitModel ? null : undefined,
       permissionMode: authored.permissionMode && executionRunPermissionIntentV1(authored.permissionMode),
       capabilitySelection: authored.capabilitySelection, approvalProfileId: authored.approvalProfileId },
     preset: startPreset,
     role: role && { ok: true, selection: role },
-    account: {}, managed: {}, routingFor, useSetupConnectedServices: accounts !== undefined,
+    account: {}, managed: {}, routingFor, setupConnectedAccounts: accounts,
   });
   if (!prepared.ok) return { ok: false as const, errorCode: prepared.refusal.code, error: prepared.refusal.code, details: prepared.refusal };
   // Some attached Runs and task-owned runners can launch without a backend
@@ -110,7 +111,7 @@ async function selectRunPresetV1(
 }
 
 /** The accounts a Preset names, read under the requester for the Machine this Run starts on. */
-async function readRunPresetAccountFactsV1(choices: SessionSetupConnectedAccountsV1, agentTarget: AgentExecutionTargetV1 | undefined,
+async function readRunPresetAccountFactsV1(choices: SessionStartConnectedAccountLayersV1, agentTarget: AgentExecutionTargetV1 | undefined,
   authored: RunPresetAuthoredV1, context: ActionExecutorContext, deps: ActionExecutorDeps) {
   const unavailable = { ok: false as const, error: 'connected_services_default_unavailable',
     errorCode: 'connected_services_default_unavailable', effectAttempted: false };

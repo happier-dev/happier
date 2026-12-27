@@ -5,6 +5,8 @@ import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { teamSummaryFixture } from '@/dev/testkit';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import { type ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import { type PluginProjectedAgentConnectedAccountPurposeV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -50,11 +52,13 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
             credentialRevision: null, kind: 'oauth', expiresAt: null, lastUsedAt: null, displayName: 'Work account', providerIdentity: {} }],
     });
     const http = createHomeHubArtifactHttpBoundary(accountId, profile);
+    const brokered = { source: 'team_resource', resourceId: 'team-codex', deliveryMode: 'brokered' } as const;
+    const direct = { ...brokered, deliveryMode: 'direct', disclosedMember: { service, accountId: 'studio' } } as const;
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'team-codex', teamId: 'engineering',
         displayName: teamCredentialDisplayNameFixture('Team Codex'), resourceRevision: 1,
-        readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
-        directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
-        connectedServiceSelections: [{ source: 'team_resource', resourceId: 'team-codex', deliveryMode: 'brokered' }],
+        readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: true,
+        directMaterialState: 'current', sessionUsePolicy: 'personal_allowed', providerModels: [],
+        connectedServiceSelections: [brokered, direct],
         sourcePresentation: { kind: 'connected_service', service } });
     const declarations = [{ purpose: 'primary', service }] satisfies readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     const value = { v: 1 as const, bindings: [{ purpose: { consumer, purpose: 'primary' },
@@ -181,14 +185,49 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
         expect(screen.getTextContent()).toContain(t('connectedServices.authModal.requesterAccountTitle'));
         const setupContent = screen.findByType(AgentInputContentPopover).props.content;
         picker = await renderScreen(setupContent({ maxHeight: 420, requestClose() {} }), { wrapper });
-        const setupOptions = picker.findByType(SelectionList).props.rootStep.sections
-            .flatMap((section: { options: readonly { id: string; label: string; onSelect?: () => void }[] }) => section.options);
-        expect(setupOptions.map((option: { label: string }) => option.label)).toEqual(
-            [expect.stringContaining('Team Codex'), t('connectedServices.authModal.requesterAccountTitle')]);
-        await act(async () => { await setupOptions[0].onSelect(); });
-        const chosen = [{ purpose: { consumer, purpose: 'primary' }, choice: { account: 'team', resourceId: 'team-codex' } }];
-        expect(choices).toEqual([chosen]);
-        await screen.update(setup(choices[0]));
-        expect(screen.getTextContent()).toContain('Team Codex');
+        const optionsAt = (view: NonNullable<typeof picker>) => view.findByType(SelectionList).props.rootStep.sections
+            .flatMap((section: { options: readonly { id: string; selected?: boolean; label: string; onSelect?: () => void }[] }) => section.options);
+        const setupOptions = optionsAt(picker);
+        const teamOptions = setupOptions.filter((option: { label: string }) => option.label.includes('Team Codex'));
+        expect(teamOptions).toHaveLength(2);
+        expect(setupOptions.map((option: { label: string }) => option.label)).toContain(t('connectedServices.authModal.requesterAccountTitle'));
+
+        const agentTarget = { kind: 'agent', identity: consumer } as const;
+        const key = 'agent:happier.agent.codex/codex';
+        const purpose = { consumer, purpose: 'primary' };
+        for (const [index, option] of teamOptions.entries()) {
+            await act(async () => { await option.onSelect(); });
+            const preset = LaunchProfileV2Schema.parse(JSON.parse(JSON.stringify({
+                v: SESSION_PRESET_BODY_VERSION, id: 'team', name: 'Team', createdAt: 1, updatedAt: 1,
+                connectedAccounts: choices.at(-1),
+            })));
+            const choice = preset.connectedAccounts?.[0]?.choice;
+            const expected = option.id.includes('direct') ? direct : brokered;
+            const launch = (offered: typeof resource.connectedServiceSelections) => projectSessionSpawnStartV1({ agentTarget }, {
+                documents: { preset }, routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+                managed: {}, setupConnectedServiceFacts: { purposes: [{ purpose, service, teamResource: null, target: null }],
+                    resources: [{ ...resource, connectedServiceSelections: offered }] },
+            });
+            expect.soft(launch(resource.connectedServiceSelections)).toMatchObject({ ok: true, input: {
+                connectedServices: { bindingsByServiceId: { [serviceKey]: expected } },
+                teamCredentialBindings: [{ resourceId: resource.id, deliveryMode: expected.deliveryMode }],
+            } });
+            expect.soft(launch(resource.connectedServiceSelections.filter(selection => selection.deliveryMode !== expected.deliveryMode)))
+                .toMatchObject({ ok: false, refusal: { code: 'resource_unavailable', purpose } });
+            // The setup may be shared, so it names no member's own account.
+            expect.soft(choice).toEqual({ account: 'team', resourceId: resource.id, deliveryMode: expected.deliveryMode });
+            await screen.update(setup(preset.connectedAccounts));
+            const reopened = screen.findByType(AgentInputContentPopover).props.content;
+            await picker.update(reopened({ maxHeight: 420, requestClose() {} }));
+            expect.soft(optionsAt(picker).filter((entry: { selected?: boolean }) => entry.selected).map((entry: { id: string }) => entry.id))
+                .toEqual([option.id]);
+            expect(choices).toHaveLength(index + 1);
+        }
+        await screen.update(setup([{ purpose, choice: { account: 'team', resourceId: resource.id } }]));
+        const legacyContent = screen.findByType(AgentInputContentPopover).props.content;
+        await picker.update(legacyContent({ maxHeight: 420, requestClose() {} }));
+        const legacySelected = optionsAt(picker).filter((entry: { selected?: boolean }) => entry.selected);
+        expect(legacySelected.map((entry: { id: string }) => entry.id))
+            .toEqual([teamOptions.find((option: { id: string }) => option.id.includes(':brokered:'))?.id]);
     } finally { await picker?.unmount(); await screen.unmount(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
 });

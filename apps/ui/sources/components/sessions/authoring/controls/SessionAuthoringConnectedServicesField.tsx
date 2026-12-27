@@ -6,7 +6,7 @@ import type {
     ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { resolveSessionSetupTeamConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
@@ -150,9 +150,7 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
             const declaration = connectedAccounts.find(entry => qualifiedPurposeKey({ consumer: agentIdentity, purpose: entry.purpose }) === qualifiedPurposeKey(purpose));
             if (!declaration) continue;
             const resource = teamCredentialResources.find(entry => entry.id === choice.resourceId);
-            const selection = resource?.connectedServiceSelections.map(candidate => resolveTeamResourceConnectedServiceSelectionV1({
-                resource, teamId: resource.teamId, selection: candidate, services: [declaration.service],
-            })).find(candidate => candidate !== null);
+            const selection = resource && resolveSessionSetupTeamConnectedServiceSelectionV1(resource, declaration.service, choice);
             if (selection) bindings[buildQualifiedPluginContributionKey(declaration.service)] = selection;
             else unavailable = true;
         }
@@ -164,12 +162,12 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
             .filter(entry => buildQualifiedPluginContributionKey(entry.service) === serviceId)
             .map(entry => ({ consumer: agentIdentity, purpose: entry.purpose }));
         if (purposes.length === 0) return;
+        const choice: NonNullable<SetupAccounts>[number]['choice'] = binding.source === 'team_resource'
+            ? { account: 'team', resourceId: binding.resourceId, deliveryMode: binding.deliveryMode } : { account: 'own' };
         const touched = new Set(purposes.map(qualifiedPurposeKey));
         setupAccounts.onChange([
             ...(setupValue ?? []).filter(entry => !touched.has(qualifiedPurposeKey(entry.purpose))),
-            ...purposes.map(purpose => ({ purpose, choice: binding.source === 'team_resource'
-                ? { account: 'team' as const, resourceId: binding.resourceId }
-                : { account: 'own' as const } })),
+            ...purposes.map(purpose => ({ purpose, choice })),
         ]);
     }, [agentIdentity, connectedAccounts, setupAccounts, setupValue]);
 

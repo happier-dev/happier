@@ -22,7 +22,11 @@ const SessionSetupConnectedAccountChoiceV1Schema = lazyZodSchema(() => z.strictO
   purpose: QualifiedConnectedAccountPurposeV1Schema,
   choice: z.discriminatedUnion('account', [
     z.strictObject({ account: z.literal('own') }),
-    z.strictObject({ account: z.literal('team'), resourceId: TeamResourceBrokeredConnectedServiceSelectionV2Schema.shape.resourceId }),
+    z.strictObject({
+      account: z.literal('team'),
+      resourceId: TeamResourceBrokeredConnectedServiceSelectionV2Schema.shape.resourceId,
+      deliveryMode: z.optional(z.enum(['brokered', 'direct'])),
+    }),
     z.strictObject({ account: z.literal('personal'), target: QualifiedConnectedAccountPurposeBindingTargetV1Schema }),
   ]),
 }));

@@ -24,7 +24,7 @@ import { isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js'
 import { getProfileDefaultBackendTarget, isProfileCompatibleWithBackendTarget, type ProfileCompatibilitySummary } from '../../profiles/profileCompatibility.js';
 import { resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfileCheckoutPreferenceV1 } from '../../profiles/launchPreferencesV1.js';
 import type { TranscriptToolCalls } from '../metadata/transcriptToolCalls.js';
-import { resolveSessionSetupConnectedServicesV1, type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from './sessionStartConnectedServicesV1.js';
+import { resolveSessionSetupConnectedServicesV1, type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1, type SessionStartConnectedAccountLayersV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSetupBodyV1, SessionPresetStartsAsV1Schema } from './sessionSetupBodyV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from './sessionPlacementSelectionV1.js';
@@ -178,7 +178,7 @@ export type ResolveSessionStartV1Input = Readonly<{
   routingFor(targetKey: string): SessionStartRoutingV1 | undefined;
   /** Placement hosts can declare a target before its receiving catalog opens. */
   deferredRouting?: boolean;
-  useSetupConnectedServices?: boolean;
+  setupConnectedAccounts?: SessionStartConnectedAccountLayersV1;
   connectedServiceOverrides?: SessionStartConnectedServiceOverridesV1;
 }>;
 
@@ -283,7 +283,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       parent: sameParentTarget ? parent?.permissionMode : undefined });
     const approval = choice(['composer', composer.approvalProfileId], ['preset', preset?.approvalProfileId], ['row', row?.approvalProfileId]);
     const setupConnectedServices = resolveSessionSetupConnectedServicesV1({
-      ...(input.useSetupConnectedServices ? { preset: preset?.connectedAccounts, row: row?.connectedAccounts } : {}),
+      layers: input.setupConnectedAccounts,
       facts: facts.setupConnectedServiceFacts, overrides: input.connectedServiceOverrides,
     });
     const connectedServices = new Map<string, ManagedConnectedServiceDefaultV1>();

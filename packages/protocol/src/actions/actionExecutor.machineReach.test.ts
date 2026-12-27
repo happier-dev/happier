@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
+import { readSessionSetupConnectedResourceIdsV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
 import { createActionExecutor, type ActionExecutorContext } from './actionExecutor.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
@@ -681,6 +683,15 @@ describe('Machine reach through existing Session Action targets', () => {
         configuration: { model: unset, mode: unset, permissionIntent: unset, options: { reasoning_effort: { value: `${name}-effort`, updatedAtMs: 4 } } },
         envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], secretBindings: { TOKEN: `${name}-secret` } };
     };
+    const searchPurpose = { consumer: codex.identity, purpose: 'search' };
+    const searchService = { pluginId: 'test.accounts', localId: 'search' };
+    const searchSelection = { source: 'team_resource', resourceId: 'search', deliveryMode: 'brokered' } as const;
+    const searchResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id: 'search', teamId: 'studio', resourceRevision: 7, readiness: { kind: 'available' }, mayBroker: true, mayReceiveDirect: false,
+      displayName: null, sourceOwnerDisplayName: null, recoveryAction: null, directMaterialState: 'never_delivered',
+      sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [searchSelection],
+      sourcePresentation: { kind: 'connected_service', service: searchService },
+    });
     const starts: unknown[] = [];
     const saved: Record<string, object | null> = {};
     const crew = { source: { kind: 'session_edit' as const, sessionId: source }, rows: [
@@ -695,8 +706,14 @@ describe('Machine reach through existing Session Action targets', () => {
       },
       readPersonSessionCrewStart: async () => ({ roles: { v: 1, crew },
         parent: { agentTarget: codex, executionTarget: { serverId: 'home', machineId: 'own' } } }),
-      readCrewRunSetupConnectedServiceFacts: async ({ agentTarget }) => ({ purposes: [
-        { purpose: { consumer: agentTarget.identity, purpose: 'auth' }, service, teamResource: null, target: null }] }),
+      readCrewRunSetupConnectedServiceFacts: async ({ agentTarget, choices: accounts }) => {
+        const purposes = [
+          { purpose: { consumer: agentTarget.identity, purpose: 'auth' }, service, teamResource: null, target: null },
+          { purpose: searchPurpose, service: searchService, teamResource: null, target: null },
+        ];
+        return { purposes, resources: readSessionSetupConnectedResourceIdsV1(accounts, purposes).includes(searchResource.id)
+          ? [searchResource] : [] };
+      },
       executionRunCheckProtocolV2: async () => ({ ok: true }),
       executionRunStart: async (_sessionId, request, options) => {
         starts.push({ request, row: options?.startedCrewRow?.rowId });
@@ -723,6 +740,20 @@ describe('Machine reach through existing Session Action targets', () => {
         secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'named-secret' } } } }) }]);
       expect(JSON.stringify(starts)).not.toContain('row-');
     }
+
+    // The catalog exposes the Crew credential only when the start requests it.
+    starts.length = 0;
+    saved[rowPreset] = { ...choices('row', codex, 'default'), connectedAccounts: [{
+      purpose: searchPurpose, choice: { account: 'team', resourceId: searchResource.id },
+    }] };
+    saved[named] = choices('named', codex, 'read-only');
+    const layered = await start();
+    expect(starts, JSON.stringify(layered)).toEqual([{ row: 'check', request: expect.objectContaining({
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'test.accounts/auth': { source: 'connected', selection: 'profile', profileId: 'named-account' },
+        'test.accounts/search': searchSelection,
+      } },
+    }) }]);
 
     // What the named Preset leaves open stays the row's, its limits included.
     starts.length = 0;

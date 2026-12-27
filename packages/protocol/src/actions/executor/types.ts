@@ -2647,7 +2647,7 @@ export type ActionExecutorDeps = Readonly<{
     Promise<import('../../account/settings/accountSettings.js').CrewRecipientChoicesV1 | undefined>;
   /** Open a Crew Run’s saved Setup purposes under the Action requester. */
   readCrewRunSetupConnectedServiceFacts?: (input: Readonly<{
-    choices: import('../../sessions/creation/sessionStartConnectedServicesV1.js').SessionSetupConnectedAccountsV1;
+    choices: import('../../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedAccountLayersV1;
     agentTarget: import('../../agents/executionTargetV1.js').AgentExecutionTargetV1;
     machineId: string;
     context: ActionExecutorContext;

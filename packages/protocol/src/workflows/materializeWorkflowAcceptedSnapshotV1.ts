@@ -53,6 +53,7 @@ import type { ManagedSessionDefaultsContext } from '../teams/managedDefaults.js'
 import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
+import { readSessionStartConnectedAccountLayersV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
 import { workflowStepAcceptsExistingSessionV1 } from './workflowInputSessionV1.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
 import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 } from '../reviews/reviewStart.js';
@@ -98,7 +99,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   readDefaultSessionAgentTarget?: () => Promise<AgentExecutionTargetV1 | undefined>;
   readScheduledRoleManagedDefaults?: (project: WorkflowAcceptedWorkspaceTargetV1['project']) => Promise<ManagedSessionDefaultsContext>;
   readScheduledRoleAgentInventory?: () => Promise<readonly Readonly<{ target: AgentExecutionTargetV1; title: string }>[] | undefined>;
-  readSetupConnectedServiceFacts?: (choices: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionSetupConnectedAccountsV1,
+  readSetupConnectedServiceFacts?: (choices: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedAccountLayersV1,
     agentTarget: import('../agents/executionTargetV1.js').AgentExecutionTargetV1,
     overrides: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedServiceOverridesV1)
     => Promise<import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedServiceFactsV1>;
@@ -938,6 +939,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       modelSelection: fallback?.modelSelection,
       configuration: fallbackConfiguration && { ...fallbackConfiguration, model: unset, permissionIntent: unset },
     } : undefined;
+    const choices = readSessionStartConnectedAccountLayersV1(preset?.connectedAccounts, undefined, selection);
     const start = prepareSessionStartV1({
       composer: {
         target: options?.roleSuppliedEngine ? undefined : routing,
@@ -954,7 +956,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       parent,
       routingFor: readWorkflowStartRouting,
       connectedServiceOverrides: selection,
-      useSetupConnectedServices: selection.connectedServices !== null && preset?.connectedAccounts !== undefined,
+      setupConnectedAccounts: choices,
       suppressInheritedAutomations: options?.suppressInheritedAutomations,
     });
     if (!start.ok) return { ok: false, error: { ...start.refusal, blockId } };
@@ -963,7 +965,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       return { ok: true, selection: { ...selection, ...workspaceLimit }, role, admittedPresetSecretBindingsV1,
         initialTriggers: mergeSessionStartAutomationsV1(undefined, preset.automations, role?.automations) };
     }
-    const choices = selection.connectedServices === null ? undefined : preset?.connectedAccounts;
     if (choices !== undefined && (!start.agentTarget || !input.effects.readSetupConnectedServiceFacts)) return unavailable(blockId);
     const facts = choices === undefined || !start.agentTarget ? undefined
       : await input.effects.readSetupConnectedServiceFacts!(choices, start.agentTarget, selection);

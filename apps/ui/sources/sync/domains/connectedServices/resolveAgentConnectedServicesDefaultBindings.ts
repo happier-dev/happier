@@ -10,7 +10,7 @@ import type { ConnectedServicesServiceBinding } from './connectedServicesAgentOp
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { prepareSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
-import { type SessionSetupConnectedAccountsV1, type SessionStartConnectedServiceFactsV1,
+import { readSessionStartConnectedAccountLayersV1, type SessionSetupConnectedAccountsV1, type SessionStartConnectedServiceFactsV1,
     type SessionStartConnectedServiceRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 
 /** Resolve deliberate Account choices ahead of managed defaults, including saved native. */
@@ -66,7 +66,7 @@ export function resolveAgentConnectedServicesDefaultBindings(
         managed,
         account: { target: routing },
         routingFor: key => key === routing.key ? routing : undefined,
-        useSetupConnectedServices: true,
+        setupConnectedAccounts: readSessionStartConnectedAccountLayersV1(input.setup.preset, input.setup.row),
         connectedServiceOverrides: { connectedServices: input.setup.authoredConnectedServices ?? undefined },
     }) : undefined;
     const prepared = selection?.ok ? selection.complete({ setupConnectedServiceFacts: {

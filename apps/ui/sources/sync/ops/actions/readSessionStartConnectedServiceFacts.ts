@@ -4,7 +4,7 @@ import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/execut
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
-import { readSessionSetupConnectedResourceIdsV1, readSessionStartSourceV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
+import { readSessionSetupConnectedResourceIdsV1, readSessionStartSourceV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionStartConnectedAccountLayersV1,
     type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import { readAdmittedConnectedAccountCatalogInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
@@ -14,7 +14,7 @@ import type { LazyActionAccountContext } from './actionAccountContext';
 import { resolveSpawnConnectedServicesSelectionInContext } from './agentInventoryActionDeps';
 
 export async function readSessionStartConnectedServiceFactsInContext(accountContext: LazyActionAccountContext,
-    choices: SessionSetupConnectedAccountsV1, target: AgentExecutionTargetV1, executionTarget: Readonly<{ machineId: string }>,
+    choices: SessionStartConnectedAccountLayersV1, target: AgentExecutionTargetV1, executionTarget: Readonly<{ machineId: string }>,
     context: ActionExecutorContext, overrides?: SessionStartConnectedServiceOverridesV1): Promise<SessionStartConnectedServiceFactsV1> {
     const signal = context.signal;
     const selection = await resolveSpawnConnectedServicesSelectionInContext(accountContext, {

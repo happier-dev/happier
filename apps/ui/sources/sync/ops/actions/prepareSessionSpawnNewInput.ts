@@ -13,7 +13,7 @@ import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/m
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, captureSessionSpawnMultiProviderPoolV1, projectSessionSpawnNewActionInputV2,
     type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
-import type { SessionSetupConnectedAccountsV1, SessionStartConnectedServiceFactsV1, SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
+import type { SessionStartConnectedAccountLayersV1, SessionStartConnectedServiceFactsV1, SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { projectAccountManagedSessionDefaults } from '@/sync/ops/teams/managedSessionDefaults';
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -30,7 +30,7 @@ type PreparationPorts = Readonly<{
     bindPreset?: (placement: Extract<NonNullable<SessionSpawnNewInputV2['sessionPlacement']>, { kind: 'preset' }>, context: ActionExecutorContext) => Promise<Readonly<{
         input: ManagedAcquireInputV1; controllerAccess?: ManagedControllerAccessV1;
     }>>;
-    readSetupConnectedServiceFacts?: (choices: SessionSetupConnectedAccountsV1, target: AgentExecutionTargetV1,
+    readSetupConnectedServiceFacts?: (choices: SessionStartConnectedAccountLayersV1, target: AgentExecutionTargetV1,
         executionTarget: SessionSpawnNewInputV2['executionTarget'], context: ActionExecutorContext, overrides: SessionStartConnectedServiceOverridesV1) => Promise<SessionStartConnectedServiceFactsV1>;
     resolveConnectedServices?: (intent: NonNullable<AuthoringInput['connectedServicesAuthIntent']>, target: AgentExecutionTargetV1,
         executionTarget: SessionSpawnNewInputV2['executionTarget'], context: ActionExecutorContext) => Promise<SessionSpawnNewInputV2['connectedServices']>;
