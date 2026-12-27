@@ -330,8 +330,8 @@ function DesignCommentPartView({
     if (expression?.kind === 'pack_asset') {
         // A refreshed comment brings a new object for the same sticker; its picture stays while it is read again.
         const held = resolvedPack?.expression;
-        const pack = held?.kind === 'pack_asset' && held.packId === expression.packId && held.assetId === expression.assetId
-            && held.version === expression.version && resolvedPack?.expressionHost === expressionHost ? resolvedPack.value : null;
+        const pack = resolvedPack && held?.kind === 'pack_asset' && held.packId === expression.packId && held.assetId === expression.assetId
+            && held.version === expression.version && resolvedPack.expressionHost === expressionHost ? resolvedPack.value : null;
         const content = pack?.dataUrl
             ? <img className="dce-expr-img" src={pack.dataUrl} alt={part.text} title={part.text} />
             : <span>{part.text}</span>;
