@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
+import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { SessionRunnerRespawnDescriptorV1 } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -123,11 +124,12 @@ describe('reopening a stopped Session of another person', () => {
   }
 
   async function machine(result: SpawnSessionResult = { type: 'success', sessionId },
-    activity?: { settleMessageSends: (id: string) => Promise<boolean>; onSpawn: () => void }) {
+    activity?: { settleMessageSends: (id: string) => Promise<boolean>; onSpawn: () => void },
+    deviceLocalSecretStorage?: DeviceLocalSecretStorage) {
     const reopening = await import('./reopenScopedSession');
     const host = { token: 'machine-bearer', serverId: 'local-home', machineId: 'machine',
       serverHttpBaseUrl: `http://127.0.0.1:${(home.address() as AddressInfo).port}`,
-      ...(activity ? { settleMessageSends: activity.settleMessageSends } : {}),
+      ...(activity ? { settleMessageSends: activity.settleMessageSends } : {}), deviceLocalSecretStorage,
       spawnSession: async (options: SpawnSessionOptions) => { started.push(options); activity?.onSpawn(); return result; },
       refuseStart: async (id: string) => { refusedStarts.push(id); } };
     return { reconnect: () => reopening.reopenWaitingScopedSessions(host),
@@ -175,6 +177,19 @@ describe('reopening a stopped Session of another person', () => {
     }
     expect(started).toHaveLength(delivered ? 0 : 1);
     expect(reported).toEqual([]);
+  });
+
+  it("starts again without the home folder of the stopped Agent, where this Machine's programs aren't installed", async () => {
+    const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+    const { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } = await import('../processSupervision/sessionRunnerRespawnDescriptor');
+    const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(homeDir, 'device-local-secret-key.json') });
+    const { installationId } = await stopGuestSession({ place: buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
+      directory: '/stored/folder', environmentVariables: { HOME: '/guest/home', USERPROFILE: '/guest/home', XDG_DATA_HOME: '/guest/home' },
+    }, { deviceLocalSecretStorage })! });
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine(undefined, undefined, deviceLocalSecretStorage)).reconnect();
+    expect(started.map(start => start.environmentVariables)).toEqual([{ XDG_DATA_HOME: '/guest/home' }]);
   });
 
   it('asks the Home for the role the person has now, whatever their first start was admitted with', async () => {

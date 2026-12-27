@@ -207,8 +207,10 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   // Stopped here before the Agent answered, a Session that began from a recap starts from it again.
   const recapAtSeq = authorization.binding.movesSession?.atSeq ?? (requester.startValues?.recap?.copies ? 0 : undefined);
   const resume = recapAtSeq !== undefined && conversationId && !await readAnsweredSinceMove(host, authority, sessionId, recapAtSeq) ? undefined : conversationId;
-  const { existingSessionId: _existing, spawnNonce: _nonce, resume: _resume, ...restored } = buildSpawnSessionOptionsFromRespawnDescriptorV1(
+  const { existingSessionId: _existing, spawnNonce: _nonce, resume: _resume, environmentVariables, ...restored } = buildSpawnSessionOptionsFromRespawnDescriptorV1(
     respawn, host.deviceLocalSecretStorage ? { deviceLocalSecretStorage: host.deviceLocalSecretStorage } : {});
+  // The home its Agent ran in comes again with this start. Until then the Agent's program is looked up as at the first start.
+  const { HOME: _home, USERPROFILE: _profile, ...keptEnvironment } = environmentVariables ?? {};
   // The kept start values hold the Preset this Session started on. One the start didn't name itself was its Crew row's.
   const { limits } = requester;
   const followedApprovalProfile = respawn.approvalProfile;
@@ -216,7 +218,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   const keptPresetId = requester.startValues?.launchProfile?.id;
   const role = readKeptStartRole(requester);
   const options: SpawnSessionOptions = {
-    ...restored, ...requester.picks,
+    ...restored, ...requester.picks, environmentVariables: keptEnvironment,
     ...(limits ? { allowedTools: limits.allowedTools ?? undefined, unlistedTools: limits.unlistedTools ?? undefined,
       nativeSandbox: limits.nativeSandbox ?? undefined, workspaceWrites: limits.workspaceWrites ?? undefined,
       approvalProfileId: limits.approvalProfileId, approvalProfileTeamOrGroupDerived: limits.approvalProfileTeamOrGroupDerived ?? undefined } : {}),
