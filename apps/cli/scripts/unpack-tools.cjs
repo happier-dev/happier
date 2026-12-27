@@ -458,16 +458,24 @@ async function unpackTools(options = {}) {
 
         const checksums = readArchiveChecksums(archivesDir);
         const entries = resolveUnpackEntries(archivesDir, platformDir, options.tools, checksums);
-        if (entries.length === 0) {
-            throw new Error(`Unsupported platform: ${platformDir}`);
-        }
-        if (hasUnpackedEntries(unpackedPath, platformDir, entries)) {
+        if (entries.length > 0 && hasUnpackedEntries(unpackedPath, platformDir, entries)) {
             // The extracted bytes are the asset; the build manifest is the record
             // the launch resolver reads. Re-record so an already-extracted tree
             // can never present the wrapper without its integrity entry.
             recordCliRuntimeAsset(toolsDir, entries);
             console.error(`Tools already unpacked for ${platformDir}`);
             return { success: true, alreadyUnpacked: true };
+        }
+
+        // Source-only packs carry neither archive inventory nor archive bytes.
+        if (!options.tools && checksums.size === 0) {
+            const names = fs.existsSync(archivesDir) ? fs.readdirSync(archivesDir) : [];
+            if (!names.some((name) => ARCHIVE_CHECKSUM_MANIFEST_NAMES.includes(name) || /\.(?:tar\.gz|zip)$/.test(name))) {
+                return { success: true, alreadyUnpacked: false };
+            }
+        }
+        if (entries.length === 0) {
+            throw new Error(`Unsupported platform: ${platformDir}`);
         }
 
         console.error(`Unpacking tools for ${platformDir}...`);

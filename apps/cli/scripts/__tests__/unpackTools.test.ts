@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, cp, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -352,6 +352,44 @@ describe('unpack-tools script', () => {
 });
 
 describe('unpack-tools CLI entry', () => {
+  it.each(['source-only', 'missing archive', 'altered archive', 'archive without inventory'])(
+    'handles a %s package at postinstall',
+    async (layout) => {
+      const root = await mkdtemp(join(tmpdir(), 'happier-unpack-tools-entry-'));
+      try {
+        const script = require.resolve('../unpack-tools.cjs');
+        const scripts = join(root, 'scripts');
+        const archives = join(root, 'tools', 'archives');
+        await mkdir(scripts);
+        await copyFile(script, join(scripts, 'unpack-tools.cjs'));
+        const unpacker = require(script) as UnpackToolsModule;
+        const archive = unpacker.getCliRuntimeAssetArchiveManifest().find(
+          (entry) => entry.asset === 'process-custody' && entry.platformDir === unpacker.getPlatformDir(),
+        )!;
+        if (layout !== 'source-only') {
+          await mkdir(archives, { recursive: true });
+          if (layout !== 'archive without inventory') {
+            await writeRuntimeAssetChecksums(archives, { [archive.archiveName]: '0'.repeat(64) });
+          }
+          if (layout !== 'missing archive') {
+            await writeFile(join(archives, archive.archiveName), 'altered archive bytes');
+          }
+        }
+
+        const result = spawnSync(process.execPath, [join(scripts, 'unpack-tools.cjs')], {
+          cwd: root,
+          encoding: 'utf8',
+        });
+        expect(result.status, result.stderr).toBe(layout === 'source-only' ? 0 : 1);
+        if (layout === 'missing archive') expect(result.stderr).toContain(`Archive not found: ${join(archives, archive.archiveName)}`);
+        if (layout === 'altered archive') expect(result.stderr).toContain(`Archive checksum mismatch for ${archive.archiveName}`);
+        expect(existsSync(join(root, 'tools', 'unpacked', '.happier-tools-manifest.json'))).toBe(false);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('finishes a successful postinstall unpack through natural exit, never process.exit()', async () => {
     // process.exit() can wedge Node 24 in NodePlatform::Shutdown (nodejs/node#54918);
     // the CI install hung right after this script printed its success line.
