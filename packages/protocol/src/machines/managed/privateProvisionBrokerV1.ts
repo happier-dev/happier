@@ -24,7 +24,7 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { HomeComputeSizeV1Schema } from './homeComputeV1.js';
 import { AcquireResultV1Schema } from './providerFactsV1.js';
 
-import { armAuthorizationScope, audience, canonicalKey } from './privateProvisionBrokerArmReferenceV1.js';
+import { armAuthorizationScope, audience, canonicalKey, type PrivateProvisionBrokerArmReferenceV1 } from './privateProvisionBrokerArmReferenceV1.js';
 export { PrivateProvisionBrokerArmReferenceV1Schema, type PrivateProvisionBrokerArmReferenceV1 } from './privateProvisionBrokerArmReferenceV1.js';
 
 export const PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 = '/v1/private/managed-machines/arm';
