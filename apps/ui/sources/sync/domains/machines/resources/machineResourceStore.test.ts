@@ -334,6 +334,28 @@ describe('machine resources subscription owner', () => {
     },
   );
 
+  it('recovers the only viewer after the relay and the first finite sample fail', async () => {
+    const h = harness();
+    const open = vi.fn(async () => ({ kind: 'closed' as const, reasonCode: 'live_stream_relay_start_failed' }));
+    h.snapshotClient.mockResolvedValueOnce({ ok: true, value: {
+      state: 'unavailable', reason: 'reader_failed', sample: null,
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+    } });
+    const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+    const release = store.demand(key);
+    try {
+      await settle();
+      expect(h.snapshotClient).toHaveBeenCalledOnce();
+      expect(h.watches).toHaveLength(1);
+      expect(h.watches[0]!.input.sinceSampledAt).toBeUndefined();
+      h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [sample(75_000)] } });
+      await settle();
+      expect(store.getState(key).summary?.sampledAt).toBe(75_000);
+      expect(h.snapshotClient).toHaveBeenCalledOnce();
+      expect(open).toHaveBeenCalledOnce();
+    } finally { release(); store.reset(); }
+  });
+
   it('retains the live result without finite fallback when a later relay start fails', async () => {
     const outcome = { kind: 'closed' as const, reasonCode: 'live_stream_relay_start_failed' };
     const h = harness();

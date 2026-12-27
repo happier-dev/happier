@@ -274,6 +274,51 @@ function expectInlineChip(screen: { findByTestId: (id: string) => { props: { sty
 }
 
 describe('Vitals widget (lab rw V, VS)', () => {
+  it('offers Retry in both widgets when the first reading fails and displays the recovered sample', async () => {
+    const sampledAt = Date.now();
+    const machine = createMachineFixture({ id: 'm1', active: true, activeAt: sampledAt, daemonState: { resources } });
+    await seed(machine);
+    const first = createDeferred<unknown>();
+    const series5m = { cpu: [], memory: [], networkRx: [], networkTx: [] };
+    await installVitalsRelayBoundary();
+    let snapshotReads = 0;
+    boundary.rpc.mockImplementation(async ({ method, signal }) => {
+      if (method === 'daemon.machines.liveStream.source.admit') return {
+        protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' },
+      };
+      if (method === 'daemon.vitals.watch') {
+        const parked = createDeferred<unknown>();
+        signal?.addEventListener('abort', () => parked.resolve({ changed: false }), { once: true });
+        return parked.promise;
+      }
+      return snapshotReads++ === 0 ? first.promise : { state: 'reporting', sample: sample(sampledAt), series5m };
+    });
+    const screen = await renderScreen(
+      <MetaHost>
+        <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'small')! }}>
+          <MachineVitalsWidget input={{ machine: { serverId: HOME, machineId: 'm1' } }} serverId={HOME} testID="vitals" />
+          <MachineMetricWidget input={{ machine: { serverId: HOME, machineId: 'm1' }, metric: 'cpu' }} serverId={HOME} testID="metric" />
+        </WidgetPresentationProvider>
+      </MetaHost>,
+    );
+    try {
+      expect(screen.findHostByTestId('vitals.error-action')).toBeNull();
+      expect(screen.findHostByTestId('metric.error-action')).toBeNull();
+      await act(async () => first.resolve({ state: 'unavailable', reason: 'reader_failed', sample: null, series5m }));
+      await flushHookEffects();
+      await vi.waitFor(() => expect(machineResourceStore.getState({
+        serverId: HOME, expectedAccountId: 'owner', machineId: 'm1', view: 'summary',
+      }).snapshot).toMatchObject({ state: 'unavailable', reason: 'reader_failed' }));
+      expect(screen.findHostByTestId('vitals.error-action')).not.toBeNull();
+      expect(screen.findHostByTestId('metric.error-action')).not.toBeNull();
+      await screen.pressByTestIdAsync('vitals.error-action');
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('vitals.strip')).not.toBeNull();
+        expect(screen.findByTestId('metric.strip')).not.toBeNull();
+      });
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['vitals', 'metric', 'list'] as const)('projects monitoring Off for passive summaries in a Small %s without showing held numbers', async kind => {
     const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
     const { MachineListRowSummary } = await import('@/components/machines/summary/MachineListRowSummary');

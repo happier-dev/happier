@@ -266,8 +266,6 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
         fingerprint?: string;
         /** A newer set, held while the replacement before it is in flight. */
         wanted?: ScopedMachineProcessesStoreKey;
-        /** The read's answer and failure when its set was sent; a different one means that set was answered. */
-        sent?: Readonly<{ cursor: string | undefined; failure: MachineDaemonRpcFailure | undefined }>;
         release?: () => void;
         scheduled: boolean;
     };
@@ -285,15 +283,8 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
         for (const notify of targets) notify();
     }
 
-    /** The sent set has its answer (a new cursor) or failed: nothing is in flight for it any more. */
-    function answered(entry: SummaryEntry, state: ScopedMachineProcessesState) {
-        return state.cursor !== entry.sent?.cursor || (state.failure !== undefined && state.failure !== entry.sent?.failure);
-    }
-
     function sendSummary(entry: SummaryEntry, configured: ScopedMachineProcessesStoreKey) {
-        const state = store.getState(configured);
         entry.fingerprint = scopedMachineProcessesFacet(configured.selector);
-        entry.sent = { cursor: state.cursor, failure: state.failure };
         entry.wanted = undefined;
         store.reconfigure(configured);
     }
@@ -317,7 +308,6 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
                 entry.release = undefined;
                 entry.fingerprint = undefined;
                 entry.wanted = undefined;
-                entry.sent = undefined;
                 entry.readings.clear();
                 entry.off = undefined;
                 entry.accessRefused = undefined;
@@ -333,13 +323,12 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
                 return;
             }
             if (entry.release) {
-                if (answered(entry, store.getState(configured))) sendSummary(entry, configured);
-                else entry.wanted = configured;
+                if (store.isRefreshing(configured)) entry.wanted = configured;
+                else sendSummary(entry, configured);
                 return;
             }
             entry.fingerprint = fingerprint;
-            entry.sent = { cursor: store.getState(configured).cursor, failure: store.getState(configured).failure };
-            entry.release = store.subscribe(configured, () => {
+            const releaseState = store.subscribe(configured, () => {
                 const state = store.getState(configured);
                 const prevAccessRefused = entry.accessRefused;
                 const prevFailure = entry.failure;
@@ -374,14 +363,22 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
                         if (!previous || retained !== previous.reading) changedSessionIds.add(sessionId);
                     }
                 }
-                const wanted = entry.wanted;
-                if (wanted && answered(entry, state)) {
-                    // Outside the store's own notification: the replacement aborts the read that just answered.
-                    queueMicrotask(() => { if (summaries.get(key) === entry && entry.wanted === wanted) sendSummary(entry, wanted); });
-                }
                 if (broadcastAll) notifyAll(entry);
                 else notifySessions(entry, changedSessionIds);
             });
+            const releaseRefreshing = store.observeRefreshing(configured, () => {
+                const wanted = entry.wanted;
+                if (!wanted || store.isRefreshing(configured)) return;
+                queueMicrotask(() => {
+                    if (summaries.get(key) === entry && entry.wanted === wanted && !store.isRefreshing(wanted)) {
+                        sendSummary(entry, wanted);
+                    }
+                });
+            });
+            entry.release = () => {
+                releaseRefreshing();
+                releaseState();
+            };
         });
     }
 

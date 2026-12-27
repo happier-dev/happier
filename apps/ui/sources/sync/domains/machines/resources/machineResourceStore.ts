@@ -177,6 +177,12 @@ function applyUpdate(state: MachineResourceState, update: ResourceUpdate, now: n
     return result;
 }
 
+function canWatchFinite(state: MachineResourceState): boolean {
+    return !state.failure?.recovery && (state.status === 'ready' || state.status === 'slow'
+        || (state.status === 'error' && state.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE))
+        && (state.snapshot?.state === 'reporting' || (state.snapshot?.state === 'unavailable' && state.snapshot.reason !== 'monitoring_off'));
+}
+
 export function createMachineResourceStore(clients: MachineResourceClients, nowMs: () => number = Date.now) {
     const unsupported = new Set<string>();
     const daemonVersions = new Map<string, number | null | undefined>();
@@ -230,9 +236,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
         retainState: true, watchAfterRefresh: true,
         subscribeRecovery: subscribeMachineRpcRecovery,
         shouldWatch: state => clients.streamClient !== undefined && state.status === 'loading'
-            || !state.failure?.recovery && (state.status === 'ready' || state.status === 'slow'
-            || (state.status === 'error' && state.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE))
-            && (state.snapshot?.state === 'reporting' || (state.snapshot?.state === 'unavailable' && state.snapshot.reason !== 'monitoring_off')),
+            || canWatchFinite(state),
         refresh: async ({ input, state, snapshotClient, signal, subscriberCount }): Promise<MachineResourceState> => {
             if (unsupported.has(machineKey(input))) return retainState(state, { ...state, status: 'not_reported' });
             if (!daemonVersions.has(machineKey(input)) && input.daemonStateVersion !== undefined) daemonVersions.set(machineKey(input), input.daemonStateVersion);
@@ -305,7 +309,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                             await store.read(input, { nowMs });
                         }
                         if (signal?.aborted || unsupported.has(machineKey(input))
-                            || getHeldState(input).snapshot?.state !== 'reporting') return { status: 'unavailable' };
+                            || !canWatchFinite(getHeldState(input))) return { status: 'unavailable' };
                     }
                     else result = projectMachineDaemonRpcFailure({ errorCode: stream.reasonCode });
                 }
