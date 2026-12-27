@@ -853,6 +853,9 @@ export type ActionDtoShape_03037e5dff030ad4 = [
         deploymentId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_030f1639b80cb564 = [
+    undefined | ActionDtoShape_f9549aeca7bccdab[]
+][0];
 export type ActionDtoShape_0316af153380cd89 = [
     {
         envKey: string;
@@ -60570,6 +60573,12 @@ export type ActionDtoShape_f93f617c845ee68b = [
         status: 'unknown';
         path: string;
         reason: string;
+    }
+][0];
+export type ActionDtoShape_f9549aeca7bccdab = [
+    {
+        ref: ActionDtoShape_0bb05bd5352e18b4;
+        binding: ActionDtoShape_f51c191c8d709c53;
     }
 ][0];
 export type ActionDtoShape_f955cb32cedb4d87 = [
