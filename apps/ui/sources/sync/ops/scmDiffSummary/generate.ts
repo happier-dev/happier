@@ -430,7 +430,7 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
             requestedAtMs,
             intent,
         });
-        const restoredKey = scopeKey && output.comparison
+        const restoredKey = scopeKey && output.comparison && output.resultId
             ? savedResultEntryKey(scopeKey, params, output.comparison.repository.rootPath, output.resultId)
             : null;
         const restored = restoredKey && restoredKey !== key ? next.entriesByKey[restoredKey] : undefined;
