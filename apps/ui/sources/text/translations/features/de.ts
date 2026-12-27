@@ -25816,6 +25816,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
         workspaceConflict: "Der ausgewählte Ordner entspricht diesem Arbeitsbereich nicht mehr. Wähle den Arbeitsbereich erneut aus.",
         committedRevisionUnavailable: "Dieser Workflow benötigt einen Commit im Repository. Erstelle einen Commit des Projekts oder wähle ein Repository mit einem Commit.",
         projectFilesCopyUnavailable: "Dieser Lauf konnte den Ordner mit „Einmal kopieren“ nicht übernehmen. Wähle „Git-Klon“, um ein Repository zu verwenden, oder „Kein Ordner“, um den Lauf ohne Dateien zu starten.",
+        projectFilesCopySourceOffline: "„Einmal kopieren“ konnte den Ordner nicht übernehmen, weil der Quellrechner offline ist. Schalte ihn vor dem nächsten Lauf ein.",
+        projectFilesCopySourceUnreadable: "„Einmal kopieren“ konnte den Quellordner nicht lesen. Prüfe vor dem nächsten Lauf, ob der Ordner auf dem Quellrechner noch vorhanden und lesbar ist.",
         waitSelfDependency: 'Damit würde der Workflow auf die Unterhaltung warten, die ihn gestartet hat.',
         updateRequired: 'Der Rechner, der das ausführt, braucht ein neueres Happier, bevor er diesen Schritt annehmen kann.',
         ineligible: 'Dieser Lauf ist weitergelaufen, deshalb ist das nicht mehr möglich.',

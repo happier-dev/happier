@@ -26317,6 +26317,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         workspaceConflict: "La carpeta seleccionada ja no correspon a aquest espai de treball. Torna a seleccionar l’espai de treball.",
         committedRevisionUnavailable: "Aquest flux necessita una revisió confirmada del repositori. Crea un commit del projecte o tria un repositori amb un commit.",
         projectFilesCopyUnavailable: "Aquesta execució no ha pogut portar la carpeta amb «Copia una vegada». Tria «Clon de Git» o «Sense carpeta» per executar el flux sense fitxers.",
+        projectFilesCopySourceOffline: "«Copia una vegada» no ha pogut portar la carpeta perquè l’ordinador d’origen està fora de línia. Engega’l abans de tornar a executar.",
+        projectFilesCopySourceUnreadable: "«Copia una vegada» no ha pogut llegir la carpeta d’origen. Comprova que encara existeixi i es pugui llegir a l’ordinador d’origen abans de tornar a executar.",
         waitSelfDependency: 'Això deixaria el flux de treball esperant la conversa que el va iniciar.',
         updateRequired: 'La màquina que ho executa necessita un Happier més nou per acceptar aquest pas.',
         ineligible: 'Aquesta execució ha avançat, així que ja no és possible.',

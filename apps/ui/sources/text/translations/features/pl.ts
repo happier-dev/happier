@@ -26328,6 +26328,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         workspaceConflict: "Wybrany folder nie odpowiada już temu obszarowi roboczemu. Wybierz obszar roboczy ponownie.",
         committedRevisionUnavailable: "Ten przepływ wymaga rewizji repozytorium zapisanej w commicie. Utwórz commit projektu lub wybierz repozytorium z commitem.",
         projectFilesCopyUnavailable: "Nie udało się przenieść folderu za pomocą opcji „Skopiuj raz”. Wybierz „Klon Git” albo „Bez folderu”, aby uruchomić przepływ bez plików.",
+        projectFilesCopySourceOffline: "Opcja „Skopiuj raz” nie mogła przenieść folderu, ponieważ komputer źródłowy jest offline. Włącz go przed ponownym uruchomieniem.",
+        projectFilesCopySourceUnreadable: "Opcja „Skopiuj raz” nie mogła odczytać folderu źródłowego. Przed ponownym uruchomieniem sprawdź, czy folder nadal istnieje i można go odczytać na komputerze źródłowym.",
         waitSelfDependency: 'To zostawiłoby przepływ pracy czekający na rozmowę, która go uruchomiła.',
         updateRequired: 'Maszyna, która to wykonuje, potrzebuje nowszego Happiera, aby przyjąć ten krok.',
         ineligible: 'To uruchomienie poszło dalej, więc nie jest to już możliwe.',

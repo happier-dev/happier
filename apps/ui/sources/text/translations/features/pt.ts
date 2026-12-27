@@ -26285,6 +26285,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         workspaceConflict: "A pasta selecionada já não corresponde a este espaço de trabalho. Seleciona novamente o espaço de trabalho.",
         committedRevisionUnavailable: "Este fluxo precisa de uma revisão confirmada no repositório. Cria um commit do projeto ou escolhe um repositório com um commit.",
         projectFilesCopyUnavailable: "Esta execução não conseguiu trazer a pasta com «Copiar uma vez». Escolhe «Clone Git» ou «Sem pasta» para executar o fluxo sem ficheiros.",
+        projectFilesCopySourceOffline: "«Copiar uma vez» não conseguiu trazer a pasta porque o computador de origem está offline. Liga-o antes de executar novamente.",
+        projectFilesCopySourceUnreadable: "«Copiar uma vez» não conseguiu ler a pasta de origem. Verifica se ainda existe e pode ser lida no computador de origem antes de executar novamente.",
         waitSelfDependency: 'Isto deixaria o fluxo de trabalho à espera da conversa que o iniciou.',
         updateRequired: 'A máquina que executa isto precisa de um Happier mais recente para aceitar este passo.',
         ineligible: 'Esta execução avançou, por isso já não é possível.',

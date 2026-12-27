@@ -24,12 +24,13 @@ async function fixture(registry = createScmBackendRegistry([])) {
   const manifestEntries: string[][] = [];
   const lifecycle: Pick<DirectTransferServerLifecycle, 'publishTransferWhenReady'> = {
     async publishTransferWhenReady({ transferId, payloadSource }) {
+      if (!payloadSource) throw new Error('A folder is published as a payload source');
       try {
         const bytes = await readTransferPayloadChunk({ source: payloadSource, offset: 0, length: payloadSource.sizeBytes! });
         const envelope: { workspaceExportArtifacts: { manifest: unknown } } = JSON.parse(bytes.toString('utf8'));
         const manifest = WorkspaceManifestSchema.parse(envelope.workspaceExportArtifacts.manifest);
         manifestEntries.push(manifest.entries.map(entry => entry.relativePath));
-        return { transferId, endpointCandidates: [], expiresAt: Date.now() };
+        return { transferId, transferToken: 'fixture', endpointCandidates: [], expiresAt: Date.now() };
       } finally {
         await disposeTransferPayloadSource(payloadSource);
       }

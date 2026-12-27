@@ -90,7 +90,7 @@ export function createScheduledProjectWorkspaceCopy(input: Readonly<{
       return directory ? { ok: true, directory } : unavailable;
     } catch (error) {
       signal?.throwIfAborted();
-      const code = readActionErrorCodeV1(error);
+      const code = readActionErrorCodeV1(error) ?? undefined;
       if (code === 'automation_rearm_required' || isWorkflowProjectFilesCopyRefusalV1(code)) {
         return { ok: false, code };
       }

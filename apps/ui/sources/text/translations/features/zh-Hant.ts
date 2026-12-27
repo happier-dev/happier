@@ -26196,6 +26196,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         workspaceConflict: "所選資料夾已不再符合此工作區。請重新選擇工作區。",
         committedRevisionUnavailable: "此工作流程需要已提交的儲存庫版本。請提交專案，或選擇已有提交的儲存庫。",
         projectFilesCopyUnavailable: "本次執行無法透過「複製一次」帶入資料夾。請選擇「Git 複製」，或選擇「無資料夾」以在沒有檔案的情況下執行。",
+        projectFilesCopySourceOffline: "來源電腦處於離線狀態，「複製一次」無法帶入資料夾。請先開啟它，再重新執行。",
+        projectFilesCopySourceUnreadable: "「複製一次」無法讀取來源資料夾。重新執行前，請確認該資料夾仍在來源電腦上且可以讀取。",
         waitSelfDependency: '這會讓工作流程等待啟動它的那個對話。',
         updateRequired: '執行它的機器需要更新版的 Happier 才能接受這一步。',
         ineligible: '該執行已經往下走了，所以這一步不再可行。',

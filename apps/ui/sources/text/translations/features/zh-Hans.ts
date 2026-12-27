@@ -26176,6 +26176,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         workspaceConflict: "所选文件夹已不再匹配此工作区。请重新选择工作区。",
         committedRevisionUnavailable: "此工作流需要已提交的仓库版本。请提交项目，或选择已有提交的仓库。",
         projectFilesCopyUnavailable: "本次运行未能通过“复制一次”带入文件夹。请选择“Git 克隆”，或选择“无文件夹”以在不带文件的情况下运行。",
+        projectFilesCopySourceOffline: "源计算机处于离线状态，“复制一次”无法带入文件夹。请先开启它，再重新运行。",
+        projectFilesCopySourceUnreadable: "“复制一次”无法读取源文件夹。重新运行前，请确认该文件夹仍在源计算机上且可以读取。",
         waitSelfDependency: '这会让工作流等待启动它的那个对话。',
         updateRequired: '运行它的机器需要更新的 Happier 才能接受这一步。',
         ineligible: '该运行已经继续往下走了，所以这一步不再可行。',

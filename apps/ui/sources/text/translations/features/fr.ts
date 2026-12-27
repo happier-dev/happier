@@ -26377,6 +26377,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         workspaceConflict: "Le dossier sélectionné ne correspond plus à cet espace de travail. Sélectionnez à nouveau l’espace de travail.",
         committedRevisionUnavailable: "Ce workflow nécessite une révision enregistrée dans le dépôt. Créez un commit du projet ou choisissez un dépôt contenant un commit.",
         projectFilesCopyUnavailable: "Cette exécution n’a pas pu récupérer le dossier avec « Copier une fois ». Choisissez « Clone Git » ou « Sans dossier » pour exécuter le workflow sans fichiers.",
+        projectFilesCopySourceOffline: "« Copier une fois » n’a pas pu récupérer le dossier, car l’ordinateur source est hors ligne. Allumez-le avant de relancer l’exécution.",
+        projectFilesCopySourceUnreadable: "« Copier une fois » n’a pas pu lire le dossier source. Vérifiez qu’il existe toujours et qu’il est lisible sur l’ordinateur source avant de relancer l’exécution.",
         waitSelfDependency: 'Cela laisserait le flux de travail en attente de la conversation qui l’a lancé.',
         updateRequired: 'La machine qui exécute ceci a besoin d’un Happier plus récent pour accepter cette étape.',
         ineligible: 'Cette exécution a avancé, ce n’est donc plus possible.',

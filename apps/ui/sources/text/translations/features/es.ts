@@ -26239,6 +26239,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
         workspaceConflict: "La carpeta seleccionada ya no corresponde a este espacio de trabajo. Vuelve a seleccionar el espacio de trabajo.",
         committedRevisionUnavailable: "Este flujo necesita una revisión confirmada del repositorio. Crea un commit del proyecto o elige un repositorio que tenga un commit.",
         projectFilesCopyUnavailable: "Esta ejecución no pudo traer la carpeta con «Copiar una vez». Elige «Clon de Git» o «Sin carpeta» para ejecutar el flujo sin archivos.",
+        projectFilesCopySourceOffline: "«Copiar una vez» no pudo traer la carpeta porque el ordenador de origen está sin conexión. Enciéndelo antes de volver a ejecutar.",
+        projectFilesCopySourceUnreadable: "«Copiar una vez» no pudo leer la carpeta de origen. Comprueba que siga existiendo y se pueda leer en el ordenador de origen antes de volver a ejecutar.",
         waitSelfDependency: 'Esto dejaría el flujo de trabajo esperando a la conversación que lo inició.',
         updateRequired: 'La máquina que lo ejecuta necesita una versión más reciente de Happier para aceptar este paso.',
         ineligible: 'Esta ejecución ha avanzado, así que eso ya no es posible.',
