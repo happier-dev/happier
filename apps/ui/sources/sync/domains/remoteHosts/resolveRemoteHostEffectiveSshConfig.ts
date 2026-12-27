@@ -1,3 +1,6 @@
+import { buildSshTarget, parseSshTarget, splitSshHostPort } from '@happier-dev/protocol/ssh/sshTarget';
+import { RemoteHostSshProfileV1Schema } from '@happier-dev/protocol/remoteHosts/remoteHostSchemasV1';
+
 import type { RemoteHost, RemoteHostAuthMode } from './remoteHostModel';
 import type { RemoteHostLocalOverrides } from './remoteHostLocalOverrides';
 
@@ -41,8 +44,11 @@ export async function resolveRemoteHostEffectiveSshConfig(params: Readonly<{
     readSavedSecretValue: RemoteHostSavedSecretValueReader;
 }>): Promise<ResolveRemoteHostEffectiveSshConfigResult> {
     const ssh = params.remoteHost.ssh;
-    const sshTarget = String(ssh.target ?? '').trim();
-    const sshPort = typeof ssh.port === 'number' && Number.isInteger(ssh.port) && ssh.port > 0 ? ssh.port : null;
+    const target = parseSshTarget(ssh.target);
+    const { host, port: writtenPort } = splitSshHostPort(target.host);
+    const sshTarget = writtenPort ? buildSshTarget({ username: target.username, host }) : ssh.target.trim();
+    const port = RemoteHostSshProfileV1Schema.shape.port.safeParse(ssh.port ?? (writtenPort ? Number(writtenPort) : null));
+    const sshPort = port.success ? port.data ?? null : null;
     const sshConfigFilePath = String(params.localOverrides?.sshConfigFilePath ?? '').trim();
 
     const sshAuth = ssh.authMode;
