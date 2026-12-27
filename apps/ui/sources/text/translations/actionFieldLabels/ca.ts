@@ -159,6 +159,7 @@ export const actionFieldLabelsCa = {
     "Replay summary runner": "Executor del resum de la reexecució",
     "Repository directory": "Directori del repositori",
     "Request id": "ID de la sol·licitud",
+    "Require new repository": "Exigeix un repositori nou",
     "Resume request": "Sol·licitud de represa",
     "Review comment author intent": "Intenció de l'autor del comentari de revisió",
     "Review reviewer id": "ID de la persona revisora",

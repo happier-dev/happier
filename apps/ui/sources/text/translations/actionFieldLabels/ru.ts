@@ -159,6 +159,7 @@ export const actionFieldLabelsRu = {
     "Replay summary runner": "Исполнитель сводки повтора",
     "Repository directory": "Каталог репозитория",
     "Request id": "Идентификатор запроса",
+    "Require new repository": "Требовать новый репозиторий",
     "Resume request": "Запрос на возобновление",
     "Review comment author intent": "Намерение автора комментария к проверке",
     "Review reviewer id": "Идентификатор проверяющего",

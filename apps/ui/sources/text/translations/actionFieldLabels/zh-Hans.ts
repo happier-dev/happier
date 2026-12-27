@@ -159,6 +159,7 @@ export const actionFieldLabelsZhHans = {
     "Replay summary runner": "重放摘要执行器",
     "Repository directory": "代码库目录",
     "Request id": "请求 ID",
+    "Require new repository": "要求使用新仓库",
     "Resume request": "恢复请求",
     "Review comment author intent": "审查评论作者的意图",
     "Review reviewer id": "审查者 ID",

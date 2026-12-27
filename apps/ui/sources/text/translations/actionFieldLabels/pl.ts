@@ -159,6 +159,7 @@ export const actionFieldLabelsPl = {
     "Replay summary runner": "Wykonawca podsumowania odtworzenia",
     "Repository directory": "Katalog repozytorium",
     "Request id": "Identyfikator żądania",
+    "Require new repository": "Wymagaj nowego repozytorium",
     "Resume request": "Żądanie wznowienia",
     "Review comment author intent": "Zamiar autora komentarza do recenzji",
     "Review reviewer id": "Identyfikator recenzenta",

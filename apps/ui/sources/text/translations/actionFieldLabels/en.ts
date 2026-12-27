@@ -157,6 +157,7 @@ export const actionFieldLabelsEn = {
     "Replay summary runner": "Replay summary runner",
     "Repository directory": "Repository directory",
     "Request id": "Request id",
+    "Require new repository": "Require new repository",
     "Resume request": "Resume request",
     "Review comment author intent": "Review comment author intent",
     "Review reviewer id": "Review reviewer id",

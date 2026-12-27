@@ -159,6 +159,7 @@ export const actionFieldLabelsFr = {
     "Replay summary runner": "Agent chargé du résumé de reprise",
     "Repository directory": "Dossier du dépôt",
     "Request id": "ID de la demande",
+    "Require new repository": "Exiger un nouveau dépôt",
     "Resume request": "Demande de reprise",
     "Review comment author intent": "Intention de l’auteur du commentaire de revue",
     "Review reviewer id": "ID du réviseur",

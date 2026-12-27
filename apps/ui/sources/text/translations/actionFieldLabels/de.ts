@@ -159,6 +159,7 @@ export const actionFieldLabelsDe = {
     "Replay summary runner": "Agent für die Zusammenfassung der Wiederholung",
     "Repository directory": "Repository-Verzeichnis",
     "Request id": "Anfrage-ID",
+    "Require new repository": "Neues Repository verlangen",
     "Resume request": "Anfrage zum Fortsetzen",
     "Review comment author intent": "Absicht des Verfassers des Review-Kommentars",
     "Review reviewer id": "Prüfer-ID",

@@ -159,6 +159,7 @@ export const actionFieldLabelsZhHant = {
     "Replay summary runner": "重播摘要執行器",
     "Repository directory": "存放庫目錄",
     "Request id": "請求 ID",
+    "Require new repository": "要求使用新的儲存庫",
     "Resume request": "繼續請求",
     "Review comment author intent": "審閱留言作者的意圖",
     "Review reviewer id": "審閱者 ID",

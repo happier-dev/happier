@@ -159,6 +159,7 @@ export const actionFieldLabelsJa = {
     "Replay summary runner": "再実行の要約を生成するランナー",
     "Repository directory": "リポジトリのディレクトリ",
     "Request id": "要求 ID",
+    "Require new repository": "新しいリポジトリを必須にする",
     "Resume request": "再開の要求",
     "Review comment author intent": "レビューコメントの作成者の意図",
     "Review reviewer id": "レビュー担当者 ID",

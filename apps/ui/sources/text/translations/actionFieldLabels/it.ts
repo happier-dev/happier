@@ -159,6 +159,7 @@ export const actionFieldLabelsIt = {
     "Replay summary runner": "Esecutore del riepilogo di riproduzione",
     "Repository directory": "Directory del repository",
     "Request id": "ID della richiesta",
+    "Require new repository": "Richiedi un nuovo repository",
     "Resume request": "Richiesta di ripresa",
     "Review comment author intent": "Intento dell'autore del commento di revisione",
     "Review reviewer id": "ID del revisore",
