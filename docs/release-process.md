@@ -1146,9 +1146,9 @@ the publication envelope and verifies every updater signature before publishing.
 When only desktop publication remains, an authorized maintainer can dispatch
 `build-tauri.yml` from corrected `dev` control with `source_ref` set to the exact
 approved candidate, `resume_run_id` set to its terminal original run, and
-`release_notes_id` set to the approved notes. For a release origin, also set
-`resume_workflow=release.yml` for either single-channel or combined releases, and
-`resume_operation_id` to the exact conductor operation. `environment` selects
+`release_notes_id` set to the approved notes. The origin workflow defaults to
+`release.yml`, which also admits dev runs of the retired `nightly-dev.yml`. For a
+stable or preview origin, set `resume_operation_id` to the exact conductor operation. `environment` selects
 the channel's status and artifacts; the canonical resolver still verifies the
 operation, source, run, and archive digests. It selects the channel-scoped status
 for combined origins and the unscoped status for single-channel or nightly
