@@ -10650,7 +10650,9 @@ On Linux with isolation enabled, the auxiliary client borrows the Session's
 selected native placement. The primary Agent keeps custody of its launch files,
 MCP bridge and provider socket. The same Session retires the client on Switch
 to remote or Session shutdown.
-Viewer detach ends the stream without stopping the Session.
+Ctrl-] detaches the viewer and leaves the Session running. A later `happier attach`
+from the same Machine opens the same stream when the running daemon Session
+publishes native provider attach support for plain terminal placement.
 
 Optional server-backed presenters use the adapter's single private launch handoff.
 Local attachment becomes available only after the native OS spawn receipt, within the

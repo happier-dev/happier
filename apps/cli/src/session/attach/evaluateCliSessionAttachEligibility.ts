@@ -287,10 +287,12 @@ export async function evaluateCliSessionAttachEligibility(
     : null;
   if (terminalEligibility?.eligible) return terminalEligibility;
 
-  if (params.admittedForegroundMachineId && sameMachineIdentity && metadata.startedBy === 'daemon'
-    && (selectedHost === undefined || selectedHost === 'plain')) {
-    // The Session's Agent-terminal RPC supplies the live provider presentation
-    // decision for this signed handoff, including Sessions without a published Machine yet.
+  if (sameMachineIdentity && metadata.startedBy === 'daemon'
+    && (selectedHost === undefined || selectedHost === 'plain')
+    && (params.admittedForegroundMachineId
+      || (localControl?.supported === true && localControl.attachStrategy === 'provider_attach'))) {
+    // The Session's Agent-terminal RPC decides live presentation availability.
+    // Signed foreground handoffs can arrive before the Session publishes its capability.
     return { eligible: true, agentId, attachStrategy: 'agent_terminal', attachScope: 'local', metadata };
   }
 
