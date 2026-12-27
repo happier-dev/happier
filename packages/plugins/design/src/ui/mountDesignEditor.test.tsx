@@ -3962,9 +3962,9 @@ describe('Studio editing commands', () => {
             return event.defaultPrevented;
         };
         return { host, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
-            editFromAnotherStudio: async (operations: unknown) => designActions[DESIGN_ACTION_IDS.edit].run({
-                ref: { serverId: 'home', artifactId: 'work' }, frameId, expectedRevision: head.revision,
-                expectedFrameRevision: head.work.frames[frameId]!.frameRevision, mutationId: 'other-studio', operations,
+            editFromAnotherStudio: async (operations: unknown, targetFrameId = frameId) => designActions[DESIGN_ACTION_IDS.edit].run({
+                ref: { serverId: 'home', artifactId: 'work' }, frameId: targetFrameId, expectedRevision: head.revision,
+                expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'other-studio', operations,
             }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: 'collaborator' } }),
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
             conflict: (error?: Error) => { rejectEdit = error ?? new Error('The Design work changed.'); }, recover: () => { rejectEdit = undefined; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
@@ -4242,6 +4242,50 @@ describe('Studio editing commands', () => {
         await act(async () => retry.run());
         expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
         expect(f.persist).toHaveBeenCalledTimes(3);
+        expect(f.status).toHaveBeenLastCalledWith('');
+    });
+
+    it.each(['disjoint save', 'later same-frame save'] as const)('settles queued edits after a %s', async scenario => {
+        const first = Promise.withResolvers<void>();
+        const started = vi.fn();
+        const f = await studio({ beforeEdit: () => { started(); return first.promise; } });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        const otherFrameId = 'checkout';
+        const [otherTextId] = Object.entries(f.scene().frames[otherFrameId]!.layerTree.nodes)
+            .find(([, node]) => node.kind === 'text')!;
+        if (scenario === 'later same-frame save') {
+            const read = f.reopen.getMockImplementation()!;
+            f.reopen.mockImplementationOnce(async () => {
+                await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator on same frame' }]);
+                return read();
+            });
+        }
+        try {
+            await type('Local A');
+            expect(started).toHaveBeenCalledOnce();
+            await type('Local B');
+            await f.editFromAnotherStudio([{ op: 'set_text', nodeId: otherTextId, text: 'Collaborator on checkout' }], otherFrameId);
+        } finally {
+            await act(async () => first.resolve());
+        }
+        expect(f.scene().frames[otherFrameId]!.layerTree.nodes[otherTextId]).toMatchObject({ text: 'Collaborator on checkout' });
+        if (scenario === 'later same-frame save') {
+            expect(layer().textContent).toBe('Collaborator on same frame');
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator on same frame' });
+            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+            const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+            await act(async () => retry.run());
+        }
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
+        expect(layer().textContent).toBe('Local B');
         expect(f.status).toHaveBeenLastCalledWith('');
     });
 

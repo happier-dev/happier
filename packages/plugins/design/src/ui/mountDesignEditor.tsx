@@ -3406,7 +3406,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           throw new Error(repo ? say('plugins.design.ui.theSelectedFrameIsMissing', 'The selected frame is missing from the checkout.') : say('plugins.design.ui.thisFrameIsNoLongerIn', 'This frame is no longer in the design.'));
         }
         const optimistic = snapshot === draftBasis && (artifact?.revision.bodyVersion ?? previous.frameRevision) + 1 === draftVersion ? local?.work : undefined;
-        await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : frame.frameRevision, operations, refuse, { optimistic, allowLocked });
+        const saved = await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : frame.frameRevision, operations, refuse, { optimistic, allowLocked });
+        if (saved && !repo && local) {
+          // Waiting edits already hold this optimistic frame. Advance its basis only
+          // when the save owner adopted the matching receipt, including after a rebase.
+          local.work.frames[frameId]!.frameRevision = committed!.frames[frameId]!.frameRevision;
+        }
         if (entry) repo?.pendingEdits.delete(entry);
       }, Boolean(local));
     }
