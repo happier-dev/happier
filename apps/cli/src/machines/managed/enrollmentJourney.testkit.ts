@@ -292,7 +292,8 @@ lines.close(); process.stdin.destroy();\n`);
                 if ('preparation' in frame) throw new Error('Unexpected preparation frame');
                 const result = frame.mode === 'check'
                     ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
-                    : await machineSetup.applyMachineSetupEffectPlans({ ...frame, daemonUsername: frame.daemonUsername ?? undefined, backend });
+                    : await machineSetup.applyMachineSetupEffectPlans({ ...frame,
+                        daemonUsername: 'daemonUsername' in frame ? frame.daemonUsername ?? undefined : undefined, backend });
                 stdout = JSON.stringify({ type: 'result', result }) + '\n';
             }
             else if (ports.native?.publicAuthor && (command.includes('managed_guest_cli_absent') || command.includes('mkdir -p')

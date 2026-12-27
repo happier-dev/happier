@@ -186,6 +186,10 @@ describe('daemon machine setup operation canonical Home identity projection', ()
       adminAccess: {
         observer: {
           read: () => null,
+          readDaemonIdentity: async () => ({
+            daemonUsername: observation.daemonUsername,
+            daemonPrimaryGroup: observation.daemonPrimaryGroup ?? null,
+          }),
           inspect: async () => ({
             observation,
             checkedAt: 1,

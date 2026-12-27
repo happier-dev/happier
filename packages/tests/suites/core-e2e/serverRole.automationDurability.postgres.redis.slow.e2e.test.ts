@@ -207,7 +207,7 @@ async function writeAutomationReply(params: Readonly<{
 }>) {
   const { fixture, accountId, machineId, installation } = params;
   const { signPluginInstallationPublisherHeader } = await import('../../../../apps/cli/src/plugins/installations/publisherProof');
-  const { runId, handoffId, body, occurredAt } = await fixture.startReplyRun({
+  const { runId, handoffId, body } = await fixture.startReplyRun({
     accountId, machineId, installationId: installation.installationId,
   });
   const path = `/v3/automations/runs/${encodeURIComponent(runId)}/succeed`;
@@ -216,8 +216,8 @@ async function writeAutomationReply(params: Readonly<{
     headers: {
       [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signPluginInstallationPublisherHeader({
         identity: {
-          version: 1, createdAt: occurredAt, installationId: installation.installationId,
-          publicKey: installation.publicKeyBase64, privateKey: installation.privateKeyBase64,
+          installationId: installation.installationId,
+          privateKey: installation.privateKeyBase64,
         },
         machineId, path, body,
       }),

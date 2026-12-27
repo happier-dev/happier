@@ -2420,7 +2420,7 @@ it('handles Telemetry regression Deployment succeeded setup for Home-hosted, mul
         serverIdentityId,
         accountId,
         machineId: collectorMachineId,
-        peerMachineId,
+        peerMachineIds: [peerMachineId],
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'] && exactIntentRead) {

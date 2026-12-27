@@ -79,7 +79,7 @@ it('preserves browser owner identity through Home HTTP Action forwarding and the
                 const api = await ApiClient.create({ token: home.installedToken, encryption: null });
                 const snapshot = await api.getMachine(machineId);
                 if (!snapshot) throw new Error('Missing real Home Machine content projection');
-                machine = api.machineSyncClient(snapshot, { runtimeId: randomUUID(), startupSource: 'manual', serviceManaged: false },
+                machine = await api.machineSyncClient(snapshot, { runtimeId: randomUUID(), startupSource: 'manual', serviceManaged: false },
                     { resolveCurrentServerIdentityId: () => home.homeId, directPeerServerLifecycle: transfers });
                 const owner = daemon.runtime.externalActionIngressOwner;
                 if (!owner) throw new Error('Missing actual daemon external Action owner');
