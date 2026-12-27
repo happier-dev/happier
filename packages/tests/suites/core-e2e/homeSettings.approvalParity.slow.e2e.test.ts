@@ -169,6 +169,7 @@ it.each([
           return artifactId !== undefined;
         }, { context: step, failFast: true, timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS });
         if (!artifactId) throw new Error(`${step} did not create an approval`);
+        const approvalId = artifactId;
         const approvalMs = Math.round(performance.now() - startedAt);
         expect(await readApproval(artifactId), step).toMatchObject({ status: 'open' });
         expect(await readSettings(), `${step} before decision`).toEqual(before);
@@ -183,7 +184,7 @@ it.each([
           expect(result, step).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
         }
         await waitFor(async () => {
-          const approval = await readApproval(artifactId);
+          const approval = await readApproval(approvalId);
           if (isApprovalRequestV2InFlightStatus(approval.status)) return false;
           expect(approval, step).toMatchObject({
             status: decision === 'approve' ? 'executed' : 'rejected',
