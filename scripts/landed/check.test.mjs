@@ -604,6 +604,7 @@ test('a run that lost a part to memory keeps what was known, adds what failed, a
   write('apps/stack/bin/hstack-exec', launcher);
   commit('test: more memory', 'THREE');
   assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/good.test.ts is good']);
+  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large --queue-first/u, 'they run again with more memory');
 });
 
 for (const failing of [false, true]) {

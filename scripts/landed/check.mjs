@@ -447,6 +447,7 @@ export async function tests({ entry, sha, tell, quick }) {
   // One that landed again while it ran keeps its turn.
   const same = file => !taken.has(file) || entry.open[file]?.since === taken.get(file);
   const leave = (group, reason, next) => { for (const file of group) if (same(file)) entry.open[file] = { ...entry.open[file], reason, next, tried: Date.now() }; };
+  const noMemory = run => run.code === 137 && run.output.includes('OUT OF MEMORY');
   const waits = file => ['round', 'revision'].includes(entry.open[file]?.next);
   const moved = entry.sha !== sha;
   if (moved) {
@@ -494,6 +495,7 @@ export async function tests({ entry, sha, tell, quick }) {
       const suite = configuredSuites.find(({ files, setups }) => setups.length && files.test(posix.relative(folder, file)));
       if (suite) return suite.kind;
     }
+    if (entry.open[file]?.large) return 'large';
     return 'usual';
   };
   const ordinary = kind => kind === 'usual' || kind === 'node';
@@ -518,7 +520,8 @@ export async function tests({ entry, sha, tell, quick }) {
       ? `NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" ${node} scripts/test_ci.mjs ${files}`
       : `${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs ${files}`;
   };
-  const finish = ({ folder, group, setups, setup, kind }, { code, output, reports: [report], reason }) => {
+  const finish = ({ folder, group, setups, setup, kind }, run) => {
+    const { code, output, reports: [report], reason } = run;
     const leftOut = [];
     const seen = new Set();
     const skipped = new Set();
@@ -559,6 +562,8 @@ export async function tests({ entry, sha, tell, quick }) {
         }
       }
     }
+    // Ordinary tests that needed more memory than their run may use get a large run of their own in the other loop.
+    if (kind === 'usual' && noMemory(run)) for (const file of group) if (entry.open[file]?.next === 'round') entry.open[file].large = true;
     const next = leftOut.length && setups[setup + 1] && { folder, kind, setups, setup: setup + 1, group: leftOut };
     if (kind === 'node') leave(leftOut, `Node did not finish these files: ${cause(reason)}`, 'round');
     else leave(leftOut, 'the configuration leaves it out', 'change');
@@ -577,13 +582,14 @@ export async function tests({ entry, sha, tell, quick }) {
     for (const [, , , group] of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
   };
   const alone = async one => { // what its first setup leaves out goes to the next one; what needs more memory runs again with more
+    if (one.kind === 'large') one.large = true;
     while (one) {
       tell({ now: [one.folder] });
       const options = one.large ? '--large --queue-first' : '--queue-last';
       const run = await (one.kind === 'database'
         ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: `--required-tools=docker ${options}` })
         : launch(sha, one.folder, command(one), { minutes: 45, options }));
-      one = !one.large && run.code === 137 && run.output.includes('OUT OF MEMORY') ? { ...one, large: true } : finish(one, run);
+      one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
     }
   };
   await Promise.all([shared(), ...groups.filter(({ kind }) => !ordinary(kind)).map(alone)]);
