@@ -722,6 +722,7 @@ describe('reviewed Machine recording', () => {
         const homeId = resolvePortableServerIdentityForRoutingId(scope.serverId);
         if (!homeId) throw new Error('Expected the signed-in Home identity');
         let transferId = '';
+        let downloads = 0;
         const carrier = vi.spyOn(rpc, 'machineRpcWithServerScope').mockImplementation(async request => {
             expect(request.machineId).toBe(machineId);
             expect(request.accountId).toBe(scope.accountId);
@@ -755,6 +756,7 @@ describe('reviewed Machine recording', () => {
                         const answer = await recorder.dispatch(action, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[action].parse(input),
                             source.sourceIdentity, undefined, context, scope.accountId);
                         transferId = ComputerRecordingCapturePreparedV1Schema.parse(answer).prepared.transferId;
+                        downloads += 1;
                         return { ok: true, result: answer };
                     },
                 }),
@@ -804,7 +806,11 @@ describe('reviewed Machine recording', () => {
                     await act(async () => { button.props.onPress(); });
                     await vi.waitFor(() => expect(screen.tree.root.findAllByType(SessionChooser)).toHaveLength(0));
                 };
+                const downloadsAfterPlay = downloads;
+                const requestsAfterPlay = carrier.mock.calls.length;
                 await add(sessionTarget);
+                // The clip Play fetched is the one that is added: its Machine isn't asked again.
+                expect([downloads, carrier.mock.calls.length]).toEqual([downloadsAfterPlay, requestsAfterPlay]);
                 expect(readSessionAttachmentDrafts(secondScope)).toHaveLength(0);
                 expect(screen.tree.root.findAllByProps({ title: t('screenCapture.chooser.openInHappier') }).length).toBeGreaterThan(0);
                 await play();

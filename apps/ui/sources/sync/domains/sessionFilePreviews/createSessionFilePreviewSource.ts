@@ -29,6 +29,18 @@ export type SessionFilePreviewSource = (
         mimeType: string;
     }>) & Readonly<{ bytes?: Uint8Array }>;
 
+/** Reads the file this preview already holds on this device; nothing is downloaded. */
+export async function readPreviewSourceBytes(source: SessionFilePreviewSource, signal: AbortSignal): Promise<Uint8Array> {
+    if (source.bytes) return source.bytes;
+    if (source.kind === 'cache-file') {
+        const { File } = await import('expo-file-system');
+        return new File(source.uri).bytes();
+    }
+    const response = await fetch(source.uri, { signal });
+    if (!response.ok) throw new Error('preview_source_read_failed');
+    return new Uint8Array(await response.arrayBuffer());
+}
+
 export type CreateSessionFilePreviewSourceResult =
     | Readonly<{ ok: true; source: SessionFilePreviewSource }>
     | Readonly<{ ok: false; error: string; errorCode?: string }>;

@@ -69,5 +69,5 @@ export async function previewComputerRecording(input: OpenComputerRecordingInput
             machineId: input.recording.machineId, accountLifetime: input.accountLifetime, capture, destination, signal: input.signal,
         }),
     });
-    return preview.ok ? preview : { ...preview, errorCode: preview.errorCode ?? 'computer_recording_transfer_unavailable' };
+    return preview.ok ? { ...preview, name: capture.prepared.name } : { ...preview, errorCode: preview.errorCode ?? 'computer_recording_transfer_unavailable' };
 }
