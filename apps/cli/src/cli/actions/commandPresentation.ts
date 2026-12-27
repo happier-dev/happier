@@ -53,6 +53,11 @@ export type ActionCliPresentation = Readonly<{
     failure: ActionCliFailure,
     context: ActionCliPresentationContext,
   ) => Readonly<Record<string, unknown>> | null;
+  /** Receipt data retained when an Action result is presented as a CLI failure. */
+  failureData?: (
+    failure: ActionCliFailure,
+    context: ActionCliPresentationContext,
+  ) => Readonly<Record<string, unknown>> | null;
   /** Extra human guidance appended to the failure message. */
   describeFailure?: (
     failure: ActionCliFailure,

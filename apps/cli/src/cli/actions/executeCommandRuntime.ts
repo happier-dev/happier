@@ -213,6 +213,7 @@ async function reportFailure(params: Readonly<{
   kind: string;
   failure: ActionCliFailure;
   extraFields: Readonly<Record<string, unknown>> | null;
+  data?: Readonly<Record<string, unknown>> | null;
   humanSuffix: string | null;
   unexpected: boolean;
   help: string | null;
@@ -222,6 +223,7 @@ async function reportFailure(params: Readonly<{
       {
         ok: false,
         kind: params.kind,
+        ...(params.data ? { data: params.data } : {}),
         ...(params.failure.automationNotices ? { automationNotices: params.failure.automationNotices } : {}),
         error: {
           ...(params.extraFields ?? {}),
@@ -732,6 +734,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         kind,
         failure: { ...classified, ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) },
         extraFields: presentation?.failureFields?.(classified, context) ?? null,
+        data: json ? presentation?.failureData?.(classified, context) : null,
         humanSuffix: presentation?.describeFailure?.(classified, context) ?? null,
         unexpected: false,
         help: null,

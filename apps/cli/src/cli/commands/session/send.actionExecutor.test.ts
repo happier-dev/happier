@@ -862,6 +862,42 @@ describe('happier session send truthfulness over the canonical admission status'
     expect(process.exitCode).toBeUndefined();
   });
 
+  it.each([
+    { args: ['send', 'sess-1', 'Hello'], kind: 'session_send', legacy: { sessionId: 'sess-1', localId: 'local-9', waited: true } },
+    { args: ['run', 'send', 'sess-1', 'run-1', 'Hello'], kind: 'session_run_send', legacy: { sessionId: 'sess-1', runId: 'run-1', sent: true } },
+  ])('exits 1 for a cancelled $kind reply and preserves its outcome', async ({ args, kind, legacy }) => {
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const result = { status: 'replied', localId: 'local-9', outcome: { kind: 'cancelled' } };
+    const savedExitCode = process.exitCode;
+    process.exitCode = undefined;
+    const text = captureConsoleText();
+    try {
+      execute.mockResolvedValueOnce({ ok: true, result });
+      await handleSessionCommand([...args, '--wait'], credentials);
+      expect(text.text()).toContain('Reply outcome: cancelled');
+      expect(process.exitCode).toBe(1);
+    } finally {
+      text.restore();
+      process.exitCode = savedExitCode;
+    }
+
+    process.exitCode = undefined;
+    const output = captureConsoleJsonOutput();
+    try {
+      execute.mockResolvedValueOnce({ ok: true, result });
+      await handleSessionCommand([...args, '--wait', '--json'], credentials);
+      expect(output.json()).toMatchObject({
+        ok: false, kind,
+        data: { ...result, ...legacy },
+        error: { code: 'session_input_turn_cancelled' },
+      });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+      process.exitCode = savedExitCode;
+    }
+  });
+
   it('derives the session run send `sent` field from the admission status', async () => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
 

@@ -528,6 +528,8 @@ your sign-in during the wait, the command reports `not_authenticated` and
 prompts you to sign in again. In either case, accepted work stays in place.
 The existing `--wait` flag remains supported for older scripts, but cannot be
 combined with `--reply`.
+When a wait receives an answer, the command exits with code 0. If the turn
+fails or is cancelled, it exits with code 1 and JSON output reports `ok: false`.
 `return` additionally needs an admitted destination for the later answer; it
 does not infer one from a standalone CLI's visible or most recent session.
 In 0.3 development, a present-person Ask can target another Account's shared

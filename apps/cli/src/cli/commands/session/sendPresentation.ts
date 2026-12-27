@@ -74,6 +74,13 @@ function describeStartFailure(value: unknown): string | null {
   return reason ? `${reason} (${code})` : code;
 }
 
+function replyReceiptFields(result: Readonly<Record<string, unknown>>, context: ActionCliPresentationContext) {
+  const sessionId = typeof context.input.sessionId === 'string' ? context.input.sessionId : null;
+  return isRunSendSpelling(context)
+    ? { sessionId, runId: readRunId(context.input), sent: true }
+    : { sessionId, localId: result.localId, waited: result.status === 'replied' && context.input.reply === 'wait' };
+}
+
 /**
  * Presentation for the one canonical `session.message.send`.
  *
@@ -95,6 +102,15 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     // here; the presenter does not become a second output validator.
     const result = readRecord(payload);
     const status = result.status;
+    const outcome = readRecord(result.outcome);
+    if (status === 'replied' && outcome.kind === 'cancelled') {
+      const partialText = readString(outcome.partialText);
+      return {
+        errorCode: 'session_input_turn_cancelled',
+        errorMessage: partialText ? `Reply outcome: cancelled\n${partialText}` : 'Reply outcome: cancelled',
+        details: result,
+      };
+    }
     if (!isUndeliveredSendStatus(status)) return null;
     const code = readString(result.code)
       ?? (status === 'outcomeUnknown' ? 'session_input_outcome_unknown' : `session_input_${status}`);
@@ -137,18 +153,11 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
   },
   presentSuccess: async (payload, context) => {
     const result = readRecord(payload);
-    const runId = readRunId(context.input);
-    const sessionId = typeof context.input.sessionId === 'string'
-      ? context.input.sessionId
-      : null;
     const replied = result.status === 'replied';
-    const waited = replied && context.input.reply === 'wait';
     // Accepted input stays queued when its Session could not start: say both.
     const startFailure = describeStartFailure(result.startFailure);
     if (context.json) {
-      const legacyFields = isRunSendSpelling(context)
-        ? { sessionId, runId, sent: true }
-        : { sessionId, localId: result.localId, waited };
+      const legacyFields = replyReceiptFields(result, context);
       await printJsonEnvelope({
         ok: true,
         kind: isRunSendSpelling(context) ? 'session_run_send' : 'session_send',
@@ -192,7 +201,12 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const fields = { ...(localId ? { localId } : {}), ...sent };
     return Object.keys(fields).length > 0 ? fields : null;
   },
+  failureData: (failure, context) => {
+    const details = readRecord(failure.details);
+    return details.status === 'replied' ? { ...details, ...replyReceiptFields(details, context) } : null;
+  },
   describeFailure: (failure, context) => {
+    if (readRecord(failure.details).status === 'replied') return null;
     const outcome = readClassifiedSendOutcome(failure);
     // Rejoining the same durable input only helps while its outcome is still
     // unknown; a refusal, failure or cancellation is settled.
