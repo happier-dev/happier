@@ -1,37 +1,48 @@
-import { dirname, join } from 'path';
+import path, { dirname, join, posix } from 'node:path';
 
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import type { AttachmentTransferConfig } from './resolveAttachmentTransferTarget';
 
-/** Shared by every workspace ignore-rule writer; reads and writes through the admitted workspace source. */
-export async function resolveGitDirBestEffort(workingDirectory: string): Promise<string | null> {
+async function resolveGitDirBestEffort(workingDirectory: string): Promise<string | null> {
+    const source = currentWorkspaceSource();
     const dotGitPath = join(workingDirectory, '.git');
-    let gitDir: string | null = null;
     try {
-        const dotGitStat = await currentWorkspaceSource().stat(dotGitPath);
-        if (dotGitStat.isDirectory()) {
-            gitDir = dotGitPath;
-        } else if (dotGitStat.isFile()) {
-            const contents = (await currentWorkspaceSource().readFile(dotGitPath)).toString('utf8');
-            const match = contents.match(/^\s*gitdir:\s*(.+)\s*$/mi);
-            const raw = match?.[1]?.trim();
-            if (raw) {
-                gitDir = join(workingDirectory, raw);
-            }
-        }
+        const dotGitStat = await source.stat(dotGitPath);
+        if (dotGitStat.isDirectory()) return dotGitPath;
+        if (!dotGitStat.isFile()) return null;
+
+        const { resolveGitAdminPath } = await import('@happier-dev/plugins-scm-git');
+        const contents = (await source.readFile(dotGitPath)).toString('utf8').trim();
+        const paths = source.commandPaths;
+        const gitDirPath = resolveGitAdminPath(paths?.toCommandPath(workingDirectory) ?? workingDirectory, contents, paths ? posix : path);
+        if (!gitDirPath) return null;
+        const gitDir = paths?.fromCommandPath(gitDirPath) ?? gitDirPath;
+        return (await source.stat(gitDir)).isDirectory() ? gitDir : null;
     } catch {
         return null;
+    }
+}
+
+export async function ensureWorkspaceLocalGitExcludeRule(workingDirectory: string, ruleLine: string): Promise<void> {
+    const gitDir = await resolveGitDirBestEffort(workingDirectory);
+    if (!gitDir) return;
+
+    const source = currentWorkspaceSource();
+    const raw = await source.readFile(join(gitDir, 'commondir')).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+        throw error;
+    });
+    let commonDir = gitDir;
+    if (raw) {
+        const { resolveGitCommonDirPath } = await import('@happier-dev/plugins-scm-git');
+        const paths = source.commandPaths;
+        const commonDirPath = resolveGitCommonDirPath(paths?.toCommandPath(gitDir) ?? gitDir, raw.toString('utf8'), paths ? posix : path);
+        commonDir = paths?.fromCommandPath(commonDirPath) ?? commonDirPath;
+        if (commonDir !== gitDir && !(await source.stat(commonDir)).isDirectory()) return;
     }
 
-    if (!gitDir) return null;
-    try {
-        const gitDirStat = await currentWorkspaceSource().stat(gitDir);
-        if (!gitDirStat.isDirectory()) return null;
-    } catch {
-        return null;
-    }
-    return gitDir;
+    await ensureFileContainsRule(join(commonDir, 'info', 'exclude'), ruleLine);
 }
 
 export function toWorkspaceIgnoreRule(workspaceRelativeDir: string): string {
@@ -72,11 +83,7 @@ export async function ensureAttachmentIgnoreRule(params: Readonly<{
     const ruleLine = toWorkspaceIgnoreRule(params.config.workspaceRelativeDir);
 
     if (params.config.vcsIgnoreStrategy === 'git_info_exclude') {
-        const gitDir = await resolveGitDirBestEffort(params.workingDirectory);
-        if (!gitDir) {
-            return;
-        }
-        await ensureFileContainsRule(join(gitDir, 'info', 'exclude'), ruleLine);
+        await ensureWorkspaceLocalGitExcludeRule(params.workingDirectory, ruleLine);
         return;
     }
 

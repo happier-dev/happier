@@ -4,7 +4,8 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { join, relative, resolve } from 'path';
+import { execFileSync } from 'node:child_process';
 import { stat } from 'fs/promises';
 
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
@@ -12,6 +13,7 @@ import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR } from '@/transfers/policy/serverRoutedTransferPolicy';
 import { registerTransferDownloadRpcHandlers } from '@/transfers/rpc/registerTransferDownloadRpcHandlers';
 import { registerTransferUploadRpcHandlers } from '@/transfers/rpc/registerTransferUploadRpcHandlers';
+import { persistSessionMedia } from '@/session/media/persistSessionMedia';
 import { restoreProcessEnv, snapshotProcessEnv } from '@/testkit/env/envSnapshot';
 
 type Handler = (data: unknown) => Promise<unknown> | unknown;
@@ -348,6 +350,50 @@ describe('attachments upload (chunked)', () => {
       expect(excludeContents).toContain('/.happier/uploads/');
     } finally {
       await rm(workingDirectory, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it.each(['absolute', 'relative'] as const)('uses the common local exclude with a %s linked worktree pointer', async pointer => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-worktree-ignore-'));
+    const main = join(root, 'main');
+    const workingDirectory = join(root, 'linked');
+    const runGit = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    const gitignore = '# tracked ignores\n';
+    try {
+      await mkdir(main);
+      runGit(main, 'init', '--quiet');
+      await writeFile(join(main, '.gitignore'), gitignore);
+      runGit(main, 'add', '.gitignore');
+      runGit(main, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--quiet', '-m', 'Initial files');
+      runGit(main, 'worktree', 'add', '--quiet', '--detach', workingDirectory);
+      const dotGit = join(workingDirectory, '.git');
+      const gitDir = (await readFile(dotGit, 'utf8')).slice('gitdir:'.length).trim();
+      if (pointer === 'relative') await writeFile(dotGit, `gitdir: ${relative(workingDirectory, gitDir)}\n`);
+
+      const mgr = createRpcHandlerManager();
+      registerAttachmentTransferHandlers({ mgr: mgr as unknown as RpcHandlerManager, workingDirectory,
+        attachmentUpload: { pathAllowanceRegistry: createTransferPathAllowanceRegistry() } });
+      const init = mgr.handlers.get(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT)!;
+      const config = { uploadLocation: 'workspace' as const, vcsIgnoreStrategy: 'git_info_exclude' as const, vcsIgnoreWritesEnabled: true };
+      expect(await init({ t: 'session_attachment_upload_v1', sessionId: 'session-a', messageLocalId: 'message-a',
+        fileName: 'note.txt', sizeBytes: 4, workspaceRelativeDir: '.attachments', ...config })).toMatchObject({ success: true });
+      await mkdir(join(workingDirectory, '.attachments'), { recursive: true });
+      await writeFile(join(workingDirectory, '.attachments', 'note.txt'), 'note');
+
+      const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlW6UYAAAAASUVORK5CYII=', 'base64');
+      expect(await persistSessionMedia({
+        workingDirectory, config: { ...config, workspaceRelativeDir: '.media' },
+        pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
+        input: { sessionId: 'session-a', messageLocalId: 'message-a', role: 'input', category: 'attachment',
+          source: { kind: 'base64', data: image.toString('base64'), mimeType: 'image/png' }, origin: { source: 'user-upload' } },
+      })).toMatchObject({ success: true });
+      const exclude = await readFile(join(main, '.git', 'info', 'exclude'), 'utf8');
+      expect.soft(exclude).toContain('/.attachments/');
+      expect.soft(exclude).toContain('/.media/');
+      expect.soft(await readFile(join(workingDirectory, '.gitignore'), 'utf8')).toBe(gitignore);
+      expect(runGit(workingDirectory, 'status', '--porcelain')).toBe('');
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 
