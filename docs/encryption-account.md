@@ -293,11 +293,13 @@ conversion's keys to open the source Discussion key or wrap a new one under the
 target Task key. The existing signed Account transaction commits the Task,
 Discussion content, and staged attachments together.
 
-Deleting an internal Task atomically deletes its Task-anchored Discussion
-thread in the same Task-deletion transaction, retiring the thread, its
-messages, and any attachments alongside the Task's grants and key envelopes so
-no orphaned unreadable threads remain and no separate key-retention machinery
-is needed.
+Deleting an internal Task removes its Discussion, messages and attachment
+rows in the same transaction as the Task's grants and key envelopes. Before
+those rows are removed, the attachment service records the exact private file
+paths under the Task owner's existing upload custody. It deletes the files
+after commit. If storage is unavailable, the deletion still succeeds, the
+server logs the cleanup failure, and Account erasure can remove the retained
+files.
 
 ## Shared Collection items (0.3 development integration)
 
