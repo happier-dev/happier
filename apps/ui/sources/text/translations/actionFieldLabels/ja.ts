@@ -33,6 +33,7 @@ export const actionFieldLabelsJa = {
     "Widget surface": "ウィジェットの配置先",
     "Account server id": "アカウントのホーム ID",
     "Action request id": "アクション要求 ID",
+    "Observe admission": "進行状況を追跡",
     "Agent args": "エージェントの引数",
     "Agent install consent": "エージェントのインストールへの同意",
     "Agent mode": "エージェントのモード",

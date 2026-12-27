@@ -33,6 +33,7 @@ export const actionFieldLabelsCa = {
     "Widget surface": "Àrea del giny",
     "Account server id": "ID del Home del compte",
     "Action request id": "ID de la sol·licitud d'acció",
+    "Observe admission": "Segueix el progrés",
     "Agent args": "Arguments de l'agent",
     "Agent install consent": "Consentiment per instal·lar l'agent",
     "Agent mode": "Mode de l'agent",

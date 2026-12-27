@@ -33,6 +33,7 @@ export const actionFieldLabelsZhHant = {
     "Widget surface": "小工具區域",
     "Account server id": "帳號 Home ID",
     "Action request id": "動作請求 ID",
+    "Observe admission": "追蹤進度",
     "Agent args": "代理程式引數",
     "Agent install consent": "安裝代理程式的同意",
     "Agent mode": "代理程式模式",

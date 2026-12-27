@@ -33,6 +33,7 @@ export const actionFieldLabelsDe = {
     "Widget surface": "Widget-Bereich",
     "Account server id": "Home-ID des Accounts",
     "Action request id": "ID der Action-Anfrage",
+    "Observe admission": "Fortschritt verfolgen",
     "Agent args": "Agent-Argumente",
     "Agent install consent": "Zustimmung zur Agent-Installation",
     "Agent mode": "Agent-Modus",

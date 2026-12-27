@@ -33,6 +33,7 @@ export const actionFieldLabelsRu = {
     "Widget surface": "Область виджета",
     "Account server id": "Идентификатор Home аккаунта",
     "Action request id": "Идентификатор запроса действия",
+    "Observe admission": "Отслеживать ход выполнения",
     "Agent args": "Аргументы агента",
     "Agent install consent": "Согласие на установку агента",
     "Agent mode": "Режим агента",

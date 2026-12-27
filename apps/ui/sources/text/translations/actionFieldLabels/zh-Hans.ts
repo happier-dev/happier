@@ -33,6 +33,7 @@ export const actionFieldLabelsZhHans = {
     "Widget surface": "小组件区域",
     "Account server id": "账号 Home ID",
     "Action request id": "操作请求 ID",
+    "Observe admission": "跟踪进度",
     "Agent args": "智能体参数",
     "Agent install consent": "安装智能体的同意",
     "Agent mode": "智能体模式",

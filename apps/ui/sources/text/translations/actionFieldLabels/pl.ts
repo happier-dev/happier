@@ -33,6 +33,7 @@ export const actionFieldLabelsPl = {
     "Widget surface": "Obszar widżetu",
     "Account server id": "Identyfikator Home konta",
     "Action request id": "Identyfikator żądania akcji",
+    "Observe admission": "Śledź postęp",
     "Agent args": "Argumenty agenta",
     "Agent install consent": "Zgoda na instalację agenta",
     "Agent mode": "Tryb agenta",
