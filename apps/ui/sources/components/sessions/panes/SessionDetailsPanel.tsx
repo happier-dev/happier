@@ -207,7 +207,6 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         sessionId: props.sessionId,
         machineId: pluginRuntime.machineId,
         serverId: pluginRuntime.serverId,
-        nowMs: props.nowMs,
     });
     const browserRecording = props.browserRecording !== undefined
         ? props.browserRecording

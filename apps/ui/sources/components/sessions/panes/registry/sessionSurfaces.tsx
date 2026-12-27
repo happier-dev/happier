@@ -158,7 +158,6 @@ function SessionSimulatorSurface(props: Readonly<{
         machineId={props.machineId}
         serverId={props.serverId}
         scopeKey={props.scopeId}
-        nowMs={props.nowMs}
         viewModel={viewModel}
         actions={actions}
     />;

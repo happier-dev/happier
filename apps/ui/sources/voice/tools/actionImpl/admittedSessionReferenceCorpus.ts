@@ -112,7 +112,7 @@ export async function acquireAdmittedSessionReferenceCorpusOptions(
 ): Promise<VoiceSessionCorpusOptions | null> {
     const retained = readAdmittedSessionReferenceCorpusOptions(state);
     const serverId = options?.serverId;
-    const paneCorpus = !serverId ? retained : retained?.knownServerIds?.includes(serverId) ? {
+    const paneCorpus: VoiceSessionCorpusOptions | null = !serverId ? retained : retained?.knownServerIds?.includes(serverId) ? {
         knownServerIds: [serverId],
         coverage: 'incomplete',
         addresses: retained.addresses?.filter(address => address.serverId === serverId),

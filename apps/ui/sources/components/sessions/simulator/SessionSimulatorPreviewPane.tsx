@@ -15,7 +15,6 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
     serverId?: string | null;
     machineId?: string | null;
     scopeKey?: string;
-    nowMs?: () => number;
     viewModel: SimulatorPreviewViewModel;
     actions: Partial<SimulatorPreviewActions>;
     testID?: string;
@@ -29,7 +28,6 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
         serverId: props.serverId,
         machineId: props.machineId,
         scopeKey: props.scopeKey,
-        nowMs: props.nowMs,
         simulatorSessionStopped: sessionStopped,
     });
     const model = runtime?.browserShellRecording;
