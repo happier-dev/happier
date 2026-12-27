@@ -20035,7 +20035,11 @@ Explicit `reviewSharedSetup` demands add the typed `sharedSetupChange` compariso
 When only the pending publication conflicts with the Project's other layers,
 inspection keeps the current definition and pending Source identity with an
 empty summary. Explicit review returns `upstreamUnavailable` with
-`invalid_manifest` for the conflict.
+`invalid_manifest` for the conflict. The pending summary's closed kind list
+also includes `workspaceMemory` when the effective workspace memory amount
+changes. A development client with the earlier enum rejects a summary carrying
+that kind. The matching development App shows the before and after values in
+Review. Released 0.2 has no shared Project setup inspection contract.
 `projects.setup.set` is the acknowledged organization-CAS writer for shared
 selection and personal overrides. Personal edits and detaching Shared setup can
 succeed with `effectiveDefinition: null` and `compositionUnavailable` carrying

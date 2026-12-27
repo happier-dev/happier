@@ -4,6 +4,7 @@ import { createActionOperationRunner } from '@/daemon/actionOperations/actionOpe
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { getMachineFinitePolicyV1, type MachineFinitePolicyMetadataPortV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
+import { reviewProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
 import type { ProjectMemoryDemandV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectMemoryDemandV1';
 
 import { createProjectWorkerAdmission, type ProjectWorkerReservationOutcome } from './projectWorkerAdmission';
@@ -258,13 +259,21 @@ describe('finite target admission and real reservation custody', () => {
 
   it('observes finite eligibility without accepting or launching, preserving free-pressure eligibility and unknown load', async () => {
     const h = harness();
-    const demand = { bytes: 20, basis: { kind: 'declared' } } as const;
+    const declared = { bytes: 20, basis: { kind: 'declared' } } as const;
+    const review = reviewProjectSharedSetupChangeV1({
+      repositoryManifest: { version: 1, workspace: { memoryDemand: declared } },
+      acceptedSetup: { kind: 'ready' },
+      publication: { sourceId: 'source', contentRevision: { headerVersion: 1, bodyVersion: 1 }, digest: 'a'.repeat(64),
+        manifest: { version: 1, workspace: { memoryDemand: { ...declared, bytes: 101 } } } },
+    });
+    if (review.kind !== 'changed') throw new Error('Expected a pending memory change');
+    const demand = review.before.effectiveManifest?.workspace?.memoryDemand;
     const observer = h.admission;
     h.setMemory({ totalBytes: 100, availableBytes: 10 });
     expect(await observer.observeFiniteEligibility(demand)).toEqual({ eligible: true, canStartNow: false,
       load: { kind: 'known', running: 0, queued: 0, accepting: true, runAtMost: 1 },
       observedMemory: { totalBytes: 100, availableBytes: 10 } });
-    expect(await observer.observeFiniteEligibility({ ...demand, bytes: 101 }))
+    expect(await observer.observeFiniteEligibility(review.after.effectiveManifest?.workspace?.memoryDemand))
       .toMatchObject({ eligible: false, reason: 'memory_insufficient' });
     h.setMemory(null);
     expect(await observer.observeFiniteEligibility(demand)).toMatchObject({ eligible: false, reason: 'memory_unavailable' });

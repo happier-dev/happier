@@ -3419,6 +3419,36 @@ describe('Project setup layers on the Scripts page (plan A L6)', () => {
     }));
     expect(shared.calls.some(call => call.actionId === 'projects.setup.set' || call.actionId === 'projects.prepare')).toBe(false);
   });
+  it('shows both memory amounts in the review of a memory-only Source publication', async () => {
+    isolateManifestDrafts();
+    const selection = { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash };
+    const repositoryManifest: ProjectManifestV1 = { version: 1,
+      workspace: { memoryDemand: { bytes: 2 ** 30, basis: { kind: 'declared' } } },
+    };
+    const manifest: ProjectManifestV1 = { version: 1,
+      workspace: { memoryDemand: { bytes: 2 ** 31, basis: { kind: 'declared' } } },
+    };
+    const change = reviewProjectSharedSetupChangeV1({ repositoryManifest, acceptedSetup: { kind: 'ready' },
+      publication: { ...selection, manifest } });
+    if (change.kind !== 'changed') throw new Error('The fixture needs an unaccepted shared setup');
+    shared.inspection = { definition: presentDefinition(repositoryManifest), detection, importCandidates: [],
+      effectiveDefinition: resolveProjectDefinitionV1({ repositoryManifest, pendingSharedSetup: {
+        source: { id: selection.sourceId, name: 'Acme web' }, setup: selection, manifest,
+      } }),
+      sharedSetupChange: { ...change, setupReadiness: { kind: 'notRequired', reviewedEffectDigest: hash } },
+    };
+    const screen = await render('page', 'scripts.pendingShared');
+    expect(textOf(screen, 'scripts.pendingShared')).toContain('projects.scripts.pendingShared.line');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.pendingShared.review'); });
+    const [dialog] = showModal.mock.lastCall!;
+    const review = await renderScreen(<dialog.component {...dialog.props} onClose={() => {}} />);
+    const row = 'project-shared-setup-update.change:memory:memoryDemand';
+    await vi.waitFor(() => {
+      expect(textOf(review, row)).toContain('1\u00A0GiB');
+      expect(textOf(review, row)).toContain('2\u00A0GiB');
+    });
+    expect(review.findByTestId('project-shared-setup-update.unchangedHere')).toBeNull();
+  });
   it('keeps a pending shared setup review actionable when personal setup masks its effective edits', async () => {
     isolateManifestDrafts();
     const selection = { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash };

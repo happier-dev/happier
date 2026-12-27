@@ -27,6 +27,7 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
 import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import {
@@ -456,6 +457,8 @@ function changeTitle(entry: ProjectSharedSetupChangeRowV1): string {
       return t('projects.scripts.setup.tools');
     case 'input':
       return t('projects.scripts.sharedUpdate.inputs');
+    case 'memory':
+      return t('projects.scripts.sharedUpdate.workspaceMemory');
     case 'tool':
       return t('projects.scripts.sharedUpdate.devcontainer');
     case 'env':
@@ -471,6 +474,14 @@ function changeTitle(entry: ProjectSharedSetupChangeRowV1): string {
 
 /** The row's second line: the command (mono) when the entry runs one, else the change in words. */
 function changeDetail(entry: ProjectSharedSetupChangeRowV1): Readonly<{ text: string; command: boolean }> {
+  if (entry.entry === 'memory') {
+    const format = (bytes: number) => t('projects.scripts.editor.needsAbout', {
+      size: formatAppDataBytes(bytes, { kind: 'memory' }),
+    });
+    const text = entry.op === 'changed' ? `${format(entry.before)} → ${format(entry.after)}`
+      : format(entry.op === 'added' ? entry.after : entry.before);
+    return { text, command: false };
+  }
   const before = entry.op === 'added' ? null : commandText(entry.before);
   const after = entry.op === 'removed' ? null : commandText(entry.after);
   if (entry.op === 'changed')
