@@ -193,15 +193,16 @@ describe('TeamMemberDetailScreen management source', () => {
     });
 
     it.each([
-        { why: 'the Team admits people as they sign in', policy: { admissionMode: 'jit' as const }, member: {}, rejoins: true },
-        { why: 'a directory includes the person', policy: {}, member: { management: { kind: 'native' as const }, setManagement: true }, rejoins: true },
-        { why: 'neither', policy: {}, member: {}, rejoins: false },
-    ])('says before removing that the person can join again: $why', async ({ policy, member, rejoins }) => {
+        { why: 'the Team admits people as they sign in', policy: { admissionMode: 'jit' as const }, directory: false, notice: 'joinAgain' },
+        { why: 'a directory includes the person', policy: {}, directory: true, notice: 'directoryCanRejoin' },
+        { why: 'a directory includes the person and the Team admits on sign-in', policy: { admissionMode: 'jit' as const }, directory: true, notice: 'directoryCanRejoin' },
+        { why: 'neither', policy: {}, directory: false, notice: null },
+    ])('explains who can bring the person back after removal: $why', async ({ policy, directory, notice }) => {
         const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) });
         const serverId = await addHome({ ...team, policy: { ...team.policy, ...policy } });
         await harness.requireUiApproval(serverId, 'teams.members.remove');
         const membership = teamMembershipFixture({ accountId: 'account-grace',
-            capabilities: { ...NO_MEMBER_CAPABILITIES, remove: true, setManagement: 'setManagement' in member } });
+            capabilities: { ...NO_MEMBER_CAPABILITIES, remove: true, setManagement: directory } });
         harness.answer(serverId, MEMBER_GET_PATH, { body: membership });
         applyTeamMembersPage({ scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'team-1' },
             queryKey: teamMembersQueryKey('all'), nextCursor: null, items: [membership] });
@@ -211,7 +212,9 @@ describe('TeamMemberDetailScreen management source', () => {
         vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
         await screen.pressByTestIdAsync('team-member-remove');
         await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
-        expect(String(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).includes('teams.members.removal.joinAgain')).toBe(rejoins);
+        const message = String(vi.mocked(Modal.confirm).mock.calls[0]?.[1]);
+        expect(message.includes('teams.members.removal.joinAgain')).toBe(notice === 'joinAgain');
+        expect(message.includes('teams.members.removal.directoryCanRejoin')).toBe(notice === 'directoryCanRejoin');
     });
 
     it.each([

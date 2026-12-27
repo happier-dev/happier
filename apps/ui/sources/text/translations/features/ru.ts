@@ -20839,6 +20839,7 @@ const russian: TeamsTranslationRoot = {
                 seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `Место оплачено до ${date}.` : `Места (${count}) оплачены до ${date}.`,
                 nextBill: ({ amount }: { amount: string }) => `Следующий счёт: ${amount}.`,
                 joinAgain: 'Войдя снова, можно вернуться в команду. Чтобы этого не допустить, приостановите участника.',
+                directoryCanRejoin: 'Каталог может снова добавить этого участника, поэтому приостановите его доступ, чтобы этого не допустить.',
                 kept: "Сессии и сообщения этого человека остаются на месте.",
             },
             filterLabel: 'Показать',

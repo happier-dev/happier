@@ -30,6 +30,7 @@ import {
     resolveTeamActorContextInTx,
 } from '@/app/teams/actorContext';
 import { isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
+import { hasPendingTeamSeatRequestInTx } from '@/app/teams/memberships/membershipService';
 import { listTeamIdentityConnectionsInTx, listTeamIdentityConnectionsWithProvidersInTx } from '@/app/teams/identity/teamIdentityConnectionLifecycle';
 import { readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from '@/app/home/governance/governancePolicy';
 import { readDirectorySourceCompletedEvidenceAllowedByIdsInTx } from '@/app/teams/directory/directorySourcePolicy';
@@ -602,6 +603,10 @@ async function resolveTeamAuthEntry(
             });
         }
         if (admission === 'suspended') return unavailableTeamProjection('membership_suspended');
+        if (admission === 'non_member' && principal && teamContext.admissionMode !== 'invite_only'
+            && await hasPendingTeamSeatRequestInTx(tx, { teamId, accountId: principal.accountId })) {
+            return unavailableTeamProjection('seat_pending');
+        }
         // A `provisioned` Team's roster comes from its directory. A signed-in
         // Account that is not yet a member may still be the directory person who
         // was imported before it existed: proving the Team provider identity

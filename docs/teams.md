@@ -408,11 +408,17 @@ The Home checks the Team role when the Action runs.
 A request to add or promote a paid member creates `TeamSeatRequest`. With
 `autoApproveSeats` off by default, the billing owner approves it; approval keeps
 the person pending until the existing Polar subscription confirms the increased
-quantity. A failed provider update leaves the requested role ungranted. Removal,
+quantity. In 0.3 development, someone joining through a directory or first sign-in sees
+that they are waiting for a seat in the Team sign-in page during both stages. The page
+updates when the seat is confirmed and shows sign-in choices again if the request
+is declined. A failed provider update leaves the requested role ungranted. Removal,
 leave, suspension, or demotion releases the seat through the existing post-commit
 quantity reconciliation. `teamSeats.ts` owns the billable count, and
 `effectiveMembership.ts` supplies the seated-role predicate consumed by access and
 plan entitlement readers.
+
+Confirming a paid directory seat also applies the person's Groups from the
+ready directory in the same transaction.
 
 In unreleased 0.3 source, a paid Happier Cloud Team has one pool of 25 persistent
 Machine registrations per paid seat. The pool includes offline registrations that

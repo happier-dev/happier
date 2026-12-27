@@ -123,7 +123,7 @@ In 0.3 development builds, Version 4 can offer your company's plugins, require s
 }
 ```
 
-- **`catalog`** adds your [plugin registry](/extending/registries) to the computer. The desktop app lists its plugins in the Store beside the others. People can't rename it, switch it off or remove it. The address uses HTTPS and holds no credentials, so the computers need to reach the catalog without a password.
+- **`catalog`** adds your [plugin registry](/extending/registries) to the computer. The desktop app lists its plugins in the Store beside the others. People can't rename it, switch it off or remove it. The address uses HTTPS and holds no credentials, so the computers need to reach the catalog without a password. In 0.3 development, host capitalization, a missing root slash, and an explicit port 443 all resolve to the same catalog.
 - **`required`** plugins are installed from your catalog and kept on. Happier looks for them when the daemon starts and when a Session starts. People can update a required plugin. On that computer they can't turn it off, limit it to some Projects or uninstall it.
 - **`blocked`** plugins can't be installed or updated there. One that was installed earlier stops being used after the daemon restarts, and people can still uninstall it. You can also block a plugin that ships with Happier, such as an Agent.
 - Every other plugin in the catalog is optional.

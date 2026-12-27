@@ -169,7 +169,7 @@ export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshA
                 accountId: account.id,
             });
             if (
-                (accepted.outcome !== "joined" && accepted.outcome !== "already_member")
+                (accepted.outcome !== "joined" && accepted.outcome !== "already_member" && accepted.outcome !== "seat_pending")
                 || accepted.teamId !== invitation.teamId
             ) {
                 throw new TeamOAuthAdmissionAbort("team_authentication_required");

@@ -7,9 +7,11 @@ import { registerAuthEntryRoute } from "@/app/api/routes/auth/registerAuthEntryR
 import { auth } from "@/app/auth/auth";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { createGitHubAppRegistrationConfigV1, encryptGitHubAppRegistrationSecretsV1 } from "@/app/integrations/github/githubManagedApp";
+import { finalizeConfirmedTeamSeatRequestInTx } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { createAppCloseTracker } from "../../../testkit/appLifecycle";
 import { connectConnectExternalRoutes } from "../connectRoutes.connectExternal";
 import { registerOAuthCallbackRoute } from "./registerOAuthCallbackRoute";
@@ -94,6 +96,7 @@ describe("GitHub provisioned Team connect", () => {
     it.each([
         { signedInAs: 5150, directoryPerson: 5150, outcome: "member" },
         { signedInAs: 7170, directoryPerson: 7170, outcome: "seat request" },
+        { signedInAs: 9190, directoryPerson: 9190, outcome: "confirmed seat Groups" },
         { signedInAs: 6160, directoryPerson: 5150, outcome: "refused" },
         { signedInAs: 8180, directoryPerson: 8180, outcome: "suspended" },
     ])("handles directory Connect for an existing Account ($outcome)", async ({ signedInAs, directoryPerson, outcome }) => {
@@ -116,6 +119,21 @@ describe("GitHub provisioned Team connect", () => {
             teamId: team.id, directorySourceId: source.id, externalUserId: String(directoryPerson),
             state: "active", lastSeenReconcileRunId: "complete-run",
         } });
+        const binding = outcome === "confirmed seat Groups" ? await (async () => {
+            const externalGroupId = "engineering";
+            const group = await db.teamGroup.create({
+                data: { teamId: team.id, name: storedPlainPrivateLabel("Engineering") },
+            });
+            await db.teamDirectoryGroup.create({
+                data: { directorySourceId: source.id, externalGroupId, externalDisplayName: "Engineering", state: "active" },
+            });
+            await db.teamDirectoryGroupMember.create({
+                data: { directorySourceId: source.id, externalGroupId, externalUserId: person.externalUserId },
+            });
+            return db.teamExternalGroupBinding.create({
+                data: { teamId: team.id, teamGroupId: group.id, directorySourceId: source.id, externalGroupId, bindingMode: "native_target" },
+            });
+        })() : null;
         const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
         if (outcome === "suspended") {
             await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
@@ -139,6 +157,7 @@ describe("GitHub provisioned Team connect", () => {
         const typed = app.withTypeProvider<ZodTypeProvider>() as any;
         connectConnectExternalRoutes(typed);
         registerOAuthCallbackRoute(typed);
+        registerAuthEntryRoute(app.withTypeProvider<ZodTypeProvider>(), { isEmailDeliveryReady: () => false });
         await app.ready();
 
         const start = await app.inject({ method: "GET", url: `/v1/connect/external/${provider.id}/params?${new URLSearchParams({
@@ -170,11 +189,50 @@ describe("GitHub provisioned Team connect", () => {
         } else {
             expect(finalized.statusCode, finalized.statusCode >= 400 ? finalized.json().error : undefined).toBe(200);
             expect(boundAccountId).toBe(account.id);
-            if (outcome === "seat request") {
+            if (binding) {
                 expect(membership).toBeNull();
                 expect(seatRequests).toEqual([expect.objectContaining({
                     accountId: account.id, provisionedIdentityId: person.id, requestedRole: "member", status: "pending_approval",
                 })]);
+                const requestId = seatRequests[0].id;
+                const readContributions = () => db.teamGroupMembershipExternalContribution.findMany({
+                    where: { externalGroupBindingId: binding.id },
+                });
+                expect(await readContributions()).toEqual([]);
+                await db.teamSeatRequest.update({ where: { id: requestId }, data: { status: "pending_confirmation" } });
+                const settle = () => inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
+                    requestId, teamId: team.id, accountId: account.id, requestedRole: "member",
+                }));
+                const first = await settle();
+                expect(first.outcome).toBe("confirmed");
+                const applied = await readContributions();
+                expect(applied).toEqual([expect.objectContaining({
+                    teamGroupId: binding.teamGroupId, teamMembershipId: first.membershipId, externalGroupBindingId: binding.id,
+                })]);
+                expect(await settle()).toEqual({ outcome: "already_confirmed", membershipId: first.membershipId });
+                expect(await readContributions()).toEqual(applied);
+            } else if (outcome === "seat request") {
+                expect(membership).toBeNull();
+                expect(seatRequests).toEqual([expect.objectContaining({
+                    accountId: account.id, provisionedIdentityId: person.id, requestedRole: "member", status: "pending_approval",
+                })]);
+                const readEntry = async () => {
+                    const response = await app.inject({
+                        method: "POST", url: "/v1/auth/entry",
+                        headers: { authorization: `Bearer ${finalized.json().token}` },
+                        payload: { v: 1, scope: { kind: "team", teamId: team.id } },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    return AuthEntryProjectionV1Schema.parse(response.json());
+                };
+                expect(await readEntry()).toMatchObject({ state: "unavailable", reason: "seat_pending" });
+                await db.teamSeatRequest.update({ where: { id: seatRequests[0].id }, data: { status: "pending_confirmation" } });
+                expect(await readEntry()).toMatchObject({ state: "unavailable", reason: "seat_pending" });
+                await db.teamSeatRequest.update({ where: { id: seatRequests[0].id }, data: { status: "cancelled" } });
+                expect(await readEntry()).toMatchObject({
+                    state: "admission_required",
+                    actions: expect.arrayContaining([expect.objectContaining({ methodId: provider.id, action: "connect" })]),
+                });
             } else {
                 expect(membership).toMatchObject({ status: "active", role: "member" });
                 expect(seatRequests).toEqual([]);

@@ -93,7 +93,7 @@ The lock constrains selection. It does not stop or delete an existing Home, rewr
 
 ### Plugins
 
-`plugins.catalog` is one more source in `listRegistrySourcesV1`, with origin `organization`. It is read from the policy and never written to the Account, so the Store, the CLI and Agents list it through the one registry host and it disappears with the file. The administrator's choice of catalogue also covers the npm registries its listings name, so `resolveMarketplaceArtifactAccess` asks for no registry profile there; a sign-in or a private network address still needs one.
+`plugins.catalog` is one more source in `listRegistrySourcesV1`, with origin `organization`. The policy accessor normalizes its URL before any consumer derives the source ID. It is read from the policy and never written to the Account, so the Store, the CLI and Agents list it through the one registry host and it disappears with the file. The administrator's choice of catalogue also covers the npm registries its listings name, so `resolveMarketplaceArtifactAccess` asks for no registry profile there; a sign-in or a private network address still needs one.
 
 `plugins.required` and `plugins.blocked` hold plugin ids; a plugin in neither is optional. `getOrganizationPolicyPluginRule` answers which rule applies, and two existing owners use it:
 

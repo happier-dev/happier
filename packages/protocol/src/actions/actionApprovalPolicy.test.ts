@@ -647,7 +647,7 @@ const DIRECT_FOR_CONNECTED_ASSISTANT = [
   ['screenCapture.addToDraft', true], ['screenCapture.recent.list', true], ['machines.metadata.update', true],
   ['machines.storage.protected.remove', true], ['machines.roles.set', true], ['machines.guard.sessionCeiling.set', true],
   ['ui.voice_global.watch.start', true], ['pet.import', true], ['browser.automation.cancelActive', true],
-  ['computer.target.close', false], ['teams.directory.sources.remove.preview', true],
+  ['computer.target.close', false], ['teams.directory.sources.remove.preview', false],
   ['workflow.run.pause', true], ['workflow.run.cancel', true], ['machines.add.local.cancel', true],
   ['machines.pairing.cancel', true], ['computer.control.interrupt', true],
   ['inbox.notice.reminder.set', true], ['appearance.themes.uninstall', true],
@@ -2228,7 +2228,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'teams.identity.workos.adminPortalLink.create',
     'home.identity.workos.adminPortalLink.create',
   ] as const)(
-    'FA-4 retains confirmation for unreviewed directory setup at %s',
+    'opens the first WorkOS directory setup directly for the person at %s',
     (actionId) => {
       const spec = getActionSpec(actionId);
       const context = { surface: 'ui', authority: 'present_user' } as const;
@@ -2237,17 +2237,12 @@ describe('isApprovalRequiredByActionsSettings', () => {
         connectionId: 'connection-1',
         ...(actionId.startsWith('teams.') ? { teamId: 'team-1' } : {}),
       };
-      for (const input of [undefined, null, { ...base, intent: 'dsync' }]) {
-        expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input }), true);
-      }
       for (const input of [
+        { ...base, intent: 'dsync' },
         { ...base, intent: 'sso' },
         { ...base, intent: 'dsync', directorySourceId: 'source-1' },
       ]) {
-        expect(
-          resolveActionApprovalRouting({ actionId, spec, context, input })
-            .required,
-        ).toBe(false);
+        expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input }), false);
         expect(
           resolveActionApprovalRouting({
             actionId,
@@ -2256,7 +2251,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
             context: { surface: 'agent', authority: 'account_automation' },
           }).required,
         ).toBe(true);
-        expect(
+        expectOwnUiReview(
           resolveActionApprovalRouting({
             actionId,
             spec,
@@ -2266,8 +2261,9 @@ describe('isApprovalRequiredByActionsSettings', () => {
               v: 1,
               actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } },
             }),
-          }).required,
-        ).toBe(false);
+          }),
+          true,
+        );
       }
     },
   );
@@ -3443,7 +3439,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
       'teams.invitations.reissue',
       'teams.credentials.test',
       'teams.directory.sources.remove',
-      'teams.directory.sources.remove.preview',
     ] as const) {
       const settings = normalizeActionsSettingsV1({
         v: 1,
@@ -3472,6 +3467,20 @@ describe('isApprovalRequiredByActionsSettings', () => {
       }
     }
   });
+  it('admits a directory removal preview directly unless the person saved Ask', () => {
+    const actionId = 'teams.directory.sources.remove.preview';
+    const spec = getActionSpec(actionId);
+    for (const surface of ['agent', 'plugin'] as const) {
+      const context = { surface, authority: 'account_automation' } as const;
+      expect(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS }).required).toBe(false);
+      const settings = normalizeActionsSettingsV1({
+        v: 1,
+        actions: { [actionId]: { approvalRequiredSurfaces: [surface] } },
+      });
+      expect(resolveActionApprovalRouting({ actionId, spec, context, settings }).required).toBe(true);
+    }
+  });
+
   it('retains Account service replacement review and Agent Ask without a separate prompt', () => {
     const actionId = 'connectedServices.configuration.replace' as const;
     const context = { surface: 'ui', authority: 'present_user' } as const;

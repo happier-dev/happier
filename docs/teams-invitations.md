@@ -151,6 +151,9 @@ ledger, not a receipt framework, and emphatically not a bearer store.
 5. a failed admission throws, rolling the consume back.
 
 An accepted invitation commits with a membership or the corresponding paid-seat request.
+In 0.3 development, this includes a new Account created through OAuth sign-up. The
+Account and invitation consumption commit with the exact Team's pending request,
+and access starts when the seat is confirmed.
 If the consume loses a race, the row is re-read once so the caller receives the actual
 terminal reason.
 

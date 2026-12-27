@@ -20873,6 +20873,7 @@ const french: TeamsTranslationRoot = {
                 seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `Son siège est payé jusqu’au ${date}.` : `Leurs ${count} sièges sont payés jusqu’au ${date}.`,
                 nextBill: ({ amount }: { amount: string }) => `Ta prochaine facture est de ${amount}.`,
                 joinAgain: 'Cette personne peut revenir en se connectant. Suspends-la pour l’en empêcher.',
+                directoryCanRejoin: 'L’annuaire peut rajouter cette personne, alors suspends-la pour l’en empêcher.',
                 kept: "Les sessions et les messages de cette personne restent en place.",
             },
             filterLabel: 'Afficher',

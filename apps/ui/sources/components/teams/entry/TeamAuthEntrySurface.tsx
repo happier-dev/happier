@@ -344,7 +344,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
     const [retryRevision, setRetryRevision] = React.useState(0);
     const [loadState, setLoadState] = React.useState<LoadState>({ kind: 'loading', requestKey });
     const waitingForSeat = isMatchingSeatWait(loadState, requestKey);
-    const waitingHomeId = waitingForSeat && invitationToken ? accountScope?.serverId : undefined;
+    const waitingHomeId = waitingForSeat ? accountScope?.serverId : undefined;
     React.useEffect(() => {
         if (!waitingHomeId) return;
         return subscribeHomeAccountChange((event) => {

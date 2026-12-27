@@ -592,11 +592,11 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     roots.push(happyHomeDir);
     const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
     const pluginId = 'acme.npm-candidate';
-    const url = 'https://plugins.example.com/catalog.json';
+    const url = 'https://plugins.example.com/';
     exactMarketplaceIndexService(happyHomeDir, { fixture, source: { id: deriveMarketplaceSourceId(url), sourceUrl: url, origin: 'user' } });
     const installedPolicy = configuration.organizationPolicy;
     const writePolicy = (plugins: object) => Object.assign(configuration, { organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
-      schemaVersion: 4, organization: 'Example', plugins: { catalog: { url }, ...plugins },
+      schemaVersion: 4, organization: 'Example', plugins: { catalog: { url: 'https://PLUGINS.example.com:443' }, ...plugins },
     })) });
     const runtimeLifecycle = { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) };
     const downloads = vi.fn(() => fixture.client);

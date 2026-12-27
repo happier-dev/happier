@@ -20800,6 +20800,7 @@ const italian: TeamsTranslationRoot = {
                 seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `Il suo posto è pagato fino al ${date}.` : `I loro ${count} posti sono pagati fino al ${date}.`,
                 nextBill: ({ amount }: { amount: string }) => `La tua prossima fattura è di ${amount}.`,
                 joinAgain: 'Può rientrare accedendo di nuovo. Sospendi la persona per impedirlo.',
+                directoryCanRejoin: 'La directory può aggiungere di nuovo questa persona, quindi sospendila per impedirlo.',
                 kept: "Le sessioni e i messaggi che ha scritto restano dove sono.",
             },
             filterLabel: 'Mostra',

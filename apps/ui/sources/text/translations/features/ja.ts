@@ -20736,6 +20736,7 @@ const japanese: TeamsTranslationRoot = {
                 seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `このシートは ${date} まで支払い済みです。` : `${count}席は ${date} まで支払い済みです。`,
                 nextBill: ({ amount }: { amount: string }) => `次回の請求は ${amount} です。`,
                 joinAgain: 'サインインすると再び参加できます。参加させないようにするには停止してください。',
+                directoryCanRejoin: 'ディレクトリから再度追加されることがあるため、再参加を防ぐにはこのメンバーを停止してください。',
                 kept: "書いたセッションとメッセージはそのまま残ります。",
             },
             filterLabel: '表示',

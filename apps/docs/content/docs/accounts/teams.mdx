@@ -428,9 +428,10 @@ run it again to finish.
 ## What an agent can request
 
 In the unreleased 0.3 checkout, a session agent or MCP client can request an
-invitation, reissue an invitation, test a shared credential, or preview and
-remove a directory source. Each call requires approval from a present user;
-turning off optional approval prompts does not waive that requirement.
+invitation, reissue an invitation, test a shared credential, or remove a
+directory source. Those changes require approval from a present user by default.
+An authorized caller can read the directory removal preview directly. A saved
+**Ask** preference still prompts for the preview.
 
 Invitation results shown to agents contain safe invitation details, never the
 bearer link. The approving user's UI shows the one-time link for copying,

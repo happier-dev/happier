@@ -31,6 +31,7 @@ import { auth } from "@/app/auth/auth";
 import type { AuthTokenAuthenticationEvidenceV1 } from "@happier-dev/protocol";
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { digestTeamInvitationToken, mintTeamInvitationToken } from "@/app/teams/invitations/token";
+import { finalizeConfirmedTeamSeatRequestInTx } from "@/app/teams/memberships/membershipService";
 
 describe("OAuth pending finalization mutation boundary", () => {
     let harness: LightSqliteHarness | undefined;
@@ -517,12 +518,14 @@ describe("OAuth pending finalization mutation boundary", () => {
      * means the method is one of this Home's authentication methods, so the Home
      * method decision still applies to it; only a Team-owned connection replaces it.
      */
-    async function homeOwnedTeamAdmissionFixture() {
-        const { account, pending, submit } = await fixture("connect");
+    async function homeOwnedTeamAdmissionFixture(mode: "connect" | "keyed" | "keyless" = "connect") {
+        const { account, pending, submit } = await fixture(mode, { freshKeyed: mode === "keyed", freshKeyless: mode === "keyless" });
         const team = await db.team.create({ data: { name: "Home-provider Team", admissionMode: "invite_only" } });
-        await db.teamMembership.create({ data: {
-            teamId: team.id, accountId: account.id, role: "member", status: "active",
-        } });
+        if (mode === "connect") {
+            await db.teamMembership.create({ data: {
+                teamId: team.id, accountId: account.id, role: "member", status: "active",
+            } });
+        }
         const token = mintTeamInvitationToken();
         const invitation = await db.teamInvitation.create({ data: {
             teamId: team.id,
@@ -553,8 +556,44 @@ describe("OAuth pending finalization mutation boundary", () => {
                 },
             },
         }) } });
-        return { account, pending, submit };
+        return { account, pending, submit, team, invitation };
     }
+
+    it.each(["keyed", "keyless"] as const)("completes %s signup while a paid Team seat is pending", async mode => {
+        const { pending, submit, team, invitation } = await homeOwnedTeamAdmissionFixture(mode);
+        vi.stubEnv("HAPPIER_FEATURE_PLANS__ENABLED", "true");
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+        vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+        const accountCountBefore = await db.account.count();
+        try {
+            const response = await submit();
+
+            expect(response.statusCode, response.body).toBe(200);
+            const credential = await auth.verifyToken(response.json().token);
+            const accountId = credential?.userId;
+            expect(accountId).toBeDefined();
+            if (!accountId) throw new Error("Missing signup credential");
+            expect(await db.account.count()).toBe(accountCountBefore + 1);
+            await expect(db.repeatKey.findUnique({ where: { key: pending } })).resolves.toBeNull();
+            await expect(db.teamInvitation.findUnique({ where: { id: invitation.id } })).resolves.toMatchObject({
+                acceptedAt: expect.any(Date), acceptedByAccountId: accountId,
+            });
+            const requests = await db.teamSeatRequest.findMany({ where: { teamId: team.id, accountId } });
+            expect(requests).toMatchObject([{ invitationId: invitation.id, status: "pending_approval" }]);
+            const membership = () => db.teamMembership.findUnique({ where: { teamId_accountId: { teamId: team.id, accountId } } });
+            expect(await membership()).toBeNull();
+
+            await db.teamSeatRequest.update({ where: { id: requests[0].id }, data: { status: "pending_confirmation" } });
+            await inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
+                requestId: requests[0].id, teamId: team.id, accountId, requestedRole: "member",
+            }));
+            expect(await membership()).toMatchObject({ role: "member", status: "active" });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
 
     it("admits a Team admission on a Home-owned provider while that Home method stays enabled", async () => {
         const { account, pending, submit } = await homeOwnedTeamAdmissionFixture();

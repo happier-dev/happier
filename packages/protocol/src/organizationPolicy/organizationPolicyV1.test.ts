@@ -109,6 +109,17 @@ describe('organization policy v1', () => {
     }
   });
 
+  it('uses a single canonical company catalogue address for equivalent URLs', () => {
+    for (const url of ['https://PLUGINS.example.org/', 'https://plugins.example.org', 'https://plugins.example.org:443/']) {
+      const result = parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 4, organization: 'Example', plugins: { catalog: { url, title: 'Example plugins' } },
+      }));
+      expect(organizationPolicy.getOrganizationPolicyPluginCatalog(result)).toEqual({
+        url: 'https://plugins.example.org/', title: 'Example plugins', organization: 'Example',
+      });
+    }
+  });
+
   it.each(['android_managed', 'ios_managed'] as const)('uses the %s policy before selecting an exact-origin certificate', (kind) => {
     const home = { url: 'https://home.example.org:8443/work', locked: true };
     const homeSelector = { reference: 'home-managed-identity', locked: true };

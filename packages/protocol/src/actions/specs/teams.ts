@@ -1757,16 +1757,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   }),
   teamProvisioningActionRow({
     id: 'teams.identity.workos.adminPortalLink.create', approval: {result: 'required'},
-    approvalPolicy: {
-      uiConfirmation: 'direct',
-      // Connection detail and existing-source directory setup review the portal.
-      // First-time directory setup has no such review and keeps shared consent.
-      uiConfirmationForInput: (input) => {
-        const value = readRecord(input);
-        return value.intent !== 'sso'
-          && !(value.intent === 'dsync' && typeof value.directorySourceId === 'string' && value.directorySourceId.length > 0);
-      },
-    },
+    approvalPolicy: { uiConfirmation: 'direct' },
     path: TEAM_IDENTITY_ACTION_PATHS_V1['teams.identity.workos.adminPortalLink.create'],
     presentUser: false,
     inputSchema: TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.workos.adminPortalLink.create'],
@@ -2039,7 +2030,6 @@ function createTeamActionSpecs(): TeamActionSpecs {
   }),
   teamProvisioningActionRow({
     id: 'teams.directory.sources.remove.preview', approval: {result: 'required'},
-    approvalPolicy: { requiredSurfaces: ['agent', 'plugin'] },
     mcp: true,
     method: 'GET',
     path: TEAM_DIRECTORY_ACTION_PATHS_V1['teams.directory.sources.remove.preview'],

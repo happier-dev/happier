@@ -1835,7 +1835,7 @@ async function applyNativeDirectoryFactsInTx(
 export async function applyReadyDirectorySourceFactsForAccountInTx(
     tx: Tx,
     params: Readonly<{ sourceId: string; teamId: string; accountId: string }>,
-): Promise<Readonly<{ applied: boolean; pendingSeatRequestId: string | null }>> {
+): Promise<Readonly<{ applied: boolean; published: boolean; pendingSeatRequestId: string | null }>> {
     await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: params.teamId, accountIds: [params.accountId], affectedAccountIds: [params.accountId], membershipChange: { kind: "teamMembership", teamId: params.teamId } });
     const current = await tx.teamDirectorySource.findFirst({
         where: {
@@ -1851,10 +1851,11 @@ export async function applyReadyDirectorySourceFactsForAccountInTx(
             team: { select: { defaultSessionHistoryAccess: true } },
         },
     });
-    if (!current) return { applied: false, pendingSeatRequestId: null };
-    if (!await isDirectorySourceCompletedEvidenceAllowedInTx(tx, current)) return { applied: false, pendingSeatRequestId: null };
+    if (!current || !await isDirectorySourceCompletedEvidenceAllowedInTx(tx, current)) {
+        return { applied: false, published: false, pendingSeatRequestId: null };
+    }
     const result = await applyNativeDirectoryFactsInTx(tx, current, params.sourceId, { accountIds: [params.accountId] });
-    return { applied: true, pendingSeatRequestId: result.pendingSeatRequestId };
+    return { applied: true, ...result };
 }
 
 export async function commitActiveWorkosProjectionEvent(

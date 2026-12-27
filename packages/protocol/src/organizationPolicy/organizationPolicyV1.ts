@@ -264,7 +264,9 @@ export function getOrganizationPolicyPlugins(result: OrganizationPolicyLoadResul
 export function getOrganizationPolicyPluginCatalog(result: OrganizationPolicyLoadResult):
   (NonNullable<OrganizationPolicyPlugins['catalog']> & Readonly<{ organization: string }>) | null {
   const catalog = getOrganizationPolicyPlugins(result)?.catalog;
-  return catalog && result.status === 'loaded' ? { ...catalog, organization: result.policy.organization } : null;
+  return catalog && result.status === 'loaded'
+    ? { ...catalog, url: normalizeMarketplaceSourceUrlV1(catalog.url), organization: result.policy.organization }
+    : null;
 }
 
 export const ORGANIZATION_POLICY_PLUGIN_RULES = ['required', 'blocked'] as const;

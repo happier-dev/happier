@@ -213,6 +213,10 @@ hands it over once and never stores it. WorkOS documents these links as short-li
 non-revocable, which is exactly why keeping one around would be a liability. If a link
 expires, generate another.
 
+When you open the portal from Team or Home settings, the setup button opens it
+directly by default. An Agent request or a saved **Ask** preference still
+requires approval.
+
 The same operation is exposed as the generated
 `teams.identity.workos.adminPortalLink.create` Action. A browser-capable caller may open the
 returned link; a headless caller receives the same typed, short-lived result. The link is not
@@ -322,7 +326,9 @@ alone, Happier hears from your provider only when somebody signs in: taking them
 the next sign-in, removing them from the Team ends their access at once. With **Just in time**,
 a person you only remove from the Team can join again as long as your provider lets them sign in.
 Suspending keeps them out: a suspended member can't leave the Team or disconnect the company
-sign-in from their Account. With directory sync, changing the directory is enough.
+sign-in from their Account. With directory sync, change the directory to revoke access at the
+source. If the directory still includes someone you remove from the Team, it can add them
+back. Suspend the person in the Team to keep them out.
 
 Group mappings follow the groups your provider sends at each sign-in. Many providers send no
 groups at all once somebody is in none, so a sign-in without them ends that person's mapped

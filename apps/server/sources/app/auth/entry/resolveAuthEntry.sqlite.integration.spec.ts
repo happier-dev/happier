@@ -195,6 +195,37 @@ describe('resolveAuthEntry', () => {
         }
     });
 
+    it('shows a first-sign-in seat request only to the Account waiting for it', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: 'true' });
+        const team = await db.team.create({ data: { name: 'First sign-in', admissionMode: 'jit', paidSeats: 1 } });
+        const [requester, stranger] = await Promise.all(['requester', 'stranger'].map(() => db.account.create({
+            data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' },
+        })));
+        await db.teamSeatRequest.create({ data: {
+            teamId: team.id, accountId: requester.id, requestedRole: 'member', historyAccess: 'from_membership',
+        } });
+        const tokenFor = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const app = routeApp();
+        try {
+            const entry = async (token?: string) => {
+                const response = await app.inject({
+                    method: 'POST', url: '/v1/auth/entry',
+                    ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+                    payload: { v: 1, scope: { kind: 'team', teamId: team.id } },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            expect(await entry()).toMatchObject({ state: 'admission_required' });
+            expect(await entry(await tokenFor(stranger.id))).toMatchObject({ state: 'admission_required' });
+            expect(await entry(await tokenFor(requester.id))).toMatchObject({ state: 'unavailable', reason: 'seat_pending' });
+        } finally {
+            await app.close();
+        }
+    });
+
     it('projects an immutable Team target from current Team and Home policy in one server owner', async () => {
         const team = await db.team.create({
             data: {

@@ -17,6 +17,7 @@ import { hasActiveTeamPlan } from "./teamGrowth";
 import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { isSeatedTeamRole } from "./effectiveMembership";
 import { acquireTeamMutationLockInTx } from "../actorContext";
+import { applyReadyDirectorySourceFactsForAccountInTx } from "../directory/directoryProjectionRepository";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { mintSessionAccessStartsAt, sessionHistoryAccessOf } from "./sessionHistory";
 import {
@@ -441,10 +442,11 @@ async function assertTeamSeatRequestStillFitsInTx(
             provisionedIdentity: { select: { id: true } },
             identityConnectionManagement: { select: { teamIdentityConnectionId: true } } },
     });
+    let directorySourceId: string | null = null;
     if (request.provisionedIdentityId !== null) {
         const identity = await tx.teamProvisionedIdentity.findUnique({
             where: { id: request.provisionedIdentityId },
-            select: { id: true, teamId: true, boundAccountId: true, state: true, teamMembershipId: true,
+            select: { id: true, teamId: true, directorySourceId: true, boundAccountId: true, state: true, teamMembershipId: true,
                 source: { select: { state: true } } },
         });
         if (identity?.teamId !== teamId || identity.boundAccountId !== accountId
@@ -453,6 +455,7 @@ async function assertTeamSeatRequestStillFitsInTx(
             || (existing && existing.provisionedIdentity?.id !== identity.id)) {
             throw new TeamSeatAdmissionRefusedError("team_seat_admission_unavailable");
         }
+        directorySourceId = identity.directorySourceId;
     }
     if (request.teamIdentityConnectionId !== null) {
         const connection = await tx.teamIdentityConnection.findUnique({
@@ -463,13 +466,13 @@ async function assertTeamSeatRequestStillFitsInTx(
             throw new TeamSeatAdmissionRefusedError("team_seat_admission_unavailable");
         }
     }
-    if (!existing) return null;
+    if (!existing) return { existing: null, directorySourceId };
     const joins = existing.role === "guest" && existing.status === "active";
     const returns = existing.role === requestedRole && existing.status === "suspended";
     if (existing.account.status !== "active" || (!joins && !returns)) {
         throw new TeamSeatAdmissionRefusedError("team_seat_admission_unavailable");
     }
-    return { id: existing.id, joins };
+    return { existing: { id: existing.id, joins }, directorySourceId };
 }
 
 /** Asked before a seat is charged: throws `TeamSeatAdmissionRefusedError` when its person could not take it now. */
@@ -478,7 +481,7 @@ export async function assertTeamSeatRequestCanJoinInTx(
 ): Promise<void> {
     const request = await tx.teamSeatRequest.findUnique({ where: { id: input.requestId } });
     // Another confirmation of the same request may have finished meanwhile.
-    if (request?.status !== "pending_confirmation" || await assertTeamSeatRequestStillFitsInTx(tx, request)) return;
+    if (request?.status !== "pending_confirmation" || (await assertTeamSeatRequestStillFitsInTx(tx, request)).existing) return;
     const refusal = await assertTeamCanGrowInTx(tx, {
         teamId: request.teamId, env: input.env, role: request.requestedRole, countPending: false, now: await readTransactionDatabaseTime(tx),
     });
@@ -526,7 +529,7 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
     if (request.provisionedIdentityId !== null && request.teamIdentityConnectionId !== null) {
         throw new Error("team_seat_request_source_conflict");
     }
-    const existing = await assertTeamSeatRequestStillFitsInTx(tx, request);
+    const { existing, directorySourceId } = await assertTeamSeatRequestStillFitsInTx(tx, request);
     let membershipId: string;
     if (existing) {
         if (existing.joins) {
@@ -571,6 +574,11 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
         where: { id: request.id, status: "pending_confirmation" }, data: { status: "confirmed" },
     });
     if (confirmed.count !== 1) throw new Error("team_seat_request_not_ready");
-    await publishTeamChangedInTx(tx, { teamId: input.teamId, additionalAccountIds: [input.accountId] });
+    const directoryProjection = directorySourceId === null ? null : await applyReadyDirectorySourceFactsForAccountInTx(tx, {
+        sourceId: directorySourceId, teamId: input.teamId, accountId: input.accountId,
+    });
+    if (!directoryProjection?.published) {
+        await publishTeamChangedInTx(tx, { teamId: input.teamId, additionalAccountIds: [input.accountId] });
+    }
     return { outcome: "confirmed", membershipId };
 }

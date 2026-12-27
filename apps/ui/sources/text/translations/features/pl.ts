@@ -20828,6 +20828,7 @@ const polish: TeamsTranslationRoot = {
                 seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `To miejsce jest opłacone do ${date}.` : `Miejsca (${count}) są opłacone do ${date}.`,
                 nextBill: ({ amount }: { amount: string }) => `Następny rachunek to ${amount}.`,
                 joinAgain: 'Można dołączyć ponownie, logując się. Aby temu zapobiec, zawieś tę osobę.',
+                directoryCanRejoin: 'Katalog może ponownie dodać tę osobę, więc zawieś ją, aby temu zapobiec.',
                 kept: "Sesje i wiadomości, które napisała, zostają na miejscu.",
             },
             filterLabel: 'Pokaż',

@@ -16,6 +16,8 @@ import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { TeamInvitationAcceptResultV1Schema, TeamInvitationPreviewResultV1Schema } from '@happier-dev/protocol/teams';
 import { parseToken } from '@/utils/auth/parseToken';
 import { t } from '@/text';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 
 // These handlers answer only HTTP boundary requests. Internal discovery,
@@ -1377,6 +1379,38 @@ describe('TeamAuthEntrySurface', () => {
         // the Home publishes it as a runtime purpose rather than leaving the
         // joiner to guess it from the address.
         expect(screen.getTextContent()).toContain(t('teams.join.personalHomeNotice'));
+    });
+
+    it('reopens the Team after a waiting seat is confirmed on its Home', async () => {
+        authorityFetch.mockImplementation(async () => Response.json({
+            v: 1, state: 'unavailable', scope: { kind: 'team' }, reason: 'seat_pending', autoRedirect: null,
+        }));
+        const onContinue = vi.fn();
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                teamId="team-1"
+                target={target}
+                accountScope={{ serverId: homeId, accountId: 'account-1' }}
+                onContinue={onContinue}
+                onRecoverIdentity={() => {}}
+                onSelectAction={() => {}}
+            />,
+        );
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle')));
+
+        authorityFetch.mockImplementation(async () => Response.json({
+            v: 1, state: 'already_member', scope: { kind: 'team' }, autoRedirect: null,
+            home: { serverId: 'srv_team-home', displayName: 'Acme Home', storageMode: 'plain' },
+            account: { firstName: 'Ada', lastName: null, username: null, avatarUrl: null },
+            team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+            actions: [{ kind: 'continue' }],
+        }));
+        await act(async () => {
+            publishHomeAccountChangeWake('srv_team-home', {
+                t: 'account-change', changeKinds: ['account'], entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            }, 'socket');
+        });
+        await waitForHomeGovernance(() => expect(onContinue).toHaveBeenCalledOnce());
     });
 
     it.each([

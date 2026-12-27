@@ -20813,6 +20813,7 @@ const catalan: TeamsTranslationRoot = {
                 seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `La seva plaça està pagada fins al ${date}.` : `Les seves ${count} places estan pagades fins al ${date}.`,
                 nextBill: ({ amount }: { amount: string }) => `La teva propera factura és de ${amount}.`,
                 joinAgain: 'Pot tornar a unir-s’hi iniciant la sessió. Suspèn la persona per impedir-ho.',
+                directoryCanRejoin: 'El directori pot tornar a afegir aquesta persona, així que suspèn-la per impedir-ho.',
                 kept: "Les sessions i els missatges que ha escrit es queden on són.",
             },
             filterLabel: 'Mostra',

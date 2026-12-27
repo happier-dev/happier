@@ -20696,6 +20696,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                 seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `其席位已付費至 ${date}。` : `這 ${count} 個席位已付費至 ${date}。`,
                 nextBill: ({ amount }: { amount: string }) => `你的下次帳單為 ${amount}。`,
                 joinAgain: '對方重新登入即可再次加入。若要阻止，請將其暫停。',
+                directoryCanRejoin: '目錄可能會重新加入這個人，若要阻止，請暫停其存取權限。',
                 kept: "其寫下的工作階段與訊息保留在原處。",
             },
             filterLabel: '顯示',

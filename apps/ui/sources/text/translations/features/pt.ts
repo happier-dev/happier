@@ -20785,6 +20785,7 @@ const portuguese: TeamsTranslationRoot = {
                 seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `O lugar está pago até ${date}.` : `Os ${count} lugares estão pagos até ${date}.`,
                 nextBill: ({ amount }: { amount: string }) => `A sua próxima fatura é de ${amount}.`,
                 joinAgain: 'Pode voltar a entrar iniciando sessão. Suspenda a pessoa para o impedir.',
+                directoryCanRejoin: 'O diretório pode voltar a adicionar esta pessoa, por isso suspenda-a para o impedir.',
                 kept: "As sessões e as mensagens que escreveu ficam onde estão.",
             },
             filterLabel: 'Mostrar',
