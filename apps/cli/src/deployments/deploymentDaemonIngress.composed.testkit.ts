@@ -16,7 +16,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { DeploymentSocketHomeFixture } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
-import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
+import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent, type MachineRpcAdmissionBoundary } from '@/api/machine/machineRpcAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createHostActionOperationRuntime, registerActionOperationRpcHandlers } from '@/daemon/actionOperations';
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
@@ -109,6 +109,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         | 'deploymentTemplateInstantiate' | 'prepareDeploymentTemplateInstantiation'>;
     projectManagedServices?: NonNullable<NonNullable<Parameters<typeof registerDaemonLocalServicesMachineRpcHandlers>[1]>['projectManagedServices']>;
     managedMachineAction?: ActionExecutorDeps['managedMachineAction'];
+    readOwnerShareCustody?: MachineRpcAdmissionBoundary['readOwnerShareCustody'];
     createExternalActionExecutor?(input: Readonly<{
         credentials: ReturnType<typeof readS0ControllerCredentials>;
         controllerCredentials: ReturnType<typeof readS0ControllerCredentials>;
@@ -123,10 +124,12 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     /** This fixture runs the actual native effects on a disposable Linux Machine. */
     nativeDomainSetup?: boolean;
     nativeBoundary?: EnrollmentJourneyNativeBoundary;
+    sessionSpawnDirectTargetTransport?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['sessionSpawnDirectTargetTransport'];
     isolationWorkspace?: Readonly<{ rootId: string; path: string }>;
     isolationReadinessSystem?: AgentIsolationReadinessSystem;
     /** A guest with an unavailable optional roles receiver exercises enrollment recovery. */
     installRolesReceiver?: boolean;
+    publishInstallationPublicKey?: boolean;
     /** Support published only by compositions that install the corresponding handlers. */
     operationProtocolCapabilities?: import('@happier-dev/protocol/machines/operationProtocolCapabilitiesV1').MachineOperationProtocolCapabilitiesV1;
     configureRpc?(rpc: RpcHandlerManager, context: Readonly<{
@@ -215,6 +218,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             externalActionMachineRequestPrivateKey: home.keys.secretKey,
             workflowAcceptedAuthorizationCurrentness,
             runActionOperation: actionOperations.runActionOperation,
+            sessionSpawnDirectTargetTransport: input.sessionSpawnDirectTargetTransport,
             deploymentAction: deployment?.deploymentAction,
             deploymentTelemetrySet: deployment?.deploymentTelemetrySet,
             deploymentBackupAction: deployment?.deploymentBackupAction,
@@ -285,6 +289,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
             machineId: home.machineId,
             resolveCustodianAccountId: async () => home.accountId,
+            ...(input.readOwnerShareCustody ? { readOwnerShareCustody: input.readOwnerShareCustody,
+                resolveHomeServerIdentityId: async () => home.serverId } : {}),
             resolveInstallationId: () => home.installationId,
             ...(input.readAgentIsolation ? { readAgentIsolation: input.readAgentIsolation, resolveHomeServerIdentityId: async () => home.serverId } : {}),
             verifyMachineAdmission: admission => verifyMachineRpcAdmissionCurrent({
@@ -355,8 +361,10 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         },
     });
     const receivedMethods: string[] = [];
-    const isolationMachine = input.isolationWorkspace || input.installRolesReceiver === true ? await runWithServerHttpBaseUrl(home.baseUrl, async () => {
-        const api = await ApiClient.create(credentials);
+    const isolationMachine = input.isolationWorkspace || input.installRolesReceiver === true || input.publishInstallationPublicKey ? await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+        // The raw receiver skips the enrolled daemon's on-disk registration. The fixture
+        // can open its existing publication with the owning Account's sign-in.
+        const api = await ApiClient.create(input.publishInstallationPublicKey ? readS0ControllerCredentials(home) : credentials);
         const machine = await api.getMachine(home.machineId);
         if (!machine) throw new Error('S0 requires this same enrolled Machine publication');
         return machine;
@@ -385,7 +393,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
                 isContentCurrent: () => true, retireAndRefreshContent: async () => {}, notifyMetadataChanged() {},
             }, mutation) };
     };
-    const roles = isolationMachine && input.installRolesReceiver !== false ? createMachineRolesRuntime({
+    const roles = isolationMachine && (input.installRolesReceiver ?? Boolean(input.isolationWorkspace)) ? createMachineRolesRuntime({
         port: captureMetadataPort(), readPluginCatalog: () => machineRoleCatalogFromPluginsV1(
             (pluginReloadController.getState().activeRegistry?.contributes.machineRoles ?? [])
                 .map(entry => ({ pluginId: entry.pluginId, declaration: entry.definition }))),
@@ -524,6 +532,15 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         await publishMachineOperationProtocolCapabilitiesOnSocket({ socket: machineSocket, machineId: home.machineId,
             capabilities: { sessionInputAdmission: { protocolVersions: [1] }, ...input.operationProtocolCapabilities, externalActionExecutionAuthorization:
                 CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1.externalActionExecutionAuthorization } });
+        if (input.publishInstallationPublicKey) {
+            const metadata = readMetadata();
+            if (metadata.status !== 'ready') throw new Error('Expected the enrolled Machine metadata');
+            const written = await captureMetadataPort().compareAndSwap({
+                metadata: { ...metadata.metadata, installationPublicKey: encodeBase64(home.keys.publicKey, 'base64url') },
+                expectedMetadataVersion: metadata.metadataVersion,
+            });
+            expect(written).toMatchObject({ status: 'applied' });
+        }
         // This raw process boundary stands in for ApiMachineClient, including
         // its authenticated alive publication. Registration alone is not an
         // online observation for a newly enrolled (initially inactive) row.

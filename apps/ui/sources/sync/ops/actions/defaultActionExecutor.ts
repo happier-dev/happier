@@ -5339,6 +5339,29 @@ function deferActionPort<T>(create: () => T): () => T {
     machineSetupRemove: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.remove', ...args }),
     machineSetupUpdatesApply: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.updates.apply', ...args }),
     machineSetupUpdatesRollout: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.updates.rollout', ...args }),
+    machinePresetOpen: async ({ presets, expectedTeamId, signal }) => {
+      if (!accountContext || !expectedTeamId) return [];
+      const [{ captureManagedMachinePresetE2eeCustodyV1 }, {
+        MACHINE_PRESET_TEAM_KEY_PENDING, selectAdmittedMachinePresetReadProjectionV1,
+      }] = await Promise.all([
+        import('@/sync/ops/machines/managedMachinePresetCustody'),
+        import('@happier-dev/protocol/machines/managed/managedMachinePresetV1'),
+      ]);
+      const custody = await captureManagedMachinePresetE2eeCustodyV1({ account: accountContext, signal });
+      if (!custody) return [];
+      try {
+        return await Promise.all(presets.flatMap(preset => {
+          if ('machine' in preset || preset.contentEncryptionMode !== 'e2ee') return [];
+          const projection = selectAdmittedMachinePresetReadProjectionV1(preset, custody.accountId);
+          if (projection === MACHINE_PRESET_TEAM_KEY_PENDING) return [];
+          return [Promise.resolve(custody.open({ presetId: preset.id, mode: 'e2ee', projection, expectedTeamId }))
+            .then(content => content ? { kind: 'opened' as const, presetId: preset.id, content }
+              : { kind: 'unavailable' as const, presetId: preset.id, code: 'credential_unavailable' as const })];
+        }));
+      } finally {
+        custody.dispose();
+      }
+    },
     machinePresetArchive: async (args) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       if (!accountContext.serverIdentityId) return { ok: false, errorCode: 'server_identity_unavailable', error: 'server_identity_unavailable' };

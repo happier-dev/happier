@@ -1822,8 +1822,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           ...(authorization ? { authorization } : { token: input.token }) });
       },
     }),
-    machinePresetOpen: async ({ presets, context: actionContext, signal }) => await openCliMachinePresetsForRequester({
-      presets, context: actionContext, token: input.token, credentials: input.credentials, serverUrl: serverHttpBaseUrl,
+    machinePresetOpen: async ({ presets, expectedTeamId, context: actionContext, signal }) => await openCliMachinePresetsForRequester({
+      presets, expectedTeamId, context: actionContext, token: input.token, credentials: input.credentials, serverUrl: serverHttpBaseUrl,
       ...(signal ? { signal } : {}) }),
     machinePresetAction: async ({ actionId, input: actionInput, context: actionContext, signal }) => {
       const unavailable = await qualifiedHomeActionFailure({ actionId, homeId: actionInput.homeId, context: actionContext, signal });

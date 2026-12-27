@@ -20,6 +20,7 @@ export async function openCliMachinePresetsForRequester(
   params: Readonly<{
     presets: readonly (ManagedMachinePresetV1 | ManagedOpaquePresetReadV1)[];
     context: ActionExecutorContext;
+    expectedTeamId?: string;
     token: string;
     credentials: StoredCredentials | undefined;
     serverUrl: string;
@@ -61,7 +62,7 @@ export async function openCliMachinePresetsForRequester(
         const projection = 'machine' in preset ? preset.presetContent
           : selectAdmittedMachinePresetReadProjectionV1(preset, requesterAccountId);
         if (projection === MACHINE_PRESET_TEAM_KEY_PENDING) return unavailable(id, projection);
-        const content = await open(id, projection);
+        const content = await open(id, projection, params.expectedTeamId);
         return content ? { kind: 'opened', presetId: id, content } : unavailable(id, 'credential_unavailable');
       })), params.signal);
   } catch (error) {

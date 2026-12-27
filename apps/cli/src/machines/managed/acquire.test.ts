@@ -1655,6 +1655,7 @@ async function createTeamMemberE2eePresetCarrier(input: Readonly<{
     replayed?: boolean;
     /** The owner's own preset: its content names no Team. */
     personal?: boolean;
+    requestedLaunchName?: string;
 }>) {
     const memberKey = new Uint8Array(32).fill(17);
     const memberPublicKey = tweetnacl.box.keyPair.fromSecretKey(memberKey).publicKey;
@@ -1677,6 +1678,7 @@ async function createTeamMemberE2eePresetCarrier(input: Readonly<{
     const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'e2ee',
         projection: projectManagedMachinePresetForRecipientV1({ content: stored.content, recipients: stored.recipients,
             recipientAccountId: 'team-member' }), accountId: 'team-member', accountKey: memberKey, enrollmentIdentity,
+        launchName: input.requestedLaunchName,
         randomBytes: length => new Uint8Array(length).fill(10) });
     if (!presetContentOverride) throw new Error('Could not seal fixture acquire override');
     const custodianAccountId = input.custodianAccountId ?? 'team-member';
@@ -2742,7 +2744,7 @@ describe('opaque managed preset admission', () => {
         expect(calls.some(url => url.endsWith('/controller/context'))).toBe(true);
         expect(native.effects()).toBe(0);
     });
-    it('opens a Team member E2EE snapshot at admission, validates it locally, and keeps native reports structural', async () => {
+    it.each(['unchanged', 'changed'] as const)('uses the admitted Team E2EE preset and keeps native reports structural (%s)', async homeSnapshot => {
         const homeId = 'srv_12345678901234567890123456789012';
         const privateLaunchName = 'Private Team member launch name';
         const privateCrabboxLaunch = { backendId: 'local-container', transport: 'direct', namespace: 'private-team-namespace',
@@ -2753,6 +2755,7 @@ describe('opaque managed preset admission', () => {
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ ...originAuthorization(homeId, 'team-e2ee-request'), binding: {
             ...originAuthorization(homeId, 'team-e2ee-request').binding,
             accountId: 'team-member', custodianAccountId: 'owner', accountEncryptionMode: 'e2ee',
+            ...(homeSnapshot === 'changed' ? { managedAcquireDelegation: true } : {}),
         } });
         // The provider's native Actions are intentionally unavailable to the
         // plugin surface. They can run only if the opened preset path issues
@@ -2779,8 +2782,13 @@ describe('opaque managed preset admission', () => {
         });
         const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'team-e2ee-managed-acquire',
             launch: { provider: crabboxProvider, schemaVersion: 1,
-                name: privateLaunchName, choices: privateCrabboxLaunch }, allocation: 'unsubmitted', custodianAccountId: 'owner' });
+                name: privateLaunchName, choices: privateCrabboxLaunch }, allocation: 'unsubmitted', custodianAccountId: 'owner',
+            ...(homeSnapshot === 'changed' ? { requestedLaunchName: 'Requested guest name' } : {}) });
         const ownerRecipient = await createAccountResourceRecipientFixture(homeId, 'owner', carrier.custodianKey);
+        const replacement = await createTeamMemberE2eePresetCarrier({ homeId, machineId: carrier.admission.machine.id,
+            launch: { provider: crabboxProvider, schemaVersion: 1, name: 'Different saved definition',
+                choices: { ...privateCrabboxLaunch, namespace: 'different-team-namespace' } }, allocation: 'unsubmitted', custodianAccountId: 'owner' });
+        const shareAdmissions: string[] = [];
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: { teams: { enabled: true } },
             capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
         let retained = carrier.admission.machine;
@@ -2820,7 +2828,13 @@ describe('opaque managed preset admission', () => {
             if (path.endsWith('/presets/recipient-census')) {
                 return { status: 200, data: { kind: 'refused', code: 'credential_unavailable' } };
             }
-            if (path.endsWith('/admit')) return { status: 200, data: carrier.admission };
+            if (path.endsWith('/presets/get') && homeSnapshot === 'changed') return { status: 200, data: { kind: 'found', preset: {
+                id: carrier.acquisition.selection.id, homeId, revision: carrier.acquisition.selection.revision, controller,
+                owner: { kind: 'team', teamId: 'team-a' }, contentEncryptionMode: 'e2ee', teamAcquireDelegated: true, ...carrier.admission.presetContent,
+            } } };
+            if (path.endsWith('/admit')) return { status: 200, data: homeSnapshot === 'unchanged' ? carrier.admission : {
+                ...carrier.admission, presetContent: replacement.admission.presetContent, presetContentOverride: undefined,
+            } };
             if (path.endsWith('/submit')) {
                 retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } };
@@ -2878,6 +2892,14 @@ describe('opaque managed preset admission', () => {
                 actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }), externalActionExecutionAuthorization: authorization,
                 externalActionTarget: root.binding.target,
                 operationAcceptance: { operationId: 'team-e2ee-operation', accept(value) { accepted.push(value); } },
+                ...(homeSnapshot === 'changed' ? {
+                    originalActionEnvelope: ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: root.binding.requestId,
+                        target: root.binding.target, input: carrier.acquisition }),
+                    admitOpenedManagedPresetShare: async (id, preset) => {
+                        expect(preset).toMatchObject({ id, owner: { kind: 'team', teamId: 'team-a' } });
+                        if (id) shareAdmissions.push(id);
+                    },
+                } : {}),
                 operationOwnerUpdate: { update() {} } },
         }).catch((error: unknown) => error);
         expect(failure, failure instanceof Error ? failure.stack + ' ' + JSON.stringify(failure) : String(failure))
@@ -2894,8 +2916,11 @@ describe('opaque managed preset admission', () => {
                 reportKinds: ['bound', 'bound'] });
         expect(reportBodies).toContainEqual(expect.objectContaining({ result: expect.objectContaining({ kind: 'bound' }) }));
         expect(homeBodies.filter(body => (body as { path: string }).path.includes('/preset'))).toEqual(
-            reportBodies.map(() => ({ path: 'https://home.example/v1/machines/presets/recipient-census',
-                body: { homeId, managedId: retained.id } })));
+            [...(homeSnapshot === 'changed' ? [{ path: 'https://home.example/v1/machines/presets/get',
+                body: { homeId, id: carrier.acquisition.selection.id } }] : []),
+            ...reportBodies.map(() => ({ path: 'https://home.example/v1/machines/presets/recipient-census',
+                body: { homeId, managedId: retained.id } }))]);
+        expect(shareAdmissions).toEqual(homeSnapshot === 'changed' ? [carrier.acquisition.selection.id] : []);
         expect(reportBodies.every(report => !Object.hasOwn(report as object, 'presetRecipients'))).toBe(true);
         expect(JSON.stringify(homeBodies)).not.toContain(privateLaunchName);
         expect(JSON.stringify(homeBodies)).not.toContain(privateCrabboxLaunch.namespace);
@@ -2913,6 +2938,8 @@ describe('opaque managed preset admission', () => {
         const opened = report === undefined ? null : openManagedMachinePresetContentV1({ presetId: carrier.admission.machine.preset.id,
             mode: carrier.admission.machine.preset.contentEncryptionMode, content: report.presetContent,
             recipients: carrier.admission.presetContent.recipients, accountId: 'owner', accountKey: carrier.custodianKey });
+        expect(opened?.launch).toMatchObject({ name: homeSnapshot === 'changed' ? 'Requested guest name' : 'Crabbox',
+            choices: privateCrabboxLaunch });
         expect(opened?.nativeResult).toMatchObject({ kind: 'bound', resource: { value: privateCrabboxResource } });
 
         // A later custodian Inspect is its own signed request. Home's retained

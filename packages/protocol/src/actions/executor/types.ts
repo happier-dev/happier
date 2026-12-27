@@ -808,6 +808,12 @@ export type ActionExecutorContext = Readonly<{
   recordActionStartDiagnostic?: (event: import('./actionStartDiagnostics.js').ActionStartDiagnosticV1) => void;
   /** Host-only observation of this invocation entering preparation or dispatch. */
   reportActionEffectDispatch?: (dispatched: boolean) => void;
+  /** Deferred Team preset acquire and creator lifecycle use the installed controller's own record. */
+  admitOpenedManagedPresetShare?: (
+    originatingPresetId: string | undefined,
+    preset: Pick<import('../../machines/managed/managedMachinePresetV1.js').ManagedMachinePresetV1, 'id' | 'owner'> | null,
+    readOwnerRecord: () => Promise<import('../../teams/itemShareRecordV1.js').ItemSharesV1 | null>,
+  ) => Promise<void>;
   /** Host-captured Account identity for this invocation; never Action input or RPC authority. */
   expectedAccountId?: string;
   /** Host-stamped when the calling page's code came from another person's Machine (null: nobody knows which). It only
@@ -4353,6 +4359,7 @@ export type ActionExecutorDeps = Readonly<{
       import('../../machines/managed/managedMachinePresetV1.js').ManagedMachinePresetV1
       | import('../../machines/managed/actionsV1.js').ManagedOpaquePresetReadV1
     )[];
+    expectedTeamId?: string;
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<readonly import('../../machines/managed/managedMachinePresetV1.js').ManagedMachinePresetOpenedContentV1[]>;

@@ -1362,6 +1362,36 @@ describe("Machine preset relational owner", () => {
         expect(await db.managedMachine.count({ where: { presetId: definition.id } })).toBe(0);
     });
 
+    it.each(['e2ee', 'plain'] as const)('restores a Team preset with the correct delegation setting for a %s owner', async mode => {
+        const homeId = await getOrCreateServerIdentityId();
+        const accountId = `preset-archive-owner-${mode}`;
+        const keyPair = tweetnacl.box.keyPair();
+        await db.account.create({ data: { id: accountId, encryptionMode: mode,
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(keyPair.publicKey) : {}) } });
+        const team = await db.team.create({ data: { name: 'Archived Team preset' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'admin' } });
+        const controller = await seedCurrentProvisioner(accountId, homeId);
+        const id = `preset-archive-${mode}`;
+        const target = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
+        const content = { v: 1 as const, name: 'Archive this preset', launch };
+        const sealed = mode === 'e2ee' ? await (async () => {
+            await enrollPresetAccounts(accountId);
+            const census = await readReadyPresetRecipientCensus(accountId, target);
+            return await sealManagedMachinePresetContentV1({ presetId: id, mode, homeId, actor: null, teamId: team.id,
+                content, recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
+        })() : sealManagedMachinePresetContentV1({ presetId: id, mode, content });
+        const created = await requestPreset(accountId, 'create', { ...target, id, teamAcquireDelegated: true,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, contentEncryptionMode: mode, ...sealed });
+        expect(created.json()).toMatchObject({ kind: 'saved', preset: { revision: 0, teamAcquireDelegated: true } });
+
+        const archived = await requestPreset(accountId, 'archive', { homeId, id, expectedRevision: 0 });
+        const restored = await requestPreset(accountId, 'restore', { homeId, id, expectedRevision: 1 });
+        expect(archived.json()).toMatchObject({ kind: 'saved', preset: { revision: 1, archivedAt: expect.any(Number) } });
+        expect(restored.json()).toMatchObject({ kind: 'saved', preset: { revision: 2 } });
+        expect(Boolean(archived.json().preset.teamAcquireDelegated)).toBe(mode === 'plain');
+        expect(Boolean(restored.json().preset.teamAcquireDelegated)).toBe(mode === 'plain');
+    });
+
     it('repairs a late Team member on the retained snapshot key after the source key has changed', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const owner = 'preset-late-snapshot-owner';

@@ -2985,7 +2985,7 @@ describe('composed CLI managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
-    it('tells an encrypted member that a Team Preset has no encrypted start when its computer refuses the share', async () => {
+    it("keeps the computer's owner-share refusal for a delegated acquire", async () => {
         const selected = await fixture(true);
         const requester = await fixture(true, 'e2ee');
         const team = await db.team.create({ data: { name: 'Encrypted member Team' } });
@@ -3029,8 +3029,7 @@ describe('composed CLI managed Action origination', () => {
             const refused = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
                 headers: { authorization: `Bearer ${requester.token}` },
                 payload: { v: 1, machineId: target.machineId, envelope, executionAuthorization: authorization } });
-            expect(refused.json()).toMatchObject({ code: 'pq_account_foreign_machine',
-                failureCause: { nativeErrorReason: 'team_preset_encrypted_account' } });
+            expect(refused.json()).toMatchObject({ code: 'machine_owner_share_required' });
         } finally { await instance.close(); }
     });
 

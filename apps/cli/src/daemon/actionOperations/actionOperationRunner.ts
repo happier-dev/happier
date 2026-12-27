@@ -1,5 +1,5 @@
 import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
-import { isMachineSetupCombinedActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isMachineSetupCombinedActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1, MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { randomUUID } from 'node:crypto';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
@@ -845,13 +845,20 @@ export function createActionOperationRunner(deps: Readonly<{
     return await invoke(operationId, cancellation);
   };
 
-  /** The person's own running Environment read on this installation, as its start was signed. */
-  const isOwnRunningEnvironmentRead = (scope: ActionOperationQueryScope, operationId: string, installationId: string): boolean => {
+  const isOwnOperationWithoutMachineShare = (scope: ActionOperationQueryScope, operationId: string,
+    installationId: string, purpose: 'get' | 'list' | 'cancel'): boolean => {
+    const retained = deps.store.get(scope, operationId);
+    if (!retained) return false;
+    if (MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1.some(actionId => actionId === retained.actionId)) {
+      return deps.store.readRequesterWorkAttribution(operationId)?.installationId === installationId;
+    }
+    if (purpose === 'get') return false;
+    // The person's own running Environment read on this installation, as its start was signed.
     const started = active.get(operationId)?.authorization?.binding;
     const read = started?.deploymentReadAdmission;
     return !!started && !!read && !('access' in read && read.access !== 'read')
       && started.accountId === scope.accountId && started.machineId === scope.machineId
-      && started.installationId === installationId && deps.store.get(scope, operationId) !== null;
+      && started.installationId === installationId;
   };
 
   const cancellationTarget = (scope: ActionOperationQueryScope, operationId: string):
@@ -948,7 +955,7 @@ export function createActionOperationRunner(deps: Readonly<{
       return deps.store.get(scope, operationId);
     },
     requestCancellation,
-    isOwnRunningEnvironmentRead,
+    isOwnOperationWithoutMachineShare,
     claimServiceMoveStart(scope: ActionOperationQueryScope, requestId: string, input: ProjectServiceRelocateInputV1): ProjectServiceMoveStartClaimResultV1 {
       const snapshot = deps.store.findByRequestIdentity(scope, 'projects.service.relocate', requestId);
       const invocation = snapshot ? active.get(snapshot.operationId) : undefined;

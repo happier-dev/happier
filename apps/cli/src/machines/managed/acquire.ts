@@ -26,6 +26,8 @@ import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { executeManagedProvisionerDiscovery, qualifyManagedOpaquePresetProvisionerV1,
     readManagedOpaquePresetProvisionerV1, resolveRetainedMachineProvisioner, type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema, ManagedControllerContextOutputV1Schema, ManagedErrorV1Schema, ManagedGetOutputV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1, type ManagedAcceptedV1, type ManagedAcquireInputV1, type ManagedAdmissionOutputV1, type ManagedControllerCurrentnessV1, type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { readItemShares } from '@/api/client/readShareRecord';
+import { readManagedMachineFull } from './readManagedMachine';
 import { ManagedAdmissionInputV1Schema, isManagedPresetAcquireInputV1, managedWorkspaceAttachmentIdV1, ManagedControlAdmissionInputV1Schema, MANAGED_CONTROL_ACTION_IDS_V1, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh/shellQuote';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -50,7 +52,7 @@ import { retryHomeOperation, isRetryableHomeOperationError, REMOTE_HOME_ENROLLME
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { computeManagedNativeResourceIdentityCommitmentV1 } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { ManagedBootstrapCarrierV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -184,7 +186,7 @@ async function withManagedPresetDefinition<T>(input: ManagedMachineAcquisitionDr
     hydrator: ManagedPresetHydrator, read: (preset: ManagedMachinePresetV1,
         opened: ManagedMachinePresetContentV1, open: ManagedPresetDefinitionOpener) => Promise<T>, signal?: AbortSignal,
     admittedRoot?: ExternalActionExecutionAuthorizationV1['binding'], configuredPreset?: ManagedMachinePresetV1,
-    requireAccountAuthorship = false) {
+    requireAccountAuthorship = false, verifyPresetTeam = false) {
     const scoped = admittedRoot?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? admittedRoot.sessionPresetAcquisition : undefined;
     const snapshot = scoped?.admission;
     if (scoped?.admission && (!isDeepStrictEqual(scoped.selection, acquisition.selection)
@@ -193,13 +195,18 @@ async function withManagedPresetDefinition<T>(input: ManagedMachineAcquisitionDr
         : configuredPreset ?? await readManagedAcquirePreset(input, acquisition.selection, signal);
     if (preset.id !== acquisition.selection.id || preset.homeId !== acquisition.selection.homeId
         || preset.revision !== acquisition.selection.revision) throw new ManagedMachineControllerError('request_conflict');
-    return await hydrator.withPresetDefinition(preset, (opened, open) => read(preset, opened, open), signal, { requireAccountAuthorship });
+    return await hydrator.withPresetDefinition(preset, (opened, open) => read(preset, opened, open), signal, { requireAccountAuthorship, verifyPresetTeam });
 }
 
 type ManagedPresetPreparation = Readonly<{
     provisioner: MachineProvisionerContributionV1;
     open: ManagedPresetDefinitionOpener;
     configurationRevision: number;
+    admittedDefinition?: Readonly<{
+        mode: ManagedMachinePresetV1['contentEncryptionMode'];
+        recipients: ManagedMachinePresetV1['recipients'];
+        prepared: NonNullable<Awaited<ReturnType<typeof prepareManagedOpaquePresetAcquireV1>>>;
+    }>;
 }>;
 
 async function withManagedPresetPolicy(input: ManagedMachineAcquisitionDriverInput,
@@ -209,7 +216,14 @@ async function withManagedPresetPolicy(input: ManagedMachineAcquisitionDriverInp
     options: ManagedMachineExecutionOptions) {
     const admittedRoot = options.context?.externalActionExecutionAuthorization?.binding;
     const preparedPlacement = options.sessionPresetPlacement;
+    const admitOpenedManagedPresetShare = options.context?.admitOpenedManagedPresetShare;
+    const readOwnerRecord = () => readItemShares({
+        credentials: input.credentials, serverBaseUrl: input.serverUrl, signal: options.signal,
+    }, 'machine_preset');
+    let openedPreset = false;
     return await withManagedPresetDefinition(input, acquisition, hydrator, async (preset, opened, open) => {
+        openedPreset = true;
+        await admitOpenedManagedPresetShare?.(acquisition.selection.id, preset, readOwnerRecord);
         if (!opened.launch) throw new ManagedMachineControllerError('credential_unavailable');
         const provisioner = preparedPlacement?.provisioner ?? await qualifyManagedPresetAcquire(input, { launch: opened.launch });
         if (options.acquisitionMode === 'resource-bound') {
@@ -222,14 +236,21 @@ async function withManagedPresetPolicy(input: ManagedMachineAcquisitionDriverInp
             options.onLocalSessionPlacement?.(placement, opened.projectFiles);
         }
         const prepared = await prepareManagedOpaquePresetAcquireV1({ content: preset.content,
-            override: acquisition.presetContentOverride, provisioner, open });
+            override: acquisition.presetContentOverride, provisioner,
+            open: content => sameStrictJsonValue(content, preset.content) ? opened : open(content) });
         if (!prepared) throw new ManagedMachineControllerError('credential_unavailable');
         const { category: _category, ...policy } = resolveMachineRetentionPolicyV1({ billing: provisioner.billing,
             nativeCapabilities: provisioner.retention, presetOverride: preset,
             ...((admittedRoot?.sessionPresetAcquisition?.admission?.delegated ?? delegated) ? {} : { machineOverride: { retention: acquisition.retention,
                 wakeOnAcceptedMessage: acquisition.wakeOnAcceptedMessage } }) });
-        return await accept(policy, { provisioner, open, configurationRevision: preset.configurationRevision ?? 0 });
-    }, options.signal, admittedRoot, options.configuredPreset, options.context?.authority === 'account_automation');
+        return await accept(policy, { provisioner, open, configurationRevision: preset.configurationRevision ?? 0,
+            ...(admitOpenedManagedPresetShare ? { admittedDefinition: { mode: preset.contentEncryptionMode,
+                recipients: preset.recipients, prepared } } : {}) });
+    }, options.signal, admittedRoot, options.configuredPreset, options.context?.authority === 'account_automation',
+        admitOpenedManagedPresetShare !== undefined).catch(async error => {
+        if (!openedPreset) await admitOpenedManagedPresetShare?.(acquisition.selection.id, null, readOwnerRecord);
+        throw error;
+    });
 }
 
 async function openManagedPresetAdmissionWithHydrator(params: Readonly<{
@@ -256,6 +277,14 @@ async function openManagedPresetAdmissionWithHydrator(params: Readonly<{
         || (admission.replayed && preparation !== undefined
             && admission.machine.preset.configurationRevision === preparation.configurationRevision);
     if (!matchesRevision) throw new ManagedMachineControllerError('request_conflict');
+    const definition = preparation?.admittedDefinition;
+    if (definition && admission.machine.preset.contentEncryptionMode !== definition.mode) throw new ManagedMachineControllerError('request_conflict');
+    // Once submitted, a replay needs the retained snapshot's native progress.
+    if (definition && (!admission.replayed || admission.machine.allocation === 'unsubmitted')) {
+        const { content, opened } = definition.prepared;
+        params.hydrator.retainOpenedSnapshot(admission.machine, content, definition.recipients, opened);
+        return params.hydrator.normalize(admission.machine);
+    }
     const heldOpen = preparation ? (content: Parameters<ManagedPresetDefinitionOpener>[0]) =>
         preparation.open(content, admission.presetContent.recipients) : undefined;
     const saved = params.requireAccountAuthorship && !preparation
@@ -323,7 +352,8 @@ export type ManagedMachineExecutionOptions = Readonly<{
     /** Original admitted Workflow continuation on its ordinary enrolled Machine. */
     runCreationContinuation?: (input: Readonly<{ machine: ManagedMachineV1; projectFiles?: SessionProjectFilesV1 }>) => Promise<void>;
     sessionPresetPlacement?: ActionExecutorContext['sessionCreationPresetPlacement'];
-    runEnvironmentSetup?: (input: Readonly<{ machine: ManagedMachineFullV1; isCurrent(): Promise<boolean> }>) => Promise<ManagedMachineV1>;
+    runEnvironmentSetup?: (input: Readonly<{ machine: ManagedMachineFullV1; context: ActionExecutorContext | undefined;
+        isCurrent(): Promise<boolean> }>) => Promise<ManagedMachineV1>;
     /** Content-free installed Account socket; every wake re-reads the signed row. */
     subscribeEnvironmentSetupChanges?: (callbacks: Readonly<{ onChange(): void; onError(error: unknown): void }>) => Promise<{ dispose(): void | Promise<void> }>;
 }>;
@@ -1457,6 +1487,24 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             const parsed = ManagedMachineActionInputSchemasV1[action].parse(body);
             const review = 'selection' in parsed ? resolveManagedAcquireReviewV1(ManagedAcquireInputV1Schema.parse(parsed)) : parsed;
             const hydrator = createManagedPresetHydrator(input);
+            const admitPresetShare = options.context?.admitOpenedManagedPresetShare;
+            if (admitPresetShare && 'managedId' in parsed) {
+                const binding = options.context?.externalActionExecutionAuthorization?.binding;
+                const address = { homeId: parsed.homeId, managedId: parsed.managedId };
+                const current = parsed.homeId === input.homeId ? await readManagedMachineFull({ ...address,
+                    credentials: input.credentials, serverHttpBaseUrl: input.serverUrl, signal: options.signal,
+                }).catch(() => null) : null;
+                const presetId = current?.id === address.managedId && current.homeId === address.homeId
+                    && binding && current.enrollmentAccountId === binding.accountId && current.controller?.machineId === input.controller.machineId
+                    && current.controller.installationId === input.controller.installationId ? current.preset?.id : undefined;
+                const preset = presetId ? await readManagedAcquirePreset(input, { homeId: input.homeId, id: presetId }, options.signal)
+                    .then(preset => preset.homeId === address.homeId
+                        ? hydrator.withPresetDefinition(preset, async () => preset, options.signal, { verifyPresetTeam: true }) : null)
+                    .catch(() => null) : null;
+                await admitPresetShare(presetId, preset, () => readItemShares({
+                    credentials: input.credentials, serverBaseUrl: input.serverUrl, signal: options.signal,
+                }, 'machine_preset'));
+            }
             if (action === MANAGED_EXEC_ACTION_ID_V1) {
                 const request = ManagedMachineActionInputSchemasV1[action].parse(parsed);
                 const binding = options.context?.externalActionExecutionAuthorization?.binding;
@@ -1957,11 +2005,13 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         }
                         openedRequiresEnrollmentRead = machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser';
                         const opaqueMachine = hydrator.structural(machine);
+                        const { admitOpenedManagedPresetShare: _admitOpenedPreset, ...context } = options.context ?? {};
+                        const executionOptions = options.context?.admitOpenedManagedPresetShare ? { ...options, context } : options;
                         admittedExecutionOptions = !options.workflowRequesterToken && isManagedOpaquePresetMachineV1(opaqueMachine)
-                            ? withManagedOpaquePresetReview(options, { machine, opaqueMachine,
+                            ? withManagedOpaquePresetReview(executionOptions, { machine, opaqueMachine,
                                 parent: { actionId: action, input: acquisition },
                                 requestId: options.context?.actionRequestId ?? options.requestId })
-                            : options;
+                            : executionOptions;
                         return machine;
                     },
                     onAccepted: machine => {
@@ -1980,7 +2030,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     if (!enrolled.enrolledMachineId || !options.runEnvironmentSetup) throw new ManagedMachineControllerError('admission_unavailable');
                     const joined = enrolled;
                     try {
-                        enrolled = hydrator.normalize(await options.runEnvironmentSetup({ machine: joined,
+                        enrolled = hydrator.normalize(await options.runEnvironmentSetup({ machine: joined, context: admittedExecutionOptions.context,
                             isCurrent: async () => !options.signal?.aborted }));
                     }
                     catch (error) {

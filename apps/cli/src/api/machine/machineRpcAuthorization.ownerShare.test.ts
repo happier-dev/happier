@@ -7,6 +7,7 @@ import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
@@ -63,13 +64,14 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     const admitAction = (role: 'use' | 'manage' | undefined, receivingMachineAdmission: ReturnType<typeof stamp>,
         method: string = EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, actionBoundary: MachineRpcAdmissionBoundary = boundary,
         operationRead?: Readonly<{ admittedMachineTeamIds: string[] }>, startedByApiTokenId?: string,
-        operationActionId: string = ACTION_OPERATION_GET_ACTION_ID_V1) => {
+        operationActionId: string = ACTION_OPERATION_GET_ACTION_ID_V1,
+        managedAcquire?: Readonly<{ actionId: string; delegation?: true }>) => {
         const { homeId, machineId, installationId, accountId: custodianAccountId } = identity;
         const target = { kind: 'machine' as const, machineId };
         const principal = startedByApiTokenId
             ? { accountId: 'guest', authentication: { kind: 'terminal' as const, tokenEpoch: 1 }, authority: 'account_automation' as const }
             : { accountId: 'guest', authentication: { kind: 'account' as const, tokenEpoch: 1 }, authority: 'present_user' as const };
-        const actionId = startedByApiTokenId ? SESSION_SPAWN_NEW_ACTION_ID_V1 : operationRead ? operationActionId : MACHINE_CAPABILITIES_DETECT_ACTION_ID;
+        const actionId = managedAcquire?.actionId ?? (startedByApiTokenId ? SESSION_SPAWN_NEW_ACTION_ID_V1 : operationRead ? operationActionId : MACHINE_CAPABILITIES_DETECT_ACTION_ID);
         const envelope = operationRead
             ? { v: 2 as const, requestId: 'machine-share-test-action', target, requesterOperationRead: true as const,
                 payload: { t: 'encrypted' as const, c: 'sealed-operation-address' } }
@@ -88,6 +90,7 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
                         requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                         ...(startedByApiTokenId ? { startedByApiTokenId, accountEncryptionMode: 'plain' as const, restrictedTarget: true as const } : {}),
                         ...(operationRead ? { requesterOperationRead: true as const, ...operationRead } : {}),
+                        ...(managedAcquire?.delegation ? { managedAcquireDelegation: true as const } : {}),
                     },
                 },
             },
@@ -122,7 +125,7 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     // Reading or stopping one's own operation is signed without a role; the operation's own record picks what is answered.
     const readOwnOperation = (admittedMachineTeamIds: string[]) => admitAction(undefined, stamp('guest', 'use'), undefined, undefined, { admittedMachineTeamIds });
     expect(await readOwnOperation(['engineering'])).toMatchObject({ ok: true });
-    expect(await readOwnOperation(['another-team'])).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+    expect(await readOwnOperation(['another-team'])).toEqual({ ok: true, ownerShareUnlisted: true });
     // Finding and stopping one's own Environment read passes on only that the record doesn't name the person.
     const findOrStop = (actionId: string, admittedMachineTeamIds: string[], method?: string, metadataVersion?: number) => admitAction(undefined,
         { ...stamp('guest', 'use'), ...(metadataVersion === undefined ? {} : { metadataVersion }) }, method, undefined,
@@ -155,7 +158,14 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     expect(await change()).toBe('applied');
     applyPushedMetadata();
     expect(await admit('guest', 'use', ['engineering'])).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
-    expect(await readOwnOperation(['engineering'])).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+    expect(await readOwnOperation(['engineering'])).toEqual({ ok: true, ownerShareUnlisted: true });
+    const acquire = (actionId: string, delegation?: true, method?: string) =>
+        admitAction('use', stamp('guest', 'use'), method, undefined, undefined, undefined, undefined, { actionId, delegation });
+    expect(await acquire(MANAGED_ACQUIRE_ACTION_ID_V1, true)).toEqual({ ok: true, ownerShareUnlisted: true });
+    expect(await acquire(MANAGED_ACQUIRE_ACTION_ID_V1)).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+    expect(await acquire(MACHINE_CAPABILITIES_DETECT_ACTION_ID, true)).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+    expect(await acquire(MANAGED_ACQUIRE_ACTION_ID_V1, true, RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW))
+        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
     // Only the Home still names the guest.
     expect(await startByKey()).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
 });

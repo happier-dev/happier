@@ -1687,6 +1687,24 @@ installation codec without a Machine grant. The controller receives the scoped
 acquisition material and the admitted invocation. The requester Account bearer
 and encryption keys stay with the requester.
 
+When there is no Machine share, an encrypted controller opens the exact preset
+and checks its Account's current sealed preset share record for that preset ID
+and Team before it accepts the acquire. A delegated acquire can use an older version the owner saved.
+The controller applies the same check
+before it accepts new creator lifecycle work on the resulting Machine. Turning
+**Members may create** off or archiving the preset withdraws the share. Archiving
+an encrypted preset also resets the switch to OFF, so sharing after restore
+requires turning it on again. Afterward
+the creator can still read their retained acquisition or installation retry,
+and can answer its prompts or cancel it while it is active. The managing
+computer reads only the operations its own runner retained for that Account.
+The owner can still delete the Machine.
+
+If the owner’s sealed share record cannot be updated, the switch reports that
+sharing or withdrawal is unfinished. The owner can save the switch again from a
+device that can open the record. A member can acquire a computer and then start
+a Session on the enrolled installation through the ordinary New Session flow.
+
 Home admits a Restricted installation's foreign `session.spawn_new` relay when
 the enrolled installation bearer and the existing signed Action root name the
 same Home, custodian, Machine and installation. The signed proof also binds the

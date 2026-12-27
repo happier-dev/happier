@@ -27,14 +27,14 @@ import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/a
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
-import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { sessionInputHandoffSend } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/operations/addressV1';
 import { isFleetVitalsSummaryChildRootV1, isReviewedMachineSetupChildRootV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedCreatorLifecycleInvocationV1, isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
 import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
@@ -96,10 +96,12 @@ import { isDeploymentBackupEvidenceActionIdV1 } from '@happier-dev/protocol/depl
 import { createExternalActionStartDiagnosticRecorder, refuseExternalActionPhase, runExternalActionPhase, traceExternalActionStage, readSessionInputAdmissionDiagnostic } from './externalActionPhase';
 import { setApprovalTraceArtifactId, timeApprovalPhase, timeApprovalPhaseSync, timeWebLatencyPhase, withApprovalActionTrace, withWebLatencyTrace } from './webLatencyTrace';
 import { AccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
-import { parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1,
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1,
   type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
+import { ownerShareRefusal } from '@/api/machine/machineOwnerShareMaterial';
+import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { logger } from '@/ui/logger';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { preparedResponse, beforeEffectResponse } from './response';
@@ -1417,7 +1419,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
-    ...(input.ownerShareUnlisted ? { ownerShareUnlisted: true } : {}),
+    ...(input.ownerShareUnlisted && isRequesterOperationActionIdV1(actionId.data) ? { ownerShareUnlisted: true } : {}),
     ...(tokenStopAddress?.success ? { openedOperationCancelAddress: tokenStopAddress.data } : {}),
     ...('credentialId' in admittedAuthorization.binding
       && (admittedAuthorization.binding.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
@@ -1450,9 +1452,30 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       || admittedAuthorization?.binding.nativeCredentialSpawnChild !== undefined);
   // Home already admitted the exact custodian-reviewed preset. Consume that
   // signed decision instead of creating a requester Ask in custodian custody.
-  const approvedDelegatedAcquire = actionId.data === 'machines.managed.acquire'
+  const approvedDelegatedAcquire = actionId.data === MANAGED_ACQUIRE_ACTION_ID_V1
     && originalRootCurrentness !== undefined
     && admittedAuthorization?.binding.managedAcquireDelegation === true;
+  let admitOpenedManagedPresetShare: ActionExecutorContext['admitOpenedManagedPresetShare'];
+  if (input.ownerShareUnlisted && !isRequesterOperationActionIdV1(actionId.data)) {
+    const acquisition = approvedDelegatedAcquire ? ManagedAcquireInputV1Schema.safeParse(decodedInput) : undefined;
+    const selection = acquisition?.success && isManagedPresetAcquireInputV1(acquisition.data)
+      ? acquisition.data.selection : undefined;
+    const creatorLifecycle = originalRootCurrentness !== undefined && nativeAdmission?.actionId === actionId.data
+      && isManagedCreatorLifecycleInvocationV1(nativeAdmission) && sameStrictJsonValue(nativeAdmission.input, decodedInput);
+    const { admissionPredicate: _predicate, ...refusal } = ownerShareRefusal('unlisted');
+    const failure = { ...refusal, effectAttempted: false };
+    if (!selection && !creatorLifecycle) {
+      return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId, execution: failure });
+    }
+    admitOpenedManagedPresetShare = async (originatingPresetId, preset, readOwnerRecord) => {
+      const presetId = selection?.id ?? originatingPresetId;
+      const owner = preset?.owner;
+      if (!presetId || preset?.id !== presetId || owner?.kind !== 'team'
+        || !(await readOwnerRecord().catch(() => null))?.items.some(item => item.id === presetId && item.audience.teamIds.includes(owner.teamId))) {
+        throw createActionExecuteFailureError(failure);
+      }
+    };
+  }
   const approvedCreationRecovery = (actionId.data === 'machines.managed.cancel' || actionId.data === 'machines.managed.delete')
     && originalRootCurrentness !== undefined && managedControllerCodec
     && nativeAdmission?.actionId === actionId.data && 'authority' in nativeAdmission
@@ -1527,6 +1550,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;
   let context: RpcActionExecutorContext = {
+    ...(admitOpenedManagedPresetShare ? { admitOpenedManagedPresetShare } : {}),
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
     // The steps of a Team Preset's start follow the same person's choices, which came with it.
     ...((delegatedPresetStart || guestDeploymentRead || restrictedDeploymentCarrier) && requesterPolicy?.actionChoices

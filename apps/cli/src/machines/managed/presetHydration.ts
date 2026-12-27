@@ -278,20 +278,21 @@ export function createManagedPresetHydrator(input: Readonly<{
     /** The same custody boundary opens an exact saved revision before its first policy admission. */
     async function withPresetDefinition<T>(preset: ManagedMachinePresetV1,
         read: (opened: ManagedMachinePresetContentV1, open: ManagedPresetDefinitionOpener) => Promise<T>,
-        signal?: AbortSignal, options?: Readonly<{ requireAccountAuthorship: boolean }>): Promise<T> {
+        signal?: AbortSignal, options?: Readonly<{ requireAccountAuthorship?: boolean; verifyPresetTeam?: boolean }>): Promise<T> {
         const mode = preset.contentEncryptionMode;
+        const expectedTeamId = options?.verifyPresetTeam && preset.owner.kind === 'team' ? preset.owner.teamId : undefined;
         return await withVerifiedAccount(mode, 'open', signal, async account => {
             const projection = selectAdmittedMachinePresetReadProjectionV1(preset, account.accountId);
             if (projection === MACHINE_PRESET_TEAM_KEY_PENDING) throw new ManagedMachineControllerError(projection);
             const requireAuthorship = options?.requireAccountAuthorship === true && isOwnAutomaticPreset(preset.owner, account.accountId);
             const { openDataKey } = account;
             const opened = await (openDataKey
-                ? openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: preset.id, projection,
+                ? openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: preset.id, projection, expectedTeamId,
                     openDataKey: envelope => openDataKey(envelope, requireAuthorship) })
                 : mode === 'plain'
                     ? openAdmittedManagedMachinePresetRecipientProjectionV1({ presetId: preset.id, mode, projection })
                     : account.accountKey === undefined ? null : openAdmittedManagedMachinePresetRecipientProjectionV1({
-                        presetId: preset.id, mode, projection, accountId: account.accountId, accountKey: account.accountKey }));
+                        presetId: preset.id, mode, projection, expectedTeamId, accountId: account.accountId, accountKey: account.accountKey }));
             if (!opened?.launch) throw new ManagedMachineControllerError('credential_unavailable');
             const open: ManagedPresetDefinitionOpener = (content, recipients = preset.recipients) =>
                 openVerifiedPresetContent(preset.id, mode, content, recipients, account, requireAuthorship);
@@ -347,14 +348,14 @@ export function createManagedPresetHydrator(input: Readonly<{
     }
 
     async function withE2eePresetRecipientOpener<T>(read: (accountId: string, open: (
-        presetId: string, projection: ManagedMachinePresetRecipientProjectionV1,
+        presetId: string, projection: ManagedMachinePresetRecipientProjectionV1, expectedTeamId?: string,
     ) => Promise<ManagedMachinePresetContentV1 | null>) => Promise<T>, signal?: AbortSignal): Promise<T> {
-        return await withVerifiedAccount('e2ee', 'open', signal, account => read(account.accountId, async (presetId, projection) => {
+        return await withVerifiedAccount('e2ee', 'open', signal, account => read(account.accountId, async (presetId, projection, expectedTeamId) => {
             if (account.openDataKey) {
-                return await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey: account.openDataKey });
+                return await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, expectedTeamId, openDataKey: account.openDataKey });
             }
             return account.accountKey ? openAdmittedManagedMachinePresetRecipientProjectionV1({
-                presetId, mode: 'e2ee', projection, accountId: account.accountId, accountKey: account.accountKey,
+                presetId, mode: 'e2ee', projection, expectedTeamId, accountId: account.accountId, accountKey: account.accountKey,
             }) : null;
         }));
     }
@@ -395,11 +396,15 @@ export function createManagedPresetHydrator(input: Readonly<{
         if (!stored.success) throw new ManagedMachineControllerError('credential_unavailable');
         const opened = heldOpen ? await heldOpen(stored.data) : await openContent(machine, stored.data, presetContent.recipients, signal, automatic);
         if (!opened?.launch) throw new ManagedMachineControllerError('credential_unavailable');
-        const snapshot: LocalPresetSnapshot = { preset: machine.preset, content: stored.data, recipients: presetContent.recipients,
-            opened, launch: opened.launch, ...(opened.setup ? { setup: opened.setup } : {}),
-            ...(opened.reviewedFacts ? { reviewedFacts: opened.reviewedFacts } : {}), structural: machine };
-        snapshots.set(machine.id, snapshot);
+        retainOpenedSnapshot(machine, stored.data, presetContent.recipients, { ...opened, launch: opened.launch });
         return opened;
+    }
+
+    function retainOpenedSnapshot(machine: ManagedOpaquePresetMachineV1, content: ManagedMachinePresetStoredContentCarrierV1,
+        recipients: readonly unknown[], opened: ManagedMachinePresetContentV1 & { launch: ManagedMachineFullV1['launch'] }): void {
+        snapshots.set(machine.id, { preset: machine.preset, content, recipients,
+            opened, launch: opened.launch, ...(opened.setup ? { setup: opened.setup } : {}),
+            ...(opened.reviewedFacts ? { reviewedFacts: opened.reviewedFacts } : {}), structural: machine });
     }
 
     async function open(machine: ManagedOpaquePresetMachineV1, presetContent: PresetContentCarrier, signal?: AbortSignal): Promise<ManagedMachineFullV1> {
@@ -726,7 +731,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         return projectManagedEnrollmentCorrelationV1(structural(machine), correlation);
     }
 
-    return { open, openSnapshot, withPresetDefinition, openRecipientProjection, openRead, withE2eePresetRecipientOpener, withE2eeAccountKey, withPreparationCustody, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
+    return { open, openSnapshot, retainOpenedSnapshot, withPresetDefinition, openRecipientProjection, openRead, withE2eePresetRecipientOpener, withE2eeAccountKey, withPreparationCustody, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
         preparePresetAcquireContent, replacePreparation, rememberReviewedFacts, readReviewedFacts, readSetupDefinition, readPresetDefinition, isOpaque, structural, projectEnrollmentCorrelation };
 }
 

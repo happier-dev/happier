@@ -1416,7 +1416,12 @@ async function setArchived(params: PresetPreparationContext & Readonly<{ input: 
         if (row.revision !== params.input.expectedRevision) return { kind: "conflict", currentRevision: row.revision } as const;
         const effective = inheritPresetOwnerArchive(row, access.teamArchivedAt);
         if ((effective.archivedAt !== null) === archived) return { kind: "saved", preset: projectPreset(effective) } as const;
-        const result = await tx.managedMachinePreset.updateMany({ where: { id: row.id, revision: row.revision }, data: { archivedAt: archived ? new Date() : null, revision: { increment: 1 } } });
+        const result = await tx.managedMachinePreset.updateMany({ where: { id: row.id, revision: row.revision }, data: {
+            archivedAt: archived ? new Date() : null,
+            revision: { increment: 1 },
+            ...(archived && row.teamAcquireDelegated && readStoredPresetLaunch(row).contentEncryptionMode === 'e2ee'
+                ? { teamAcquireDelegated: false } : {}),
+        } });
         const current = await tx.managedMachinePreset.findUniqueOrThrow({ where: { id: row.id } });
         if (!result.count) return { kind: "conflict", currentRevision: current.revision } as const;
         await invalidatePresetInTx(tx, current);

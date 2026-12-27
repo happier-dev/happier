@@ -59,6 +59,8 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
   callHome(shares?: PressedItemSharesV1): Promise<Result>;
   /** How this result says that nothing was shared. A share that throws needs none. */
   readFailure?: (result: Result) => ActionExecuteFailure | null;
+  /** An Action's unfinished result when Home accepted and a required record change could not be saved. */
+  recordWriteFailure?: () => ActionExecuteFailure;
   /** The people a placement named as new, and what this press made. */
   readAdded?: (result: Result) => Readonly<{ gained: readonly string[]; createdId?: string }>;
 }>): Promise<Result | ActionExecuteFailure> {
@@ -69,7 +71,10 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
   const { narrow, widen, follows } = shares;
   if (follows && host.mode !== 'e2ee') return followRefused('Your record of whose Project this is can\'t be opened here. Nothing changed. Do this in your own Happier app or on your own computer.');
   const unrecorded: PressedItemSharesV1 = { ...widen(emptyItemSharesV1(shares.itemKind), []), unread: true };
-  if (host.mode !== 'e2ee') return await input.callHome(unrecorded);
+  if (host.mode !== 'e2ee') {
+    const result = await input.callHome(unrecorded);
+    return input.readFailure?.(result) ? result : input.recordWriteFailure?.() ?? result;
+  }
   const { store } = host;
   let previous: ItemSharesV1;
   let narrowed: ItemSharesV1;
@@ -87,8 +92,8 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
     // follows the person's removal.
     if (isUnreadableRecord(error) && !shares.adds) {
       const result = await input.callHome(unrecorded);
-      if (!shares.preview && !input.readFailure?.(result)) await store.edit(narrow).catch(() => undefined);
-      return result;
+      if (shares.preview || input.readFailure?.(result)) return result;
+      return await store.edit(narrow).then(() => result, () => input.recordWriteFailure?.() ?? result);
     }
     return itemShareRecordUnavailableV1();
   }
@@ -99,7 +104,8 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
     // The Home can save a share and only its key be refused; then the person's choice stands.
     const refused = failure !== null && failure.effectAttempted !== true;
     // The Home already answered. A share that couldn't be recorded shows as waiting and can be finished by its owner.
-    await store.edit(current => refused ? restoreItemSharesV1(current, previous, narrowed) : widen(current, gained, createdId)).catch(() => undefined);
+    return await store.edit(current => refused ? restoreItemSharesV1(current, previous, narrowed) : widen(current, gained, createdId))
+      .then(() => undefined, () => failure ? undefined : input.recordWriteFailure?.());
   };
   let result: Result;
   try { result = await input.callHome(widen(narrowed, [])); }
@@ -109,6 +115,6 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
     throw error;
   }
   const added = input.readAdded?.(result);
-  await settle(input.readFailure?.(result) ?? null, added?.gained, added?.createdId);
-  return result;
+  const unfinished = await settle(input.readFailure?.(result) ?? null, added?.gained, added?.createdId);
+  return unfinished ?? result;
 }

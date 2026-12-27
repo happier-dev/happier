@@ -14,10 +14,13 @@ import { ManagedMachinePresetGetResultV1Schema, ManagedMachinePresetListResultV1
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecutorDeps } from '../types.js';
 import type { z } from '../../../zodRuntimePolicy.js';
+import type { ItemShareKindV1 } from '../../../teams/itemShareRecordV1.js';
+import { executeItemShareActionV1, type ItemShareRecordHost } from '../itemShares.js';
 
 
 
 export async function dispatchMachineManaged(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'admittedInput' | 'ctx'> & Readonly<{
+  openRecord: (itemKind: ItemShareKindV1) => Promise<ItemShareRecordHost>;
   isDeferredApprovalResult: (result: ActionExecuteResult) => boolean;
   workflowApprovedOperation?: ActionApprovedOperationAdmissionV1 | null;
   machineSetupPlacement?: PreparedCoreAdmission['machineSetupPlacement'];
@@ -165,21 +168,27 @@ export async function dispatchMachineManaged(inv: Pick<CoreInvocation, 'actionId
         return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
       if (machinePresetActionId !== null) {
-        if (machinePresetActionId === 'machines.presets.archive' && deps.machinePresetArchive) {
-          const result = await deps.machinePresetArchive({
-            input: admittedInput as MachinePresetActionInputV1<'machines.presets.archive'>,
-            context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
-          });
-          return readActionFailureEnvelope(result) ?? { ok: true, result };
-        }
-        if (!deps.machinePresetAction) {
+        const archive = machinePresetActionId === 'machines.presets.archive' ? deps.machinePresetArchive : undefined;
+        const transport = deps.machinePresetAction;
+        if (!archive && !transport) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
-        const result = await deps.machinePresetAction({
+        const options = { context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) };
+        const result = await executeItemShareActionV1({
           actionId: machinePresetActionId,
-          input: admittedInput as z.infer<(typeof MachinePresetActionInputSchemasV1)[typeof machinePresetActionId]>,
-          context: ctx,
-          ...(ctx.signal ? { signal: ctx.signal } : {}),
+          input: admittedInput,
+          openRecord: inv.openRecord,
+          callHome: () => archive
+            ? archive({ input: admittedInput as MachinePresetActionInputV1<'machines.presets.archive'>, ...options })
+            : transport!({
+                actionId: machinePresetActionId,
+                input: admittedInput as z.infer<(typeof MachinePresetActionInputSchemasV1)[typeof machinePresetActionId]>,
+                ...options,
+              }),
+          openPresetForShare: async (preset, expectedTeamId) => {
+            const [opened] = await deps.machinePresetOpen?.({ presets: [preset], expectedTeamId, ...options }) ?? [];
+            return opened?.kind === 'opened' && opened.presetId === preset.id;
+          },
         });
         return readActionFailureEnvelope(result)
           ?? { ok: true, result: await openMachinePresetRead(machinePresetActionId, result, deps, ctx) };

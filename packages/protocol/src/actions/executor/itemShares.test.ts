@@ -5,6 +5,7 @@ import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRY
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1 } from './artifactShares.js';
 import { executeDeploymentAction } from './deploymentAction.js';
 import { executeItemShareActionV1, type ItemShareRecordHost } from './itemShares.js';
+import { dispatchMachineManaged } from './machine/managed.js';
 import { admitArtifactRecipientsV1 } from '../../artifacts/artifactRecipientKeyPreparationV1.js';
 import { openArtifactSealedHeaderV1 } from '../../artifacts/artifactSealedForV1.js';
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
@@ -96,6 +97,101 @@ describe('recording whom an item is shared with', () => {
     await w.grant(audience(), { automationScope: { grant: { kind: 'account', accountId: 'ada' }, allowed: true } });
     expect(w.events).toEqual(['home']);
     expect(await w.recorded()).toEqual(audience(['ada']));
+  });
+});
+
+describe('recording the owner’s choice to let a Team create computers', () => {
+  it.each(['e2ee', 'plain'] as const)('uses the preset Action press for %s update and archive', async mode => {
+    const events: string[] = [];
+    let value: unknown = null;
+    let failWrite = false;
+    let unreadable = false;
+    const store = createItemShareStoreV1('machine_preset', {
+      read: async () => ({ value: unreadable ? { damaged: true } : value, version: 1 }),
+      compareAndSet: async next => {
+        events.push('record');
+        if (failWrite) throw new Error('KV write unavailable');
+        value = next;
+        return { success: true, version: 2 };
+      },
+    });
+    let enabled = false;
+    let opening: 'success' | 'unavailable' | 'wrong-team' = 'success';
+    const preset = { id: 'my-preset', homeId: 'home',
+      owner: { kind: 'team' as const, teamId: 'this-team' },
+      contentEncryptionMode: 'e2ee' as const, content: { t: 'encrypted' as const, c: Buffer.alloc(64, 1).toString('base64') },
+      recipients: [], controller: { machineId: 'controller', installationId: 'install' } };
+    const call = (actionId: 'machines.presets.create' | 'machines.presets.update' | 'machines.presets.archive',
+      patch?: { teamAcquireDelegated: boolean }) =>
+      dispatchMachineManaged({
+        actionId,
+        admittedInput: actionId === 'machines.presets.create'
+          ? { ...preset, teamAcquireDelegated: true, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }
+          : { id: preset.id, homeId: preset.homeId, expectedRevision: 1, ...(patch ? { patch } : {}) },
+        ctx: { surface: 'cli', authority: 'present_user' },
+        openRecord: async () => mode === 'plain' ? { mode } : { mode, store, accountId: 'owner' },
+        deps: {
+          machinePresetAction: async request => {
+            if (request.actionId === 'machines.presets.get') return { kind: 'found', preset: { ...preset, revision: 1 } };
+            events.push('home');
+            enabled = actionId === 'machines.presets.create' || patch?.teamAcquireDelegated === true;
+            return { kind: 'saved', preset: { ...preset, revision: 1, teamAcquireDelegated: enabled } };
+          },
+          machinePresetOpen: async () => {
+            if (opening === 'unavailable') throw new Error('Preset unavailable');
+            return opening === 'wrong-team' ? [] : [{ kind: 'opened', presetId: preset.id, content: { v: 1, name: 'Preset' } }];
+          },
+        },
+        isDeferredApprovalResult: () => false,
+        retireOpenManagedDeleteApprovals: async () => {},
+      });
+    const recorded = async () => (await store.read()).items;
+    await expect(call('machines.presets.update', { teamAcquireDelegated: true })).resolves.toMatchObject({ ok: true });
+    expect(enabled).toBe(true);
+    expect(events.splice(0)).toEqual(mode === 'plain' ? ['home'] : ['home', 'record']);
+    expect(await recorded()).toEqual(mode === 'plain' ? [] : [{ id: preset.id, audience: audience([], ['this-team']) }]);
+
+    await call('machines.presets.update', { teamAcquireDelegated: false });
+    expect(events.splice(0)).toEqual(mode === 'plain' ? ['home'] : ['record', 'home']);
+    expect(await recorded()).toEqual([]);
+    await call('machines.presets.update', { teamAcquireDelegated: true });
+    events.splice(0);
+    await call('machines.presets.archive');
+    expect(events).toEqual(mode === 'plain' ? ['home'] : ['record', 'home']);
+    expect(await recorded()).toEqual([]);
+    if (mode === 'e2ee') {
+      for (const reason of ['unavailable', 'wrong-team'] as const) {
+        opening = reason;
+        await expect(call('machines.presets.update', { teamAcquireDelegated: true })).resolves.toMatchObject({
+          ok: false, errorCode: 'share_again_required', effectAttempted: true,
+        });
+        expect(enabled).toBe(true);
+        expect(await recorded()).toEqual([]);
+      }
+      await expect(call('machines.presets.create')).resolves.toMatchObject({
+        ok: false, errorCode: 'share_again_required', effectAttempted: true,
+      });
+      expect(await recorded()).toEqual([]);
+
+      opening = 'success';
+      failWrite = true;
+      const unfinished = { ok: false, errorCode: 'share_again_required', effectAttempted: true };
+      await expect.soft(call('machines.presets.update', { teamAcquireDelegated: true })).resolves.toMatchObject(unfinished);
+      expect(enabled).toBe(true);
+      expect(await recorded()).toEqual([]);
+
+      failWrite = false;
+      await expect(call('machines.presets.update', { teamAcquireDelegated: true })).resolves.toMatchObject({ ok: true });
+      unreadable = true;
+      failWrite = true;
+      await expect.soft(call('machines.presets.update', { teamAcquireDelegated: false })).resolves.toMatchObject(unfinished);
+      expect(enabled).toBe(false);
+      unreadable = false;
+      expect(await recorded()).toEqual([{ id: preset.id, audience: audience([], ['this-team']) }]);
+      failWrite = false;
+      await expect(call('machines.presets.update', { teamAcquireDelegated: false })).resolves.toMatchObject({ ok: true });
+      expect(await recorded()).toEqual([]);
+    }
   });
 });
 

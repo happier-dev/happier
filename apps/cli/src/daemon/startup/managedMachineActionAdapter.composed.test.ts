@@ -3495,7 +3495,7 @@ describe('daemon managed Machine Action factory', () => {
         expect(post).not.toHaveBeenCalled();
     });
 
-    it.each(['setup', 'session', 'setup-recovered'] as const)('preserves child %s Action diagnostics in the retained managed operation', async phase => {
+    it.each(['setup', 'session', 'setup-recovered', 'setup-withdrawn'] as const)('preserves child %s Action diagnostics in the retained managed operation', async phase => {
         const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
@@ -3513,26 +3513,42 @@ describe('daemon managed Machine Action factory', () => {
             details: { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx', code: 'forbidden' } } });
         vi.spyOn(axios, 'post').mockImplementation(async url => ({ status: 200,
             data: String(url).endsWith('/child-action') ? failure : String(url).endsWith('/admit')
-                ? { machine, replayed: false } : { machine } }));
-        const child = async () => {
+                ? { machine, replayed: false } : String(url).endsWith('/actions/get') ? machine : { machine } }));
+        const child: NonNullable<Parameters<typeof adapter>[6]> = async (_machine, childContext) => {
+            if (phase === 'setup-withdrawn') {
+                expect(childContext.runtimeAccountId).toBe('team-member');
+                expect(childContext.signal).toBe(stopSignal);
+                machine = ManagedMachineFullV1Schema.parse({ ...machine,
+                    machineSetup: { ...machine.machineSetup, state: 'succeeded' } });
+                return { ok: true, result: {} };
+            }
             const result = (await axios.post<ActionExecuteResult>(`${serverUrl}/child-action`)).data;
             if (phase === 'setup-recovered') machine = ManagedMachineFullV1Schema.parse({ ...machine,
                 machineSetup: { ...machine.machineSetup, state: 'succeeded' } });
             return result;
         };
-        const managed = adapter(true, phase === 'session' ? child : phase === 'setup-recovered'
+        let stopSignal: AbortSignal | undefined;
+        const managed = adapter(true, phase === 'session' ? async () => (await axios.post<ActionExecuteResult>(`${serverUrl}/child-action`)).data : phase === 'setup-recovered'
             ? async () => ({ ok: true, result: SessionSpawnNewActionResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId: 'recovered-session',
                 executionTarget: { serverId: configuration.activeServerId, machineId: 'actual-guest' },
                 organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }) }) : undefined,
             undefined, nacl.sign.keyPair().secretKey, credentials, undefined, phase !== 'session' ? child : undefined);
-        const input = { enrollmentIdentity, selection, ...(phase !== 'setup' ? { agentStart: { directory: { kind: 'managed' as const },
+        const input = { enrollmentIdentity, selection, ...(phase === 'session' || phase === 'setup-recovered' ? { agentStart: { directory: { kind: 'managed' as const },
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } } : {}) };
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account', generateOperationId: () => 'child-diagnostic' });
         await operations.observeExecution({ actionId: 'machines.managed.acquire', input, actionRequestId: 'request',
-            execute: async context => ({ ok: true, result: await managed({ actionId: 'machines.managed.acquire', input,
-                context: { ...context, surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId }, signal: context.signal }) }) });
+            execute: async context => {
+                stopSignal = context.signal;
+                return { ok: true, result: await managed({ actionId: 'machines.managed.acquire', input,
+                    context: { ...context, surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
+                        ...(phase === 'setup-withdrawn' ? { runtimeAccountId: 'team-member',
+                            admitOpenedManagedPresetShare: async () => {
+                                throw Object.assign(new Error('Owner withdrew the share during Setup'), { code: 'permission_denied' });
+                            } } : {}) },
+                    signal: context.signal }) };
+            } });
         const settled = await operations.handlers.getV2({ operationId: 'child-diagnostic', waitForTerminal: true });
-        if (phase === 'setup-recovered') {
+        if (phase === 'setup-recovered' || phase === 'setup-withdrawn') {
             expect(settled, JSON.stringify(settled)).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
             return;
         }

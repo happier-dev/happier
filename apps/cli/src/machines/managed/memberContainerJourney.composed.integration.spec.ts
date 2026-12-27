@@ -13,6 +13,7 @@ import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines
 import { resolveMachineRegistrationPath, type MachineRegistration } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { ManagedAcquireInputV1Schema, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { PresetMutationResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { createManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -20,6 +21,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { seedCliDataKeyAuthForServer } from '../../../../../packages/tests/src/testkit/cliAuth';
 import { startInterruptibleTcpProxy } from '../../../../../packages/tests/src/testkit/network/interruptibleTcpProxy';
+import { kvRoutes } from '../../../../server/sources/app/api/routes/kv/kvRoutes';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
 import { prepareCurrentE2eePrivateLabelForAccount } from '../../../../server/sources/testkit/privateLabelFixture';
@@ -31,18 +33,32 @@ import { createMachinePool } from '../../../../server/sources/app/machines/pools
 import type { MachineDaemonPresenceSocketServer } from '../../../../server/sources/app/machines/machineDaemonPresence';
 import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
-import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, executeOriginalAccountRequesterOperation } from '@/api/externalActionExecutionAuthorization';
 import { decodeStoredCredentials, encodeStoredCredentials } from '@/persistence';
 import { reloadConfiguration } from '@/configuration';
+import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '@/api/apiMachine';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import * as installationStore from '@/daemon/identity/store';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { createS0DeploymentDaemonIngress, installationBoundary } from '@/deployments/deploymentDaemonIngress.composed.testkit';
+import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials } from '@/deployments/deploymentDaemonIngress.composed.testkit';
 import { fixture as nativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { acquireEnrollmentJourneyGuest } from './enrollmentJourney.testkit';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { readCliMachineOwnerShareMaterial } from '@/api/machine/machineOwnerShareMaterial';
+import { readItemShares } from '@/api/client/readShareRecord';
+import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
+import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
+import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
+import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
+import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Delegated cap admission/release edge cases remain covered by
@@ -51,7 +67,7 @@ import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets
 // Run this same journey with HAPPIER_MEMBER_JOURNEY_FAULT=missing-payload-root,
 // invalid-archive or remote-stderr to falsify its successful enrollment assertion.
 const memberJourneys = [
-    { name: 'enrolls an unprepared Team preset through the member CLI after the Home route changes', unprepared: true, scenarios: ['exact'] },
+    { name: 'admits the encrypted member’s shared preset through enrollment, Session start and deletion', unprepared: true, scenarios: ['exact'] },
     { name: 'enrolls exact and pool Team containers as their member and preserves bootstrap failure causes', unprepared: false,
         scenarios: ['missing-native-option', 'missing-payload-root', 'invalid-archive', 'stderr', 'admin', 'exact', 'pool'] },
 ] as const;
@@ -61,11 +77,29 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     vi.stubEnv('HAPPIER_HOME_DIR', homeDirectory);
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
     reloadConfiguration();
+    if (unprepared) {
+        const claudeExecutable = join(homeDirectory, 'claude');
+        await writeFile(claudeExecutable, '#!/bin/sh\necho 2.0.0\n', { mode: 0o700 });
+        vi.stubEnv('HAPPIER_CLAUDE_PATH', claudeExecutable);
+        const unusedAccountService = async (): Promise<never> => { throw new Error('No connected account is selected for this Session'); };
+        onTestFinished(() => pluginReloadController.shutdown());
+        await createDaemonPluginRuntimeOwner({ happyHomeDir: homeDirectory, staleCandidateCleanup: 'disabled',
+            reloadController: pluginReloadController, connectedAccounts: {
+                getBinding: unusedAccountService, requestSelection: unusedAccountService, materialize: unusedAccountService,
+                listAccounts: unusedAccountService, materializeListedAccount: unusedAccountService,
+                watch: () => { throw new Error('No connected account is selected for this Session'); },
+            } }).initialize();
+    }
     let presence: MachineDaemonPresenceSocketServer;
     const home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', enrollPqAccount: true,
         prepareMachineContent: (key, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key,
             encryptionVariant: 'dataKey' }).encodeStored(metadata),
         configureApp: app => {
+            if (unprepared) {
+                kvRoutes(app);
+                sessionRoutes(app);
+                accessKeysRoutes(app);
+            }
             if (!app.machineDaemonPresence) throw new Error('The real Home must publish daemon presence');
             presence = app.machineDaemonPresence;
         },
@@ -233,6 +267,38 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
         installed = true;
     } };
     await controllerHome.prepareControllerProvisioner(manifest);
+    const controllerCredentials = readS0ControllerCredentials(home);
+    const ownerActions = createCliActionExecutorFromCredentials({ credentials: controllerCredentials,
+        readCredentials: async () => controllerCredentials, serverId: home.serverId,
+        serverIdentityId: home.serverId, serverApiUrl: home.baseUrl, machineId: home.machineId });
+    const readOwnerRecords = () => readItemShares({ credentials: controllerCredentials, serverBaseUrl: home.baseUrl }, 'machine_preset');
+    async function saveSwitch(expectedRevision: number, teamAcquireDelegated: boolean) {
+        const actionId = 'machines.presets.update';
+        const result = await ownerActions.execute(actionId, { homeId: home.serverId, id: exactId, expectedRevision,
+            patch: { teamAcquireDelegated } }, { surface: 'cli', authority: 'present_user',
+            serverId: home.serverId, actionRequestId: randomUUID(), presentUserConfirmation: { actionId } });
+        if (!result.ok) throw new Error(`Preset save refused: ${result.errorCode}`);
+        const saved = PresetMutationResultV1Schema.parse(result.result);
+        if (saved.kind !== 'saved') throw new Error(`Preset save returned ${saved.kind}`);
+        return saved.preset.revision;
+    }
+    async function pressAsMember(actionId: Parameters<typeof dispatchOriginalAccountAction>[0]['actionId'], body: unknown,
+        machineId = home.machineId, actor: Pick<typeof home, 'token' | 'encryption' | 'accountId'> = requester,
+        restrictedSpawnBeforeActionSelection?: Parameters<typeof dispatchOriginalAccountAction>[0]['restrictedSpawnBeforeActionSelection']) {
+        const credentials = decodeStoredCredentials(encodeStoredCredentials({ token: actor.token, encryption: actor.encryption }));
+        if (!credentials) throw new Error('Expected the member’s Account credentials');
+        const requestId = randomUUID();
+        const target = { kind: 'machine' as const, machineId };
+        return dispatchOriginalAccountAction({ actionId, input: body, requestId, target, credentials,
+            serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId, restrictedSpawnBeforeActionSelection,
+            invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
+                presentUserConfirmation: { actionId, requestId, accountId: actor.accountId,
+                    serverId: home.serverId, target, inputDigest: computeActionInputApprovalDigestV1(actionId, body) } } });
+    }
+    const acquire = (id: string, revision: number) => pressAsMember('machines.managed.acquire', {
+        selection: { kind: 'preset', homeId: home.serverId, id, revision },
+    });
+    const ownerShareRequired = { ok: false, errorCode: 'machine_owner_share_required', effectAttempted: false };
     let currentAction: NonNullable<ActionExecutorDeps['managedMachineAction']>;
     const operationProtocolCapabilities = { externalActionExecutionAuthorization:
         CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1.externalActionExecutionAuthorization };
@@ -249,6 +315,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
         const nativeId = randomUUID();
         const commandLines: string[] = [];
         let stopGuest: (() => Promise<void>) | undefined;
+        let launchedSessionId: string | undefined;
         const presetId = scenario === 'pool' ? pooledId : scenario in failurePresets
             ? failurePresets[scenario as keyof typeof failurePresets] : exactId;
         const sealed = sealedPresets.get(presetId)!;
@@ -276,6 +343,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                 ...(scenario === 'pool' ? {} : { controller }), retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             }) });
         const injected = scenario === 'admin' ? fault : scenario;
+        let guestStartupError: unknown;
         const journey = acquireEnrollmentJourneyGuest(controllerHome, { requester: owner,
             ...(runRequesterAction ? { runRequesterAction } : {}),
             acquireInput: input, confirmWholeOperation: true, onSettled: operation => { terminal = operation; },
@@ -314,28 +382,159 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
             startController: async action => {
                 currentAction = action;
                 ingress ??= await createS0DeploymentDaemonIngress({ home, operationProtocolCapabilities,
+                    ...(unprepared ? { readOwnerShareCustody: () => ({ installed: controllerCredentials,
+                        read: async () => {
+                            const material = readCliMachineOwnerShareMaterial(controllerCredentials, home.baseUrl);
+                            const row = await db.machine.findUniqueOrThrow({ where: { id: home.machineId },
+                                select: { metadataVersion: true } });
+                            return material ? { ...material, metadataVersion: row.metadataVersion, statement: undefined } : null;
+                        } }) } : {}),
                     managedMachineAction: (...args) => currentAction(...args),
                     configureRpc: async rpc => {
                         registerCapabilitiesHandlers(rpc);
                         return [RPC_METHODS.CAPABILITIES_INVOKE];
                     } });
+                if (unprepared) {
+                    expect((await readOwnerRecords())?.items ?? []).toEqual([]);
+                    await expect(acquire(exactId, 0)).resolves.toMatchObject(ownerShareRequired);
+                    expect(await db.managedMachine.count({ where: { presetId: exactId } })).toBe(0);
+                    expect(await saveSwitch(0, true)).toBe(0);
+                    expect((await readOwnerRecords())?.items).toEqual([{ id: exactId,
+                        audience: { accountIds: [], teamIds: [team.id], groupIds: [] } }]);
+                    const other = failurePresets['missing-native-option'];
+                    await expect(acquire(other, 0)).resolves.toMatchObject(ownerShareRequired);
+                    expect(await db.managedMachine.count({ where: { presetId: other } })).toBe(0);
+                }
                 return ingress;
             },
             startGuest: async (guest, nativeBoundary) => {
                 // One daemon per computer: the one that signs in again replaces the earlier one.
                 await stopGuest?.();
-                const receiver = await createS0DeploymentDaemonIngress({ home: guest, nativeBoundary, operationProtocolCapabilities });
+                const receiver = await createS0DeploymentDaemonIngress({ home: guest, nativeBoundary, operationProtocolCapabilities,
+                    ...(unprepared ? { publishInstallationPublicKey: true, configureRpc: rpc => {
+                        registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager: rpc });
+                        registerCapabilitiesHandlers(rpc);
+                        registerDaemonContributionRegistryProjectionHandler(rpc);
+                        return [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT, RPC_METHODS.CAPABILITIES_DETECT,
+                            RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE];
+                    }, sessionSpawnDirectTargetTransport: createMachineSessionDirectTargetTransport({
+                        machineId: guest.machineId,
+                        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+                        spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: home.serverId,
+                            stopSession: async () => true,
+                            awaitAgentSessionOpen: async ({ sessionId }) => {
+                                expect(sessionId).toBe(launchedSessionId);
+                                return { status: 'opened', request: { kind: 'create', sessionId, cwd: homeDirectory } };
+                            },
+                            // Substitute the guest Agent process. Its birth uses the real Home and guest sign-in.
+                            spawnSession: async options => {
+                                expect(launchedSessionId).toBeUndefined();
+                                const token = guest.daemonToken;
+                                const authorization = options.spawnActionContext?.externalActionExecutionAuthorization;
+                                const authority = token && authorization && readRestrictedSessionHttpAuthority(authorization, token);
+                                if (!token || !authorization || !authority) throw new Error('Home did not authorize the Restricted guest’s Session birth');
+                                const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token,
+                                    metadata: createTestMetadata({ machineId: guest.machineId, path: options.directory, flavor: 'claude' }),
+                                    onHttpRefusal: status => { throw new Error(`Session birth refused (HTTP ${status})`); } });
+                                if (!birth?.created) throw new Error('The Restricted guest did not create its Session');
+                                launchedSessionId = birth.sessionId;
+                                return { type: 'success', sessionId: birth.sessionId,
+                                    sessionCreationOutcome: { disposition: 'created', organizationPlacement: birth.organizationPlacement } };
+                            } }),
+                    }) } : {}),
+                }).catch(error => {
+                    guestStartupError = error;
+                    throw error;
+                });
                 stopGuest = () => receiver.close();
                 onTestFinished(stopGuest);
             },
-            ...(scenario === 'exact' ? { giveFullAccess: async restricted => {
+            ...(scenario === 'exact' && !unprepared ? { giveFullAccess: async restricted => {
                 // Nobody signs an encrypted member's computer in fully for them: it starts restricted, until they ask for more.
                 expect(await db.machine.findUniqueOrThrow({ where: { id: restricted.machineId } })).toMatchObject({ accountId: owner.accountId, accessClass: 'restricted' });
                 const row = await db.managedMachine.findFirstOrThrow({ where: { enrolledMachineId: restricted.machineId } });
                 return { homeId: home.serverId, managedId: row.id, expectedIntentRevision: row.intentRevision, signInAgain: true as const };
             } } : {}),
         });
-        if (scenario in failurePresets) {
+        if (unprepared) {
+            const guest = await journey.catch(error => { throw guestStartupError ?? error; });
+            expect(guest.accountId).toBe(member.id);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: guest.machineId } }))
+                .toMatchObject({ accountId: member.id, accessClass: 'restricted' });
+            expect(terminal).toMatchObject({ state: 'succeeded', actionId: 'machines.managed.acquire' });
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { enrolledMachineId: guest.machineId } });
+            const spawn = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                executionTarget: { serverId: home.serverId, machineId: guest.machineId },
+                directory: { kind: 'path', path: homeDirectory },
+                creationKey: 'manual:member-team-preset-journey', connectedServices: { v: 1, bindingsByServiceId: {} },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            }));
+            // Like the App, the requester sends its Before selection. This Account has no rules.
+            const started = await pressAsMember('session.spawn_new', spawn, guest.machineId, requester, []);
+            expect(launchedSessionId, JSON.stringify(started)).toEqual(expect.any(String));
+            expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { type: 'success',
+                sessionId: launchedSessionId, executionTarget: { machineId: guest.machineId } } });
+            expect(await db.session.findUniqueOrThrow({ where: { id: launchedSessionId! } }))
+                .toMatchObject({ accountId: requester.accountId });
+            const deletion = { homeId: home.serverId, managedId: managed.id, expectedRevision: managed.intentRevision,
+                intent: 'delete', when: 'now', reviewedDependencies: true };
+            const revision = await saveSwitch(0, false);
+            expect((await readOwnerRecords())?.items ?? []).toEqual([]);
+            const acquireWhileOff = await acquire(exactId, revision);
+            expect(acquireWhileOff, JSON.stringify(acquireWhileOff)).toMatchObject({ ok: false, effectAttempted: false });
+            expect(await db.managedMachine.count({ where: { presetId: exactId } })).toBe(1);
+            await expect(pressAsMember('machines.managed.delete', deletion)).resolves.toMatchObject(ownerShareRequired);
+            expect(nativeContainers.has(nativeId)).toBe(true);
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }))
+                .toMatchObject({ intentRevision: managed.intentRevision });
+            const operationAddress = { serverId: home.serverId, machineId: home.machineId, operationId: terminal!.operationId };
+            const address = { ...operationAddress, managed: { homeId: home.serverId, managedId: managed.id } };
+            await expect(pressAsMember('action.operations.get', address)).resolves.toMatchObject({
+                ok: true, result: { kind: 'found', operation: { operationId: terminal!.operationId, state: 'succeeded' } },
+            });
+            const cancelActionId = 'action.operations.cancel';
+            const cancelRequestId = randomUUID();
+            const cancelCredentials = decodeStoredCredentials(encodeStoredCredentials({
+                token: requester.token, encryption: requester.encryption,
+            }));
+            if (!cancelCredentials) throw new Error('Expected the member’s Account credentials');
+            const cancel = await executeOriginalAccountRequesterOperation({
+                operation: { actionId: cancelActionId, input: operationAddress }, credentials: cancelCredentials,
+                serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl, requestId: cancelRequestId,
+                context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    presentUserConfirmation: { actionId: cancelActionId, requestId: cancelRequestId, accountId: requester.accountId,
+                        serverId: home.serverId, target: { kind: 'machine', machineId: home.machineId },
+                        inputDigest: computeActionInputApprovalDigestV1(cancelActionId, operationAddress) } },
+            });
+            expect(cancel, JSON.stringify(cancel)).toMatchObject({ ok: true, result: { kind: 'already_settled' } });
+            const differentAccount = await pressAsMember('action.operations.get', address, home.machineId, home);
+            expect(differentAccount, JSON.stringify(differentAccount)).toMatchObject(differentAccount.ok
+                ? { result: { kind: 'not_found' } } : { effectAttempted: false });
+            const requestIdentity = { actionId: terminal!.actionId, requestId: terminal!.requestId! };
+            const list = await pressAsMember('action.operations.list', { serverId: home.serverId, machineId: home.machineId,
+                managed: address.managed, requestIdentity });
+            expect(list, JSON.stringify(list)).toMatchObject({
+                ok: true, result: { items: [expect.objectContaining({ operationId: terminal!.operationId })] },
+            });
+            await expect(pressAsMember('machines.agentIsolation.preview', { serverId: home.serverId, machineId: home.machineId, enabled: true }))
+                .resolves.toMatchObject({ ok: false, effectAttempted: false });
+            await saveSwitch(revision, true);
+            const deleted = await pressAsMember('machines.managed.delete', deletion);
+            expect(deleted, JSON.stringify(deleted)).toMatchObject({
+                ok: true, result: { managedId: managed.id },
+            });
+            const { store, runner } = ingress!.actionOperations;
+            const scope = { accountId: requester.accountId, machineId: home.machineId };
+            const deletionOperation = store.list(scope).items.find(value => value.actionId === 'machines.managed.delete'
+                && value.domainRef?.kind === 'managedMachine' && value.domainRef.id === managed.id);
+            expect(deletionOperation).toBeDefined();
+            await expect(runner.waitForTerminal(scope, deletionOperation!.operationId)).resolves.toMatchObject({ state: 'succeeded' });
+            expect(nativeContainers.has(nativeId)).toBe(false);
+            for (const address of [operationAddress, { ...operationAddress, managed: { homeId: home.serverId, managedId: managed.id } }]) {
+                await expect(pressAsMember('action.operations.get', { ...address, operationId: deletionOperation!.operationId }))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+            }
+        } else if (scenario in failurePresets) {
             await expect(journey).rejects.toThrow('S0 acquisition failed');
             expect(terminal, JSON.stringify(terminal)).toMatchObject({ state: 'failed', error: { failureCause: {
                 phase: 'machines.managed.acquire', errorCode: scenario === 'missing-native-option' ? 'provider_unavailable'

@@ -44,6 +44,7 @@ type ProjectionOpenParams = Readonly<{
     presetId: string;
     mode: 'plain' | 'e2ee';
     projection: ManagedMachinePresetRecipientProjectionV1;
+    expectedTeamId?: string;
 }>;
 
 /** A captured Plain Account remains deliberately keyless. */
@@ -177,11 +178,11 @@ export async function captureManagedMachinePresetCustodyV1(params: Readonly<{
         return Object.freeze({
             accountId: params.account.accountId,
             mode: 'e2ee' as const,
-            open: ({ presetId, mode, projection }: ProjectionOpenParams) => {
+            open: ({ presetId, mode, projection, expectedTeamId }: ProjectionOpenParams) => {
                 assertCurrent();
                 if (disposed) return null;
                 if (mode === 'plain') return openAdmittedManagedMachinePresetRecipientProjectionV1({ presetId, mode, projection });
-                return openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey });
+                return openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey, expectedTeamId });
             },
             openDataKey,
             openCurrentDataKey: (envelope: string) => openDataKey(envelope, true),

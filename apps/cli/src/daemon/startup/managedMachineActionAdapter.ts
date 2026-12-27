@@ -298,12 +298,12 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
         const result = await withBoundDriver(params, signal, async (driver, controllerCredentials) => await driver.execute(actionId, input, { requestId, context, signal,
                 ...isolationOptions,
                 ...(params.subscribeEnvironmentSetupChanges ? { subscribeEnvironmentSetupChanges: callbacks => params.subscribeEnvironmentSetupChanges!(context, callbacks) } : {}),
-                ...(params.executeEnvironmentSetup ? { runEnvironmentSetup: async ({ machine, isCurrent }) => {
+                ...(params.executeEnvironmentSetup ? { runEnvironmentSetup: async ({ machine, context: admittedContext, isCurrent }) => {
                     if (!machine.enrolledMachineId || !machine.preset) throw Object.assign(new Error('intent_changed'), { code: 'intent_changed' });
                     const setup = await params.executeEnvironmentSetup!(machine, context, isCurrent);
                     if (!setup.ok) throw ManagedMachineControllerError.fromActionFailure(setup, 'machines.setup.apply');
                     const read = ManagedGetOutputV1Schema.parse(await driver.execute('machines.managed.get',
-                        { homeId: machine.homeId, managedId: machine.id }, { requestId, context, signal }));
+                        { homeId: machine.homeId, managedId: machine.id }, { requestId, context: admittedContext, signal }));
                     return await openManagedMachineRead({ credentials: controllerCredentials, serverHttpBaseUrl: params.serverBaseUrl,
                         read, ...(signal ? { signal } : {}) });
                 } } : {}),

@@ -1350,7 +1350,7 @@ export function openManagedMachinePresetRecipientProjectionV1(
 }
 
 type AdmittedManagedMachinePresetRecipientProjectionOpenParamsV1 =
-  ManagedMachinePresetRecipientProjectionOpenParamsV1 & Readonly<{ projection: ManagedMachinePresetRecipientProjectionV1 }>;
+  ManagedMachinePresetRecipientProjectionOpenParamsV1 & Readonly<{ projection: ManagedMachinePresetRecipientProjectionV1; expectedTeamId?: string }>;
 
 /** Open an admitted response while validating the private body at its first readable boundary. */
 export function openAdmittedManagedMachinePresetRecipientProjectionV1(
@@ -1365,12 +1365,13 @@ export function openAdmittedManagedMachinePresetRecipientProjectionV1(
   if (projection.content.t !== 'encrypted' || projection.recipientEnvelope === null
     || !(params.accountKey instanceof Uint8Array) || !id().safeParse(params.accountId).success) return null;
   try {
-    return openEncryptedPresetContentForRecipient({
+    const opened = openEncryptedPresetContentForRecipient({
       presetId: parsePresetId(params.presetId),
       content: projection.content,
       envelope: projection.recipientEnvelope,
       accountKey: params.accountKey,
-    }, true)?.payload.content ?? null;
+    }, true)?.payload;
+    return opened && (params.expectedTeamId === undefined || opened.teamId === params.expectedTeamId) ? opened.content : null;
   } catch {
     return null;
   }
@@ -1393,8 +1394,11 @@ export async function withManagedMachinePresetRecipientDataKeyV1<T>(params: Read
 export async function openManagedMachinePresetRecipientProjectionWithDataKeyV1(params: Readonly<{
   presetId: string;
   projection: unknown;
+  expectedTeamId?: string;
   openDataKey: (envelope: string) => Promise<Uint8Array | null>;
 }>): Promise<ManagedMachinePresetContentV1 | null> {
-  return await withManagedMachinePresetRecipientDataKeyV1(params, (dataKey, content) =>
-    openEncryptedPresetContentWithDataKey({ presetId: parsePresetId(params.presetId), content, dataKey }, true)?.content ?? null);
+  return await withManagedMachinePresetRecipientDataKeyV1(params, (dataKey, content) => {
+    const opened = openEncryptedPresetContentWithDataKey({ presetId: parsePresetId(params.presetId), content, dataKey }, true);
+    return opened && (params.expectedTeamId === undefined || opened.teamId === params.expectedTeamId) ? opened.content : null;
+  });
 }

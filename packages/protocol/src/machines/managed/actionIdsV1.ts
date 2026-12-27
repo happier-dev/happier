@@ -208,6 +208,13 @@ export function isManagedStartV1(control: Readonly<{ actionId: string; input?: u
   return control.actionId === MANAGED_POWER_SET_ACTION_ID_V1 && input.when === 'now' && (input.intent === 'start' || input.intent === 'resume');
 }
 
+/** A creator can address these Actions to the controller of their own enrolled computer. */
+export function isManagedCreatorLifecycleInvocationV1(invocation: Readonly<{ actionId: string; input?: unknown }>): boolean {
+  return invocation.actionId === MANAGED_DELETE_ACTION_ID_V1 || invocation.actionId === MANAGED_CANCEL_ACTION_ID_V1
+    || invocation.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 || invocation.actionId === MANAGED_INSPECT_ACTION_ID_V1
+    || isManagedStartV1(invocation);
+}
+
 /** Power and Delete share the admitted native-control lifecycle. */
 export function isManagedPowerOrDeleteActionIdV1(actionId: string): actionId is
   'machines.managed.power.set' | 'machines.managed.delete' {

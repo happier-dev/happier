@@ -633,11 +633,14 @@ export function createCliMachineActionTransport(
       const hasLocalActionContext = Object.keys(localActionContext).length > 0;
       // A host child keeps the receiving hop's admission. Local Action authority
       // alone cannot stand in for that fact (interactive terminals require both).
+      // Keep the receiver's restriction on the exact native operation handoff.
+      const unlistedOperationRequester = (admittedRequesterOperation || admittedLocalManaged)
+        && retainedRequester?.ownerShareUnlisted === true ? retainedRequester.authorization : undefined;
       const rpcContext = host && (host.machineAdmission || retainedLocalRequester || authenticatedLocalRequester) ? {
         machineAdmission: host.machineAdmission,
         verifyMachineAdmissionCurrent: host.verifyMachineAdmissionCurrent,
         callerAuthority: input.authority ?? host.authority,
-        callerInputAuthorization: host?.callerInputAuthorization
+        callerInputAuthorization: unlistedOperationRequester ?? host.callerInputAuthorization
           ?? (retainedLocalRequester ? retainedRequester?.authorization : undefined)
           ?? (admittedLocalDiscovery || admittedMoveStatusRead || admittedRequesterOperation && input.effectActionId !== ACTION_OPERATION_GET_ACTION_ID_V1
             ? host.externalActionExecutionAuthorization : undefined),

@@ -25,7 +25,6 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { createTeamPresetEncryptedAccountFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
 import { projectSessionStopOutcomeV1, type SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
@@ -921,7 +920,6 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             const { authority: _authority, ...provenance } = principal;
             return mintExecutionAuthorization({ ...routing, ...provenance }, context);
         };
-        let encryptedAcquireRequester = false;
         if (request.actionId === 'machines.managed.acquire') {
             if (target.kind !== 'machine' || !request.envelope.requestId) {
                 return { kind: 'invalid_request', errorCode: 'invalid_envelope',
@@ -933,7 +931,6 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 envelopeVersion: request.envelope.v })) {
                 return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.envelope.requestId };
             }
-            encryptedAcquireRequester = mode.mode === 'e2ee';
             const projected = readExternalActionManagedAcquireAdmission(request.envelope);
             if (!projected) {
                 return { kind: 'invalid_request', errorCode: 'invalid_envelope', requestId: request.envelope.requestId };
@@ -973,7 +970,11 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 // the same signed native admission after the custodian opens it.
                 // The unchanged root envelope binds that first write to this proof.
                 const attaching = projected.input.selection.kind === 'one-off' && projected.input.selection.attachWorkspace === true;
-                if (!attaching && !homeMade && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
+                // The keyholding controller must first open its record of delegated presets.
+                const controllerOwnsPresetAdmission = executionAuthorization.binding.managedAcquireDelegation
+                    && capturedMachineAdmission?.encryptionMode === 'e2ee';
+                if (!attaching && !homeMade && !controllerOwnsPresetAdmission
+                    && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
                     requesterAccountId: request.principal.accountId,
                     managedAcquireDelegation: executionAuthorization.binding.managedAcquireDelegation,
                     authentication: { authenticationAuthority: principal.authority,
@@ -1375,13 +1376,6 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const ownRefusal = ([MACHINE_SHARE_SYNC_PENDING, MACHINE_OWNER_SHARE_REQUIRED, ACCOUNT_MODE_DOWNGRADE_UNVERIFIED] as const)
             .find(code => rpcFailure && Reflect.get(rpcFailure, 'errorCode') === code);
         if (ownRefusal && rpcFailure && Reflect.get(rpcFailure, 'effectAttempted') === false) {
-            // A Team Preset never asks its members for a share of the managing computer, so name the real reason.
-            if (ownRefusal === MACHINE_OWNER_SHARE_REQUIRED && encryptedAcquireRequester
-                && currentAuthorization.binding.managedAcquireDelegation) {
-                const refusal = createTeamPresetEncryptedAccountFailure();
-                return createPlacementError({ code: refusal.errorCode, refusalBranch: 'daemon_authorization_refused',
-                    requestId: request.envelope.requestId, machineId, relayCode: ownRefusal, failureCause: refusal.failureCause });
-            }
             return createPlacementError({ code: ownRefusal, refusalBranch: 'daemon_authorization_refused',
                 requestId: request.envelope.requestId, machineId });
         }

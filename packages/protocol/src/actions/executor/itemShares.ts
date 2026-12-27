@@ -18,11 +18,14 @@ import { recordDiscussionParticipantsV1 } from '../../discussions/sealedIdentity
 import { buildTaskAddressKeyV1 } from '../../todos/taskResourceV1.js';
 import { EMPTY_ITEM_SHARE_AUDIENCE_V1, isEmptyItemShareAudienceV1, itemShareAudienceOfV1, narrowItemShareAudienceV1, setItemShareAudiencesV1, type ItemShareAudienceV1, type ItemShareChangeV1, type ItemShareKindV1,
   type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
-import { pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
+import { itemShareRemovalV1, pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 import { ArtifactSharedFolderV1Schema, readGainedAccessV1 } from '../../artifacts/artifactSharedFolderV1.js';
 import { readArtifactSharesOfActionV1 } from './artifactShares.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1, MACHINE_PRESET_CREATE_ACTION_ID_V1, MACHINE_PRESET_UPDATE_ACTION_ID_V1 } from '../../machines/managed/machinePresetActionIdsV1.js';
+import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetRevisionInputV1Schema, ManagedMachinePresetUpdateInputV1Schema,
+  PresetMutationResultV1Schema, type ManagedMachinePresetV1 } from '../../machines/managed/managedMachinePresetV1.js';
 
 export { itemShareRecordUnavailableV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 
@@ -30,6 +33,8 @@ type ItemShares = ItemShareEditV1 & Readonly<{
   itemKind: ItemShareKindV1;
   /** How this Action's result says that nothing was shared. Omitted for the usual failure envelope. */
   readFailure?: (result: unknown) => ActionExecuteFailure | null;
+  recordWriteFailure?: () => ActionExecuteFailure;
+  afterSaved?: (result: unknown, openPreset?: OpenPresetForShare) => Promise<ActionExecuteFailure | null>;
 }>;
 
 /** A Task Action answers with a status. An uncertain one may have reached the Home. */
@@ -192,8 +197,65 @@ const created = (resources: readonly SharedSavedSecretCreateInputV1[]) => resour
   return isEmptyItemShareAudienceV1(audience) ? [] : [{ id: resource.resourceId, audience }];
 });
 
+type OpenPresetForShare = (preset: ManagedMachinePresetV1, teamId: string) => Promise<boolean>;
+
+function readPresetFailure(result: unknown): ActionExecuteFailure | null {
+  const mutation = PresetMutationResultV1Schema.safeParse(result).data;
+  const code = mutation?.kind === 'refused' ? mutation.code : mutation?.kind === 'conflict' ? 'request_conflict' : null;
+  return readActionFailureEnvelope(result) ?? (code ? { ok: false, errorCode: code, error: code } : null);
+}
+
+function readMachinePresetSharesOfAction(actionId: ActionId, input: unknown): ItemShares | null {
+  const itemKind = 'machine_preset' as const;
+  const remove = (id: string): ItemShares => ({ itemKind, readFailure: readPresetFailure,
+    ...itemShareRemovalV1(document => setItemShareAudiencesV1(document, [{ id, audience: EMPTY_ITEM_SHARE_AUDIENCE_V1 }])) });
+  if (actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1) {
+    return remove(ManagedMachinePresetRevisionInputV1Schema.parse(input).id);
+  }
+  const created = actionId === MACHINE_PRESET_CREATE_ACTION_ID_V1
+    ? ManagedMachinePresetCreateInputV1Schema.safeParse(input).data : undefined;
+  const updated = actionId === MACHINE_PRESET_UPDATE_ACTION_ID_V1
+    ? ManagedMachinePresetUpdateInputV1Schema.parse(input) : undefined;
+  if (updated?.patch.teamAcquireDelegated === false) return { ...remove(updated.id), recordWriteFailure: () => ({
+    ok: false, errorCode: 'share_again_required', effectAttempted: true,
+    error: 'Members may create is off. Save it again from a device that can open your share record to finish withdrawing the share.',
+    details: { resourceId: updated.id, actionId: MACHINE_PRESET_UPDATE_ACTION_ID_V1 },
+  }) };
+  const target = created?.teamAcquireDelegated && created.owner.kind === 'team' ? created
+    : updated?.patch.teamAcquireDelegated === true ? updated : undefined;
+  if (!target) return null;
+  let savedTeamId: string | undefined;
+  const unfinished = (): ActionExecuteFailure => ({
+    ok: false, errorCode: 'share_again_required', effectAttempted: true,
+    error: 'The preset was saved. Save it again from a device that can open it to finish sharing it.',
+    details: { resourceId: target.id, actionId: MACHINE_PRESET_UPDATE_ACTION_ID_V1 },
+  });
+  return { itemKind, adds: true, narrow: document => document, readFailure: readPresetFailure, recordWriteFailure: unfinished,
+    widen: document => savedTeamId ? setItemShareAudiencesV1(document, [{ id: target.id,
+      audience: itemShareAudienceOfV1([{ kind: 'team', teamId: savedTeamId }]) }]) : document,
+    afterSaved: async (result, openPreset) => {
+      const mutation = PresetMutationResultV1Schema.safeParse(result).data;
+      if (mutation?.kind !== 'saved') return null;
+      const { preset } = mutation;
+      if (preset.id !== target.id || preset.homeId !== target.homeId || preset.teamAcquireDelegated !== true || preset.owner.kind !== 'team') {
+        return unfinished();
+      }
+      const { teamId } = preset.owner;
+      if ((created?.owner.kind === 'team' && created.owner.teamId !== teamId)
+        || (preset.contentEncryptionMode === 'e2ee'
+          && !await Promise.resolve().then(() => openPreset?.(preset, teamId)).catch(() => false))) {
+        return unfinished();
+      }
+      savedTeamId = teamId;
+      return null;
+    },
+  };
+}
+
 /** Whom this Action's own input shares an item with. Null when it shares nothing. */
 function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares | null {
+  const preset = readMachinePresetSharesOfAction(actionId, input);
+  if (preset) return preset;
   const artifact = readArtifactSharesOfActionV1(actionId, input);
   if (artifact) return { itemKind: 'artifact', ...artifact };
   const task = readTaskSharesOfAction(actionId, input);
@@ -231,19 +293,28 @@ export async function executeItemShareActionV1<Result>(input: Readonly<{
   input: unknown;
   openRecord(itemKind: ItemShareKindV1): Promise<ItemShareRecordHost>;
   callHome(shares?: ItemSharesV1): Promise<Result>;
+  openPresetForShare?: OpenPresetForShare;
 }>): Promise<Result | ActionExecuteFailure> {
   const shares = readItemSharesOfAction(input.actionId, input.input);
+  const afterSaved = shares?.afterSaved;
   let shareRecord: ItemShareRecordHost | undefined;
+  let unfinished: ActionExecuteFailure | null = null;
   const result = shares ? await pressItemShareV1(shares, {
     openRecord: async itemKind => {
       shareRecord = await input.openRecord(itemKind);
       return shareRecord;
     },
-    callHome: input.callHome,
+    callHome: afterSaved ? async record => {
+      const result = await input.callHome(record);
+      if (shareRecord?.mode !== 'plain') unfinished = await afterSaved(result,
+        shareRecord?.mode === 'e2ee' ? input.openPresetForShare : undefined);
+      return result;
+    } : input.callHome,
     readFailure: shares.readFailure ?? readActionFailureEnvelope,
+    recordWriteFailure: shares.recordWriteFailure,
     readAdded: added => ({ gained: readGainedAccessV1(added), createdId: readCreatedId(added) }) }) : await input.callHome();
   const project = readSavedProject(input.actionId, input.input, result);
   if (project) await recordProjectOwner(project, async () =>
     (shares?.itemKind === 'artifact' ? shareRecord : undefined) ?? input.openRecord('artifact'));
-  return result;
+  return unfinished ?? result;
 }

@@ -3812,6 +3812,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         sessionCreationPresetPlacement: _parentPresetPlacement,
         managedContinuationSessionCreationTag: _parentContinuationCreationTag,
         actionAutomationAdmission: _parentAutomationAdmission,
+        admitOpenedManagedPresetShare: _parentPresetShareAdmission,
         prepareAdmittedExecutionOrigin: _parentExecutionOrigin,
         deliveredApprovalArtifactId: _parentDeliveredApproval,
         admittedProjectActionPlacement: _parentProjectActionPlacement, ...caller } = inheritedCaller;
@@ -8066,6 +8067,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const dispatchMachineManagedResult = await dispatchMachineManaged({ actionId, deps, admittedInput,
         ctx: actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? withOrdinaryChildAction(ctx) : ctx, isDeferredApprovalResult, workflowApprovedOperation,
         machineSetupPlacement,
+        openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
         retireOpenManagedDeleteApprovals: (input, context) => retireOpenSubjectApprovals({ kind: 'managedMachine', ...input }, context) });
       if (dispatchMachineManagedResult !== null) return dispatchMachineManagedResult;
 
