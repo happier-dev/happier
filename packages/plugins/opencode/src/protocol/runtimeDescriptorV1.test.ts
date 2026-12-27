@@ -30,7 +30,7 @@ describe('OpenCode runtime descriptor v1', () => {
       agentId: 'opencode',
       backendMode: 'server',
       providerSessionId: ' opencode-session-1 ',
-      serverBaseUrl: 'http://127.0.0.1:49196/',
+      serverBaseUrl: 'http://127.0.0.1:49196/path',
       serverBaseUrlExplicit: true,
     });
   });
@@ -62,7 +62,7 @@ describe('OpenCode runtime descriptor v1', () => {
         serverBaseUrlExplicit: true,
       }),
     )).toMatchObject({
-      serverBaseUrl: 'https://opencode.example.test/',
+      serverBaseUrl: 'https://opencode.example.test/path',
       serverBaseUrlExplicit: true,
     });
 

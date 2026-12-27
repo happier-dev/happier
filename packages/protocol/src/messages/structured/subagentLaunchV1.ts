@@ -42,8 +42,15 @@ export function resolveSubagentLaunchStructuredSend(input: unknown): Readonly<{
   const displayText = payload.kind === 'agent_team_create'
     ? `Create team ${payload.teamId}`
     : `Launch teammate ${payload.memberLabel} · ${payload.teamId}`;
+  const text = payload.kind === 'agent_team_create'
+    ? [displayText, payload.description].filter(Boolean).join('\n\n')
+    : [
+      displayText,
+      ...(payload.runInBackground === undefined ? [] : [`Run in background: ${payload.runInBackground ? 'yes' : 'no'}`]),
+      payload.instructions,
+    ].join('\n\n');
   return Object.freeze({
-    text: displayText,
+    text,
     displayText,
     messageMeta: Object.freeze({
       happier: Object.freeze({ kind: 'subagent_launch.v1' as const, payload }),

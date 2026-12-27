@@ -22,7 +22,7 @@ describe('OpenCode runtime descriptor metadata reader', () => {
       runtimeKind: 'server',
       backendMode: 'server',
       providerSessionId: ' opencode-surface-1 ',
-      serverBaseUrl: 'http://127.0.0.1:49196/',
+      serverBaseUrl: 'http://127.0.0.1:49196/path',
       serverBaseUrlExplicit: true,
     });
   });
@@ -54,7 +54,7 @@ describe('OpenCode runtime descriptor metadata reader', () => {
       opencodeServerBaseUrl: 'https://OpenCode.Example.test:443/path?ignored=true#hash',
       opencodeServerBaseUrlExplicit: true,
     })).toMatchObject({
-      serverBaseUrl: 'https://opencode.example.test/',
+      serverBaseUrl: 'https://opencode.example.test/path',
       serverBaseUrlExplicit: true,
     });
 

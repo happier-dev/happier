@@ -1,4 +1,12 @@
 import fastify from 'fastify';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createClaudeNativeRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { createSdkExecFixture, createPluginContextFixture, createTerminalHostFixture, createEventsFixture } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, createActionExecutor, deriveSessionCreationTagV1, FeaturesResponseSchema, formatQualifiedPluginActionId, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -134,9 +142,47 @@ describe('Claude native team Action surface parity', () => {
                     .toMatchObject({ ok: true, result: { actionSpec: { id, surfaces: expect.objectContaining({ cli: true, mcp: true, agent: true, ui: true }) } } });
             }
             expect(admissions).toHaveLength(2);
-            expect(admissions).toEqual(expect.arrayContaining([
-                expect.objectContaining({ sessionId, targetMachineId: machineId }),
-            ]));
+            const labels = ['Create team parity', 'Launch teammate reader · parity'];
+            const prompts = [
+                'Create team parity\n\nParity fixture',
+                'Launch teammate reader · parity\n\nRun in background: yes\n\nInspect the fixture',
+            ];
+            const admittedInput = z.object({
+                sessionId: z.string(),
+                targetMachineId: z.string(),
+                localId: z.string(),
+                content: z.object({ t: z.literal('plain'), v: z.object({
+                    content: z.object({ type: z.literal('text'), text: z.string() }),
+                    meta: z.object({ displayText: z.string() }),
+                }) }),
+            });
+            for (const [index, rawAdmission] of admissions.entries()) {
+                const admission = admittedInput.parse(rawAdmission);
+                expect(admission).toMatchObject({ sessionId, targetMachineId: machineId,
+                    content: { v: { meta: { displayText: labels[index] } } },
+                });
+                const directory = await mkdtemp(join(tmpdir(), 'happier-claude-team-'));
+                const exec = createSdkExecFixture();
+                const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+                const operations = createClaudeAgentSdkTurnOperations({ ctx, directory, launchEnv: {}, permissionMode: 'default', happierSessionId: sessionId });
+                const claude = createClaudeNativeRuntime({ openSession: async () => operations,
+                    resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false });
+                const sessionContext = { session: { services: {
+                    activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} },
+                    models: { bind: () => ({ dispose() {} }) },
+                } } } as unknown as AgentSessionRuntimeContext;
+                try {
+                    const session = await claude.sessions.open({ kind: 'create', sessionId, cwd: directory }, sessionContext);
+                    try {
+                        await expect(session.send({ inputIds: [admission.localId], delivery: { kind: 'newTurn', turnId: admission.localId },
+                            input: { text: admission.content.v.content.text },
+                        })).resolves.toMatchObject({ status: 'admitted' });
+                        expect.soft(exec.written).toContainEqual(expect.objectContaining({
+                            type: 'user', message: expect.objectContaining({ content: prompts[index] }),
+                        }));
+                    } finally { await session.dispose(); }
+                } finally { await rm(directory, { recursive: true, force: true }); }
+            }
             // Another plugin may start the team too: the manifest declares its plugin surface.
             expect(await executeContributedAction({ runtimeRegistry: runtime.registry,
                 actionId: `${pluginId}/subagent-team-launch`, input: { teamId: 'from-plugin' },

@@ -89,9 +89,8 @@ function normalizeOptionalOpenCodeBackendMode(raw: unknown): OpenCodeBackendMode
 
 /**
  * A user-declared OpenCode server address: a credential-free `https:` URL on
- * any valid host, or an `http:` URL only on an exact loopback hostname,
- * reduced to its origin. This performs no DNS lookup or private-network
- * classification.
+ * any valid host, or an `http:` URL only on an exact loopback hostname.
+ * The base path is retained, and query and fragment are discarded.
  *
  * Credentials stay out of the URL — the password travels in the `authorization`
  * header the host applies. This module is copied verbatim into
@@ -114,7 +113,7 @@ export function normalizeOpenCodeServerBaseUrl(raw: unknown): string | null {
       && hostname !== '127.0.0.1'
       && hostname !== '::1'
     ) return null;
-    return parsed.origin.endsWith('/') ? parsed.origin : `${parsed.origin}/`;
+    return `${parsed.origin}${parsed.pathname}`;
   } catch {
     return null;
   }

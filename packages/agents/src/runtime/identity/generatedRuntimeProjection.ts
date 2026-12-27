@@ -89,7 +89,7 @@ function normalizeLoopbackHttpOrigin(value: unknown): string | null {
         || hostname === '[::1]';
       if (!isLoopback) return null;
     }
-    return parsed.origin.endsWith('/') ? parsed.origin : `${parsed.origin}/`;
+    return `${parsed.origin}${parsed.pathname}`;
   } catch {
     return null;
   }

@@ -1388,7 +1388,19 @@ describe('createActionExecutor (session control)', () => {
     }));
   });
 
-  it('turns plugin subagent-launch intent into the canonical structured send and stamps immediate delivery', async () => {
+  it.each([
+    {
+      launch: { kind: 'agent_team_create', teamId: 'reviewers', description: 'Review the current change.' },
+      displayText: 'Create team reviewers',
+      message: 'Create team reviewers\n\nReview the current change.',
+    },
+    {
+      launch: { kind: 'agent_team_member_create', teamId: 'reviewers', memberLabel: 'Ada',
+        instructions: 'Check the migration.', runInBackground: true },
+      displayText: 'Launch teammate Ada · reviewers',
+      message: 'Launch teammate Ada · reviewers\n\nRun in background: yes\n\nCheck the migration.',
+    },
+  ] as const)('sends the authored $launch.kind request with a short Session label', async ({ launch, displayText, message }) => {
     const sessionSendMessage = vi.fn(async () => ({ status: 'accepted', localId: 'plugin-input-v1:launch' }));
     const executor = createExecutor({ sessionSendMessage });
     const actionCaller = {
@@ -1402,11 +1414,7 @@ describe('createActionExecutor (session control)', () => {
       {
         sessionId: 's1',
         kind: 'sessionSubagentLaunch',
-        launch: {
-          kind: 'agent_team_create',
-          teamId: 'reviewers',
-          description: 'Review the current change.',
-        },
+        launch,
         idempotencyKey: 'launch-reviewers',
       },
       { surface: 'plugin', actionCaller },
@@ -1419,18 +1427,9 @@ describe('createActionExecutor (session control)', () => {
 
     expect(sessionSendMessage).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's1',
-      message: 'Create team reviewers',
-      displayText: 'Create team reviewers',
-      messageMeta: {
-        happier: {
-          kind: 'subagent_launch.v1',
-          payload: {
-            kind: 'agent_team_create',
-            teamId: 'reviewers',
-            description: 'Review the current change.',
-          },
-        },
-      },
+      message,
+      displayText,
+      messageMeta: { happier: { kind: 'subagent_launch.v1', payload: launch } },
       requestedAction: { v: 1, kind: 'send_now' },
       actionCaller,
     }));
