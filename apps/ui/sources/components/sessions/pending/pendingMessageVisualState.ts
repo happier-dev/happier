@@ -658,7 +658,9 @@ export function getPendingMessageVisualState(
 
 function derivePendingMessageQueuedReason(
     message: PendingMessage,
-    context: Required<Omit<PendingMessageQueuedStateOptions, 'session' | 'machineAccessRemoved' | 'computerUnreachable'>>,
+    context: Required<Pick<PendingMessageQueuedStateOptions,
+        'hasEarlierRow' | 'hasBlockedEarlierRow' | 'hasProviderDeliveryInFlight' | 'runtimeReachable'
+        | 'foregroundState' | 'deliveryTiming' | 'runtimeActivity' | 'waitsForUsageLimit'>>,
 ): PendingMessageVisualState['queuedReason'] {
     if (message.pendingRequestedActionMalformed === true) return 'unsupported_action';
     const action = message.pendingRequestedAction?.kind ?? 'enqueue';
