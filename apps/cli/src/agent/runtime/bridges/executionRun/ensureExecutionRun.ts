@@ -27,6 +27,7 @@ import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { resolveExecutionRunResumeBackendOptions, type ExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
 import { readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
+import { logger } from '@/ui/logger';
 
 /** Why a stopped Run did not start again: the startup diagnostic, or the reason a failed Run's own error carries. */
 export type ExecutionRunEnsureFailureDetails = AgentStartupFailureDetails
@@ -230,6 +231,7 @@ export async function ensureExecutionRun(args: Readonly<{
     };
 
     let startedVoice: Awaited<ReturnType<VoiceAgentManager['start']>> | null = null;
+    let resumedRun: ExecutionRunState;
     try {
       startedVoice = await args.voiceAgentManager.start({
         voiceAgentId: args.runId,
@@ -315,7 +317,7 @@ export async function ensureExecutionRun(args: Readonly<{
       const nextResumeHandle = args.voiceAgentManager.getResumeHandle(startedVoice.voiceAgentId) ?? resumeHandle;
       const current = args.runs.get(args.runId)!;
       const preparedRegistration = materialization.readRegistration();
-      const resumedRun: ExecutionRunState = {
+      resumedRun = {
         ...current,
         status: 'running',
         finishedAtMs: undefined,
@@ -339,14 +341,26 @@ export async function ensureExecutionRun(args: Readonly<{
       ) {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
       }
-      args.onPublicStateUpdated?.(args.runId);
-      return { ok: true, ...(resumedRun.actionInvocation ? { actionInvocation: resumedRun.actionInvocation } : {}) };
     } catch (error: unknown) {
-      const superseded = !isCurrentResumeOccurrence();
-      if (!startedVoice) materialization.rollback();
+      const restored = materialization.rollback();
+      if (startedVoice && restored) {
+        const registration = materialization.readRegistration();
+        args.runs.set(args.runId, {
+          ...restored,
+          finishedAtMs: voiceRun.finishedAtMs,
+          error: voiceRun.error,
+          resumeHandle: voiceRun.resumeHandle,
+          ...(registration && restored.launch?.connectedServicesRegistration === registration
+            ? { launch: { ...restored.launch, connectedServicesRegistration: voiceRun.launch?.connectedServicesRegistration } }
+            : {}),
+        });
+        await args.voiceAgentManager.stop({ voiceAgentId: startedVoice.voiceAgentId }).catch(() => {
+          logger.warnLocalFile('[Voice] Could not stop Voice after a failed resume', { runId: args.runId });
+        });
+      }
       await retireVoiceResumeOccurrence();
       // Stop also cancels the pending Voice start; that cancellation is not a failed start.
-      if (superseded) {
+      if (!restored) {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
       }
       return {
@@ -358,6 +372,8 @@ export async function ensureExecutionRun(args: Readonly<{
     } finally {
       delete voiceCtrl.resumeMaterialization;
     }
+    args.onPublicStateUpdated?.(args.runId);
+    return { ok: true, ...(resumedRun.actionInvocation ? { actionInvocation: resumedRun.actionInvocation } : {}) };
   }
 
   run = holdRequesterAdmission(run);
