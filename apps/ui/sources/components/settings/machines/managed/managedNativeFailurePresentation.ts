@@ -7,7 +7,8 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
-import { MACHINE_PRESET_TEAM_KEY_PENDING } from '@/sync/domains/machines/presets/machinePresetReadFailure';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { MACHINE_PRESET_ACCOUNT_ENCRYPTION_OFF, MACHINE_PRESET_TEAM_KEY_PENDING } from '@/sync/domains/machines/presets/machinePresetReadFailure';
 import { t } from '@/text';
 import type { ManagedProvisionerFailure } from './managedProvisionerClient';
 
@@ -89,14 +90,25 @@ export function describeManagedPresetAvailabilityFailure(code: string): string {
 }
 
 /**
- * The Home admitted the read, but the current Account has yet to receive this Team preset's key. Waiting is not a
- * failure, so its surfaces show the title and reason only: no code behind Details and no Retry.
+ * The Home admitted the read, but this Account cannot open the Team preset yet: its key is still to be delivered, or
+ * the Account does not use encryption. Neither is a failure, so its surfaces show the title and reason only: no code
+ * behind Details and no Retry. `settings` is the page where the person can change it.
  */
-export function describeManagedPresetKeyPending(code: string | null | undefined) {
-    return code === MACHINE_PRESET_TEAM_KEY_PENDING ? {
+export function describeManagedPresetUnopened(code: string | null | undefined): Readonly<{
+    title: string;
+    reason: string;
+    settings?: Readonly<{ label: string; route: string }>;
+}> | null {
+    if (code === MACHINE_PRESET_TEAM_KEY_PENDING) return {
         title: t('machinePresets.keyPendingTitle'),
         reason: t('machinePresets.keyPendingReason'),
-    } : null;
+    };
+    if (code === MACHINE_PRESET_ACCOUNT_ENCRYPTION_OFF) return {
+        title: t('machinePresets.encryptionOffTitle'),
+        reason: t('machinePresets.encryptionOffReason'),
+        settings: { label: t('teams.credentials.share.keyAction'), route: SETTINGS_ROUTES.accountSecurity },
+    };
+    return null;
 }
 
 export function describeManagedPresetReadFailure(code: string | null, denied = false): Readonly<{

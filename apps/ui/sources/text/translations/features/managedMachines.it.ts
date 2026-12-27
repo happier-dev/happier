@@ -617,6 +617,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "Preset non caricati",
         manage: "Gestisci",
         keyPendingReason: "Potrai usarlo quando chi gestisce il team avrà Happier aperto.",
+        encryptionOffTitle: "Questo preset è crittografato",
+        encryptionOffReason: "Attiva la crittografia per il tuo account per usarlo.",
         accountGone: ({ provider }: { provider: string }) => `L’account ${provider} usato da questo preset non è più connesso.`,
         archiveFailed: "Impossibile archiviare questo preset.",
         ownerPersonal: "Tuo",

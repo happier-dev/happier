@@ -617,6 +617,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "No se cargaron los ajustes predefinidos",
         manage: "Gestionar",
         keyPendingReason: "Podrás usarlo cuando alguien que gestione el equipo tenga Happier abierto.",
+        encryptionOffTitle: "Este ajuste predefinido está cifrado",
+        encryptionOffReason: "Activa el cifrado de tu cuenta para usarlo.",
         accountGone: ({ provider }: { provider: string }) => `La cuenta de ${provider} que usa este ajuste predefinido ya no está conectada.`,
         archiveFailed: "No se pudo archivar este ajuste predefinido.",
         ownerPersonal: "Tuyo",

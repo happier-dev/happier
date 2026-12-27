@@ -614,6 +614,37 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('leads a member without encryption to their encryption settings instead of offering a retry', async () => {
+    const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+    const { createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const ownerSecret = new Uint8Array(32).fill(37);
+    const ownerEncryption = await createEncryptionFromAuthCredentials({
+      token: createAccountTokenForTests('owner', { currentAccount: true }), secret: encodeBase64(ownerSecret, 'base64url'),
+    });
+    const serverId = await harness.addHome({
+      name: 'History', serverUrl: 'https://history.example', serverIdentityId: preset.homeId,
+      accountId: 'plain-member', currentAccount: true, teamsEnabled: true,
+    });
+    harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: 'owner', homeId: preset.homeId, secret: ownerSecret });
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId: preset.homeId, accountId: 'owner', encryption: ownerEncryption,
+      preset: { presetId: preset.id, content: { v: 1, name: preset.name, launch: preset.launch },
+        recipientCensus: [createManagedPresetRecipientCensusFixture({ accountId: 'owner', currentness,
+          contentPublicKey: ownerEncryption.contentDataKey })], randomBytes: length => new Uint8Array(length).fill(23) },
+    });
+    harness.answer(serverId, '/v1/machines/presets/get', {
+      body: { kind: 'found', preset: { id: preset.id, homeId: preset.homeId, revision: preset.revision,
+        owner: { kind: 'team', teamId: 'team' }, contentEncryptionMode: 'e2ee', controller: preset.controller, ...sealed } },
+    });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.read-state-reason')).not.toBeNull());
+      expect(screen.findAll(node => String(node.props?.testID ?? '').startsWith('machine-preset.read-state-diagnostic'))).toHaveLength(0);
+      await screen.pressByTestIdAsync('machine-preset.read-state-action');
+      expect(route.push).toHaveBeenLastCalledWith(`/settings/account/security?serverId=${encodeURIComponent(resolveServerProfileScopeIdForIdentifier(serverId))}`);
+    } finally { await screen.unmount(); }
+  });
+
   it('headless preset preparation retains last reports without guessing an operation host and follows actual scoped pushes', async () => {
     const serverId = await seed();
     const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);

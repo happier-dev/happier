@@ -455,7 +455,7 @@ export function createManagedMachinePresetReadCustodyV1(params: Readonly<{
 }>): ManagedMachinePresetReadCustodyV1 | null {
     if (params.expectedAccountId !== undefined && params.account.accountId !== params.expectedAccountId) return null;
     let plain: Promise<ManagedMachinePresetCustodyV1 | null> | null = null;
-    let e2ee: Promise<ManagedMachinePresetE2eeCustodyV1 | null> | null = null;
+    let e2ee: Promise<ManagedMachinePresetCustodyV1 | null> | null = null;
     let disposed = false;
     return Object.freeze({
         open: async mode => {
@@ -464,7 +464,8 @@ export function createManagedMachinePresetReadCustodyV1(params: Readonly<{
                 plain ??= captureManagedMachinePresetCustodyV1({ ...params, resourceMode: 'plain' });
                 return await plain;
             }
-            e2ee ??= captureManagedMachinePresetE2eeCustodyV1(params);
+            // An Account without encryption answers with its Plain custody, so a reader can tell it from missing key material.
+            e2ee ??= captureManagedMachinePresetCustodyV1({ ...params, resourceMode: 'e2ee' });
             return await e2ee;
         },
         dispose: async () => {

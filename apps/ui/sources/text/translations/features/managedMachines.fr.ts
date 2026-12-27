@@ -617,6 +617,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "Préréglages non chargés",
         manage: "Gérer",
         keyPendingReason: "Tu pourras l’utiliser dès qu’une personne qui gère l’équipe aura Happier ouvert.",
+        encryptionOffTitle: "Ce préréglage est chiffré",
+        encryptionOffReason: "Active le chiffrement de ton compte pour l’utiliser.",
         accountGone: ({ provider }: { provider: string }) => `Le compte ${provider} utilisé par ce préréglage n’est plus connecté.`,
         archiveFailed: "Impossible d’archiver ce préréglage.",
         ownerPersonal: "À toi",

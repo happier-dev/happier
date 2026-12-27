@@ -7,7 +7,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
-import { describeManagedActionFailureDiagnostic, describeManagedNativeFailureDiagnostic, describeManagedPresetKeyPending } from './managedNativeFailurePresentation';
+import { describeManagedActionFailureDiagnostic, describeManagedNativeFailureDiagnostic, describeManagedPresetUnopened } from './managedNativeFailurePresentation';
 import { randomUUID } from '@/platform/randomUUID';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import type { OpenedMachinePresetActionOutputV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -1558,7 +1558,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const unreadableController = !loadingCatalog && catalog.error ? knownControllerName : undefined;
         // A refused delegated review (a pool with no machine, an unavailable controller) is this page's read failure too.
         const readError = presetQuery.state.error ?? catalog.error ?? (error?.during === 'read' ? error.code : undefined);
-        const keyPending = describeManagedPresetKeyPending(presetQuery.state.error);
+        const unopened = describeManagedPresetUnopened(presetQuery.state.error);
+        const unopenedSettings = unopened?.settings;
         // The selection review's host already supplies the New machine heading.
         const hasReviewHeader = props.onUse !== undefined && !props.createOnUse;
         return <ItemList pageColumn="wide">
@@ -1568,12 +1569,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             {creationDisabledNotice}
             {(compact || hasReviewHeader) && pageChip ? <ManagedScopeRow testID="managed-config.scope" chip={pageChip} /> : null}
             <ItemGroup surface="none">
-                <SurfaceStateCard kind={keyPending ? 'unavailable' : loadingCatalog ? 'loading' : readError ? 'error' : 'empty'} size="line"
-                    title={keyPending?.title ?? (presetQuery.state.error && !loadingCatalog ? t('machinePresets.loadFailed')
+                <SurfaceStateCard kind={unopened ? 'unavailable' : loadingCatalog ? 'loading' : readError ? 'error' : 'empty'} size="line"
+                    title={unopened?.title ?? (presetQuery.state.error && !loadingCatalog ? t('machinePresets.loadFailed')
                         : unreadableController ? t('managedMachines.add.controllerUnreadable', { controller: unreadableController })
                         : loadingCatalog ? t('managedMachines.providers.loading') : readError ? describeManagedProvisionerFailure(readError) : t('managedMachines.providers.unavailable'))}
-                    reason={keyPending?.reason} diagnosticCode={keyPending ? undefined : readError} testID="managed-config.catalog"
-                    {...(readError && !loadingCatalog && !keyPending ? { action: { label: t('common.retry'),
+                    reason={unopened?.reason} diagnosticCode={unopened ? undefined : readError} testID="managed-config.catalog"
+                    {...(unopenedSettings ? { action: { label: unopenedSettings.label,
+                        onPress: () => router.push(`${unopenedSettings.route}?serverId=${encodeURIComponent(props.serverId)}` as never) } }
+                        : readError && !loadingCatalog && !unopened ? { action: { label: t('common.retry'),
                         onPress: presetQuery.state.error ? retry : catalog.refresh } } : {})} />
             </ItemGroup>
         </ItemList>;

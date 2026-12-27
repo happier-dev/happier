@@ -2,10 +2,11 @@ import * as React from 'react';
 import type { ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import type { OpenedManagedMachinePresetCreationV1, OpenedManagedMachinePresetV1, ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
 import { useManagedMachineSelectionOffers } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { useMachinePreset, useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
-import { describeManagedPresetReadFailure } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
+import { describeManagedPresetReadFailure, describeManagedPresetUnopened } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -114,7 +115,10 @@ export const TeamMemberMachineDefaultRow = React.memo(function TeamMemberMachine
         placement.kind === 'preset' ? 'teams.settings.memberDefaults.preset' : 'teams.settings.memberDefaults.unavailableMachine');
     const note = props.conflict ? state.conflictNote : null;
     const error = open ? presetState?.error : placement?.kind === 'preset' ? selectedRecord.state.error : null;
-    const readFailure = error ? describeManagedPresetReadFailure(error) : null;
+    const router = useRouter();
+    const unopened = describeManagedPresetUnopened(error);
+    const unopenedSettings = unopened?.settings;
+    const readFailure = error && !unopened ? describeManagedPresetReadFailure(error) : null;
 
     return <>
         {state.editable ? <MachineSelector
@@ -159,6 +163,9 @@ export const TeamMemberMachineDefaultRow = React.memo(function TeamMemberMachine
             mode="info"
             showChevron={false}
         />}
+        {unopened ? <SurfaceStateCard kind="unavailable" size="line" title={unopened.title} reason={unopened.reason}
+            action={unopenedSettings ? { label: unopenedSettings.label,
+                onPress: () => router.push(`${unopenedSettings.route}?serverId=${encodeURIComponent(state.serverId)}` as never) } : undefined} /> : null}
         {readFailure ? <SurfaceStateCard kind="error" size="line" title={readFailure.title}
             diagnosticCode={error} action={readFailure.retryable
                 ? { label: t('common.retry'), onPress: open ? presets.refresh : selectedRecord.refresh } : undefined} /> : null}

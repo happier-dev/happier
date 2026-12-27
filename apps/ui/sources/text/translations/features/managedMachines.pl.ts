@@ -618,6 +618,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "Nie wczytano ustawień",
         manage: "Zarządzaj",
         keyPendingReason: "Użyjesz go, gdy osoba zarządzająca zespołem będzie mieć otwarte Happier.",
+        encryptionOffTitle: "To ustawienie maszyny jest zaszyfrowane",
+        encryptionOffReason: "Włącz szyfrowanie na swoim koncie, aby go użyć.",
         accountGone: ({ provider }: { provider: string }) => `Konto ${provider}, którego używa to ustawienie maszyny, nie jest już połączone.`,
         archiveFailed: "Nie udało się zarchiwizować tego ustawienia.",
         ownerPersonal: "Twoje",

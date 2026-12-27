@@ -634,6 +634,8 @@ export const managedMachinesEn = {
         manage: "Manage",
         keyPendingTitle: "Preset shared with you",
         keyPendingReason: "You can use it once a Team manager has Happier open.",
+        encryptionOffTitle: "This preset is encrypted",
+        encryptionOffReason: "Turn on encryption for your account to use it.",
         accountGone: ({ provider }: { provider: string }) => `The ${provider} account this preset uses is no longer connected.`,
         archiveFailed: "This preset couldn’t be archived.",
         ownerPersonal: "Yours",

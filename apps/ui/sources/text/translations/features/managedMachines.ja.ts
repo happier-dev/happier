@@ -617,6 +617,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "プリセットを読み込めませんでした",
         manage: "管理",
         keyPendingReason: "チーム管理者がHappierを開くと使えます。",
+        encryptionOffTitle: "このプリセットは暗号化されています",
+        encryptionOffReason: "使うには、アカウントの暗号化をオンにしてください。",
         accountGone: ({ provider }: { provider: string }) => `このプリセットが使う ${provider} アカウントは、もう接続されていません。`,
         archiveFailed: "このプリセットをアーカイブできませんでした。",
         ownerPersonal: "自分",

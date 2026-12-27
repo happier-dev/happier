@@ -23,7 +23,7 @@ import {
   describePresetImage,
   type PresetImageState,
 } from '../managed/presetPreparationPresentation';
-import { describeManagedPresetKeyPending } from '../managed/managedNativeFailurePresentation';
+import { describeManagedPresetUnopened } from '../managed/managedNativeFailurePresentation';
 import {
   MANAGED_PROVISIONER_MARK_SIZE,
   ManagedPresetMark,
@@ -78,9 +78,9 @@ export function readPresetTableImage(item: PresetTableItem): PresetImageState {
   return isOpenedManagedMachinePresetV1(item.preset) ? describePresetImage(item.preset) : NO_IMAGE;
 }
 
-function describePresetTableKeyPending(item: PresetTableItem) {
+function describePresetTableUnopened(item: PresetTableItem) {
   return item.preset && !isOpenedManagedMachinePresetV1(item.preset)
-    ? describeManagedPresetKeyPending(item.preset.reason)
+    ? describeManagedPresetUnopened(item.preset.reason)
     : null;
 }
 
@@ -239,12 +239,12 @@ export function usePresetTableAnatomy(
             includeOfferFacts={layout?.fieldColumns === true}
           />
         ) : null,
-      title: (item) => describePresetTableKeyPending(item)?.title ?? item.title,
+      title: (item) => describePresetTableUnopened(item)?.title ?? item.title,
       // Wide: the provider and where it runs ("Hetzner · Falkenstein"); the columns carry the rest.
       // Narrow: who it is for, then the image's word; the step itself is in the row's "…".
       byline: (item, layout) => {
-        const keyPending = describePresetTableKeyPending(item);
-        return keyPending ? <Text numberOfLines={2} style={styles.cell}>{keyPending.reason}</Text>
+        const unopened = describePresetTableUnopened(item);
+        return unopened ? <Text numberOfLines={2} style={styles.cell}>{unopened.reason}</Text>
           : layout?.fieldColumns ? (
           item.needs ? <PresetNeedLine need={item.needs} /> : <PresetPlaceLine item={item} />
         ) : (
@@ -255,9 +255,9 @@ export function usePresetTableAnatomy(
       // Only the next step stands beside a row (lab review 5): Out of date → Rebuild, Failed → Retry. A healthy
       // image is quiet; its Rebuild stays on the preset's page. The "…" keeps one slot on every row's end.
       accessibilityLabel: (item) => {
-        const keyPending = describePresetTableKeyPending(item);
-        return [keyPending?.title ?? item.title, item.needs ? describePresetNeed(item.needs) : null,
-          keyPending?.reason ?? readPresetTableImage(item).word, item.note]
+        const unopened = describePresetTableUnopened(item);
+        return [unopened?.title ?? item.title, item.needs ? describePresetNeed(item.needs) : null,
+          unopened?.reason ?? readPresetTableImage(item).word, item.note]
           .filter(Boolean)
           .join(', ');
       },

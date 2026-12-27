@@ -16,7 +16,7 @@ import { useMachinePresets } from '@/components/settings/machines/managed/useMac
 import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetMark, ManagedPresetOfferLine, ManagedPresetPickerColumns, ManagedPresetPickerKind, ManagedPresetPickerLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { classifyManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
-import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
+import { describeManagedPresetUnopened } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
 import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/managed/presentManagedOneOffMachineFlow';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -195,8 +195,8 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
         homeId, presets: presets ?? [],
         oneOffTitle: t('managedMachines.picker.oneOff'), oneOffSubtitle: t('managedMachines.picker.oneOffHelp'),
         describeOffer: preset => describeManagedPresetOffer(preset),
-        // A shared preset whose key hasn't reached this Account keeps its place, unavailable, with the reason on its row.
-        describeUnopened: preset => describeManagedPresetKeyPending(preset.reason),
+        // A shared preset this Account can't open yet keeps its place, unavailable, with the reason on its row.
+        describeUnopened: preset => describeManagedPresetUnopened(preset.reason),
         describeUnavailable: preset => !unavailable[preset.id] ? undefined
             : unavailable[preset.id] === 'members' && preset.owner.kind === 'team'
                 ? t('machinePresets.purposeTeamOff', { team: teamNames.get(preset.owner.teamId) ?? t('common.loading') })

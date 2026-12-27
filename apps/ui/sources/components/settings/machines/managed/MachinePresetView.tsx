@@ -51,7 +51,7 @@ import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, mana
 import { cloudComputerSizeFacts, describeCloudComputerHours } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
-import { describeManagedPresetAvailabilityFailure, describeManagedPresetKeyPending, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
+import { describeManagedPresetAvailabilityFailure, describeManagedPresetUnopened, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
 import { findPresetLastSavedFacts } from './managedPresetHistory';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { useMachinePresetDetail, useMachinePresetConfiguration, useMachinePresetPreparation } from './useMachinePresets';
@@ -347,21 +347,24 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const approvalNotice = approval.approvalId ? <AttentionBanner testID="machine-preset.approval" tone="neutral"
         title={t('approvals.title')} description={t('approvals.status.open')}
         action={{ label: t('approvals.details'), onPress: openApproval }} /> : null;
-    const keyPending = describeManagedPresetKeyPending(detail.state.error);
-    const readFailure = !visiblePreset && !detail.state.loading && !keyPending
+    const unopened = describeManagedPresetUnopened(detail.state.error);
+    const unopenedSettings = unopened?.settings;
+    const openEncryptionSettings = unopenedSettings ? { label: unopenedSettings.label,
+        onPress: () => navigate(`${unopenedSettings.route}?serverId=${encodeURIComponent(props.serverId)}`) } : undefined;
+    const readFailure = !visiblePreset && !detail.state.loading && !unopened
         ? describeManagedPresetReadFailure(detail.state.error, teamDenied) : null;
     // A first read holds the preset page itself: its header (Home fact known, name still arriving) on the same
     // column, and one section row, so the preset lands without the page swapping from a generic one.
-    if (!visiblePreset && !teamDenied && detail.state.loading && !keyPending) return <ManagedReceiptPageLayout testID="machine-preset.detail"
+    if (!visiblePreset && !teamDenied && detail.state.loading && !unopened) return <ManagedReceiptPageLayout testID="machine-preset.detail"
         compact={layout?.mode !== 'split'} header={{ held: true, meta: [{ key: 'home', text: homeName }] }} notice={approvalNotice} receipt={null}>
         <ItemGroup testID="machine-preset.loading"><SkeletonItem /></ItemGroup>
     </ManagedReceiptPageLayout>;
     if (!visiblePreset) return <ItemList><PageHeader title={t('machinePresets.title')} description={t('machinePresets.futureOnly')} />
         {approvalNotice}
         <SurfaceStateCard testID="machine-preset.read-state" kind={detail.state.loading ? 'loading' : teamDenied ? 'denied' : 'unavailable'}
-            title={keyPending?.title ?? readFailure?.title ?? t('machinePresets.loading')}
-            reason={keyPending?.reason} diagnosticCode={keyPending ? undefined : detail.state.error}
-            action={readFailure?.retryable ? { label: t('common.retry'), onPress: detail.refresh } : undefined} />
+            title={unopened?.title ?? readFailure?.title ?? t('machinePresets.loading')}
+            reason={unopened?.reason} diagnosticCode={unopened ? undefined : detail.state.error}
+            action={openEncryptionSettings ?? (readFailure?.retryable ? { label: t('common.retry'), onPress: detail.refresh } : undefined)} />
     </ItemList>;
 
     // Named apart from same-named machines in this Home, as the Machines list and the configurator chip name it.
@@ -436,9 +439,9 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
                 action={!accountNeeded ? { label: t('common.retry'), onPress: configuration.refresh }
                     : canManage ? { label: t('projects.sources.chooseAccount'), onPress: () => openConfiguration(true) } : undefined} /> : null}
             {detail.state.error ? <SurfaceStateCard testID="machine-preset.refresh-error" kind="unavailable" size="line" lineLayout="notice"
-                title={keyPending?.title ?? t('machinePresets.loadFailed')} reason={keyPending?.reason}
-                diagnosticCode={keyPending ? undefined : detail.state.error}
-                action={keyPending ? undefined : { label: t('common.retry'), onPress: detail.refresh }} /> : null}
+                title={unopened?.title ?? t('machinePresets.loadFailed')} reason={unopened?.reason}
+                diagnosticCode={unopened ? undefined : detail.state.error}
+                action={unopened ? openEncryptionSettings : { label: t('common.retry'), onPress: detail.refresh }} /> : null}
             {conflict || mutationError || refusal ? <SurfaceStateCard testID="machine-preset.mutation-error" kind="error" size="line"
                 title={conflict ? t('machinePresets.conflict') : refusal === 'permission_denied' ? t('machinePresets.accessLost')
                     : revealArchiveFeedback.current ? t('machinePresets.archiveFailed') : t('machinePresets.loadFailed')}

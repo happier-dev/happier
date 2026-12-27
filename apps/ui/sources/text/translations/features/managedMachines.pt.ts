@@ -617,6 +617,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "As predefinições não carregaram",
         manage: "Gerenciar",
         keyPendingReason: "Vais poder usá-la quando alguém que gere a equipa tiver o Happier aberto.",
+        encryptionOffTitle: "Esta predefinição está encriptada",
+        encryptionOffReason: "Ativa a encriptação da tua conta para a usares.",
         accountGone: ({ provider }: { provider: string }) => `A conta ${provider} usada por esta predefinição já não está conectada.`,
         archiveFailed: "Não foi possível arquivar esta predefinição.",
         ownerPersonal: "Sua",

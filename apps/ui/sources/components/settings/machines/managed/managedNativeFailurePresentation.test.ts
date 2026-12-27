@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 import { ManagedNativeFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import { describeManagedActionFailureDiagnostic, describeManagedObservationDiagnostic, describeManagedOperationDiagnostic, describeManagedPresetAvailabilityFailure, describeManagedPresetKeyPending } from './managedNativeFailurePresentation';
-import { MACHINE_PRESET_TEAM_KEY_PENDING } from '@/sync/domains/machines/presets/machinePresetReadFailure';
+import { describeManagedActionFailureDiagnostic, describeManagedObservationDiagnostic, describeManagedOperationDiagnostic, describeManagedPresetAvailabilityFailure, describeManagedPresetUnopened } from './managedNativeFailurePresentation';
+import { MACHINE_PRESET_ACCOUNT_ENCRYPTION_OFF, MACHINE_PRESET_TEAM_KEY_PENDING } from '@/sync/domains/machines/presets/machinePresetReadFailure';
 
 describe('managed native failure Details', () => {
     it('shows the retained cleanup failure in pending acquisition operation and observation Details', () => {
@@ -104,8 +104,13 @@ describe('managed native failure Details', () => {
         expect(describeManagedPresetAvailabilityFailure('native_intent_unsupported')).toBe(t('managedMachines.creation.intentUnsupported'));
     });
     it('presents a preset waiting for its key as a state with no code behind Details', () => {
-        expect(describeManagedPresetKeyPending(MACHINE_PRESET_TEAM_KEY_PENDING)).toEqual({
+        expect(describeManagedPresetUnopened(MACHINE_PRESET_TEAM_KEY_PENDING)).toEqual({
             title: t('machinePresets.keyPendingTitle'), reason: t('machinePresets.keyPendingReason') });
-        expect(describeManagedPresetKeyPending('permission_denied')).toBeNull();
+        expect(describeManagedPresetUnopened('permission_denied')).toBeNull();
+    });
+    it('says that an encrypted Team preset needs encryption on this Account, and where to turn it on', () => {
+        expect(describeManagedPresetUnopened(MACHINE_PRESET_ACCOUNT_ENCRYPTION_OFF)).toEqual({
+            title: t('machinePresets.encryptionOffTitle'), reason: t('machinePresets.encryptionOffReason'),
+            settings: { label: t('teams.credentials.share.keyAction'), route: '/settings/account/security' } });
     });
 });

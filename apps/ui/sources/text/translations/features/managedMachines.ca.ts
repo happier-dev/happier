@@ -617,6 +617,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "No s’han carregat els valors predefinits",
         manage: "Gestiona",
         keyPendingReason: "El podràs fer servir quan un administrador de l’equip tingui Happier obert.",
+        encryptionOffTitle: "Aquest valor predefinit està xifrat",
+        encryptionOffReason: "Activa el xifratge del teu compte per fer-lo servir.",
         accountGone: ({ provider }: { provider: string }) => `El compte de ${provider} que fa servir aquest valor predefinit ja no està connectat.`,
         archiveFailed: "No s’ha pogut arxivar aquest valor predefinit.",
         ownerPersonal: "Teu",

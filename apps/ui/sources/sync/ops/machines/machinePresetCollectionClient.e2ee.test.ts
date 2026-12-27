@@ -1066,6 +1066,31 @@ describe('machine preset content envelopes', () => {
             ] });
     });
 
+    it('tells a member without encryption that a Team preset needs it, in the list and when opened', async () => {
+        const homeId = 'srv_preset_encryption_off';
+        const ownerCredentials = {
+            token: createAccountTokenForTests('owner', { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(57), 'base64url'),
+        };
+        const serverId = await harness.addHome({
+            name: 'Encryption off', serverUrl: 'https://preset-encryption-off.example',
+            serverIdentityId: homeId, accountId: 'plain-member', currentAccount: true,
+        });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const preset = {
+            id: 'team-encrypted', homeId, revision: 1, owner: { kind: 'team', teamId: 'team' }, contentEncryptionMode: 'e2ee', controller,
+            ...await sealStoredTeamPreset(homeId, ownerCredentials, 'team-encrypted', 'Team preset', [await recipientFor(homeId, 'owner', ownerCredentials)]),
+        };
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
+        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+        const client = createMachinePresetCollectionClient({ serverId, accountId: 'plain-member' }, homeId);
+
+        await expect(client.list()).resolves.toMatchObject({ kind: 'succeeded', value: [
+            { id: 'team-encrypted', kind: 'private_content_unavailable', reason: 'account_encryption_off' }] });
+        await expect(client.read('machines.presets.get', { homeId, id: preset.id }))
+            .resolves.toEqual({ kind: 'failed', code: 'account_encryption_off' });
+    });
+
     it('opens an opaque managed row from its exact E2EE recipient projection without fetching a newer preset', async () => {
         const credentials = {
             token: createAccountTokenForTests('owner', { currentAccount: true }),

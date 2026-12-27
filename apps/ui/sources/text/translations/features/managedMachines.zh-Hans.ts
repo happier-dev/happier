@@ -617,6 +617,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "预设未加载",
         manage: "管理",
         keyPendingReason: "团队管理员打开 Happier 后，你就可以使用它。",
+        encryptionOffTitle: "此预设已加密",
+        encryptionOffReason: "为你的账户开启加密后即可使用。",
         accountGone: ({ provider }: { provider: string }) => `此预设使用的 ${provider} 账户已不再连接。`,
         archiveFailed: "无法归档此预设。",
         ownerPersonal: "你的",

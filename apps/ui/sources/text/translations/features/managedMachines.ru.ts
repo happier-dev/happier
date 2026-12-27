@@ -617,6 +617,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "Пресеты не загрузились",
         manage: "Управлять",
         keyPendingReason: "Станет доступен, когда у администратора команды будет открыт Happier.",
+        encryptionOffTitle: "Этот пресет зашифрован",
+        encryptionOffReason: "Включите шифрование для своей учётной записи, чтобы использовать его.",
         accountGone: ({ provider }: { provider: string }) => `Аккаунт ${provider}, который использует этот пресет, больше не подключён.`,
         archiveFailed: "Не удалось архивировать этот пресет.",
         ownerPersonal: "Ваш",

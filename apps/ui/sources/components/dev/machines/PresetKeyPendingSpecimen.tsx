@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
 import { buildManagedMachineSelectionOffers } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
-import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
+import { describeManagedPresetUnopened } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
 import { MachinePresetsPage } from '@/components/settings/machines/presets/MachinePresetsIndex';
 import type {
   MachinePresetCollectionRow,
@@ -12,7 +12,11 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
-import { MACHINE_PRESET_TEAM_KEY_PENDING } from '@/sync/domains/machines/presets/machinePresetReadFailure';
+import {
+  MACHINE_PRESET_ACCOUNT_ENCRYPTION_OFF,
+  MACHINE_PRESET_TEAM_KEY_PENDING,
+  type MachinePresetUnopenedReason,
+} from '@/sync/domains/machines/presets/machinePresetReadFailure';
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { t } from '@/text';
 
@@ -39,14 +43,17 @@ function openedPreset(
   }).opened;
 }
 
-/** A Team preset this Account may see but cannot open yet: its key hasn't been delivered (TH-VISUAL-ACCEPT-17). */
-function keyPendingPreset(): ManagedMachinePresetListEntryV1 {
+/** A Team preset this Account may see but cannot open yet: its key hasn't been delivered (TH-VISUAL-ACCEPT-17), or the Account has no encryption. */
+function unopenedPreset(
+  id: string,
+  reason: MachinePresetUnopenedReason,
+): ManagedMachinePresetListEntryV1 {
   const {
     content: _content,
     recipients: _recipients,
     ...metadata
   } = createPlainManagedMachinePresetFixture({
-    id: 'shared-gpu',
+    id,
     homeId: HOME_ID,
     revision: 1,
     name: 'Unread',
@@ -56,14 +63,15 @@ function keyPendingPreset(): ManagedMachinePresetListEntryV1 {
   return {
     ...metadata,
     kind: 'private_content_unavailable',
-    reason: MACHINE_PRESET_TEAM_KEY_PENDING,
+    reason,
   };
 }
 
 const PRESETS: readonly ManagedMachinePresetListEntryV1[] = [
   openedPreset('build-box', 'Build box'),
-  keyPendingPreset(),
+  unopenedPreset('shared-gpu', MACHINE_PRESET_TEAM_KEY_PENDING),
   openedPreset('docs-preview', 'Docs preview'),
+  unopenedPreset('encrypted-gpu', MACHINE_PRESET_ACCOUNT_ENCRYPTION_OFF),
 ];
 
 function row(
@@ -93,6 +101,7 @@ const SECTIONS: readonly MachinePresetCollectionSection[] = [
       row(PRESETS[0]!, 'Build box', 'Yours'),
       row(PRESETS[1]!, 'Unread', 'Studio'),
       row(PRESETS[2]!, 'Docs preview', 'Yours'),
+      row(PRESETS[3]!, 'Unread', 'Studio'),
     ],
   },
 ];
@@ -125,7 +134,7 @@ export function PresetKeyPendingSpecimen(
         oneOffTitle: t('managedMachines.picker.oneOff'),
         oneOffSubtitle: t('managedMachines.picker.oneOffHelp'),
         describeUnopened: (preset) =>
-          describeManagedPresetKeyPending(preset.reason),
+          describeManagedPresetUnopened(preset.reason),
         onConfigure: () => {},
       }),
     [],
