@@ -47,6 +47,7 @@ import {
 } from './commitRecord';
 import {
   createDefaultPluginInstallationAvailabilityProjection,
+  isPluginGenerationMissingOrDamaged,
   persistInstallationStateRevision,
   readPreparedImmutablePluginGeneration,
   readInstallationStateRevision,
@@ -1315,22 +1316,20 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         const priorReference = current.commit.pluginOccurrenceIds[input.pluginId];
         const retainsPriorLineage = priorInstallation !== undefined
           && pluginDistributionRollbackLineagesEqual(priorInstallation.source.distribution, input.trust.distribution);
-        const retainedForOtherPlugins = current.revision.rollbackRetention.filter((entry) => entry.pluginId !== input.pluginId);
-        const retainedCatalogForOtherPlugins = selectRetainedRuntimeCatalog(
-          current.revision.retainedRuntimeCatalog, retainedForOtherPlugins,
+        const priorGeneration = priorReference && retainsPriorLineage
+          ? await readRetainableGeneration(priorReference.immutableGenerationId)
+          : null;
+        const keepsRetainedTarget = retainsPriorLineage && priorGeneration === null;
+        const rollbackRetention = current.revision.rollbackRetention.filter(
+          (entry) => keepsRetainedTarget || entry.pluginId !== input.pluginId,
         );
-        const rollbackRetention = [...retainedForOtherPlugins];
-        const retainedRuntimeCatalog: Record<string, PluginStateRecord> = { ...retainedCatalogForOtherPlugins };
-        if (priorReference && retainsPriorLineage) {
-        await readPreparedImmutablePluginGeneration({
-          paths,
-          immutableGenerationId: priorReference.immutableGenerationId,
-        });
-        const priorCatalog = current.catalog.plugins[input.pluginId];
+        const retainedRuntimeCatalog = { ...selectRetainedRuntimeCatalog(current.revision.retainedRuntimeCatalog, rollbackRetention) };
+        if (priorGeneration && retainsPriorLineage) {
+        const priorCatalog = priorCatalogRecord;
         if (!priorCatalog) throw new Error(`Current plugin '${input.pluginId}' has incomplete rollback state`);
         rollbackRetention.push({
           pluginId: input.pluginId,
-          immutableGenerationId: priorReference.immutableGenerationId,
+          immutableGenerationId: priorGeneration.record.immutableGenerationId,
           retainedAtMs: createdAtMs,
           byteAvailability: 'available',
           pluginVersion: priorCatalog.install.manifestVersion,
@@ -1351,7 +1350,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
             ? { approvedAuthorityManifest: priorInstallation.approvedAuthorityManifest }
             : {}),
         });
-        retainedRuntimeCatalog[priorReference.immutableGenerationId] = priorCatalog;
+        retainedRuntimeCatalog[priorGeneration.record.immutableGenerationId] = priorCatalog;
         }
         const runtimeCatalog = PluginStateFileV1Schema.parse({
         ...current.catalog,
@@ -1427,6 +1426,15 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     }
   }
 
+  async function readRetainableGeneration(immutableGenerationId: string) {
+    try {
+      return await readPreparedImmutablePluginGeneration({ paths, immutableGenerationId });
+    } catch (error) {
+      if (!isPluginGenerationMissingOrDamaged(error)) throw error;
+      return null;
+    }
+  }
+
   async function rollbackWithResult(pluginId: string): Promise<PluginRegistryStateMutationResult> {
     requireRuntimeLifecycle();
     while (true) {
@@ -1452,11 +1460,11 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       }
       const [targetGeneration, priorGeneration] = await Promise.all([
         readVerifiedRollbackGeneration(targetRetention),
-        readPreparedImmutablePluginGeneration({ paths, immutableGenerationId: currentReference.immutableGenerationId }),
+        readRetainableGeneration(currentReference.immutableGenerationId),
       ]);
       const createdAtMs = nowMs();
       const retainedForOtherPlugins = current.revision.rollbackRetention.filter((entry) => entry.pluginId !== pluginId);
-      const rollbackRetention = retainedForOtherPlugins.concat({
+      const rollbackRetention = priorGeneration ? retainedForOtherPlugins.concat({
         pluginId,
         immutableGenerationId: priorGeneration.record.immutableGenerationId,
         retainedAtMs: createdAtMs,
@@ -1478,7 +1486,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         ...(installation.approvedAuthorityManifest
           ? { approvedAuthorityManifest: installation.approvedAuthorityManifest }
           : {}),
-      });
+      }) : retainedForOtherPlugins;
       const rolledBackCatalog = PluginStateRecordSchema.parse({
         ...retainedCatalog,
         state: { ...retainedCatalog.state, enabled: installation.enabled },
@@ -1501,7 +1509,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       });
       const retainedRuntimeCatalog = Object.fromEntries(Object.entries(current.revision.retainedRuntimeCatalog ?? {})
         .filter(([generationId]) => generationId !== targetRetention.immutableGenerationId));
-      retainedRuntimeCatalog[priorGeneration.record.immutableGenerationId] = currentCatalog;
+      if (priorGeneration) retainedRuntimeCatalog[priorGeneration.record.immutableGenerationId] = currentCatalog;
       const revision: PluginInstallationStateRevision = {
         ...current.revision,
         revisionId: `state-${randomUUID()}`,

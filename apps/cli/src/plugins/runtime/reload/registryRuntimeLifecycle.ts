@@ -12,6 +12,8 @@ import { loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { readGeneratedPluginUiArtifactsManifest } from '@/plugins/install/ui/generatedArtifacts';
 import {
   createPluginOptionalAccessResolver,
+  isPluginGenerationMissingOrDamaged,
+  projectRejectedPluginGeneration,
   readPreparedImmutablePluginGeneration,
   type CurrentCommittedPluginGeneration,
 } from '@/plugins/store/registry/generationStore';
@@ -137,6 +139,8 @@ async function createCandidateGenerationAuthority(params: Readonly<{
 }>): Promise<PluginRuntimeGenerationAuthority> {
   const paths = resolvePluginStorePaths({ happyHomeDir: params.happyHomeDir });
   const generations = new Map<string, CurrentCommittedPluginGeneration>();
+  const rejectedGenerations = new Map<string, ReturnType<typeof projectRejectedPluginGeneration>>();
+  const changedPluginIds = new Set(params.candidate.changedPluginIds);
   for (const [pluginId, reference] of Object.entries(params.candidate.pluginOccurrenceIds)) {
     const installation = params.candidate.installationState.plugins[pluginId];
     if (!installation) {
@@ -146,10 +150,17 @@ async function createCandidateGenerationAuthority(params: Readonly<{
       !installation.enabled
       || params.candidate.runtimeCatalog.plugins[pluginId]?.state.enabled === false
     ) continue;
-    const prepared = await readPreparedImmutablePluginGeneration({
-      paths,
-      immutableGenerationId: reference.immutableGenerationId,
-    });
+    let prepared: Awaited<ReturnType<typeof readPreparedImmutablePluginGeneration>>;
+    try {
+      prepared = await readPreparedImmutablePluginGeneration({
+        paths,
+        immutableGenerationId: reference.immutableGenerationId,
+      });
+    } catch (error) {
+      if (changedPluginIds.has(pluginId) || !isPluginGenerationMissingOrDamaged(error)) throw error;
+      rejectedGenerations.set(pluginId, projectRejectedPluginGeneration(pluginId, reference.immutableGenerationId, error));
+      continue;
+    }
     if (JSON.stringify(prepared.reference) !== JSON.stringify(reference)) {
       throw new Error(`Prepared plugin generation reference changed for '${pluginId}'`);
     }
@@ -169,7 +180,7 @@ async function createCandidateGenerationAuthority(params: Readonly<{
   return Object.freeze({
     commit: null,
     generations,
-    rejectedGenerations: new Map(),
+    rejectedGenerations,
     resolveOptionalAccess: createPluginOptionalAccessResolver(params.candidate.installationState.plugins),
     isCurrent: async () => params.isValid(),
   });
@@ -438,7 +449,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
       const retainedPreparedPeerActivationLeases: PluginRuntimeActivationRegistryLease[] = [];
       const retainedPreparedPeerPluginIds = new Set<string>();
       for (const [pluginId, reference] of Object.entries(candidatePluginGenerations)) {
-        if (changedPluginIds.has(pluginId)) continue;
+        if (changedPluginIds.has(pluginId) || generationAuthority.rejectedGenerations.has(pluginId)) continue;
         const custody = committedPreparedActivationCustodyByPluginId.get(pluginId);
         if (
           !custody
@@ -454,6 +465,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
       const replacedPluginIds = new Set([
         ...changedPluginIds,
         ...retainedPreparedPeerPluginIds,
+        ...generationAuthority.rejectedGenerations.keys(),
       ]);
       // Unchanged serving slots keep their activation components. An active
       // plugin whose component cannot serve a successor (fenced by a durable

@@ -2900,6 +2900,104 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     }
   });
 
+  it.each(['uninstall', 'disable', 'reinstall', 'rollback', 'broken rollback target'] as const)('can %s when an installed generation is damaged', async (kind) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-damaged-generation-'));
+    const damaged = await createExecutableInstallFixture(happyHomeDir, 'acme.damaged');
+    const healthy = await createExecutableInstallFixture(happyHomeDir, 'acme.sibling');
+    const store = createPluginRegistryStateStore({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+    });
+    const reloadController = createPluginReloadController({ happyHomeDir });
+    const { createDaemonPluginRuntimeOwner } = await import('@/plugins/daemon/runtimeOwner');
+    const owner = createDaemonPluginRuntimeOwner({
+      happyHomeDir, reloadController, staleCandidateCleanup: 'disabled',
+      connectedAccounts: createUnusedConnectedAccountsOwner(),
+      managedResourcePreflight: {
+        credentials: { token: 'fixture', encryption: null },
+        serverUrl: 'https://plugin-preflight.example.test', homeId: 'fixture-home',
+        controller: { machineId: 'fixture-machine', installationId: 'fixture-installation' },
+      },
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url) => {
+      expect(url).toBe(`https://plugin-preflight.example.test${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']}`);
+      return { data: PluginAvailabilityIntentReadActionOutputV1Schema.parse({
+        availabilityCursor: 0, hostingCapability: { enabled: false },
+        intent: null, release: null, uiArtifacts: [], packageAssets: [],
+        managedResources: [], managedResourcesReviewed: true,
+      }) };
+    });
+    try {
+      await store.initialize();
+      await expect(installFixtureCandidate(store, damaged.input)).resolves.toMatchObject({ status: 'committed' });
+      await expect(installFixtureCandidate(store, healthy.input)).resolves.toMatchObject({ status: 'committed' });
+      const pluginId = damaged.input.pluginId;
+      const installedRoot = async () => {
+        const path = (await store.read()).plugins[pluginId]?.install.installedPath;
+        if (!path) throw new Error('Expected installed generation path');
+        return path;
+      };
+      const firstRoot = await installedRoot();
+      if (kind === 'rollback' || kind === 'broken rollback target' || kind === 'reinstall') {
+        const manifestPath = join(damaged.input.sourceRootPath, damaged.input.manifestRelativePath);
+        const manifest = PluginManifestV2Schema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
+        await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '2.0.0' }));
+        if (kind !== 'reinstall') {
+          await expect(installFixtureCandidate(store, {
+            ...damaged.input,
+            catalogRecord: {
+              ...damaged.input.catalogRecord,
+              install: { ...damaged.input.catalogRecord.install, manifestVersion: '2.0.0' },
+            },
+          })).resolves.toMatchObject({ status: 'committed' });
+        }
+      }
+      const damagedRoot = kind === 'broken rollback target' ? firstRoot : await installedRoot();
+      await rm(join(damagedRoot, 'plugin-generation.v1.json'));
+      await owner.initialize();
+      expect(reloadController.getState().activeRegistry?.activatedPluginIds.has(pluginId))
+        .toBe(kind === 'broken rollback target');
+      expect(reloadController.getState().activeRegistry?.activatedPluginIds.has(healthy.input.pluginId)).toBe(true);
+      const request = kind === 'reinstall'
+        ? { kind: 'installPath' as const, locator: damaged.input.sourceRootPath }
+        : kind === 'rollback' || kind === 'broken rollback target'
+          ? { kind: 'rollback' as const, pluginId }
+          : { kind, pluginId: kind === 'uninstall' ? pluginId : healthy.input.pluginId };
+      let result = await owner.changeService.requestPluginChange(request);
+      if (result.kind === 'reviewRequired') {
+        result = await owner.changeService.decidePluginChange({
+          pendingChangeId: result.pendingChangeId, decision: 'installAndTrust',
+        });
+      }
+      expect(result, JSON.stringify(result)).toMatchObject({
+        kind: kind === 'broken rollback target' ? 'failed' : 'committed',
+      });
+      const after = await store.read();
+      if (kind === 'uninstall') {
+        expect(after.plugins[pluginId]).toBeUndefined();
+        expect(reloadController.getState().activeRegistry?.activatedPluginIds.has(healthy.input.pluginId)).toBe(true);
+      } else if (kind === 'disable') {
+        expect(after.plugins[healthy.input.pluginId]?.state.enabled).toBe(false);
+        expect(after.plugins[pluginId]?.state.enabled).toBe(true);
+        expect(reloadController.getState().activeRegistry?.activatedPluginIds.has(pluginId)).toBe(false);
+      } else {
+        expect(after.plugins[pluginId]?.install.manifestVersion).toBe(kind === 'rollback' ? '1.0.0' : '2.0.0');
+        expect(reloadController.getState().activeRegistry?.activatedPluginIds.has(pluginId)).toBe(true);
+        expect(reloadController.getState().activeRegistry?.activatedPluginIds.has(healthy.input.pluginId)).toBe(true);
+        const commit = await readPluginRegistryCommitRecord(store.paths);
+        if (!commit) throw new Error('Expected committed installation');
+        const revision = await readInstallationStateRevision({ paths: store.paths, reference: commit.installationState, commit });
+        const retained = revision.rollbackRetention.filter(entry => entry.pluginId === pluginId);
+        if (kind === 'broken rollback target') expect(retained).toHaveLength(1);
+        else expect(retained).toEqual([]);
+      }
+    } finally {
+      await owner.changeService.shutdown();
+      await reloadController.shutdown();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it('retains explicit plugin recovery after normal external activation is isolated', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-daemon-plugin-recovery-disable-'));
     const fixture = await createExecutableInstallFixture(

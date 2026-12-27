@@ -906,6 +906,8 @@ export async function createImmutablePluginGenerationRecordFromSource(input: Rea
   });
 }
 
+class InvalidImmutablePluginGenerationError extends Error {}
+
 async function readGenerationRecord(
   path: string,
 ): Promise<ImmutablePluginGenerationRecord> {
@@ -914,9 +916,13 @@ async function readGenerationRecord(
   try {
     value = JSON.parse(raw) as unknown;
   } catch (error) {
-    throw new Error('Invalid immutable plugin generation record', { cause: error });
+    throw new InvalidImmutablePluginGenerationError('Invalid immutable plugin generation record', { cause: error });
   }
-  return StoredImmutablePluginGenerationRecordSchema.parse(value);
+  const parsed = StoredImmutablePluginGenerationRecordSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new InvalidImmutablePluginGenerationError('Invalid immutable plugin generation record', { cause: parsed.error });
+  }
+  return parsed.data;
 }
 
 /**
@@ -948,6 +954,12 @@ export class ContainedGenerationFileError extends Error {
     this.failure = failure;
     this.relativePath = relativePath;
   }
+}
+
+export function isPluginGenerationMissingOrDamaged(error: unknown): boolean {
+  return error instanceof InvalidImmutablePluginGenerationError
+    || error instanceof ContainedGenerationFileError
+    || (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 }
 
 async function assertGenerationRootDirectory(root: string): Promise<void> {
@@ -1110,7 +1122,7 @@ async function readAndVerifyPersistedGeneration(
       (pluginId !== undefined && record.pluginId !== pluginId)
       || (immutableGenerationId !== undefined && record.immutableGenerationId !== immutableGenerationId)
     ) {
-      throw new Error(mismatchMessage);
+      throw new InvalidImmutablePluginGenerationError(mismatchMessage);
     }
   }
   if (options?.expected !== undefined && !isDeepStrictEqual(record, options.expected)) {
@@ -1120,7 +1132,7 @@ async function readAndVerifyPersistedGeneration(
     (file) => file.relativePath === record.manifestRelativePath,
   );
   if (!manifestFile) {
-    throw new Error('Immutable plugin generation manifest is absent from the structural inventory');
+    throw new InvalidImmutablePluginGenerationError('Immutable plugin generation manifest is absent from the structural inventory');
   }
   await assertContainedRegularFileWithinVerifiedRoot(
     root,
@@ -1240,6 +1252,15 @@ export function createPluginOptionalAccessResolver(
   return (pluginId) => installations?.[pluginId]?.optionalAccess ?? empty;
 }
 
+export function projectRejectedPluginGeneration(pluginId: string, immutableGenerationId: string, error: unknown) {
+  return Object.freeze({
+    pluginId,
+    immutableGenerationId,
+    message: error instanceof Error ? error.message : String(error),
+    cause: classifyPluginModuleFailure(error, 'resolve'),
+  });
+}
+
 export async function readCurrentCommittedPluginGenerations(
   paths: PluginStorePaths,
   options?: Readonly<{
@@ -1308,12 +1329,7 @@ export async function readCurrentCommittedPluginGenerations(
     } else {
       const error: unknown = result.reason;
       if (!options?.isolateInvalidInstalledGenerations) throw error;
-      rejectedGenerations.set(pluginId, Object.freeze({
-        pluginId,
-        immutableGenerationId: reference.immutableGenerationId,
-        message: error instanceof Error ? error.message : String(error),
-        cause: classifyPluginModuleFailure(error, 'resolve'),
-      }));
+      rejectedGenerations.set(pluginId, projectRejectedPluginGeneration(pluginId, reference.immutableGenerationId, error));
     }
   }
 

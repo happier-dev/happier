@@ -17,11 +17,10 @@ import {
   resolvePluginUpdatePolicyChangeRejection,
   type PluginRegistryRuntimeLifecycle,
 } from '@/plugins/store/registry/currentState';
-import type { PluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
+import { readPluginRegistryCommitRecord, type PluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
 import type { PluginGenerationCustodyRetirementRemoteDependencies } from '@/plugins/store/registry/generationCustodyRetirement';
 import {
   prepareOwnedImmutablePluginGeneration,
-  readCurrentCommittedPluginGenerations,
   readPreparedImmutablePluginGeneration,
   type OwnedPreparedImmutablePluginGeneration,
 } from '@/plugins/store/registry/generationStore';
@@ -570,11 +569,6 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
             if (stateRequest.kind !== 'uninstallAndDeleteData') control?.onApplied();
             params.onRegistryApplied?.(record, uninstalledPluginId);
           });
-          const generationBeforeMutation = (
-            await readCurrentCommittedPluginGenerations(resolvePluginStorePaths({
-              happyHomeDir: params.happyHomeDir,
-            }))
-          )?.generations.get(stateRequest.pluginId)?.immutableGenerationId ?? null;
           let transaction: Awaited<ReturnType<typeof store.updateWithResult>>['transaction'] | null = null;
           if (stateRequest.kind === 'enable' || stateRequest.kind === 'disable') {
             const enabled = stateRequest.kind === 'enable';
@@ -598,7 +592,8 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
           }
           const generation = transaction
             ? transaction.record.pluginOccurrenceIds[stateRequest.pluginId]?.immutableGenerationId ?? null
-            : generationBeforeMutation;
+            : (await readPluginRegistryCommitRecord(store.paths))
+              ?.pluginOccurrenceIds[stateRequest.pluginId]?.immutableGenerationId ?? null;
           const registryResult = projectPluginTransactionChangeResult({
             pluginId: stateRequest.pluginId,
             desiredGeneration: generation,
