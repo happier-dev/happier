@@ -1181,6 +1181,8 @@ export function DeploymentsSpecimen(
         cancel={actions.cancel} />
     </ItemGroup>
   </ListPresentationProvider>;
+  // A Deploy press answered by the fixture has no Home to prepare a checkout on: the press goes straight to its answer.
+  const pressAnswer = props.deploy !== undefined && !SPECIMEN_SECRET_SAVES[props.deploy];
   const view = (
     <ProjectDeploymentsView
       controller={controller}
@@ -1188,7 +1190,7 @@ export function DeploymentsSpecimen(
       demand={SHOWN}
       accountId={ACCOUNT}
       serverId="home"
-      lifetime={props.state === 'reader' ? null : declarations ? binding : SPECIMEN_LIFETIME as never}
+      lifetime={props.state === 'reader' || pressAnswer ? null : declarations ? binding : SPECIMEN_LIFETIME as never}
       sourceId="source-app"
     />
   );
