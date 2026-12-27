@@ -71,6 +71,12 @@ export function designPresenceViewers(snapshot: DesignPresenceSnapshot, selfAcco
     });
 }
 
+/** A person's photo; the initials stand in when it can't load. */
+function DesignFace({ avatarUrl, initials }: { avatarUrl?: string | null; initials: string }) {
+    const [failedUrl, setFailedUrl] = useState<string | null>(null);
+    return avatarUrl && avatarUrl !== failedUrl ? <img alt="" src={avatarUrl} onError={() => setFailedUrl(avatarUrl)} /> : <>{initials}</>;
+}
+
 /** The room as a stack: up to four faces, then +N; the agent the viewer sees acting joins at the end. */
 export function DesignPresenceStack(props: { viewers: readonly DesignPresenceViewer[]; agentName?: string | null; reconnecting?: boolean }) {
     const source = useContext(DesignPresenceSource);
@@ -82,7 +88,7 @@ export function DesignPresenceStack(props: { viewers: readonly DesignPresenceVie
         <span className={`dce-pres${props.reconnecting ? ' stale' : ''}`} role="group" aria-label={say('plugins.design.ui.hereNow', 'Here now: {people}', { people: [...viewers.map((viewer) => viewer.name), ...(props.agentName ? [props.agentName] : [])].join(', ') })}>
             {shown.map((viewer) => (
                 <span key={viewer.id} className="dce-av" style={{ background: viewer.color }} title={viewer.name}>
-                    {viewer.avatarUrl ? <img alt="" src={viewer.avatarUrl} /> : viewer.initials}
+                    <DesignFace avatarUrl={viewer.avatarUrl} initials={viewer.initials} />
                 </span>
             ))}
             {more > 0 ? <span className="dce-av more">+{more}</span> : null}
@@ -220,7 +226,7 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
         <button type="button" role="listitem" className={`dce-cm${first.hidden ? ' hid' : ''}`} onClick={() => props.onOpen(thread.id)}>
             {props.index === null ? <span className="n dot" /> : <span className="n">{props.index}</span>}
             <span className="x">
-                <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}>{first.author.avatarUrl ? <img src={first.author.avatarUrl} alt="" /> : first.author.initials}</span><b>{first.author.name}</b>
+                <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}><DesignFace avatarUrl={first.author.avatarUrl} initials={first.author.initials} /></span><b>{first.author.name}</b>
                     {first.author.relation ? <span className="rel">{first.author.relation}</span> : null}<span className="tm">{first.at}</span></span>
                 <span className="p">{first.text}</span>
                 <span className="f">{thread.where}{thread.messages.length > 1 ? <>{thread.where ? <i>·</i> : null}{sayCount(thread.messages.length - 1, ['plugins.design.ui.1Reply', '1 reply'], ['plugins.design.ui.replies', '{count} replies'])}</> : null}</span>
@@ -679,7 +685,7 @@ export function DesignCommentPopover(props: {
                 {props.thread.messages.map((message) => (
                     <div key={message.id} className={`msg${message.hidden ? ' hid' : ''}`}>
                         <span className={`dce-av sm${message.author.agent ? ' agent' : ''}`} style={message.author.agent ? undefined : { background: message.author.color }}>
-                            {message.author.agent ? <DesignIcon name="sparkle" size={11} /> : message.author.avatarUrl ? <img src={message.author.avatarUrl} alt="" /> : message.author.initials}
+                            {message.author.agent ? <DesignIcon name="sparkle" size={11} /> : <DesignFace avatarUrl={message.author.avatarUrl} initials={message.author.initials} />}
                         </span>
                         <div className="body">
                             <div className="who"><b>{message.author.name}</b>{message.author.relation ? <span className="rel">{message.author.relation}</span> : null}

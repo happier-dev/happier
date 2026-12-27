@@ -21,6 +21,7 @@ import {
     type PluginUiSurfaceContextV1,
     type PluginUiArtifactDigestV1,
     type PluginHostedHtmlSourceV1,
+    UiSurfaceNetworkOriginV1Schema,
     type UiSurfaceNetworkOriginV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
@@ -29,6 +30,7 @@ import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 
 import type { PluginSurfaceTarget, SurfaceContext, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 
 import {
     canRenderPluginUiProjectionEntry,
@@ -103,6 +105,14 @@ const DESIGN_GENERATED_IMAGE_ORIGINS = Object.freeze([
     ...KLIPY_GIF_IMAGE_ORIGINS_V1,
     ...Object.values(COPIED_STOCK_MEDIA_V1).flatMap(source => source.previewOrigins),
 ]);
+
+/** People's photos are the Home's own public files. A Home without HTTPS shows initials instead. */
+function resolveDesignImageOrigins(serverId: string | undefined): readonly UiSurfaceNetworkOriginV1[] {
+    const serverUrl = serverId ? getServerProfileById(serverId)?.serverUrl : undefined;
+    const homeOrigin = serverUrl && URL.canParse(serverUrl)
+        ? UiSurfaceNetworkOriginV1Schema.safeParse(new URL(serverUrl).origin).data : undefined;
+    return homeOrigin ? [...DESIGN_GENERATED_IMAGE_ORIGINS, homeOrigin] : DESIGN_GENERATED_IMAGE_ORIGINS;
+}
 
 /**
  * Read-only structural view of the selected Artifact handle's existing
@@ -703,7 +713,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const browserArtifactDocument = browserArtifactHandle && hasBrowserArtifactSource && artifactFrameEnabled
         ? browserArtifactHandle.bundle : undefined;
     const designImageOrigins = browserArtifactDocument && props.surfaceContext.pluginId === DESIGN_PLUGIN_ID
-        ? DESIGN_GENERATED_IMAGE_ORIGINS : undefined;
+        ? resolveDesignImageOrigins(props.accountLifetime?.scope.serverId) : undefined;
     const frameDocument = inlineDocument ?? browserArtifactDocument;
     React.useLayoutEffect(() => {
         setNativeInlineDocumentUnavailable(false);

@@ -2898,15 +2898,20 @@ function Canvas(props: CanvasProps) {
           if (author?.agent) {
             face.className = 'agent';
             face.innerHTML = designIconMarkup('sparkle', 11);
-          } else if (author?.avatarUrl) {
-            face.className = 'dce-av';
-            const photo = document.createElement('img');
-            photo.src = author.avatarUrl;
-            photo.alt = '';
-            face.append(photo);
           } else {
-            face.style.background = author?.color ?? 'var(--dce-accent)';
-            face.textContent = author?.initials ?? '';
+            const showInitials = () => {
+              face.className = '';
+              face.style.background = author?.color ?? 'var(--dce-accent)';
+              face.textContent = author?.initials ?? '';
+            };
+            if (author?.avatarUrl) {
+              face.className = 'dce-av';
+              const photo = document.createElement('img');
+              photo.onerror = showInitials;
+              photo.src = author.avatarUrl;
+              photo.alt = '';
+              face.append(photo);
+            } else showInitials();
           }
           button.append(face);
           return { comment, button };

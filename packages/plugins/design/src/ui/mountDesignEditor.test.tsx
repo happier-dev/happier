@@ -1828,6 +1828,10 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Reads fine to me.');
         if (aspect === 'picture') {
             expect(pin?.querySelector('img')?.getAttribute('src')).toBe(ownerAvatar);
+            // A photo that can't load leaves the initials, never a broken picture.
+            await act(async () => { pin?.querySelector('img')?.dispatchEvent(new Event('error')); });
+            expect(pin?.querySelector('img')).toBeNull();
+            expect(pin?.textContent).toBe('DO');
             expect([...host.querySelectorAll('.dce-thread .dce-av img')].map(img => img.getAttribute('src')))
                 .toEqual([ownerAvatar, reviewerAvatar]);
             expect(host.querySelector('.dce-thread')?.textContent).toContain('Former member');
