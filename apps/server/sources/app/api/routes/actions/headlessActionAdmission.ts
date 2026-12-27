@@ -87,7 +87,7 @@ export async function admitHeadlessAction(input: Readonly<{
     }
 
     return { ok: true, context, encryptionMode: encryption.mode,
-        /** Null when Home can't read this Account's Settings, or none were saved. */
-        accountSettings: content?.t === "plain" ? content.v : null,
+        /** Null when Home can't read this Account's Settings. */
+        accountSettings: content?.t === "plain" ? content.v : encryption.mode === "plain" && account.settings === null ? {} : null,
         namedToken: readPersonsYesV1(context, actionId, actionInput) === "named_token" } as const;
 }

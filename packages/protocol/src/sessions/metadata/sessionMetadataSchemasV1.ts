@@ -1454,8 +1454,6 @@ const SessionOwnerResumeHandleV1Schema = lazyZodSchema(() => z.discriminatedUnio
 const SessionOwnerSystemV1Schema = lazyZodSchema(() => z.strictObject({
   attestedContext: z.optional(SessionAttestedContextV1Schema),
   sessionCreationCorrespondenceV1: z.optional(SessionCreationCorrespondenceV1Schema),
-  // Home Session birth has no Machine creation recipe.
-  homeCloudOriginalStartRequestedDefault: z.optional(z.literal(true)),
   placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
   systemSessionV1: z.optional(z.strictObject({
     v: z.literal(1),
@@ -2199,7 +2197,6 @@ const WORK_OWNER_KEYS = [
 const SYSTEM_OWNER_KEYS = [
   'attestedContext',
   'sessionCreationCorrespondenceV1',
-  'homeCloudOriginalStartRequestedDefault',
   'placementOrigin',
   'systemSessionV1',
   'hiddenSystemSession',

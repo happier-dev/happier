@@ -77,13 +77,13 @@ it('refuses an actual mode, model or model provenance change and updates with an
   });
 });
 
-it('admits the Default its start chose from any sender under a compatible Cloud policy', () => {
+it('admits Default after a YOLO start under a compatible Cloud policy', () => {
   const { signal } = new AbortController();
-  const open = { kind: 'create', sessionId: 'session', cwd: '/fixture', configuration: openedConfiguration } as const;
-  const originalDefault = { ...open, originalStartRequestedDefault: true } as const;
-  const scope = createCloudTurnRuntime(originalDefault, signal);
-  const withoutStartProof = createCloudTurnRuntime(open, signal);
-  const machineLimited = createCloudTurnRuntime({ ...originalDefault, machineAllowedPermissionIntents: ['default'] }, signal);
+  const open = { kind: 'create', sessionId: 'session', cwd: '/fixture', configuration: {
+    ...openedConfiguration, permissionIntent: { value: 'yolo', updatedAtMs: 1 },
+  } } as const;
+  const scope = createCloudTurnRuntime(open, signal);
+  const machineLimited = createCloudTurnRuntime({ ...open, machineAllowedPermissionIntents: ['default'] }, signal);
   const input = {
     inputIds: ['pending'], input: { text: 'Proceed' }, delivery: { kind: 'newTurn', turnId: 'turn' },
     causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
@@ -91,8 +91,6 @@ it('admits the Default its start chose from any sender under a compatible Cloud 
   const invalidInput = { code: 'invalid_fixture_input', message: 'Invalid input', severity: 'error' } as const;
   try {
     expect(scope.readTurnRefusal(input, signal, invalidInput)).toBeUndefined();
-    expect(withoutStartProof.readTurnRefusal(input, signal, invalidInput))
-      .toMatchObject({ code: 'cloud_permission_policy_unsupported' });
     for (const [cloud, authority] of [
       [scope, { ...input.causalPermissionAuthority, admittedPermissionCeiling: 'read-only' }],
       [scope, { ...input.causalPermissionAuthority, sourceAuthority: { kind: 'mediatedExternal',
@@ -105,7 +103,6 @@ it('admits the Default its start chose from any sender under a compatible Cloud 
     }
   } finally {
     scope.runtime.dispose();
-    withoutStartProof.runtime.dispose();
     machineLimited.runtime.dispose();
   }
 });

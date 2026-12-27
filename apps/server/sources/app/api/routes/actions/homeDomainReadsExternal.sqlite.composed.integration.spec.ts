@@ -1258,6 +1258,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'admits a Home start within the token model grant', branch: 'model_start' },
         { name: 'admits a Home message for the Session model within the token grant', branch: 'model_send' },
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
+        { name: 'explains a signed agent’s queued message when the agent cannot wake Cursor', branch: 'wake_refusal' },
         { name: 'takes up a running Cursor turn after a new Home publisher starts', branch: 'take_up' },
         { name: 'stores both rows of a failed Cursor take-up and the next answer', branch: 'take_up_failed' },
         { name: 'refuses a withdrawn Cursor credential on Home take-up and explicit reopen', branch: 'take_up_withdrawn' },
@@ -1277,6 +1278,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
         { name: 'lets a scoped Plain Embed wake an idle chat and keeps a person’s Stop', branch: 'embed' },
         { name: 'starts Cursor on the Default a limited API token names', branch: 'default' },
+        { name: 'starts Cursor without a named permission when Settings are empty', branch: 'empty_default' },
         { name: 'starts Cursor on the saved Default when the start names none', branch: 'saved_default' },
         { name: 'starts Cursor on the saved YOLO when the start names none', branch: 'saved_yolo' },
         { name: 'files a Cursor Home Start into the chosen Section and answers its replay with that Session', branch: 'filed' },
@@ -1547,7 +1549,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         sessionDefaultPermissionModeByTargetKey: { 'agent:happier.agent.cursor/cursor': permission },
                     } } }),
                 } });
-                await refusesStart(unnamedInput);
+                if (encrypted) {
+                    await db.account.update({ where: { id: owner.id }, data: { settings: 'opaque-settings' } });
+                    await refusesStart(unnamedInput);
+                }
                 await refusesStart({ ...startInput, permissionMode: 'read-only' });
                 if (!encrypted) {
                     await refusesStart({ ...startInput, permissionMode: 'read-only' }, await program(null));
@@ -1556,6 +1561,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await refusesStart(unnamedInput);
                     await savePermission(branch === 'saved_yolo' ? 'yolo' : 'default');
                 }
+            }
+            if (branch === 'empty_default') {
+                await db.account.update({ where: { id: owner.id }, data: {
+                    settings: storePlainAccountSettingsDbValue({ accountId: owner.id, content: { t: 'plain', v: {} } }),
+                } });
             }
             if (branch === 'start_disconnect') {
                 const url = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -1614,8 +1624,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 })).token}`,
             });
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
-                branch === 'saved_default' || branch === 'saved_yolo' ? unnamedInput : startInput,
-                branch === 'default' ? await program(['default'])
+                branch === 'saved_default' || branch === 'saved_yolo' || branch === 'empty_default' ? unnamedInput : startInput,
+                branch === 'default' || branch === 'empty_default' ? await program(['default'])
                     : branch === 'model_start' ? await modelToken(selectedModelId) : startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
             expect(started.json()).toMatchObject({ execution: {
@@ -2181,7 +2191,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }
                 return;
             }
-            if (branch === 'startup' || branch === 'default' || branch === 'saved_default' || branch === 'saved_yolo') {
+            if (branch === 'saved_yolo') {
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId, message: 'follow-up prompt', permissionModeOverride: 'default',
+                }, startHeaders, targetApp);
+                expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await waitForReply('reply from run-2');
+                expect(vendorSubmissions).toHaveLength(2);
+                return;
+            }
+            if (branch === 'startup' || branch === 'default' || branch === 'saved_default' || branch === 'empty_default') {
                 expect(vendorSubmissions).toHaveLength(1);
                 expect(usedOwnerCredential.length).toBeGreaterThan(0);
                 expect(usedOwnerCredential.every(Boolean)).toBe(true);
@@ -2226,7 +2245,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
             };
             await expect(readSession()).resolves.toMatchObject({ active: true, accountId: owner.id });
 
-            const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+            const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, {
+                sessionId, ...(branch === 'wake_refusal' ? { stopIntent: 'lifecycle_control' } : {}),
+            }, startHeaders);
             expect(stopped.json()).toMatchObject({ execution: { ok: true } });
             const retired = await readSession();
             expect(retired.active).toBe(false);
@@ -2307,6 +2328,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(notManaged.json()).toMatchObject({ execution: {
                     ok: false, errorCode: 'unsupported_action', details: { cause: 'action_scope_restricted' },
                 } });
+                if (branch === 'wake_refusal') {
+                    const waiting = await invokeFromAgent(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'Cannot wake this Session' });
+                    expect(waiting.json(), waiting.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(async () => expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
+                        deliveryState: true, deliveryBlockedReason: true,
+                    } })).toEqual([{ deliveryState: 'blocked', deliveryBlockedReason: 'provider_rejected_before_acceptance' }]));
+                    await expect(readSession()).resolves.toMatchObject({ active: false });
+                    expect(vendorSubmissions).toHaveLength(1);
+                    return;
+                }
                 // The owner's own Agent needs no lead; only the person's Stop holds it.
                 const ownHeld = await invokeFromAgent(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, ownerAgent);
                 expect(ownHeld.json()).toMatchObject({ execution: { ok: false, errorCode: 'held_by_person' } });

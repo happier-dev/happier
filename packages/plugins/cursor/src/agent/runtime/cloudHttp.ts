@@ -60,9 +60,10 @@ function readRefusal(
 }
 
 export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
-  function request(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
-    const input: HttpRequest = { url: CURSOR_CLOUD_ORIGIN + path, method, redirect: 'error', credentialBinding: cursorCloudRequestBinding(method),
-      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+  function request(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>, authorization?: string) {
+    const input: HttpRequest = { url: CURSOR_CLOUD_ORIGIN + path, method, redirect: 'error',
+      ...(authorization === undefined ? { credentialBinding: cursorCloudRequestBinding(method) } : {}),
+      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(authorization ? { authorization } : {}) },
       ...(body ? { body: encoder.encode(JSON.stringify(body)) } : {}) };
     return http.request(input, { signal });
   }
@@ -78,8 +79,8 @@ export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
     return JSON.parse(decoder.decode(response.body)) as unknown;
   }
 
-  async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
-    const response = await request(method, path, signal, body);
+  async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>, authorization?: string) {
+    const response = await request(method, path, signal, body, authorization);
     return readJson(response, method);
   }
 

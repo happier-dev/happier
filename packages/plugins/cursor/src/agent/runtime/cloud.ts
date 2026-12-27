@@ -13,8 +13,9 @@ import {
   type AgentSessionRuntimeContext,
   type RuntimeDescriptorV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CURSOR_CLOUD_ORIGIN } from '../connectedAccount.js';
-import { readCursorCloudAgentId } from '../cloudIdentity.js';
+import { CURSOR_CLOUD_SESSION_PURPOSE, readCursorCloudAgentId } from '../cloudIdentity.js';
 import { CURSOR_CLOUD_MODES } from '../cloudSessionOptions.js';
 import { AGENT_DEFINITION } from '../definition.js';
 import { cursorCloudAgentPath, readCursorCloudRun } from '../externalSessions/cloudApi.js';
@@ -113,7 +114,9 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   if (initialMode === undefined) {
     throw new PluginError({ code: unavailableMode.code, message: unavailableMode.message, effectAttempted: false, retryable: false });
   }
-  const { http, logger } = context.services;
+  const { http, logger, connectedAccounts } = context.services;
+  const { purpose } = CURSOR_CLOUD_SESSION_PURPOSE;
+  const namedAccount = request.connectedAccounts?.some(selection => selection.purpose === purpose);
   const { inputFiles, modes } = context.session.services;
   const cloudHttp = createCursorCloudHttp(http);
   const { request: requestJson, readJson, json } = cloudHttp;
@@ -318,6 +321,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       const runMode = mode;
       let submitted = false;
       let accepted = false;
+      let submittedAccount: ConnectedAccountRef | undefined;
       try {
         if (!selection.admitted) {
           try {
@@ -348,9 +352,22 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           }
           body = { ...body, env: { type: 'cloud', name: environment.name } };
         }
+        let authorization: string | undefined;
+        if (!namedAccount && context.session.services.auth) {
+          const binding = await connectedAccounts.getBinding(purpose, { signal });
+          if (binding?.target.kind === 'group') {
+            const material = await connectedAccounts.materialize(purpose,
+              { kind: 'httpHeaders', origin: CURSOR_CLOUD_ORIGIN, headerNames: ['authorization'] },
+              { expectedAccount: binding.account, signal });
+            authorization = material.kind === 'httpHeaders' ? material.headers.authorization : undefined;
+            if (!authorization) throw new PluginError({ code: 'connected_account_materialization_missing',
+              message: 'The selected Cursor Cloud key is unavailable.', effectAttempted: false });
+            submittedAccount = binding.account;
+          }
+        }
         signal.throwIfAborted();
         submitted = true;
-        const receipt = await json('POST', path, signal, body);
+        const receipt = await json('POST', path, signal, body, authorization);
         const createdAgent = providerId === null && isRecord(receipt) && isRecord(receipt.agent) ? receipt.agent : undefined;
         const retainedId = providerId ?? readCursorCloudAgentId(createdAgent?.id);
         const run = retainedId && isRecord(receipt) ? readCursorCloudRun(receipt.run, retainedId) : null;
@@ -428,7 +445,12 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           emit({ kind: 'turn-failed', turnId, diagnostic: failure });
         }
         else if (unsent) return reject(unsent);
-        else if (!submitted || (isPluginError(error) && error.data.effectAttempted === false)) return reject(failure);
+        else if (!submitted || (isPluginError(error) && error.data.effectAttempted === false)) {
+          if (submitted && submittedAccount && isRecord(failure.details) && failure.details.httpStatus === 401) {
+            await turn.leaveRefusedAccount(context, { purpose, account: submittedAccount, refusal: { kind: 'auth_expired' } }, signal);
+          }
+          return reject(failure);
+        }
         else publishAgentSessionInputCustody(input, { kind: 'unknown',
           diagnostic: describeCloudInputCustodyUnknown(failure, providerId !== null, 'the Cursor Cloud Agent') }, emit);
       } finally {

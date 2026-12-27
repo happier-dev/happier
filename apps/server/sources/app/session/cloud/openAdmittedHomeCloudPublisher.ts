@@ -90,9 +90,6 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             sessionDirectoryKind: 'managed',
             runtimeDescriptorV1: descriptor,
             configuration,
-            ...(metadata.ownerEnvelope.v.system?.homeCloudOriginalStartRequestedDefault === true
-                ? { originalStartRequestedDefault: true as const }
-                : {}),
             connectedAccounts,
         } satisfies Pick<AgentSessionOpenRequest, 'sessionId' | 'cwd' | 'sessionDirectoryKind' | 'runtimeDescriptorV1' | 'configuration' | 'connectedAccounts'>;
         const request: OpenRequest = prepared.providerSessionId

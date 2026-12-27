@@ -83,10 +83,9 @@ export async function wakeIdleHomeCloudSession(
     }
     // Another person's Agent starts it only when its Session leads this one.
     const manager = params.requester.sessionActionOrigin ? await readSessionManagerInTx(db, sessionId) : null;
-    try {
-        await reopenAdmittedHomeCloudSession({ ...params,
-            manager: manager?.destinationSessionId ? { sessionId: manager.destinationSessionId } : null });
-    } catch (error) {
+    const reopened = await reopenAdmittedHomeCloudSession({ ...params,
+        manager: manager?.destinationSessionId ? { sessionId: manager.destinationSessionId } : null,
+    }).catch(async (error: unknown) => {
         // When another start won, its publisher sends the message.
         if (!(await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId })).active) {
             await sayWhyItWaits({ reason: 'provider_rejected_before_acceptance', runtimeIssueV1: isPluginError(error) ? {
@@ -94,6 +93,12 @@ export async function wakeIdleHomeCloudSession(
             } : undefined }).catch(params.reportCleanupFailure);
         }
         throw error;
+    });
+    if (!reopened.ok && reopened.errorCode === 'unsupported_action') {
+        await sayWhyItWaits({ reason: 'provider_rejected_before_acceptance', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            occurredAt: Date.now(), code: reopened.errorCode,
+        } });
     }
 
     async function sayWhyItWaits(why: Pick<Parameters<typeof blockPendingDelivery>[0], 'reason' | 'runtimeIssueV1'>) {

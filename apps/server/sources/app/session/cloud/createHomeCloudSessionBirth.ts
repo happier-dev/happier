@@ -65,10 +65,7 @@ export async function createHomeCloudSessionBirth(params: Readonly<{
         agentModeUpdatedAt: configuration?.mode.updatedAtMs,
         accountSettings,
     });
-    const ownerMetadata = createSessionOwnerMetadataV1({ metadata: {
-        ...metadata,
-        ...(requestedPermissionMode === 'default' ? { homeCloudOriginalStartRequestedDefault: true } : {}),
-    } });
+    const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
     if (!ownerMetadata.ok) return { kind: 'rejected', rejection: { reason: 'invalid-params' } };
     const preparation = prepareLayout1SessionCreate({
         ...params.birth,

@@ -2,10 +2,12 @@ import { CURSOR_CLOUD_UI } from '../../ui/cloud.js';
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionModesSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { createNativeAgentSessionOperations } from '../../../../../agent-session-host/src/nativeSessionOperations.js';
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
+import { CURSOR_CLOUD_ACCOUNT_SERVICE } from '../cloudIdentity.js';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../preflight/models.js';
 import { createCursorAgentRuntime } from './engine.js';
 
@@ -27,14 +29,17 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
 
   async function openFixture(
     outcome: 'success' | 'stalled' | 'failed-with-stream-error' | 'unfinished' | 'ambiguous' | 'refused' | 'invalid-run' | 'held-stream' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume }:
+    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume, pool }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
         inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
         submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> };
-        resume?: boolean } = {},
+        resume?: boolean; pool?: true } = {},
   ) {
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
+    const acceptedPrompts: string[] = [];
+    const refusedAccounts: string[] = [];
+    let currentAccount: ConnectedAccountRef = { service: CURSOR_CLOUD_ACCOUNT_SERVICE, accountId: 'first' };
     const cursors: (string | null)[] = [];
     let releaseFirstStream = () => {};
     const firstChunkObserved = new Promise<void>(resolve => { releaseFirstStream = resolve; });
@@ -51,10 +56,12 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         const path = request.url.slice(origin.length);
         const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
         calls.push([request.method, path, body]);
-        expect(request.credentialBinding).toMatchObject({
-          kind: 'connectedAccountPurpose', purpose: 'cloud-session', origin,
-          method: request.method, headerNames: ['authorization'],
-        });
+        if (!pool || request.method !== 'POST') {
+          expect(request.credentialBinding).toMatchObject({
+            kind: 'connectedAccountPurpose', purpose: 'cloud-session', origin,
+            method: request.method, headerNames: ['authorization'],
+          });
+        }
         expect(request.redirect).toBe('error');
         if (path === '/v1/models') {
           return { status: modelCatalogStatus, finalUrl: request.url, headers: {},
@@ -78,6 +85,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           }
           if (outcome === 'ambiguous' && submissions.length === 1) throw new Error('Connection lost after the vendor received the body');
           if (outcome === 'refused' && submissions.length === 1) throw Object.assign(new Error('connect'), { code: 'ECONNREFUSED' });
+          if (pool && (request.headers?.authorization ?? currentAccount.accountId) === 'first') {
+            return { status: 401, finalUrl: request.url, headers: {}, body: json({ error: { code: 'invalid_api_key' } }) };
+          }
+          acceptedPrompts.push(body.prompt.text);
         }
         const run = (id: string) => ({ id, agentId, status: 'CREATING' });
         if (outcome === 'unfinished' && path.endsWith('/runs/run-one') && vendorRun.refusal) {
@@ -163,7 +174,24 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       runtimeDescriptorV1: reopen ? runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: agentId }) : descriptor!,
       configuration,
     }, {
-      signal, services: { http }, session: { id: 'session', services: { modes, inputFiles } },
+      signal,
+      services: { http, ...(pool ? { connectedAccounts: {
+        async getBinding(purpose: string) {
+          return { purpose, service: CURSOR_CLOUD_ACCOUNT_SERVICE, account: currentAccount,
+            target: { kind: 'group', displayName: 'Pool' }, credentialRevision: 'test-revision',
+            group: { groupId: 'pool', generation: 1 } };
+        },
+        async materialize(_purpose: string, _request: unknown, options: { expectedAccount: ConnectedAccountRef }) {
+          expect(options.expectedAccount).toEqual(currentAccount);
+          return { kind: 'httpHeaders', headers: { authorization: currentAccount.accountId } };
+        },
+      } } : {}) },
+      session: { id: 'session', services: { modes, inputFiles, ...(pool ? { auth: { services: {
+        async refreshRuntimeAuth({ classification }: { classification: { profileId: string } }) {
+          refusedAccounts.push(classification.profileId);
+          currentAccount = { service: CURSOR_CLOUD_ACCOUNT_SERVICE, accountId: 'second' };
+        },
+      } } } : {}) } },
     } as AgentSessionRuntimeContext);
     const session = await open(resume ?? false);
     const events: AgentSessionRuntimeEvent[] = [];
@@ -177,7 +205,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const send = (turnId: string, text: string, structuredInput?: AgentSessionSendRequest['input']['structuredInput']) => session.send({
       inputIds: [turnId], input: { text, ...(structuredInput === undefined ? {} : { structuredInput }) }, delivery: { kind: 'newTurn', turnId },
     });
-    return { session, reopen: () => open(true), calls, submissions, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, streamWaiting: streamWaiting.promise, cancelPath, observedModes, vendorRun };
+    return { session, reopen: () => open(true), calls, submissions, acceptedPrompts, refusedAccounts, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, streamWaiting: streamWaiting.promise, cancelPath, observedModes, vendorRun };
   }
 
   it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
@@ -192,6 +220,27 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     try {
       expect(session.readCloudTranscript).toBeTypeOf('function');
     } finally { await session.dispose(); }
+  });
+
+  it('leaves a refused pool member for the next prompt with a single accepted submission', async () => {
+    const fixture = await openFixture('success', { pool: true });
+    try {
+      await expect(fixture.send('first', 'Refused prompt')).resolves.toMatchObject({ status: 'rejected' });
+      await expect(fixture.send('second', 'Accepted prompt')).resolves.toMatchObject({ status: 'admitted' });
+      expect(fixture.refusedAccounts).toEqual(['first']);
+      expect(fixture.submissions).toEqual(['Refused prompt', 'Accepted prompt']);
+      expect(fixture.acceptedPrompts).toEqual(['Accepted prompt']);
+    } finally { await fixture.session.dispose(); }
+  });
+
+  it('leaves a pool member in place when submission custody is unknown', async () => {
+    const fixture = await openFixture('ambiguous', { pool: true });
+    try {
+      await fixture.send('first', 'Uncertain prompt');
+      expect(fixture.events).toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown' }));
+      expect(fixture.refusedAccounts).toEqual([]);
+      expect(fixture.submissions).toEqual(['Uncertain prompt']);
+    } finally { await fixture.session.dispose(); }
   });
 
   it('uses the selected hosted model in both vendor submissions after one catalog read', async () => {

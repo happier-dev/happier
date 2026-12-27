@@ -28,9 +28,9 @@ export const AgentPermissionIntentV1Schema = defineProtocolUnion([
 ]);
 export type AgentPermissionIntentV1 = ReturnType<typeof AgentPermissionIntentV1Schema.parse>;
 
-/** A cloud vendor owns its own policy: it follows YOLO, or the Default that its Session's start chose. */
-export function canCloudAgentFollowPermissionV1(permission: string | null | undefined, startChoseDefault: boolean): boolean {
-  return permission === 'yolo' || (permission === 'default' && startChoseDefault);
+/** Default and YOLO both leave permission handling to the cloud vendor. */
+export function canCloudAgentFollowPermissionV1(permission: string | null | undefined): boolean {
+  return permission === 'yolo' || permission === 'default';
 }
 
 /** Session-owned tool policy fields; leaf placement avoids the runtime event graph. */

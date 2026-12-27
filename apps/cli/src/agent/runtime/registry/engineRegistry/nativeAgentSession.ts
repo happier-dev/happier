@@ -259,7 +259,6 @@ import {
 } from './nativeAgentSessionPublications';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
-import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import {
     assertProviderBindingHandoffMatchesSelection,
     consumeProviderBindingLaunchHandoffFromEnvironments,
@@ -3098,16 +3097,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             // All binding sources are resolved now, including late Team custody.
             // Runtime model IDs come from the admitted binding; durable intent stays unchanged.
-            // The Machine permission ceiling and the original Start's Default request are
-            // SDK open facts. The daemon's strict open attestation never carries them.
+            // The Machine permission ceiling is an SDK open fact outside the strict open attestation.
             const machineAllowedPermissionIntents = readMachineAllowedPermissionIntents(happierConfiguration.organizationPolicy);
-            const originalStartRequestedDefault = openInputs.runtimeDescriptorV1?.agent.source === 'cloud'
-                && readSessionCreationCorrespondence(hostRuntimeParams.metadata)?.recipe.requestedPermissionMode === 'default';
-            const nativeOpenFacts = machineAllowedPermissionIntents || originalStartRequestedDefault
-                ? Object.freeze({
-                    ...(machineAllowedPermissionIntents ? { machineAllowedPermissionIntents } : {}),
-                    ...(originalStartRequestedDefault ? { originalStartRequestedDefault: true as const } : {}),
-                })
+            const nativeOpenFacts = machineAllowedPermissionIntents
+                ? Object.freeze({ machineAllowedPermissionIntents })
                 : null;
             openInputs = Object.freeze({
                 ...openInputs,

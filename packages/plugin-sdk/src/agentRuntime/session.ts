@@ -777,8 +777,6 @@ export type AgentSessionOpenRequest =
     configuration?: AgentSessionConfigurationSnapshot;
     /** Host-admitted Machine policy for native mode selection at launch, when supplied by the host. */
     machineAllowedPermissionIntents?: readonly AgentPermissionIntent[];
-    /** Cloud launch explicitly requested Default at Session creation, as recorded by the host. */
-    originalStartRequestedDefault?: true;
     /** Immutable host preference, supplied only to a runtime declaring native idle compaction. */
     idleCompaction?: AgentSessionIdleCompactionPreferenceV1;
     connectedAccounts?: readonly AgentSessionConnectedAccountSelection[];

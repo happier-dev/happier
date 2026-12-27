@@ -263,12 +263,6 @@ describe('Factory hosted Droid Session', () => {
       expect(factory.request).not.toHaveBeenCalled();
       await expect(session.send({ ...input, causalPermissionAuthority: {
         kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
-      } })).resolves.toMatchObject({
-        status: 'rejected', diagnostic: { code: 'cloud_permission_policy_unsupported' }, retryable: false,
-      });
-      expect(factory.request).not.toHaveBeenCalled();
-      await expect(session.send({ ...input, causalPermissionAuthority: {
-        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
       } })).resolves.toEqual({ status: 'admitted' });
       cloudProviderConformance.admittedPrompt(events, submittedPrompts(factory.request), 'first', input.input.text);
       cloudProviderConformance.providerThread(events, 'factory-session');

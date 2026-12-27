@@ -238,7 +238,7 @@ export function createCloudTurnRuntime(
 
     const authority = input.causalPermissionAuthority;
     if (authority?.sourceAuthority
-      || (authority && !canCloudAgentFollowPermissionV1(authority.admittedPermissionCeiling, request.originalStartRequestedDefault === true))
+      || (authority && !canCloudAgentFollowPermissionV1(authority.admittedPermissionCeiling))
       || (request.machineAllowedPermissionIntents && !request.machineAllowedPermissionIntents.includes('yolo'))) {
       return unsupportedCloudPermissionPolicy;
     }

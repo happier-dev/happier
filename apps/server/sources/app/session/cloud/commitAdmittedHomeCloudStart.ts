@@ -36,10 +36,11 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
 }>) {
     const { homeId, requester, context, encryptionPolicy, signal, reportCleanupFailure } = params;
     const authored = admitSessionSpawnNewActionInputV2(params.input);
+    const savedPermissionMode = readAccountSettingValueForBackendTarget(
+        params.accountSettings, 'sessionDefaultPermissionModeByTargetKey', authored.agentTarget);
     const permissionMode = authored.permissionMode ?? authored.configuration?.permissionIntent.value
-        ?? parseAgentPermissionIntentV1Alias(String(readAccountSettingValueForBackendTarget(
-            params.accountSettings, 'sessionDefaultPermissionModeByTargetKey', authored.agentTarget) ?? ''))
-        ?? undefined;
+        ?? (savedPermissionMode === undefined && params.accountSettings !== null
+            ? 'default' : parseAgentPermissionIntentV1Alias(String(savedPermissionMode ?? '')) ?? undefined);
     const input = { ...authored, permissionMode };
     const identity = resolveSessionSpawnCreationIdentity(input, projectHomeCloudActionContext(requester, context));
     const firstInput = input.initialInput;
@@ -95,7 +96,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
 
     async function prepareNewSession() {
         // The Cloud guard would refuse the first message, so refuse the start while there is no Session and no setup yet.
-        if (!canCloudAgentFollowPermissionV1(permissionMode, true)) {
+        if (!canCloudAgentFollowPermissionV1(permissionMode)) {
             throw new PluginError({ code: 'cloud_permission_policy_unsupported', effectAttempted: false,
                 message: 'No Session was created. Set permissionMode to "yolo", or to "default" for the cloud Agent’s own rules. This cloud Agent can’t follow any other permission.' });
         }
