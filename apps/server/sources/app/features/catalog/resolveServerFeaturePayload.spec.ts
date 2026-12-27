@@ -12,6 +12,7 @@ import { resolveTerminalFeature } from "../terminalFeature";
 import { resolveServerFeatureDecisions, resolveServerFeatureGate, resolveServerFeaturePayload } from "./resolveServerFeaturePayload";
 import { resolveServerFeatureBuildPolicy } from "./serverFeatureBuildPolicy";
 import { serverFeatureRegistry, type ServerFeatureResolver } from "./serverFeatureRegistry";
+import { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import type { FeaturesPayloadDelta } from "../types";
 import { evaluateFeatureBuildPolicy, readServerEnabledBit } from "@happier-dev/protocol";
 import { FeatureGatesSchema } from "@happier-dev/protocol/features/payload/featureGatesSchema";
@@ -68,6 +69,30 @@ async function loadSessionFoldersFeatureModule(): Promise<Record<string, any> | 
 describe("resolveServerFeaturePayload", () => {
     beforeEach(() => {
         resetSessionSystemRecordsProtocolV1ActivationForTests();
+    });
+
+    it.each([
+        { HAPPIER_BUILD_FEATURES_DENY: "plugins.webhooks" },
+        { HAPPIER_BUILD_FEATURES_DENY: "plugins" },
+        { HAPPIER_FEATURE_PLUGINS__ENABLED: "0" },
+    ])("offers Home apps and public webhook URLs only with effective webhook support (%j)", (disabled) => {
+        const env = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID: "github-registration",
+            HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID: "github-route",
+        };
+        const configured = resolveServerFeaturePayload(env, serverFeatureRegistry);
+        expect(configured.features.plugins.webhooks.enabled).toBe(true);
+        expect(configured.capabilities.plugins).toMatchObject({
+            publicWebhooks: true, homeChannelApps: [HOME_CHANNEL_APP_PLUGIN_IDS_V1.github],
+        });
+
+        const denied = resolveServerFeaturePayload({ ...env, ...disabled }, serverFeatureRegistry);
+        expect(denied.features.plugins.webhooks.enabled).toBe(false);
+        expect(denied.capabilities.plugins?.publicWebhooks).toBeUndefined();
+        expect(denied.capabilities.plugins?.homeChannelApps).toBeUndefined();
     });
 
     it("advertises turn projection without operator activation", () => {
