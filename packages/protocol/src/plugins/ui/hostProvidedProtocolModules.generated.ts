@@ -3791,6 +3791,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workflows/workflowDiscussionRoundV1': () => import('../../workflows/workflowDiscussionRoundV1.js'),
     '@happier-dev/protocol/workflows/workflowDocumentSchemasV1': () => import('../../workflows/workflowDocumentSchemasV1.js'),
     '@happier-dev/protocol/workflows/workflowDocumentV1': () => import('../../workflows/workflowDocumentV1.js'),
+    '@happier-dev/protocol/workflows/workflowDocumentYaml': () => import('../../workflows/workflowDocumentYaml.js'),
     '@happier-dev/protocol/workflows/workflowEffectActionIdsV1': () => import('../../workflows/workflowEffectActionIdsV1.js'),
     '@happier-dev/protocol/workflows/workflowEnvironmentNamesV1': () => import('../../workflows/workflowEnvironmentNamesV1.js'),
     '@happier-dev/protocol/workflows/workflowExecutionTargetV1': () => import('../../workflows/workflowExecutionTargetV1.js'),
