@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 
 import type {
   DaemonVoiceInferenceAudioOutput,
@@ -17,7 +16,6 @@ import type {
 
 import { configuration } from '@/configuration';
 import { toVoiceInferenceError } from '@/api/machine/voiceInferenceRpcResponses';
-import { resolveVoiceInferencePaths } from '@/daemon/voiceInference/voiceInferencePaths';
 import { createVoiceLatencyTrace } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 
 import { segmentTextForDaemonTts, type VoiceInferenceTtsTextSegment } from './voiceInferenceTtsSegmenter';
@@ -45,12 +43,6 @@ export type VoiceInferenceTtsSegmentWorker = Readonly<{
 }>;
 
 export type VoiceInferenceTtsSegmentManager = Readonly<{
-  /**
-   * Daemon-owned temp root for this manager's streams. Exposed so a caller that
-   * must stage stream-scoped bytes on disk (segmented TTS diagnostics) uses the
-   * same resolved root instead of re-deriving the default.
-   */
-  streamRoot: string;
   start: (input: DaemonVoiceInferenceTtsStreamStartRequest) => Promise<DaemonVoiceInferenceTtsStreamStartResponse>;
   next: (input: DaemonVoiceInferenceTtsStreamNextRequest) => Promise<DaemonVoiceInferenceTtsStreamNextResponse>;
   ack: (input: DaemonVoiceInferenceTtsStreamAckRequest) => Promise<DaemonVoiceInferenceTtsStreamAckResponse>;
@@ -62,7 +54,6 @@ export type VoiceInferenceTtsStreamClosedOutcome = 'completed' | 'discarded';
 
 export type CreateVoiceInferenceTtsSegmentManagerOptions = Readonly<{
   voiceInferenceWorker: VoiceInferenceTtsSegmentWorker;
-  streamRoot?: string;
   prefetchDepth?: number;
   ackTimeoutMs?: number;
   /**
@@ -140,7 +131,6 @@ function notify(session: TtsStreamSession): void {
 export function createVoiceInferenceTtsSegmentManager(
   options: CreateVoiceInferenceTtsSegmentManagerOptions,
 ): VoiceInferenceTtsSegmentManager {
-  const streamRoot = options.streamRoot ?? join(resolveVoiceInferencePaths().tempDir, 'tts-streams');
   const sessions = new Map<string, TtsStreamSession>();
   const defaultTtlMs = Number.isFinite(configuration.filesTransferSessionTtlMs)
     ? Math.max(1_000, Math.trunc(configuration.filesTransferSessionTtlMs))
@@ -358,7 +348,6 @@ export function createVoiceInferenceTtsSegmentManager(
   }
 
   const manager: VoiceInferenceTtsSegmentManager = {
-    streamRoot,
     start: async (input) => {
       try {
         const segments = segmentTextForDaemonTts(input.text);

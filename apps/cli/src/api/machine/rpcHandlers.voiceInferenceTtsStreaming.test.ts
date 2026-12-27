@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonVoiceInferenceTtsStreamNextResponseSchema, type DaemonVoiceInferenceTtsStreamEvent, ModelPackManifestSchema, VoiceSpeechDiagnosticsSettingsV1Schema } from '@happier-dev/protocol';
 
+import { getHappierTempRoot, readHappierTempDirOwner } from '@happier-dev/cli-common/tempDirs';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { registerMachineVoiceInferenceTtsStreamingRpcHandlers } from './rpcHandlers.voiceInferenceTtsStreaming';
@@ -97,6 +98,17 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
     return dir;
   }
 
+  async function findStagingDir(root: string, segmentCount: number): Promise<string> {
+    return await vi.waitFor(async () => {
+      const entries = await readdir(root, { withFileTypes: true });
+      const directories = entries.filter(entry => entry.isDirectory());
+      expect(directories).toHaveLength(1);
+      const directory = join(root, directories[0].name);
+      expect(await readdir(directory)).toHaveLength(segmentCount);
+      return directory;
+    });
+  }
+
   it('registers segmented TTS start/next/ack/cancel handlers and preserves per-segment synthesis', async () => {
     const root = await createTempDir();
     let segmentCounter = 0;
@@ -114,7 +126,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
     const registration = registerMachineVoiceInferenceTtsStreamingRpcHandlers({
       rpcHandlerManager: mgr,
       voiceInferenceWorker: await createWorker(synthesizeTts),
-      streamRoot: root,
+      diagnosticsTempRoot: root,
       voiceDiagnostics: diagnostics,
     });
     registrations.push(registration);
@@ -181,7 +193,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
     const registration = registerMachineVoiceInferenceTtsStreamingRpcHandlers({
       rpcHandlerManager: mgr,
       voiceInferenceWorker: await createWorker(synthesizeTts),
-      streamRoot: root,
+      diagnosticsTempRoot: root,
       voiceDiagnostics: diagnostics,
     });
     registrations.push(registration);
@@ -189,7 +201,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
     const next = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT)!;
     const ack = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK)!;
     const cancel = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_CANCEL)!;
-    const stagingRoot = join(root, 'diagnostics');
+    const stagingRoot = getHappierTempRoot(root);
 
     const started = await start({
       requestId: 'tts-staged', text: 'First sentence. Second sentence. Third sentence.',
@@ -210,10 +222,9 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
 
     // Every delivered segment is already on disk before the utterance completes:
     // the handler must not be holding three audio Buffers.
-    await vi.waitFor(async () => {
-      expect(await readdir(join(stagingRoot, started.streamId))).toHaveLength(3);
-    });
+    const stagingDir = await findStagingDir(stagingRoot, 3);
     expect(captureFile).not.toHaveBeenCalled();
+    expect(readHappierTempDirOwner(stagingDir)).toMatchObject({ pid: process.pid });
 
     for (const event of delivered) {
       await ack({
@@ -224,7 +235,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
       });
     }
     await vi.waitFor(() => expect(captureFile).toHaveBeenCalledTimes(3));
-    expect(captureFile.mock.calls.every(([input]) => input.filePath.startsWith(join(stagingRoot, started.streamId)))).toBe(true);
+    expect(captureFile.mock.calls.every(([input]) => input.filePath.startsWith(stagingDir))).toBe(true);
     const capturedBytes = await Promise.all((await diagnostics.status()).artifacts.map(async (artifact) => {
       const stored = await diagnostics.resolveArtifactForExport(artifact.id);
       return await readFile(stored!.audioPath, 'utf8');
@@ -245,9 +256,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
       diagnostics: { sessionId: 'session-1', captureAllowed: true, durationMs: null, authorizationId: '6a42516d-20ea-4c70-91d5-b0dbaf693637' },
     });
     await next({ streamId: cancelled.streamId, generation: cancelled.generation });
-    await vi.waitFor(async () => {
-      expect(await readdir(join(stagingRoot, cancelled.streamId))).toHaveLength(1);
-    });
+    await findStagingDir(stagingRoot, 1);
     await cancel({ streamId: cancelled.streamId, generation: cancelled.generation, reason: 'client_abort' });
     await vi.waitFor(async () => {
       expect(await readdir(stagingRoot)).toEqual([]);
@@ -269,7 +278,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
     const registration = registerMachineVoiceInferenceTtsStreamingRpcHandlers({
       rpcHandlerManager: mgr,
       voiceInferenceWorker: await createWorker(synthesizeTts),
-      streamRoot: root,
+      diagnosticsTempRoot: root,
       // Comfortably longer than staging one segment to disk, so the pre-check
       // below cannot race the deadline it is supposed to precede.
       ackTimeoutMs: 1_000,
@@ -278,7 +287,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
     registrations.push(registration);
     const start = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START)!;
     const next = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT)!;
-    const stagingRoot = join(root, 'diagnostics');
+    const stagingRoot = getHappierTempRoot(root);
 
     const started = await start({
       requestId: 'tts-abandoned', text: 'Alpha. Beta.', packId, voiceId: null, speed: 1,
@@ -286,9 +295,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
       diagnostics: { sessionId: 'session-1', captureAllowed: true, durationMs: null, authorizationId: '6a42516d-20ea-4c70-91d5-b0dbaf693637' },
     });
     await next({ streamId: started.streamId, generation: started.generation });
-    await vi.waitFor(async () => {
-      expect(await readdir(join(stagingRoot, started.streamId))).toHaveLength(1);
-    }, { timeout: 900 });
+    await findStagingDir(stagingRoot, 1);
 
     // The client never acks and never cancels. Whatever terminal path retires the
     // stream must also discard the private audio staged for it.
@@ -304,7 +311,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
     const { controller, recoverRemoval } = await createDiagnosticsControllerWithRemovalFailure({
       happyHomeDir: diagnosticsHome,
     });
-    const streamRoot = await createTempDir();
+    const diagnosticsTempRoot = await createTempDir();
     const synthesizeTts: VoiceInferenceRuntime['synthesizeTts'] = async (input) => ({
       bytes: Buffer.from(`audio:${input.text}`),
       output: input.output,
@@ -314,7 +321,7 @@ describe('registerMachineVoiceInferenceTtsStreamingRpcHandlers', () => {
     const registration = registerMachineVoiceInferenceTtsStreamingRpcHandlers({
       rpcHandlerManager: mgr,
       voiceInferenceWorker: await createWorker(synthesizeTts),
-      streamRoot,
+      diagnosticsTempRoot,
       voiceDiagnostics: controller,
     });
     registrations.push(registration);
