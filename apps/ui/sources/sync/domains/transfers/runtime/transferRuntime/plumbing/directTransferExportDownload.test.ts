@@ -2,10 +2,12 @@ import { Platform } from 'react-native';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { FileDownloadResultV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { RegistrySkillFilesPayloadV1Schema } from '@happier-dev/protocol/registries';
-import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resetRuntimeFetch, runtimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createBrowserIrohHttpConnectionRequester } from '@/sync/runtime/browserIroh/homeTunnelHttp';
 import {
     readRetainedIrohMachineTransferLeaseIds,
     releaseRetainedIrohMachineTransferLeases,
@@ -17,6 +19,7 @@ import { createBufferedTransferDestination } from '../carriers/createBufferedTra
 import { downloadBulkPayloadViaDirectExportToDestination as downloadAdmittedBytes, downloadBulkJsonPayloadViaDirectExport as downloadJsonBytes } from './directTransferExportDownload';
 import { copyPreparedFilesystemFile as copyAdmittedBytes } from './preparedFilesystemCopy';
 import { callAdmittedFilesystemTransferActionRpc } from './filesystemTransferActionClient';
+import { resolveDirectTransferRequestTimeoutMs } from './directTransferRequestDeadline';
 import { MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE } from './machineCarrierHttpLease';
 
 
@@ -379,6 +382,114 @@ describe('directTransferExportDownload', () => {
             }
         }
     });
+    it('settles a partial browser copy once when the source deadline closes the shared stream', async () => {
+        const bytes = new Uint8Array([0, 255, 128, 10]);
+        const manifestHash = await createManifestHash(bytes);
+        const recipient = await createFiniteTransferRecipient();
+        const expiresAt = Date.now() + 60_000;
+        const endpointPath = '/machine-transfers/direct/ZmlsZS1leHBvcnQ';
+        const sourceEndpoints = [`http://127.0.0.1:46001${endpointPath}`, `https://machine.example.ts.net/__happier/transfer${endpointPath}`];
+        const imports: string[] = [];
+        const releasedImports: string[] = [];
+        const abortedImports: string[] = [];
+        callGuardedMachineRpcWithPolicyMock.mockImplementation(async (params: { method: string; payload: { input: { destination?: { destinationId: string } } } }) => {
+            if (params.method === 'daemon.filesystem.download') return { success: true, status: 'accepted', operationId: 'source-operation',
+                destinationId: params.payload.input.destination!.destinationId,
+                prepared: { transferId: 'file-export', name: 'binary', sizeBytes: bytes.length, manifestHash, expiresAt,
+                    endpointCandidates: sourceEndpoints.map((url, index) => ({ kind: index === 0 ? 'http' : 'https', url,
+                        authorizationToken: 'file-export-token', expiresAt })) } };
+            if (params.method !== 'daemon.filesystem.copy') throw new Error('Unexpected copy Action');
+            const uploadId = `file-import-${imports.length + 1}`;
+            imports.push(uploadId);
+            return { success: true, status: 'accepted', operationId: uploadId, sourceId: 'captured-source',
+                prepared: { uploadId, destDisplayPath: '/destination/copy', expectedSizeBytes: bytes.length,
+                    chunkSizeBytes: 2, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64, expiresAt,
+                    endpointCandidates: [{ kind: 'http', url: `http://127.0.0.1:46002/machine-transfers/direct/imports/${uploadId}`, expiresAt }] } };
+        });
+        const respond = sealedExportRequest(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path.endsWith('/open')) return Response.json({ transferId: 'file-export', totalChunks: 2, sizeBytes: bytes.length, manifestHash });
+            if (path.endsWith('/chunks/0')) return Response.json({ transferId: 'file-export', kind: 'chunk', sequence: 0,
+                ...exportChunk({ transferId: 'file-export', sequence: 0, payload: bytes.subarray(0, 2) }) });
+            throw new Error(`Unexpected source wire request: ${path}`);
+        });
+        const prefix = createDeferred<Uint8Array>();
+        const prefetch = createDeferred<void>();
+        const eof = createDeferred<void>();
+        const sourceRequests: string[] = [];
+        const wireRequests: string[] = [];
+        const endpointId = 'a'.repeat(64);
+        let queued = new Uint8Array(0);
+        const cancel = vi.fn(async () => { eof.resolve(); });
+        const close = vi.fn(async () => {});
+        const browser = createBrowserIrohHttpConnectionRequester({ expectedRemoteEndpointId: endpointId, stream: {
+            streamId: 'stream', remoteEndpointId: endpointId, observedPath: 'relay', cancel, close, finishWrite: async () => {},
+            read: async maxBytes => {
+                if (!queued.length) { await eof.promise; return { bytes: queued, done: true }; }
+                const next = queued.subarray(0, maxBytes);
+                queued = queued.subarray(maxBytes);
+                return { bytes: next, done: false };
+            },
+            write: async chunk => {
+                const [head, ...lines] = new TextDecoder().decode(chunk).trim().split('\r\n');
+                const [, path] = head!.split(' ');
+                wireRequests.push(path!);
+                if (path!.endsWith('/chunks/1')) { prefetch.resolve(); return; }
+                const headers = new Headers(lines.map(line => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 1).trim()]));
+                const body = await (await respond(`http://127.0.0.1:46001${path}`, { headers })).text();
+                queued = new TextEncoder().encode(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${new TextEncoder().encode(body).length}\r\n\r\n${body}`);
+            },
+        } });
+        const releaseSource = vi.fn(browser.close);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const pending = copyPreparedFilesystemFile({ input: { kind: 'prepared_transfer',
+                source: { kind: 'file', serverId: 'source-home', machineId: 'source', rootPath: '/source', path: 'binary',
+                    sourceId: 'captured-source', sizeBytes: bytes.length, sha256: manifestHash.slice('sha256:'.length) },
+                destination: { serverId: 'destination-home', machineId: 'destination', rootPath: '/destination', path: 'copy' },
+                recursive: false, overwrite: false }, acquireSourceCarrier: async () => ({ kind: 'browser_stream', finiteAdmission,
+                    release: releaseSource, request: async (input, init) => {
+                        sourceRequests.push(String(input));
+                        return await browser.request(input, init);
+                    } }), acquireDestinationCarrier: async ({ operationId: uploadId }) => ({ kind: 'browser_stream', finiteAdmission,
+                    release: async () => { releasedImports.push(uploadId); }, request: async (input, init) => {
+                        const path = new URL(String(input)).pathname;
+                        if (path.endsWith('/chunks/0')) {
+                            const body = JSON.parse(String(init?.body));
+                            const opened = await openFiniteTransfer({ context: { ...finiteAdmission, transferId: uploadId, direction: 'upload' },
+                                manifest: { transferId: uploadId, totalChunks: 2, sizeBytes: bytes.length,
+                                    encryptedDataKeyEnvelopeBase64: body.encryptedDataKeyEnvelopeBase64 }, recipient });
+                            prefix.resolve(await opened.openChunk(0, body.payloadBase64));
+                            return Response.json({ success: true });
+                        }
+                        if (path.endsWith('/abort')) {
+                            abortedImports.push(uploadId);
+                            return Response.json({ success: false });
+                        }
+                        throw new Error(`Unexpected destination request: ${path}`);
+                    } }) });
+            const [written] = await Promise.race([Promise.all([prefix.promise, prefetch.promise]), pending.then(result => {
+                throw new Error(`Copy settled before writing its prefix: ${JSON.stringify(result)}`);
+            })]);
+            expect(written).toEqual(bytes.subarray(0, 2));
+            await vi.advanceTimersByTimeAsync(resolveDirectTransferRequestTimeoutMs(undefined));
+            expect.soft(await pending).toMatchObject({ success: false, status: 'failed', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+            expect.soft(sourceRequests.filter(url => url.endsWith('/open'))).toEqual([`${sourceEndpoints[0]}/open`]);
+            expect.soft(wireRequests).toEqual([`${endpointPath}/open`, `${endpointPath}/chunks/0`, `${endpointPath}/chunks/1`]);
+            expect.soft(imports).toEqual(['file-import-1']);
+            expect.soft(abortedImports).toEqual(['file-import-1']);
+            expect.soft(releasedImports).toEqual(['file-import-1']);
+            expect.soft(releaseSource).toHaveBeenCalledTimes(1);
+            expect.soft(cancel).toHaveBeenCalledTimes(1);
+            expect.soft(close).toHaveBeenCalledTimes(1);
+            expect.soft(warn).toHaveBeenCalledWith('[filesystem-copy] Failed to clean up the destination import');
+        } finally {
+            vi.useRealTimers();
+            warn.mockRestore();
+        }
+    });
+
     it('closes the original tree export and every prepared import capability after user cancellation without a second Action', async () => {
         const cancellation = new AbortController();
         const recipient = await createFiniteTransferRecipient();

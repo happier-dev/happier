@@ -513,6 +513,8 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     releasePreparedExport?: boolean;
     destination: BulkTransferFileDestination;
     cleanupOnFailure?: boolean;
+    /** The destination has one admitted import and cannot be initialized a second time. */
+    retryEndpointCandidates?: false;
     onInit?: ((init: Readonly<{ name: string; sizeBytes: number; manifestHash?: string }>) => Promise<void | DirectTransferFailureResponse>) | null;
     /** Byte-request budget; filesystem acceptance borrows it only when explicitly supplied. */
     timeoutMs?: number | null;
@@ -813,7 +815,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             if (params.signal?.aborted) {
                 return await returnCanceled();
             }
-            if (hasMoreCandidates && transportFailure) {
+            if (params.retryEndpointCandidates !== false && hasMoreCandidates && transportFailure) {
                 await resetBulkTransferDestinationAfterCandidateFailure(params.destination);
                 const resetFailure = await initializeDestination();
                 if (resetFailure) {
