@@ -364,12 +364,15 @@ export async function executeWidgetInstanceActionV1(
   if (!port) return failure('unsupported_widget_surface');
   // Admission already read Artifact-backed placements in this execution. No user/policy await
   // intervenes on this path; the writer still obtains fresh access/revision for its CAS below.
-  const read = admission.read ?? await port.read(surface, context, context.signal);
-  const refused = ActionExecuteFailureSchema.safeParse(read);
-  if (refused.success) return refused.data;
-  const parsedRead = WidgetSurfaceReadV1Schema.safeParse(read);
-  if (!parsedRead.success || JSON.stringify(parsedRead.data.surface) !== JSON.stringify(WidgetSurfaceRefV1Schema.parse(surface))) return failure('invalid_action_output');
-  const state = parsedRead.data;
+  let state = admission.read;
+  if (!state) {
+    const read = await port.read(surface, context, context.signal);
+    const refused = ActionExecuteFailureSchema.safeParse(read);
+    if (refused.success) return refused.data;
+    const parsedRead = WidgetSurfaceReadV1Schema.safeParse(read);
+    if (!parsedRead.success || JSON.stringify(parsedRead.data.surface) !== JSON.stringify(WidgetSurfaceRefV1Schema.parse(surface))) return failure('invalid_action_output');
+    state = parsedRead.data;
+  }
   if (actionId === 'widgets.item.list') return { ok: true, result: state };
   const item = ref && state.items ? findWidgetLayoutItemV1(state.items, ref.instanceId) : undefined;
   if (actionId.startsWith('widgets.group.') || item?.kind === 'group') {
