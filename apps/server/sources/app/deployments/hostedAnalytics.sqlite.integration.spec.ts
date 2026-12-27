@@ -882,6 +882,34 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             .toMatchObject({ reserved: 0, settled: 1 });
     });
 
+    it('lets only somebody who manages the Environment erase one person’s events, not a data editor', async () => {
+        await start();
+        const f = await fixture();
+        const team = await db.team.create({ data: { name: 'Analytics Editors', paidSeats: 1 } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: f.ownerId, role: 'owner', status: 'active' },
+            { teamId: team.id, accountId: editor.id, role: 'member', status: 'active' },
+        ] });
+        await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: { dataEditorMode: 'members' } });
+        const token = await createAccountTokenForTests(editor.id, { kind: 'account', authority: 'present_user' });
+        const { loadDeploymentEnvironmentForReadInTx } = await import('./deploymentEnvironmentService');
+        const { canEditDeploymentEnvironmentData } = await import('./deploymentAdmission');
+        const loaded = await inTx(tx => loadDeploymentEnvironmentForReadInTx(tx, editor.id, serverId, f.environmentId,
+            { authenticationAuthority: 'present_user' }));
+        expect(loaded.ok && [canEditDeploymentEnvironmentData(loaded.admission, loaded.row), loaded.admission.canManage])
+            .toEqual([true, false]);
+
+        expect((await ingest(f, { origin })).statusCode).toBe(200);
+        const refused = await query({ ...f, token }, f, 'deleteActor');
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toEqual({ ok: false, code: 'deployment_access_denied' });
+        expect(rows.size).toBe(1);
+        expect((await query(f, f, 'deleteActor')).json()).toEqual({ ok: true, result: { deleted: 1 } });
+        expect(rows.size).toBe(0);
+    });
+
     it('keeps prepaid usage and events with their admitted owner across Source Move and creator erasure', async () => {
         vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
         await start();
@@ -1901,6 +1929,49 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(result.statusCode).toBe(403);
         expect(result.json()).toEqual({ ok: false, code: 'hosted_analytics_not_included' });
         expect(writes).toHaveLength(0);
+    });
+
+    it('still exports and erases one person’s stored events after the plan has lapsed', async () => {
+        await start();
+        const [f, outsider] = [await fixture(), await fixture()];
+        expect((await ingest(f, { origin })).statusCode).toBe(200);
+        await db.account.update({ where: { id: f.ownerId }, data: { plan: null } });
+        const exportEvents = (caller: Fixture) => app.inject({ method: 'POST', url: '/v1/hosted/analytics/query',
+            headers: { authorization: `Bearer ${caller.token}` }, payload: { operation: 'export', input: {
+                serverId, environmentId: f.environmentId, since: 0, until: Date.now() + 10_000, limit: 10 } } });
+        const readReader = async () => {
+            const team = await db.team.create({ data: { name: 'Lapsed readers' } });
+            const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: f.ownerId, role: 'owner', status: 'active' },
+                { teamId: team.id, accountId: reader.id, role: 'member', status: 'active' },
+            ] });
+            await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+            return { ...f, token: await createAccountTokenForTests(reader.id, { kind: 'account', authority: 'present_user' }) };
+        };
+
+        const exported = await exportEvents(f);
+        expect(exported.statusCode, exported.body).toBe(200);
+        expect(exported.json()).toMatchObject({ ok: true, result: { events: [{ name: 'purchase', actorId }] } });
+        const window = { since: 5_000_000, until: 10_000_000 };
+        for (const [operation, selection] of [['trend', { ...window, bucketMs: 60_000 }], ['live', {}],
+            ['overview', { ...window, bucketMs: 60_000, limit: 6 }], ['names', { ...window, limit: 10 }]] as const) {
+            const refused = await app.inject({ method: 'POST', url: '/v1/hosted/analytics/query',
+                headers: { authorization: `Bearer ${f.token}` },
+                payload: { operation, input: { serverId, environmentId: f.environmentId, ...selection } } });
+            expect(refused.json(), operation).toEqual({ ok: false, code: 'hosted_analytics_not_included' });
+        }
+        expect((await exportEvents(outsider)).statusCode).toBe(404);
+        expect((await query(outsider, f, 'deleteActor')).statusCode).toBe(404);
+        // The erasure role stays: a Team member who only reads the Environment can't erase.
+        const reader = await readReader();
+        expect((await exportEvents(reader)).statusCode).toBe(200);
+        expect((await query(reader, f, 'deleteActor')).json()).toEqual({ ok: false, code: 'deployment_access_denied' });
+        expect(rows.size).toBe(1);
+        const erased = await query(f, f, 'deleteActor');
+        expect(erased.statusCode, erased.body).toBe(200);
+        expect(erased.json()).toEqual({ ok: true, result: { deleted: 1 } });
+        expect(rows.size).toBe(0);
     });
 
     it('refuses reads when the canonical plan configuration cannot be resolved', async () => {

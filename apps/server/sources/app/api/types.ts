@@ -111,8 +111,8 @@ declare module 'fastify' {
         allowScopedApiToken?: true;
         /** OAuth-minted MCP tokens are admitted only on MCP resource routes that opt in. */
         allowOAuthMcpToken?: true;
-        /** Only reached through the admitted, single-use Home Action dispatch. Routes shared by multiple Actions can name the exact admitted Action. */
-        allowAdmittedRemoteMcpAction?: true | ActionId;
+        /** Only reached through the admitted, single-use Home Action dispatch. Routes shared by multiple Actions can name the exact admitted Actions. */
+        allowAdmittedRemoteMcpAction?: true | ActionId | readonly ActionId[];
         /** Session operation checked through the shared grant and effective-access admission owner. */
         apiTokenSessionAction?: ActionId;
         /** Exact semantic mode on the existing pending-delete route; unknown/combined values fail closed. */

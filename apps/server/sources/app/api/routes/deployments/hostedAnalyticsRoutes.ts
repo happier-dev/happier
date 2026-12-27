@@ -1,7 +1,9 @@
 import { z } from 'zod/mini';
 import type { FastifyReply } from 'fastify';
 import { ANALYTICS_BROWSER_SCRIPT_JS, ANALYTICS_INGEST_LIMITS_V1 } from '@happier-dev/plugins-telemetry/analytics';
-import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+    DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
@@ -60,7 +62,10 @@ export function registerHostedAnalyticsRoutes(app: Fastify, env: NodeJS.ProcessE
     });
 
     app.post(HOSTED_ANALYTICS_QUERY_PATH_V1, {
-        config: { allowAdmittedRemoteMcpAction: DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 },
+        // Erasing one person's events isn't a read, so a full token alone doesn't reach it here.
+        config: { allowAdmittedRemoteMcpAction: [
+            DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
+        ] },
         preHandler: app.authenticate,
         schema: { body: z.strictObject({ operation: z.string(), input: z.unknown() }) },
     }, async (request, reply) => send(reply, await analytics.queryHostedAnalytics(

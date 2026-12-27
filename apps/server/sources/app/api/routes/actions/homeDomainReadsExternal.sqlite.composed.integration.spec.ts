@@ -2197,22 +2197,22 @@ describe('External Home-domain reads on an encrypted Account', () => {
         await expect(mcp(actionId, {}, grant)).resolves.toEqual(result);
     });
 
-    it('takes a raw event export to its own check for a token that names it, and not for a full token', async () => {
+    it('takes a raw event export to its own check for a full token and a token that names it, and not for another token', async () => {
         const actionId = DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1;
-        const named = await issue([actionId]);
+        const [named, other] = [await issue([actionId]), await issue([analyticsCase.actionId])];
         const { serverId, environmentId, since, until } = analyticsCase.input.input;
         const input = { operation: 'export', input: {
             serverId, environmentId, since, until, limit: 1,
         } };
         const response = await invoke(actionId, input, fullBearer);
         expect(response.statusCode, response.body).toBe(200);
-        expect(response.json()).toMatchObject({ execution: {
-            ok: false, errorCode: 'present_user_required',
-            error: expect.stringMatching(/API token can’t complete this request.*signed-in Happier app/u),
-        } });
-        // A full token first meets the approval question, which an encrypted Account can only answer on a computer.
-        await expect(mcp(actionId, input, fullBearer)).resolves.toMatchObject({ errorCode: 'e2ee_machine_required' });
         // This Home has no analytics store, so the export's own handler answers.
+        expect(response.json(), response.body).toMatchObject({ execution: { ok: false, errorCode: 'hosted_analytics_not_configured' } });
+        const refused = await invoke(actionId, input, other);
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+        // On MCP a full token first meets the approval question, which an encrypted Account can only answer on a computer.
+        await expect(mcp(actionId, input, fullBearer)).resolves.toMatchObject({ errorCode: 'e2ee_machine_required' });
         const reached = await invoke(actionId, input, named);
         expect(reached.json(), reached.body).toMatchObject({ execution: { ok: false, errorCode: 'hosted_analytics_not_configured' } });
         await expect(mcp(actionId, input, named)).resolves.toMatchObject({ errorCode: 'hosted_analytics_not_configured' });

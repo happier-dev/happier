@@ -317,7 +317,6 @@ function HostedProductAnalyticsPanel(
             endpoint={props.eventsEndpoint}
             canEditFunnel={environment.capabilities.manage}
             onReloadEnvironment={props.onChanged}
-            canDeleteActor={environment.capabilities.manage || environment.capabilities.editData}
           />
         </CoreCollectionScope>
       </View>

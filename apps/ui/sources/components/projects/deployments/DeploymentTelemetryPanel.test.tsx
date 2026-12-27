@@ -3075,6 +3075,50 @@ describe('Environment Telemetry capability views', () => {
     },
   );
 
+  it.each([
+    { state: 'receiving', capabilities: { manage: true, editData: false }, erase: true },
+    { state: 'receiving', capabilities: { manage: false, editData: true }, erase: false },
+    { state: 'after the plan lapsed', capabilities: { manage: true, editData: false }, erase: true },
+    { state: 'after the plan lapsed', capabilities: { manage: false, editData: true }, erase: false },
+  ])('offers export, and erasure only to a manager, $state ($capabilities)', async ({ state, capabilities, erase }) => {
+    const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
+    const hostedDetail = { ...detail, environment: { ...detail.environment, telemetryMachineId: null, telemetryPlacement: 'hosted' as const,
+      capabilities: { ...detail.environment.capabilities, ...capabilities } } };
+    const { HappyError } = await import('@/utils/errors/errors');
+    const code = 'hosted_analytics_not_included';
+    const trend = { totalEvents: 1, uniqueActors: 1, buckets: [{ at: 0, events: 1, uniqueActors: 1 }] };
+    const breakdown = { rows: [], hasMore: false };
+    const screen = await renderScreen(
+      <AppPresentationPlatformProvider>
+        <ModalProvider>
+          <TelemetryCaptureFixtureProvider invoke={collector(answers).invoke}>
+            <TelemetryCaptureTransportContext.Provider value={{
+              observeHostedChanges,
+              queryHostedAnalytics: async ({ operation }) => {
+                if (state !== 'receiving' || operation !== 'overview') throw new HappyError(code, false, { code });
+                return { trend, previous: trend, pageviews: trend, breakdowns: { device: breakdown, service: breakdown,
+                  path: breakdown, referrer: breakdown, event: breakdown, browser: breakdown } };
+              },
+              readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+            }}>
+              <DeploymentTelemetryPanel detail={hostedDetail} lifetime={lifetime} environmentName="Production" active onChanged={() => {}} />
+            </TelemetryCaptureTransportContext.Provider>
+          </TelemetryCaptureFixtureProvider>
+        </ModalProvider>
+      </AppPresentationPlatformProvider>,
+    );
+    const root = 'project-deployments.telemetry.product';
+    try {
+      await settle();
+      expect(screen.findByTestId(state === 'receiving' ? `${root}.trend` : `${root}.unavailable`)).not.toBeNull();
+      await screen.pressByTestIdAsync(`${root}.more`);
+      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      expect(Boolean(screen.findByTestId(`${root}.more.deleteActor`))).toBe(erase);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('forwards only active funnel steps on an opened E2EE Hosted Analytics Environment without leaking funnel names or other definitions', async () => {
     const homes = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(homes);

@@ -122,6 +122,12 @@ leaves Account erasure pending so it can be retried.
 A surviving receipt can also lose a pointer to an erased receipt. A retired
 preview loses its preview identity when its template, repository or Target is erased.
 
+Hosted Product Analytics needs a plan that includes it for ingest and queries.
+Export and erasure of one person's events skip that plan check, so stored events
+stay in the owner's hands after a lapse. Both still need access to the Environment,
+and erasure needs `manage`, as clearing or erasing on a collector does
+(`hostedAnalyticsReadAdmission.ts`, `deploymentReadAuthorization.ts`).
+
 For Hosted Product Analytics, retirement closes ingest admission before clearing
 the partition of each retiring Environment. A partition is identified by its Project
 Source and Environment, so it doesn't follow the Source's creator. Deleting an

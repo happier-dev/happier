@@ -149,12 +149,10 @@ export function ProductAnalyticsTab(
     endpoint: ProductEventsEndpoint;
     canEditFunnel: boolean;
     onReloadEnvironment?: () => void;
-    canDeleteActor?: boolean;
   }>,
 ) {
   const language = usePreferredLanguage();
   const { reads, active, refreshKey, collectorReadiness, offlineSince = null } = props;
-  const canDeleteActor = props.canDeleteActor ?? props.canEditFunnel;
   const { servingDeploymentId, lifetime, projectSourceId, environmentId } = props;
   const [markers, setMarkers] = React.useState(NO_MARKERS);
   const [receiptFailure, setReceiptFailure] = React.useState<string | null>(null);
@@ -479,7 +477,7 @@ export function ProductAnalyticsTab(
       onRetryFunnel={retryFunnel}
       onSelectFunnel={onSelectFunnel}
       onExportEvents={reads.supportsProductPrivacyActions ? onExportEvents : null}
-      onDeleteActor={canDeleteActor && reads.supportsProductPrivacyActions ? onDeleteActor : null}
+      onDeleteActor={props.canEditFunnel && reads.supportsProductPrivacyActions ? onDeleteActor : null}
       onCreateView={authoringSource && currentSelection ? onCreateView : undefined}
       retention={retentionState}
       onRetentionRetry={onRetentionRetry}

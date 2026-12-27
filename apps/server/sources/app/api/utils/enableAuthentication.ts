@@ -261,6 +261,7 @@ export function enableAuthentication(app: Fastify) {
             const allowedAction = request.routeOptions.config.allowAdmittedRemoteMcpAction;
             // A token that names the Action is accepted at that Action's own route. A wider token needs the route's own word.
             const routeAcceptsAction = allowedAction === true || allowedAction === internalMcpDispatch.actionId
+                || typeof allowedAction === 'object' && allowedAction.includes(internalMcpDispatch.actionId)
                 || internalMcpDispatch.namedToken === true;
             if (isRestrictedAuthTokenDeniedForRoute({
                 ...request,

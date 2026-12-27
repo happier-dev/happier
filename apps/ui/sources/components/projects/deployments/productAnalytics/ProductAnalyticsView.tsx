@@ -487,6 +487,10 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           setWidth(Math.round(event.nativeEvent.layout.width))
         }
       >
+        {/* Stored events can still be exported and erased after the plan has lapsed. */}
+        {!data && props.failure?.code === 'hosted_analytics_not_included' && moreMenu ? (
+          <View style={[styles.pageInset, styles.topLine, styles.topLineEnd]}>{moreMenu}</View>
+        ) : null}
         {body}
       </View>
     );
@@ -851,6 +855,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'space-between',
     gap: theme.space.s12,
   },
+  topLineEnd: { justifyContent: 'flex-end' },
   topLinePhone: { flexDirection: 'column', alignItems: 'stretch' },
   topActions: {
     flexDirection: 'row',

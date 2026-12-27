@@ -180,9 +180,14 @@ came from the same repository and you have a checkout for that Project Source.
 If a breakdown is incomplete, a missing row may be omitted from the comparison.
 
 Open the **Product** menu to export events from the selected time range as a
-JSON Lines file. Environment managers and people with Edit data access can enter
-an actor ID and review erasure of that person's retained events in this
-Environment. The confirmation shows the actor ID before the change takes effect.
+JSON Lines file. Environment managers can enter an actor ID and review erasure of
+that person's retained events in this Environment. Edit data access isn't enough.
+The confirmation shows the actor ID before the change takes effect.
+If the plan stops including Hosted Analytics, charts and queries stop, but you
+can still export stored events and erase one person's events.
+
+An API token with full access, or one that names
+`deployments.environments.analytics.export`, can export events over HTTP.
 
 The CLI command `happier deployments environments analytics query` and the
 `deployments.environments.analytics.query` Action read the same Environment data.

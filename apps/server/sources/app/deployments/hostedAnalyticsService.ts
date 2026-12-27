@@ -22,7 +22,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
-import { canEditDeploymentEnvironmentData, type DeploymentAuthentication } from './deploymentAdmission';
+import type { DeploymentAuthentication } from './deploymentAdmission';
 import { lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
@@ -585,11 +585,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             if (!parsed.success) return refuse(400, 'invalid_analytics_query');
             const input = parsed.data;
             const admitted = await inReadSnapshot(async tx => {
-                const loaded = await admitHostedAnalyticsReadInTx(tx, actorAccountId, input, authentication, env);
+                const loaded = await admitHostedAnalyticsReadInTx(tx, actorAccountId, input, authentication, env,
+                    operation === 'export' || operation === 'deleteActor');
                 if (!loaded.ok) {
                     return { ok: false as const, response: refuse(loaded.status, loaded.code) };
                 }
-                if (operation === 'deleteActor' && !loaded.admission.canManage && !canEditDeploymentEnvironmentData(loaded.admission, loaded.row)) {
+                if (operation === 'deleteActor' && !loaded.admission.canManage) {
                     return { ok: false as const, response: refuse(403, 'deployment_access_denied') };
                 }
                 const snapshotData = readInSnapshot ? await readInSnapshot(tx, input, loaded) : (undefined as S);
