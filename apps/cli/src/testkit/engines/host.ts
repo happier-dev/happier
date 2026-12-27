@@ -796,7 +796,7 @@ export async function startRun(
     readUsage: async () => (await projectExecutionRunGetResponse(host.get(runId)!, {}, host)).usage,
     readRunResponse: () => projectExecutionRunGetResponse(host.get(runId)!, {}, host),
     readRunAgentState: readAskState,
-    readRunTranscriptSources: () => ({ rows: written.flatMap(normalizeEngineTranscriptRow), agentState: readAskState() }),
+    readRunTranscriptSources: conversation.readAppTranscriptSources,
     stopRun: () => host.stop(runId),
     releaseCompletedWorkflowRuns: (workflowRunId: string, ownerAccountId: string) =>
       host.releaseCompletedWorkflowRuns(workflowRunId, ownerAccountId),
