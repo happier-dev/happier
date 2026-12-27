@@ -211,23 +211,19 @@ export function buildPromptBundleBodyFromDirectory(params: Readonly<{
   return finalizePromptBundleBody(collected, params.preferredFirstPath ?? null);
 }
 
-/** Async non-blocking bundle reader for daemon discovery; reuses any preloaded file bytes (e.g. SKILL.md). */
-export async function buildPromptBundleBodyFromDirectoryAsync(params: Readonly<{
-  rootDirectory: string;
-  preferredFirstPath?: string | null;
-  maxPayloadBytes?: number | null;
-  preloadedFiles?: ReadonlyMap<string, Buffer>;
-}>): Promise<PromptBundleBodyV1> {
-  const collected = await collectPromptBundleEntryMetadataAsync(
-    params.rootDirectory,
-    resolvePromptTransferMaxBytes(params.maxPayloadBytes ?? null),
-    params.preloadedFiles,
-  );
-  return finalizePromptBundleBody(collected, params.preferredFirstPath ?? null);
+/** Local filesystem digests use the same bundle bytes without the export transfer budget. */
+export function computePromptBundleDirectoryDigest(rootDirectory: string): string {
+  const collected = collectPromptBundleEntryMetadata(rootDirectory, Infinity);
+  return computePromptBundleDigestV1(finalizePromptBundleBody(collected));
 }
 
-export function computePromptBundleDigest(bundleBody: PromptBundleBodyV1): string {
-  return computePromptBundleDigestV1(bundleBody);
+/** Non-blocking local digest for discovery. Reuse any file bytes the scan already read. */
+export async function computePromptBundleDirectoryDigestAsync(
+  rootDirectory: string,
+  preloadedFiles?: ReadonlyMap<string, Buffer>,
+): Promise<string> {
+  const collected = await collectPromptBundleEntryMetadataAsync(rootDirectory, Infinity, preloadedFiles);
+  return computePromptBundleDigestV1(finalizePromptBundleBody(collected));
 }
 
 export function materializePromptBundleBodyToDirectory(params: Readonly<{

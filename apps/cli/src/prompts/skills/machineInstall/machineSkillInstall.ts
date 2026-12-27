@@ -1,13 +1,12 @@
 import type { PromptBundleBodyV1, PromptExternalLinkEntryV1 } from '@happier-dev/protocol';
 import type { PluginAgentSkillsCapabilityV2 } from '@happier-dev/protocol';
-import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { validatePromptBundleBodyV1AgainstSchemaId } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { SKILL_NAME_PATTERN_V1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { buildPromptBundleBodyFromDirectory, materializePromptBundleBodyToDirectory } from '@/prompts/assets/shared/promptBundleDirectory';
+import { computePromptBundleDirectoryDigest, materializePromptBundleBodyToDirectory } from '@/prompts/assets/shared/promptBundleDirectory';
 import { deleteManagedBundleSymlinkInstall, resolveAllowedManagedBundleSymlinkTarget, resolvePromptAssetManagedBundleInstallDir } from '@/prompts/assets/shared/promptAssetManagedSymlinkInstall';
 import type { FoundNativeSkillScanInput } from '../native/scanNativeSkillRoots';
 
@@ -69,10 +68,6 @@ function statOrMissing(path: string) {
     if (error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOENT') return null;
     throw error;
   }
-}
-
-function diskDigest(path: string): string {
-  return computePromptBundleDigestV1(buildPromptBundleBodyFromDirectory({ rootDirectory: path, preferredFirstPath: 'SKILL.md' }));
 }
 
 type ReceiptTarget = Readonly<{ root: MachineSkillInstallRoot; path: string; name: string; contentRoot: string | null; legacy: boolean }>;
@@ -183,7 +178,7 @@ function validContent(skill: MachineSkillInstallContent): boolean {
 
 function copySkill(context: MachineSkillInstallContext, target: ReceiptTarget, skill: MachineSkillInstallContent,
   receipt: PromptExternalLinkEntryV1 | undefined, nowMs: number): Readonly<{ result: MachineSkillInstallResult; receipt?: PromptExternalLinkEntryV1 }> {
-  const current = target.contentRoot ? diskDigest(target.contentRoot) : null;
+  const current = target.contentRoot ? computePromptBundleDirectoryDigest(target.contentRoot) : null;
   if (receipt && current !== (receipt.lastExternalDigest ?? null)) return { result: resultFor(target, skill.skillId, 'externally_modified', current ?? undefined) };
   if (!receipt && statOrMissing(target.path)) return { result: resultFor(target, skill.skillId, 'native_conflict') };
   if (receipt?.lastLibraryDigest === skill.digest && current) return { result: resultFor(target, skill.skillId, 'unchanged', current) };
@@ -194,12 +189,12 @@ function copySkill(context: MachineSkillInstallContext, target: ReceiptTarget, s
   const staging = mkdtempSync(join(rootPath, '.happier-skill-'));
   try {
     materializePromptBundleBodyToDirectory({ rootDirectory: staging, bundleBody: skill.bundleBody });
-    const digest = diskDigest(staging);
+    const digest = computePromptBundleDirectoryDigest(staging);
     // Stage the complete copy before touching the existing native folder, then recheck the ownership witness.
     const latest = statOrMissing(target.path);
     if (!receipt && latest) return { result: resultFor(target, skill.skillId, 'native_conflict') };
     if (receipt && (Boolean(latest?.isSymbolicLink()) !== target.legacy
-      || (target.contentRoot && diskDigest(target.contentRoot) !== current))) {
+      || (target.contentRoot && computePromptBundleDirectoryDigest(target.contentRoot) !== current))) {
       return { result: resultFor(target, skill.skillId, 'externally_modified') };
     }
     if (target.legacy) deleteManagedBundleSymlinkInstall({ linkPath: target.path, happierHomeDir: () => context.happierHomeDirectory });
@@ -274,7 +269,7 @@ export function uninstallMachineSkill(input: MachineSkillInstallContext & Readon
       if (!target) { results.push({ ...base, status: 'invalid_receipt' }); continue; }
       // Force waives the digest check, never the declared-root/managed-link proof above.
       // rm removes descendant symlinks themselves without reading or following their targets.
-      const current = !input.force && target.contentRoot ? diskDigest(target.contentRoot) : null;
+      const current = !input.force && target.contentRoot ? computePromptBundleDirectoryDigest(target.contentRoot) : null;
       if (current && current !== receipt.lastExternalDigest && !input.force) {
         results.push(resultFor(target, input.skillId, 'externally_modified', current)); continue;
       }

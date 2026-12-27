@@ -2,10 +2,9 @@ import type { PluginAgentSkillsCapabilityV2 } from '@happier-dev/protocol';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { NativeSkillScanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
-import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { buildPromptBundleBodyFromDirectoryAsync } from '@/prompts/assets/shared/promptBundleDirectory';
+import { computePromptBundleDirectoryDigestAsync } from '@/prompts/assets/shared/promptBundleDirectory';
 import { canonicalAbsolutePathsEqual, expandHomeDirPath, isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -305,12 +304,8 @@ async function runNativeSkillScan(
         const preloaded = new Map<string, Buffer>([['SKILL.md', candidate.skillMdBuffer]]);
         digestPromises.set(
           candidate.contentRoot,
-          buildPromptBundleBodyFromDirectoryAsync({
-            rootDirectory: candidate.contentRoot,
-            preferredFirstPath: 'SKILL.md',
-            preloadedFiles: preloaded,
-          }).then(
-            body => ({ ok: true as const, digest: computePromptBundleDigestV1(body) }),
+          computePromptBundleDirectoryDigestAsync(candidate.contentRoot, preloaded).then(
+            digest => ({ ok: true as const, digest }),
             error => ({ ok: false as const, error }),
           ),
         );

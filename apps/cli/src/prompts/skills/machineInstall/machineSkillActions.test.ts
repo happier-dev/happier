@@ -23,7 +23,7 @@ import { resolveAgentSkillsCapability } from '@/agent/skills/resolveAgentSkillsC
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import * as persistence from '@/persistence';
 import { FeaturesResponseSchema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { ApiClient } from '@/api/api';
 import { createDaemonMachineBootstrapRuntime } from '@/daemon/startup/createDaemonMachineBootstrapRuntime';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
@@ -41,7 +41,7 @@ vi.mock('node:os', async importOriginal => {
 async function fixture(run: (fixture: Readonly<{
   service: ReturnType<typeof createMachineSkillActions>; home: string;
   credentials: persistence.StoredCredentials; base: string;
-  state: { text: string; homeIdentity: string; conflict: boolean; retireOnRead: boolean; retireOnWrite: boolean; unavailable: boolean; missingArtifact: boolean; malformedSkillHeader: boolean; unreadableNeighbour: boolean; writes: number; artifactListKinds: Array<string | null>; requests: string[] };
+  state: { text: string; attachment: Buffer | null; homeIdentity: string; conflict: boolean; retireOnRead: boolean; retireOnWrite: boolean; unavailable: boolean; missingArtifact: boolean; malformedSkillHeader: boolean; unreadableNeighbour: boolean; writes: number; artifactListKinds: Array<string | null>; requests: string[] };
   readLinks(): Extract<ReturnType<typeof PromptLibraryRecordV1Schema.parse>, { key: 'external-links' }>;
 }>) => Promise<void>) {
   const home = mkdtempSync(join(tmpdir(), 'happier-machine-actions-'));
@@ -51,12 +51,15 @@ async function fixture(run: (fixture: Readonly<{
     machineId: 'machine', serverIdentityId: 'srv_elsewhere', externalRef: { skillName: 'foreign' }, lastExternalDigest: 'untouched' };
   for (const key of PromptLibraryCatalogKeyV1Schema.options) database.prepare('INSERT INTO rows VALUES (?, 1, ?)')
     .run(key, JSON.stringify(key === 'external-links' ? { key, value: { v: 1, links: [foreign] } } : emptyPromptLibraryRecordV1(key)));
-  const state = { text: 'initial', homeIdentity: 'srv_home', conflict: false, retireOnRead: false, retireOnWrite: false, unavailable: false, missingArtifact: false, malformedSkillHeader: false, unreadableNeighbour: false, writes: 0, artifactListKinds: [] as Array<string | null>, requests: [] as string[] };
+  const state = { text: 'initial', attachment: null as Buffer | null, homeIdentity: 'srv_home', conflict: false, retireOnRead: false, retireOnWrite: false, unavailable: false, missingArtifact: false, malformedSkillHeader: false, unreadableNeighbour: false, writes: 0, artifactListKinds: [] as Array<string | null>, requests: [] as string[] };
   const artifact = () => ({ id: 'skill', ownerAccountId: 'fixture-account', access: 'owner', encryptionMode: 'plain',
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', ...(state.malformedSkillHeader ? {} : { title: 'example' }), bundleSchemaId: 'skills.skill_md_v1' }),
     body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [{ path: 'SKILL.md', contentKind: 'utf8', unixMode: 0o644,
-      contentBase64: Buffer.from(`---\nname: example\n---\n${state.text}`).toString('base64') }] }) }) });
+      contentBase64: Buffer.from(`---\nname: example\n---\n${state.text}`).toString('base64') },
+      ...(state.attachment ? [{ path: 'assets/data.bin', contentKind: 'binary', unixMode: 0o644,
+        contentBase64: state.attachment.toString('base64') }] : []),
+    ] }) }) });
   // Only the remote Home boundary is a fixture; real CLI codecs, catalog reads and CAS transport run beneath the service.
   const server = createServer(async (request, response) => {
     try {
@@ -321,6 +324,45 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
     expect((await service.uninstall({ skillId: 'skill', force: true })).results[0]?.status).toBe('removed');
     expect(readLinks().value.links.map(link => link.id)).toEqual(['foreign']); expect(state.writes).toBe(3);
   }));
+  it('tracks a native copy with an attachment larger than the export budget', async () => {
+    vi.stubEnv('HAPPIER_PROMPT_TRANSFER_JSON_MAX_BYTES', '2500000');
+    reloadConfiguration();
+    try {
+      await fixture(async ({ service, state, home, readLinks }) => {
+        const attachment = Buffer.alloc(1_900_000, 0xff);
+        state.attachment = attachment;
+        const target = join(home, '.agents/skills/example');
+
+        const installed = await service.install({ skillId: 'skill' });
+        expect(installed.results[0]?.status).toBe('installed');
+        expect(installed.row.status).toBe('updated');
+        expect(readFileSync(join(target, 'assets/data.bin')).equals(attachment)).toBe(true);
+        const receipt = readLinks().value.links.find(link => link.artifactId === 'skill');
+        expect(receipt).toMatchObject({ lastExternalDigest: installed.results[0]?.digest });
+        expect((await service.found()).items).toEqual([
+          expect.objectContaining({ path: target, digest: receipt?.lastExternalDigest, happierInstalled: true }),
+        ]);
+
+        state.text = 'updated guidance';
+        const refreshed = await service.refresh({ artifactIds: ['skill'] });
+        expect(refreshed.results[0]?.status).toBe('refreshed');
+        expect(readFileSync(join(target, 'SKILL.md'), 'utf8')).toContain(state.text);
+        expect(readFileSync(join(target, 'assets/data.bin')).equals(attachment)).toBe(true);
+        expect(readLinks().value.links.find(link => link.artifactId === 'skill')).toMatchObject({
+          id: receipt?.id,
+          lastExternalDigest: refreshed.results[0]?.digest,
+        });
+
+        const removed = await service.uninstall({ skillId: 'skill' });
+        expect(removed.results[0]?.status).toBe('removed');
+        expect(existsSync(target)).toBe(false);
+        expect(readLinks().value.links.map(link => link.id)).toEqual(['foreign']);
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+    }
+  });
   it('retains actual filesystem effects when receipt CAS conflicts, without retrying', async () => fixture(async ({ service, state, home, readLinks }) => {
     state.conflict = true; const result = await service.install({ skillId: 'skill' });
     expect(result.results[0]?.status).toBe('installed'); expect(result.row.status).toBe('conflict');
