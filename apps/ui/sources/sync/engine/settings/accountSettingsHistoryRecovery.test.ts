@@ -153,7 +153,8 @@ it.each([
         expect(unchanged.result).toMatchObject({
             ok: true, result: { status: 'completed', value: { status: 'unchanged', settingsVersion: 8 } },
         });
-        expect(unchanged.counts).toEqual({ revisionReads: 1, currentnessReads: 2, historyReads: retained ? 1 : 0, writes: 0 });
+        // The first restore already normalized history at this head. Repeating it reads the selected revision and currentness only.
+        expect(unchanged.counts).toEqual({ revisionReads: 1, currentnessReads: 2, historyReads: 0, writes: 0 });
     } finally {
         await fixture.dispose();
     }
