@@ -122,6 +122,23 @@ it.each([
   });
 });
 
+it.each(['127.0.0.1', 'localhost'])('turns off what a command on this computer opened (%s)', async host => {
+  await withInstalledHome(async home => {
+    const upstream = home.replace('127.0.0.1', host);
+    // A command names no Home; the address it opened leads to this one.
+    const opened = { hostname: '127.0.0.1', httpsPort: 443, path: '/', upstream };
+    await writeLocalRelayAccessConfig(homeDir, { selection, route: opened });
+    const target = await readMachineHomeRelayTarget({
+      demand: { relay: { mode: 'user', channel: 'stable' } }, homeIdentity: 'srv_fixture_home', homeDir,
+    });
+    expect(target?.currentRoute).toEqual({ ownerId: 'srv_fixture_home', ...opened });
+    if (!target) throw new Error('Expected an installed Home');
+    const { providers, changes } = relay({ '/': upstream }, true);
+    expect(await applyMachineHomeRelayAccess({ target, selection: null, providers, homeDir })).toMatchObject({ ok: true });
+    expect(changes).toEqual([['funnel', '--https=443', '--set-path=/', 'off']]);
+  });
+});
+
 it('can enable beside Happier transfer and a private mount at a former name', async () => {
   const { providers, changes } = relay({ '/': route.upstream, '/__happier/transfer': 'http://127.0.0.1:46001' }, false, false,
     { formerName: true });

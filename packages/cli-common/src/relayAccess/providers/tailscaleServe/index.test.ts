@@ -221,8 +221,9 @@ describe('tailscaleServeRelayAccessProvider', () => {
   });
 
   it('disables only the configured serve mount instead of resetting all serve config', async () => {
-    const { runTailscaleServeDisable, runTailscaleServeReset } = await import('../../../tailscale/index.js');
+    const { runTailscaleServeDisable, runTailscaleServeReset, runTailscaleServeStatus } = await import('../../../tailscale/index.js');
     vi.mocked(runTailscaleServeDisable).mockResolvedValue(undefined);
+    vi.mocked(runTailscaleServeStatus).mockResolvedValue('https://machine.tailnet.ts.net\n|-- / proxy http://127.0.0.1:3005');
 
     await tailscaleServeRelayAccessProvider.disable?.({
       config: relaySelection('tailscaleServe'),

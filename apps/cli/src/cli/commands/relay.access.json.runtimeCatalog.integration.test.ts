@@ -779,16 +779,16 @@ describe('happier relay access --json', () => {
         const funnel = selection('tailscaleFunnel');
         it.each([
             { name: 'turns off a public address saved with its route', saved: { ...funnel, route }, off: ['funnel', '--https=8443', '--set-path=/', 'off'] },
-            { name: 'turns off a public address saved without one', saved: funnel, off: ['funnel', '--https=443', '--set-path=/', 'off'] },
-            { name: 'says so and keeps a saved setting it cannot read', saved: { ...funnel, newerField: true }, off: null },
-        ])('$name', async ({ saved, off }) => {
+            { name: 'leaves an address saved without its route to the person', saved: funnel, off: null, code: 'tailscale_root_slot_conflict' },
+            { name: 'says so and keeps a saved setting it cannot read', saved: { ...funnel, newerField: true }, off: null, code: 'relay_access_record_unreadable' },
+        ])('$name', async ({ saved, off, code }) => {
             const remoteHome = await createTempDir('happier-relay-access-disable-');
             const configPath = transport === 'ssh' ? join(remoteHome, '.happier', 'relay', 'access', 'local.json') : join(home, 'relay', 'access', 'local.json');
             mkdirSync(join(configPath, '..'), { recursive: true });
             writeFileSync(configPath, JSON.stringify(saved), 'utf8');
             const fakeSsh = createFakeSsh({ remoteHome });
             const tailscale = createFakeTailscale({
-                serveStatusText: 'https://machine.tailnet.ts.net:8443 (Funnel on)\n|-- / proxy http://127.0.0.1:3005\n',
+                serveStatusText: ['', ':8443'].map(port => `https://machine.tailnet.ts.net${port} (Funnel on)\n|-- / proxy http://127.0.0.1:3005\n`).join('\n'),
             });
             const output = captureConsoleLogAndMuteStdout();
             const prevExitCode = process.exitCode;
@@ -806,7 +806,7 @@ describe('happier relay access --json', () => {
                     expect(turnedOff).toEqual([off]);
                     expect(existsSync(configPath)).toBe(false);
                 } else {
-                    expect(parsed).toMatchObject({ ok: false, error: { code: 'relay_access_record_unreadable' } });
+                    expect(parsed).toMatchObject({ ok: false, error: { code } });
                     expect(turnedOff).toEqual([]);
                     expect(readFileSync(configPath, 'utf8')).toBe(JSON.stringify(saved));
                 }

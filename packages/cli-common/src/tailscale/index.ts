@@ -1,5 +1,6 @@
 export {
   classifyTailscaleServeRootSlot,
+  proxyTargetMatchesInternalServerUrl,
   HAPPIER_TRANSFER_SERVE_PATH,
   readTailscaleFunnelConflict,
   readTailscaleServeAddress,

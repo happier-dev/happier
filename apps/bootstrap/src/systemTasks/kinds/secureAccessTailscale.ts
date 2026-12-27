@@ -77,8 +77,11 @@ export function createSecureAccessTailscaleHandler(overrides?: Partial<SecureAcc
     let state = yield* runTailscaleReadinessFlow(parsed, deps, context);
 
     if (state.shareableHttpsUrl) {
-      await assertRelayAccessCanBeReplaced(deps.relayAccess, parsed.target, config);
-      await deps.relayAccess.writeConfig({ target: parsed.target, config });
+      const { port, pathname } = new URL(state.shareableHttpsUrl);
+      const address = { httpsPort: Number(port || 443), path: pathname };
+      await assertRelayAccessCanBeReplaced(deps.relayAccess, parsed.target, config, address);
+      await deps.relayAccess.writeConfig({ target: parsed.target, config,
+        route: { hostname: new URL(parsed.upstreamUrl).hostname, ...address, upstream: parsed.upstreamUrl } });
       yield {
         type: 'progress',
         stepId: 'tailscale.verifyUrl',

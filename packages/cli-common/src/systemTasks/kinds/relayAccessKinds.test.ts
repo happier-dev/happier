@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { RelayAccessConfig, RelayAccessCommandRunner } from '../../relayAccess/types.js';
+import type { LocalRelayAccessConfig } from '../../relayAccess/localConfig.js';
+import type { RelayAccessConfig, RelayAccessCommandRunner, RelayAccessExecutionContext } from '../../relayAccess/types.js';
 import { RelayAccessTaskSnapshotV1Schema } from '@happier-dev/protocol/system/tasks/relayAccessConfigV1';
 import { getRelayAccessProvider, createBuiltinRelayAccessSelection as selection } from '../../relayAccess/registry.js';
 import { TailscaleCommandError } from '../../tailscale/index.js';
@@ -151,22 +152,70 @@ describe('relay access shared system task kinds', () => {
     expect(commands).toEqual(['serve status']);
   });
 
+  it.each(['tailscaleServe', 'tailscaleFunnel'] as const)('turns off only the address it opened (%s)', async providerId => {
+    const upstream = 'http://127.0.0.1:3005';
+    let root: string | null = null;
+    let saved: LocalRelayAccessConfig | null = null;
+    const deps = {
+      readConfig: async () => saved,
+      writeConfig: async ({ config, route }: { config: RelayAccessConfig | null; route?: LocalRelayAccessConfig['route'] }) => {
+        saved = config && { selection: config, ...(route ? { route } : {}) };
+      },
+      getProvider: getRelayAccessProvider,
+      createExecutionContext: ({ upstreamUrl }: { upstreamUrl: string | null }) => ({ env: { HAPPIER_TAILSCALE_BIN: '/test/tailscale' }, upstreamUrl,
+        runCommand: async request => {
+          const { command, args } = request;
+          if (args[1] === '--bg') root = args[2]!;
+          if (args.at(-1) === 'off') root = null;
+          const address = 'machine.tailnet.ts.net';
+          return { command, args, exitCode: 0, stderr: '', stdout: args[0] === 'status'
+            ? `{"BackendState":"Running","Self":{"DNSName":"${address}."}}`
+            : args.includes('--json') ? 'null' : args[1] === 'status' && root ? `https://${address} (${args[0] === 'funnel' ? 'Funnel on' : 'tailnet only'})\n|-- / proxy ${root}\n` : '' };
+        } } satisfies RelayAccessExecutionContext),
+    };
+    const io = { emit: () => {}, prompt: noPrompt };
+    const configure = async (config: RelayAccessConfig = selection(providerId)) =>
+      await createRelayAccessConfigureTaskKind(deps).run({ ...io, params: { target, config, upstreamUrl: upstream } });
+    const disable = async () => await createRelayAccessDisableTaskKind(deps).run({ ...io, params: { target } });
+    expect(await configure()).toMatchObject({ status: { state: 'enabled', shareUrl: 'https://machine.tailnet.ts.net' } });
+    root = 'http://127.0.0.1:9999';
+    const kept = saved;
+    await expect(disable()).rejects.toMatchObject({ code: 'tailscale_root_slot_conflict' });
+    expect({ root, saved }).toEqual({ root: 'http://127.0.0.1:9999', saved: kept });
+    // An earlier version saved no address. Each message leads on, from the choice of another method to its end.
+    root = upstream;
+    saved = { selection: selection(providerId) };
+    const lan = selection('lan', { url: 'https://home.lan.test' });
+    await expect(configure(lan)).rejects.toMatchObject({ code: 'provider_conflict', message: expect.stringContaining('relay access disable') });
+    await expect(disable()).rejects.toMatchObject({ code: 'tailscale_root_slot_conflict', message: expect.stringContaining('relay access configure') });
+    expect(root).toBe(upstream);
+    await configure();
+    await disable();
+    expect({ root, saved }).toEqual({ root: null, saved: null });
+    await configure(lan);
+    expect(saved).toEqual({ selection: lan });
+  });
+
   it.each([false, true])('clears configuration only after the native disable succeeds (refused=%s)', async refused => {
     const config = selection('tailscaleServe');
     let persisted: RelayAccessConfig | null = config;
     const controller = new AbortController();
     const runCommand: RelayAccessCommandRunner = async request => {
-      expect(request.args).toEqual(['serve', '--https=443', '--set-path=/', 'off']);
       expect(request.signal).toBe(controller.signal);
+      if (request.args[1] === 'status') return { command: request.command, args: request.args, exitCode: 0, stderr: '',
+        stdout: 'https://machine.tailnet.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:3005\n' };
+      expect(request.args).toEqual(['serve', '--https=443', '--set-path=/', 'off']);
       const result = { command: request.command, args: request.args, exitCode: refused ? 1 : 0,
         stdout: '', stderr: refused ? 'permission denied' : '' };
       if (refused) throw new TailscaleCommandError('permission denied', result);
       return result;
     };
     const kind = createRelayAccessDisableTaskKind({
-      readConfig: async () => persisted && { selection: persisted }, writeConfig: async ({ config: next }) => { persisted = next; },
+      readConfig: async () => persisted && { selection: persisted,
+        route: { hostname: '127.0.0.1', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' } },
+      writeConfig: async ({ config: next }) => { persisted = next; },
       getProvider: getRelayAccessProvider,
-      createExecutionContext: () => ({ env: { HAPPIER_TAILSCALE_BIN: '/test/tailscale' }, upstreamUrl: null, runCommand }),
+      createExecutionContext: ({ upstreamUrl }) => ({ env: { HAPPIER_TAILSCALE_BIN: '/test/tailscale' }, upstreamUrl, runCommand }),
     });
     const pending = kind.run({ params: { target }, signal: controller.signal, emit: () => {}, prompt: noPrompt });
     if (refused) {

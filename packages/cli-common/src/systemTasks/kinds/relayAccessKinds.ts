@@ -114,13 +114,17 @@ export function createRelayAccessConfigureTaskKind(deps: RelayAccessConfigureKin
         message: 'Saving relay access configuration',
       });
 
+      const provider = deps.getProvider(parsed.config.provider);
+      const { upstreamUrl } = parsed;
       await deps.writeConfig({
         target: parsed.target,
         config: parsed.config,
+        // Disable compares with this address, so it never turns off a service that took the place since.
+        ...(provider.disable && upstreamUrl
+          ? { route: { hostname: new URL(upstreamUrl).hostname, httpsPort: 443, path: '/', upstream: upstreamUrl } } : {}),
       });
 
-      const executionContext = deps.createExecutionContext({ target: parsed.target, upstreamUrl: parsed.upstreamUrl });
-      const provider = deps.getProvider(parsed.config.provider);
+      const executionContext = deps.createExecutionContext({ target: parsed.target, upstreamUrl });
       if (provider.configure) {
         ctx.emit({
           type: 'progress',
@@ -209,18 +213,19 @@ export function createRelayAccessDisableTaskKind(deps: RelayAccessDisableKindDep
 
 /**
  * Saving another method, or the same one at another address, would forget an address that is still open:
- * neither status nor disable could name it any more. These tasks open the root of port 443.
+ * neither status nor disable could name it any more. Without another address, these tasks open the root of port 443.
  */
 export async function assertRelayAccessCanBeReplaced(
   deps: Pick<RelayAccessConfigureKindDeps, 'readConfig' | 'getProvider'>,
   target: RelayAccessTaskTarget,
   next: RelayAccessConfig,
+  address: Readonly<{ httpsPort: number; path: string }> = { httpsPort: 443, path: '/' },
 ): Promise<LocalRelayAccessConfig | null> {
   const saved = await deps.readConfig({ target });
   if (!saved || !deps.getProvider(saved.selection.provider).disable) return saved;
   const { route, selection } = saved;
   if (readBuiltinRelayAccessProviderId(selection.provider) === readBuiltinRelayAccessProviderId(next.provider)
-    && (!route || (route.httpsPort === 443 && route.path === '/'))) return saved;
+    && (!route || (route.httpsPort === address.httpsPort && route.path === address.path))) return saved;
   throw new SystemTaskExecutionError('provider_conflict',
     'This computer already has another relay access address. Turn it off first with "happier relay access disable".');
 }

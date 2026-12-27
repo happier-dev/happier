@@ -106,6 +106,9 @@ Disable relay access (remove the persisted configuration):
 happier relay access disable
 ```
 
+With Tailscale, this turns off only the address that still leads to your Home. If another
+service uses the address now, Happier changes nothing and tells you what you can do.
+
 ### Apply relay access on a remote host (SSH)
 
 You can read/write the relay-access configuration on a remote machine:

@@ -59,7 +59,8 @@ function isRootServeLine(line: string): boolean {
   return /^\|?--\s+\/\s+(?:proxy|path|text)\s+/iu.test(String(line ?? '').trim());
 }
 
-function proxyTargetMatchesInternalServerUrl(target: URL, internalServerUrl: string): boolean {
+/** Whether both name the same local service; the spellings of this computer itself count as one. */
+export function proxyTargetMatchesInternalServerUrl(target: URL, internalServerUrl: string): boolean {
   let wanted: URL;
   try {
     wanted = new URL(internalServerUrl);

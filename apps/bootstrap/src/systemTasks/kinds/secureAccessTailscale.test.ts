@@ -1,4 +1,5 @@
-import { getRelayAccessProviderDescriptor as relayDescriptor } from '@happier-dev/cli-common/relayAccess';
+import { getRelayAccessProviderDescriptor as relayDescriptor, type LocalRelayAccessConfig } from '@happier-dev/cli-common/relayAccess';
+import { createRelayAccessDisableTaskKind, type RelayAccessConfigureKindDeps } from '@happier-dev/cli-common/systemTasks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSecureAccessTailscaleHandler } from './secureAccessTailscale.js';
@@ -160,6 +161,41 @@ describe('createSecureAccessTailscaleHandler', () => {
             input: { upstreamUrl: 'http://127.0.0.1:3005', installPolicy: 'skip' },
         })).rejects.toMatchObject({ code: 'provider_conflict' });
         expect(writeConfig).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['the root of the usual port', '', '/', 443, '/'],
+        ['another port', ':8443', '/', 8443, '/'],
+        ['a path beside another service', '', '/home', 443, '/home'],
+    ])('turns off exactly the address Tailscale shared this Home at before setup: %s', async (_name, port, mount, httpsPort, path) => {
+        const native = await vi.importActual<typeof import('@happier-dev/cli-common/tailscale')>('@happier-dev/cli-common/tailscale');
+        tailscaleMocks.runTailscaleStatusJson.mockImplementation(native.runTailscaleStatusJson);
+        tailscaleMocks.runTailscaleServeStatus.mockImplementation(native.runTailscaleServeStatus);
+        const other = mount === '/' ? '' : '|-- / proxy http://127.0.0.1:9999\n';
+        const changes: string[][] = [];
+        let saved: LocalRelayAccessConfig | null = null;
+        const relayAccess: RelayAccessConfigureKindDeps = {
+            readConfig: async () => saved,
+            getProvider: provider => relayAccessActual.getRelayAccessProvider(provider),
+            writeConfig: async ({ config, route }) => { saved = config ? { selection: config, ...(route ? { route } : {}) } : null; },
+            createExecutionContext: ({ upstreamUrl }) => ({ env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl,
+                runCommand: async ({ command, args }) => {
+                    if (args.at(-1) === 'off') changes.push([...args]);
+                    return { command, args, exitCode: 0, stderr: '', stdout: args[0] === 'status'
+                        ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'relay.tailf00.ts.net.' } })
+                        : args.includes('status') ? `https://relay.tailf00.ts.net${port} (tailnet only)\n${other}|-- ${mount} proxy http://127.0.0.1:3005\n` : '1.90.0' };
+                } }),
+        };
+        // Setting it up again keeps the saved address.
+        for (let round = 0; round < 2; round += 1) {
+            await collectHandlerRun({ handler: createSecureAccessTailscaleHandler({ relayAccess }),
+                input: { upstreamUrl: 'http://127.0.0.1:3005', installPolicy: 'skip', loginPolicy: 'skip' } });
+            expect(saved).toMatchObject({ route: { httpsPort, path, upstream: 'http://127.0.0.1:3005' } });
+        }
+        await createRelayAccessDisableTaskKind(relayAccess).run({ params: { target: { kind: 'local' } }, emit: () => undefined,
+            prompt: async () => { throw new Error('Turning it off asks nothing'); } });
+        expect(changes).toEqual([['serve', `--https=${httpsPort}`, `--set-path=${path}`, 'off']]);
+        expect(saved).toBeNull();
     });
 
     it('says that the address is public instead of reporting private access as ready', async () => {

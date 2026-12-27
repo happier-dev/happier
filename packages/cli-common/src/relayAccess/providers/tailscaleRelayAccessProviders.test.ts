@@ -161,15 +161,17 @@ describe('tailscale relay access providers through native commands', () => {
       ['443:/__happier/transfer', 'http://127.0.0.1:46001'],
       ['8443:/', 'http://127.0.0.1:8888'],
     ]);
-    expect(f.commands.map(command => command.args)).toEqual([['kind' in config.provider && config.provider.id === 'tailscaleServe' ? 'serve' : 'funnel', '--https=443', '--set-path=/', 'off']]);
+    expect(f.commands.map(command => command.args).filter(args => args[1] !== 'status')).toEqual([['kind' in config.provider && config.provider.id === 'tailscaleServe' ? 'serve' : 'funnel', '--https=443', '--set-path=/', 'off']]);
   });
 
   it.each(providers)('$provider.descriptor.id keeps the persisted Home selection when native disable fails', async ({ provider, config }) => {
     const f = nativeFixture();
+    f.routes.set('443:/', upstreamUrl);
     const failure = new Error('native disable rejected');
     f.failMutation(failure);
     let persisted: RelayAccessConfig | null = config;
-    const kind = createRelayAccessDisableTaskKind({ readConfig: async () => persisted && { selection: persisted },
+    const kind = createRelayAccessDisableTaskKind({ readConfig: async () => persisted && { selection: persisted,
+        route: { hostname: '127.0.0.1', httpsPort: 443, path: '/', upstream: upstreamUrl } },
       writeConfig: async ({ config: next }) => { persisted = next; }, getProvider: () => provider,
       createExecutionContext: ({ upstreamUrl: selected }) => ({ ...f.ctx, upstreamUrl: selected }),
     });

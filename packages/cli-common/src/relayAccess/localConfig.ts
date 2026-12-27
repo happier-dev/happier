@@ -22,7 +22,9 @@ function loadAccessProviders(): Promise<AccessProvidersModule> {
     }));
 }
 
-export type LocalRelayAccessConfig = Readonly<{ selection: AccessProviderSelectionV1; route?: AccessProviderRouteV1 }>;
+/** What Happier opened. A command on this computer knows the address, not which Home answers there, and names no owner. */
+export type LocalRelayAccessRoute = Omit<AccessProviderRouteV1, 'ownerId'> & Partial<Pick<AccessProviderRouteV1, 'ownerId'>>;
+export type LocalRelayAccessConfig = Readonly<{ selection: AccessProviderSelectionV1; route?: LocalRelayAccessRoute }>;
 
 async function decodeLocalRelayAccessConfig(raw: string): Promise<LocalRelayAccessConfig | null> {
     let value: unknown;
@@ -34,9 +36,11 @@ async function decodeLocalRelayAccessConfig(raw: string): Promise<LocalRelayAcce
     if (!selection.success) return null;
     if (route === undefined) return { selection: selection.data };
     const { AccessProviderRouteV1Schema } = await loadAccessProviders();
-    const parsedRoute = AccessProviderRouteV1Schema.safeParse(route);
+    if (!isRecord(route)) return null;
+    const parsedRoute = AccessProviderRouteV1Schema.safeParse({ ownerId: 'unnamed', ...route });
     if (!parsedRoute.success) return null;
-    return { selection: selection.data, route: parsedRoute.data };
+    const { ownerId, ...address } = parsedRoute.data;
+    return { selection: selection.data, route: 'ownerId' in route ? { ownerId, ...address } : address };
 }
 
 /** The Relay install config and the signed-in Machine read the same host record. */
