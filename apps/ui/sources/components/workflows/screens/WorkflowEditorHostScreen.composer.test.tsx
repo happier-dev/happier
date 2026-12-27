@@ -166,15 +166,18 @@ async function addComposerHome(name: string, serverUrl: string) {
     const serverIdentityId = `srv_composer-${new URL(serverUrl).hostname.replaceAll('.', '-')}`;
     const id = await home.addHome({ name, serverUrl, accountId: 'account-a', serverIdentityId,
         credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) } });
-    runBoundaries.set(new URL(serverUrl).origin, await createExternalActionAccountHttpBoundary({
+    const boundary = await createExternalActionAccountHttpBoundary({
         serverUrl, serverIdentityId, accountId: 'account-a', machineId: 'machine-1', tokenEpoch: 0,
         actionId: 'workflow.run.start', execute: (raw, { target }) => runStart(WorkflowRunStartRequestV1Schema.parse(raw), target.project),
         failure: () => runFailure,
-    }));
+    });
+    runBoundaries.set(new URL(serverUrl).origin, boundary);
     if (accountConnection) {
         await (await import('@/sync/runtime/orchestration/connectionManager')).switchConnectionToActiveServer();
         await (await import('@/sync/sync')).sync.awaitBootstrapForegroundAcquisition();
         await waitForHomeGovernance(() => expect(getStorage().getState().isDataReady).toBe(true));
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await publishMachineInventoryForTest({ serverId: id, accountId: 'account-a' }, [boundary.machineProjection]);
     }
     return { id, serverIdentityId };
 }
