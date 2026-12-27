@@ -9,6 +9,7 @@ import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { createManagedServiceProcessSupervisorHost } from './managedProcessSupervisor';
 import { authorizeResolvedProjectExecLaunchForHost, createProjectNativeToolchainIoForHost } from './exec';
@@ -20,7 +21,7 @@ import { resolveMachineAdmission, setMachineAccessGrantInTx } from '../../../../
 import { makeShareEligibleForTest } from '../../../../../../server/sources/testkit/shareEligibility.testkit';
 
 describe('Machine reboot service summary', () => {
-    it('captures both Accounts reboot service identities after real Manage admission without Account reads', async () => {
+    it('names to each Account the reboot services it sees in the Services list after real Manage admission without Account reads', async () => {
         const database = await createLightSqliteHarness({ tempDirPrefix: 'reboot-summary-admission-', initAuth: true, initEncrypt: true });
         const owner = createManagedServicesOwner({
             processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
@@ -114,20 +115,24 @@ describe('Machine reboot service summary', () => {
             registerActionSpecRpcHandlers<'machines.reboot'>({ rpcHandlerManager: rpc,
                 targetMachineId: scope.machineId, actionIds: MACHINE_REBOOT_ACTION_IDS,
                 resolveActionExecutor: ({ ingress }) => ({ execute: async (_actionId, _input, context) => {
+                    const machineAdmission = ingress?.machineAdmission;
+                    if (!machineAdmission) throw new Error('Expected the receiving Machine admission');
                     summary = await owner.readMachineRebootServices({ ...scope, context,
-                        requesterAccountId: ingress?.machineAdmission?.actorAccountId });
+                        machineAdmission: { isCustodian: isCustodianMachineAdmission(machineAdmission) },
+                        requesterAccountId: machineAdmission.actorAccountId });
                     return { ok: true, result: { kind: 'accepted', operation: { operationId: 'reboot-summary' }, bootedAt: 1 } };
                 } }),
             });
             const request = { method: `${scope.machineId}:${RPC_METHODS.MACHINES_REBOOT}`,
                 params: { ...scope, expectedInstallationId: admission.installationId }, callerAuthority: 'present_user' as const };
-            for (const actorAccountId of [workspace.requester.accountId, other.requester.accountId]) {
+            // The custodian sees every Workspace Service, a guest with Manage only their own.
+            for (const [actorAccountId, visible] of [[workspace.requester.accountId, [workspace, other]], [other.requester.accountId, [other]]] as const) {
                 summary = undefined;
                 homeAdmission = undefined;
                 const result = await rpc.handleRequest({ ...request, machineAdmission: { ...admission, actorAccountId } });
                 expect(homeAdmission).toMatchObject({ kind: 'admitted', role: 'manage' });
                 expect(result).toMatchObject({ kind: 'accepted' });
-                expect(summary).toEqual({ coverage: 'complete', services: [workspace, other].map(project => ({
+                expect(summary).toEqual({ coverage: 'complete', services: visible.map(project => ({
                     serviceId: project.serviceId, phase: 'running', readiness: 'not_reported',
                 })) });
             }

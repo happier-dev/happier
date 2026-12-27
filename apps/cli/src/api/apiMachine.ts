@@ -4149,7 +4149,11 @@ export class ApiMachineClient {
     /** Private installed target port, invoked only after public Action admission. */
     async executeMachineRebootAction(request: MachineRebootDirectTargetInvocation): Promise<unknown> {
         if (this.projectionSchedulingClosed || !this.machineRebootAction) return { kind: 'unavailable', reason: 'admission_unavailable' };
-        return await this.machineRebootAction(request);
+        const signal = request.signal ?? request.context.signal;
+        return await this.machineRebootAction({ ...request,
+            ...(!request.canReadEnvironments && signal ? { canReadEnvironments: environmentIds =>
+                this.selectReadableServiceEnvironments(environmentIds, { signal, machineAdmission: request.context.machineAdmission,
+                    verifyMachineAdmissionCurrent: request.context.verifyMachineAdmissionCurrent }) } : {}) });
     }
 
     async sampleMachineServiceUsage() {
@@ -4162,11 +4166,7 @@ export class ApiMachineClient {
                 requesterAccountId: admitted.accountId,
                 context: admitted.context.localActionContext,
                 machineAdmission: admitted,
-                canReadEnvironments: async environmentIds => {
-                    const visible = await Promise.all(environmentIds.map(async environmentId =>
-                        await this.canReadMachineServiceEnvironment({ serverId: this.machineRuntimeServerId, environmentId }, admitted.context) ? environmentId : null));
-                    return new Set(visible.filter((id): id is string => id !== null));
-                },
+                canReadEnvironments: environmentIds => this.selectReadableServiceEnvironments(environmentIds, admitted.context),
             }),
         });
     }
@@ -4207,6 +4207,13 @@ export class ApiMachineClient {
             },
             acquirePluginRuntimeRegistryLease: () => acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: configuration.happyHomeDir }),
         });
+    }
+
+    private async selectReadableServiceEnvironments(environmentIds: readonly string[],
+        ingress: RpcHandlerContext): Promise<ReadonlySet<string>> {
+        const visible = await Promise.all(environmentIds.map(async environmentId =>
+            await this.canReadMachineServiceEnvironment({ serverId: this.machineRuntimeServerId, environmentId }, ingress) ? environmentId : null));
+        return new Set(visible.filter((id): id is string => id !== null));
     }
 
     private async canReadMachineServiceEnvironment(target: Readonly<{ serverId: string; environmentId: string }>, ingress: RpcHandlerContext): Promise<boolean> {

@@ -10,7 +10,7 @@ export type MachineServiceDisclosureRequest = Readonly<{
     requesterAccountId?: string | null;
     context?: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'machineAdmission'
         | 'actionCaller' | 'authenticatedLocalRootCustody'>;
-    machineAdmission?: MachineResourceRpcAdmission;
+    machineAdmission?: Pick<MachineResourceRpcAdmission, 'isCustodian'>;
     canReadEnvironments?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     observeEnvironmentAccessChanges?: (listener: Parameters<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>[2]) => ReturnType<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>;
 }>;

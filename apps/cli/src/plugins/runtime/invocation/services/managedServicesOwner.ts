@@ -19,7 +19,7 @@ import { loadUndici } from '@/utils/loadUndici';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
 import { logger } from '@/ui/logger';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import type { MachineServiceDisclosureRequest } from '@/daemon/local/services/launch/machineServiceDisclosure';
+import { selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from '@/daemon/local/services/launch/machineServiceDisclosure';
 import { assertManagedServiceRequestBodySize } from './managedServiceRequestSize';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -5308,7 +5308,15 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 readiness: NonNullable<ManagedServiceProcessSnapshot['readiness']> }>> = [];
             // Authority coverage, not a health or restart-policy veto.
             let coverage: 'complete' | 'unknown' = permanentRetirementStarted ? 'unknown' : 'complete';
-            for (const entry of semanticEntries.values()) {
+            const entries = [...semanticEntries.values()];
+            // The Services list's own disclosure decision, read once for every Project and infrastructure entry.
+            const visible = new Set<unknown>(await selectVisibleMachineProjectServices(request, entries.flatMap(entry => {
+                if (!isManagedServiceSemanticEntry(entry)) return [];
+                const handle = entry.authority === 'project' ? entry.project.handle
+                    : entry.authority === 'infrastructure' ? entry.infrastructure.handle : null;
+                return handle ? [handle] : [];
+            }), request));
+            for (const entry of entries) {
                 if (!isManagedServiceSemanticEntry(entry)) { coverage = 'unknown'; continue; }
                 const snapshot = entry.readProcessSnapshot?.();
                 if (!entry.establishmentSettled || entry.retirement) coverage = 'unknown';
@@ -5317,8 +5325,14 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     : entry.authority === 'infrastructure' ? entry.infrastructure
                         : entry.project.kind === 'workspace' ? entry.project.workspace : entry.project;
                 if (target.machineId !== request.machineId || !await isServerProfileHomeIdentity(request.serverId, target.serverId)) continue;
-                const serviceId = serviceRowHandle(entry)?.serviceId;
-                if (!serviceId) { coverage = 'unknown'; continue; }
+                const handle = serviceRowHandle(entry);
+                if (!handle) { coverage = 'unknown'; continue; }
+                if (entry.authority !== 'machine' && !visible.has(handle)) {
+                    // Ending custody can't be read; a Service this person doesn't see says nothing about their restart.
+                    if (!handle.isCurrent() || handle.retirementSignal.aborted) coverage = 'unknown';
+                    continue;
+                }
+                const { serviceId } = handle;
                 if (!snapshot) { coverage = 'unknown'; continue; }
                 // Spawn/attach state is its incumbent supervisor's evidence,
                 // not an inferred native process generation or health probe.

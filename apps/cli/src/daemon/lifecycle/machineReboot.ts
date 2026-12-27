@@ -14,6 +14,7 @@ import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/se
 import { assertMachineSystemTaskResponseCurrent } from '@/capabilities/service';
 import { MachineSudoPasswordPromptV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { MachineServiceDisclosureRequest } from '@/daemon/local/services/launch/machineServiceDisclosure';
 
 /** Projection produced by the incumbent managed-services semantic entries.
@@ -36,7 +37,8 @@ export type MachineRebootDirectTargetInvocation = Readonly<{
     input: MachineRebootInputV1;
     context: RpcActionExecutorContext;
     signal?: AbortSignal;
-    /** Captured original Account read; never accepted from the Action operand. */
+    /** Captured original Account read; never accepted from the Action operand.
+     * Without one (the maintenance window) the Machine client reads as its own Account. */
     canReadEnvironments?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     readDeploymentReferences?: () => Promise<MachineDeploymentReferencesPageV1>;
 }>;
@@ -139,6 +141,7 @@ export function createMachineRebootAction(input: Readonly<{
                                     const [services, references] = await Promise.all([
                                         routes.readServiceFacts({ serverId: target.serverId, machineId: target.machineId,
                                             context: request.context, requesterAccountId: scope.accountId,
+                                            machineAdmission: { isCustodian: isCustodianMachineAdmission(request.context.machineAdmission!) },
                                             ...(request.canReadEnvironments ? { canReadEnvironments: request.canReadEnvironments } : {}) }).catch(() => null),
                                         request.readDeploymentReferences?.().catch(() => null) ?? null,
                                     ]);
