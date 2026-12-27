@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE, pluginPublicationReviewedChildren } from '@happier-dev/protocol/actions/specs/pluginPublication';
+import { PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE } from '@happier-dev/protocol/actions/specs/pluginPublication';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type {
   PluginPublicationEffectResult, PluginPublicationMetadata, PluginPublicationPrepared,
@@ -19,7 +19,7 @@ import { createNpmRegistryHttpsClient } from '../distribution/npm/httpsClient';
 import { createNpmRegistryProfileService } from '../distribution/npm/profiles/service';
 import { checkNpmPublication, npmPackageUrl, publishNpmPackage, readNpmPackageVersionHistory } from '../distribution/npm/publish';
 import { evaluatePluginAuthorSource, resolvePluginAuthoringSource } from './sourceModule';
-import { createPluginGithubActionDependencies, inspectPluginPublicationGithub, publishPluginGithub } from './publishGithub';
+import { inspectPluginPublicationGithub, publishPluginGithub } from './publishGithub';
 import { withPluginPublicationTempDirectory, withPublicationProject } from './publicationProject';
 
 export type PluginPublicationOptions = Readonly<{
@@ -177,9 +177,10 @@ export async function publishPluginPublication(input: PluginPublishActionInput, 
       if (!input.profileId) return { status: 'authentication_required' as const };
       options.signal?.throwIfAborted();
       if (input.botTemplate && !input.githubOnly) {
-        if (!options.hostReviewedChild) return { status: 'failed' as const, code: 'template_admission_unavailable' };
-        const releaseChild = pluginPublicationReviewedChildren(input).find(child => child.role === PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE)!;
-        const released = await options.hostReviewedChild.invoke({ action: 'template.release', role: releaseChild.role, input: releaseChild.input! });
+        const port = options.hostReviewedChild;
+        const releaseChild = port?.preparedChildren?.find(child => child.role === PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE);
+        if (!port || !releaseChild) return { status: 'failed' as const, code: 'template_admission_unavailable' };
+        const released = await port.invoke(releaseChild);
         if (!released.ok) return { status: 'failed' as const, code: released.errorCode };
         const result = BotTemplateReleaseResultV1Schema.parse(released.result);
         const reviewedRelease = { ...input.botTemplate.release, version: candidate.preparation.version,
@@ -200,8 +201,8 @@ export async function publishPluginPublication(input: PluginPublishActionInput, 
       if (!options.hostReviewedChild) return { ...result, github: { status: 'failed' as const, phase: 'repository' as const,
         pushed: false, errorCode: 'github_admission_unavailable' } };
       try {
-        const github = await publishPluginGithub({ directory: candidate.preparation.projectRoot, selection: input.github,
-          signal: options.signal, ...createPluginGithubActionDependencies(options.hostReviewedChild) });
+        const github = await publishPluginGithub({ selection: input.github,
+          signal: options.signal, hostReviewedChild: options.hostReviewedChild });
         return { ...result, github };
       } catch {
         return { ...result, github: { status: options.signal?.aborted ? 'cancelled' as const : 'failed' as const,

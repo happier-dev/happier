@@ -14924,7 +14924,9 @@ Inspection reads the selected project, selected Machine's public npm profile
 summary and selected package history. Preparation returns the actual archive
 inventory and check outcomes. It does not publish or add a second Agent Ask.
 The public publication Action owns the single reviewed admission and defaults
-to Ask for Agents; selected SCM children consume its admitted context.
+to Ask for Agents. Template release and fixed GitHub steps use the admitted
+child inputs. Publishing a GitHub draft uses the draft identity returned by
+GitHub under the admitted publication scope.
 Mounted publisher commands retain the initiating caller and policy context at
 that same Action owner, and return its typed refusal to the invoking agent.
 
