@@ -58,7 +58,7 @@ export async function readExactCurrentPublisherSessionInTx(
     sessionId: string,
     expectedRuntimeActivityRevision?: number,
     options?: PublisherAuthorityReadOptions,
-): Promise<Readonly<{ session: Readonly<{ accountId: string; encryptionMode: string; currentStorageState: string; lastActiveAt: Date }> }> | null> {
+): Promise<Readonly<{ session: Readonly<{ accountId: string; encryptionMode: string; currentStorageState: string; lastActiveAt: Date; publisherGeneration: bigint }> }> | null> {
     if (authority.accountId !== actorUserId || authority.sessionId !== sessionId) return null;
     if (!options?.admittedWork && ('kind' in authority
         || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...authority, lockAuthority: options?.lockMachineAuthority }))) return null;

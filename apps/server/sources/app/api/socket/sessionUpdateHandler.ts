@@ -117,7 +117,7 @@ import { canTargetSessionFromSocket } from "./sessionScopedBinding";
 
 type RestrictedSessionSocketAdmission = Extract<RestrictedSocketAdmission, Readonly<{ kind: "restricted-session" }>>;
 import { admitCurrentSessionPublication } from './currentSessionPublicationAdmission';
-import { hasExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
+import { hasExactCurrentPublisherAuthorityInTx, readExactCurrentPublisherSessionInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema, SessionMessageReplyMutationResultV1Schema,
     SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema, SessionMessageReplySourceTurnReleaseResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { isSessionInputSourceCurrentInTx, mutateSessionMessageReplyInTx, releaseSessionMessageReplySourceTurnInTx } from '@/app/session/messages/sessionMessageReply';
@@ -764,7 +764,8 @@ export function sessionUpdateHandler(
                 socket,
                 isolationLevel: "Serializable", // Voice-follow admission, active target and source observations share one snapshot.
                 operation: async (authority, tx) => {
-                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true })) return null;
+                    const publisher = await readExactCurrentPublisherSessionInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true });
+                    if (!publisher) return null;
                     const machine = await tx.machine.findUnique({
                         where: { id: authority.machineId },
                         select: { operationProtocolCapabilities: true },
@@ -772,8 +773,6 @@ export function sessionUpdateHandler(
                     if (!supportsMachineSessionFollowContextV1(machine?.operationProtocolCapabilities)) {
                         return { unsupported: true as const };
                     }
-                    const session = await tx.session.findUnique({ where: { id: request.data.voiceSessionId }, select: { publisherGeneration: true } });
-                    if (!session) return null;
                     const observations = await observePendingAccountVoiceFollowInTx(tx, {
                         accountId: userId,
                         voiceSessionId: request.data.voiceSessionId,
@@ -788,7 +787,7 @@ export function sessionUpdateHandler(
                     });
                     if (observations === null) return null;
                     return {
-                        publisherGeneration: session.publisherGeneration,
+                        publisherGeneration: publisher.session.publisherGeneration,
                         executionRunOccurrenceId: currentRun.occurrenceId,
                         observations,
                     };
@@ -839,7 +838,8 @@ export function sessionUpdateHandler(
                 socket,
                 isolationLevel: "Serializable", // Voice frontier acceptance participates in the target/edge replacement family.
                 operation: async (authority, tx) => {
-                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true })) return null;
+                    const publisher = await readExactCurrentPublisherSessionInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true });
+                    if (!publisher) return null;
                     const machine = await tx.machine.findUnique({
                         where: { id: authority.machineId },
                         select: { operationProtocolCapabilities: true },
@@ -847,8 +847,7 @@ export function sessionUpdateHandler(
                     if (!supportsMachineSessionFollowContextV1(machine?.operationProtocolCapabilities)) {
                         return { ok: false as const, rejection: "unsupported" as const };
                     }
-                    const session = await tx.session.findUnique({ where: { id: request.data.voiceSessionId }, select: { publisherGeneration: true } });
-                    if (!session || session.publisherGeneration !== BigInt(request.data.expectedPublisherGeneration)) {
+                    if (publisher.session.publisherGeneration !== BigInt(request.data.expectedPublisherGeneration)) {
                         return { ok: false as const, rejection: 'stale_publisher_generation' as const };
                     }
                     return await acknowledgeAccountVoiceFollowInTx(tx, {
