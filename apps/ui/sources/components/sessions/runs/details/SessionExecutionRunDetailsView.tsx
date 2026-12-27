@@ -295,6 +295,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const [isDeleting, setIsDeleting] = React.useState(false);
     const [interactionError, setInteractionError] = React.useState<string | null>(null);
     const [pendingInteraction, setPendingInteraction] = React.useState<'cancel_turn' | 'resume' | null>(null);
+    const [resumeInputAddress, setResumeInputAddress] = React.useState<string | null>(null);
     const [rawToolResultExpanded, setRawToolResultExpanded] = React.useState(false);
     const { messages: sessionMessages, isLoaded: sessionMessagesLoaded } = useSessionMessages(
         props.sessionId ?? '',
@@ -754,7 +755,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && String(getSessionDraftDocumentField(getSessionDraftSnapshot(pendingOutboxScope, attachedDraftAddress)?.document ?? null,
             { kind: 'composer', field: 'text' })?.value ?? '').trim() !== '', [attachedDraftAddress, pendingOutboxScope]);
     const hasAttachedDraft = React.useSyncExternalStore(subscribeAttachedDraft, readHasAttachedDraft, readHasAttachedDraft);
-    const canSend = interactionAffordances.canSend && !machineNotShared;
+    const resumeNeedsInput = canMutateRunViaSessionRpc && state.status === 'loaded'
+        && state.run.lifecycle?.state === 'recoverable_with_input'
+        && !walkthroughConversation && !interactionAffordances.canSend && canSendRunMessages && props.showSendComposer !== false;
+    const composingResumeInput = resumeNeedsInput && resumeInputAddress === runAddressKey;
+    const showResume = !machineNotShared && (interactionAffordances.canResume || resumeNeedsInput && !composingResumeInput);
+    const canSend = (interactionAffordances.canSend || composingResumeInput) && !machineNotShared;
     // What a person wrote but had not sent stays in the box when the Run finishes first, or was never theirs to write to.
     const keepSendDraft = state.status === 'loaded' && (props.sessionId === null
         ? retainedDraftAddressRef.current === runAddressKey
@@ -762,10 +768,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const canShowSendComposer = props.showSendComposer !== false && (canSend || keepSendDraft);
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
     const keptDraftClosed = keptDraftRunFinished || keepSendDraft && machineNotShared;
-    const composerShown = canShowSendComposer && (!structuredCard || keptDraftClosed);
+    const composerShown = canShowSendComposer && (!structuredCard || keptDraftClosed || composingResumeInput);
     // Said in place of the composer, wherever the Run itself would take a message.
     const showMachineNotShared = machineNotShared && props.showSendComposer !== false
-        && (interactionAffordances.canSend || interactionAffordances.canResume);
+        && (interactionAffordances.canSend || interactionAffordances.canResume || resumeNeedsInput);
     // The conversation this Run was started from (Ask Agent), named in the header and shown as the
     // body's context chip. Its source is qualified by the captured Home.
     const discussionOrigin = state.status === 'loaded' ? readRunDiscussionOrigin(state.run.launchOrigin, explicitServerId ?? session?.serverId) : null;
@@ -981,6 +987,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const walkthroughEngine = walkthroughConversation ? answeringEngine : undefined;
     const invokeInteraction = React.useCallback((kind: 'cancel_turn' | 'resume') => {
         if (pendingInteraction !== null) return;
+        if (kind === 'resume' && resumeNeedsInput) {
+            setResumeInputAddress(runAddressKey);
+            return;
+        }
         fireAndForget((async () => {
             setInteractionError(null);
             setPendingInteraction(kind);
@@ -1008,12 +1018,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 setPendingInteraction(null);
             }
         })(), { tag: `SessionExecutionRunDetailsView.${kind}` });
-    }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction, props.runId, props.sessionId]);
+    }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction,
+        props.runId, props.sessionId, resumeNeedsInput, runAddressKey]);
     const detachedBoundedRun = props.sessionId === null && state.status === 'loaded' && state.run.runClass === 'bounded';
     const busyRun = targetRunTurnInFlight === true;
     const requestedRunAction = executionRunRecipientState.executionRunRequestedAction.kind;
+    const sendWithResume = promotedSideQuestion || composingResumeInput;
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
-        if (props.sessionId === null ? !props.workspace : !promotedSideQuestion) throw new Error(t('common.unavailable'));
+        if (props.sessionId === null ? !props.workspace : !sendWithResume) throw new Error(t('common.unavailable'));
         if (props.sessionId === null) retainedDraftAddressRef.current = runAddressKey;
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
         const requested = submission.requestedAction?.kind ?? requestedRunAction;
@@ -1026,7 +1038,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ...(busyRun ? {} : { localInputId: submission.localId }),
             ...(structuredInput ? { structuredInput } : {}),
             delivery,
-            ...(promotedSideQuestion ? { resume: true } : {}) }, runOperation);
+            ...(sendWithResume ? { resume: true } : {}) }, runOperation);
         if (!actionScopeIsCurrent() || (props.sessionId === null && loadedRunAddressRef.current !== runAddressKey)) {
             throw new Error(t('common.unavailable'));
         }
@@ -1039,7 +1051,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         if (props.sessionId === null) retainedDraftAddressRef.current = null;
         submission.onOutboundHandoff();
         if (props.sessionId !== null) void load();
-    }, [actionScopeIsCurrent, executeAction, runOperation, load, promotedSideQuestion, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction]);
+    }, [actionScopeIsCurrent, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
         const output = ScmDiffSummaryGenerateOutputSchema.safeParse(structuredMeta?.payload ?? state.latestToolResult);
@@ -1067,7 +1079,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         void load();
     }, [actionScopeIsCurrent, browserContextRuntime?.composerContext.state, executeAction, load, pendingOutboxScope, props.runId, props.sessionId, props.workspace?.machineId, state, structuredMeta]);
     const submitRunMessage = state.status === 'loaded' && state.run.intent === 'scm_diff_summary'
-        ? submitScmConversationMessage : props.sessionId === null || promotedSideQuestion ? submitRunConversationMessage : undefined;
+        ? submitScmConversationMessage : props.sessionId === null || sendWithResume ? submitRunConversationMessage : undefined;
     const expressionAttachmentDelivery = submitRunMessage ? 'unavailable' as const : undefined;
     const lastIdleTurn = state.status === 'loaded' && state.run.status === 'running' && !state.run.inputTurns?.current
         ? state.run.inputTurns?.last : undefined;
@@ -1296,11 +1308,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 </View>
             ) : hasStructuredResult ? stepsRow : null}
 
-            {canMutateRunViaSessionRpc && (state.run.status === 'running' || interactionAffordances.canResume && !machineNotShared) ? (
+            {canMutateRunViaSessionRpc && (state.run.status === 'running' || showResume) ? (
                 <View style={{ gap: theme.space.s8 }}>
                     {stopFailure && !stopUnconfirmed ? <Text style={{ color: theme.colors.text.secondary }}>{stopFailure.message}</Text> : null}
                     {interactionError ? <Text style={{ color: theme.colors.text.secondary }}>{interactionError}</Text> : null}
-                    {interactionAffordances.canResume && !machineNotShared ? (
+                    {showResume ? (
                         <HappierPressable
                             accessibilityRole="button"
                             accessibilityLabel={t('runs.runDetails.resumeRun')}
@@ -1405,7 +1417,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     expressionAttachmentDelivery={expressionAttachmentDelivery}
                 />
             ) : null}
-            {(session || props.sessionId === null) && (keptDraftClosed || showMachineNotShared || (structuredCard ? hasTargetPending : transcriptMessage?.kind !== 'tool-call')) ? (
+            {(session || props.sessionId === null) && (keptDraftClosed || showMachineNotShared || (structuredCard ? hasTargetPending || composingResumeInput : transcriptMessage?.kind !== 'tool-call')) ? (
                 <View style={{ gap: theme.space.s10 }}>
                     {showsConversation && props.sessionId !== null && session ? (
                         // Same container the marker branch gives its transcript

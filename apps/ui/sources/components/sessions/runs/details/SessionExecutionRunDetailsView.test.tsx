@@ -2621,6 +2621,21 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)[0]![1]).toEqual({ runId: 'run_1', resume: true });
         await act(async () => settle({ ok: true }));
     });
+    it('uses the person’s message to resume an attached Run that needs input', async () => {
+        runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status: 'succeeded',
+            finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
+        publishMarker('succeeded');
+        await mount(); await loaded();
+        await screen.pressByTestIdAsync('session-run-details-resume');
+
+        const prompt = 'Continue the same Run';
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: prompt }));
+        await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]).toMatchObject({
+            runId: runState.runId, message: prompt, resume: true, delivery: 'prompt',
+        });
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)).toHaveLength(0);
+    });
     it('says the retained host loss once, with the localized reason above the Run result', async () => {
         const code = 'execution_run_host_lost';
         const summary = 'Execution host lost; output may be partial. Resume this run if recovery is available.';
