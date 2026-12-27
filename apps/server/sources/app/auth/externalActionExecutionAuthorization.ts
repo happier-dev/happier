@@ -4714,7 +4714,7 @@ function readDeclaredDeploymentReadActionId(verified: VerifiedSignedChildRequest
 /** Old Home-issued tokens lack the admitted Artifact list. Keep their Link-only guest boundary. */
 async function mayReadLegacyDeploymentEnvironmentArtifactInTx(
     verified: VerifiedSignedChildRequest,
-    scope: Readonly<{ environment: Readonly<{ projectSourceId: string; contentArtifactId: string }> }>,
+    scope: NonNullable<Awaited<ReturnType<typeof readAdmittedDeploymentReadScopeInTx>>>,
     content: Readonly<{ contentArtifactId: string }>,
 ): Promise<boolean> {
     if (content.contentArtifactId !== scope.environment.contentArtifactId) return true;

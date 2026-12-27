@@ -3,6 +3,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
 import type { AccountErasurePreviewResponseV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { deploymentContentReference } from './deploymentStoredContent';
 import type { Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
@@ -45,7 +46,8 @@ export async function readAccountErasurePreviewInTx(tx: Tx, accountId: string): 
     return { sharedEnvironments: shared.flatMap(({ row }, index) => {
         const memberCount = audiences[index].filter(id => id !== accountId).length;
         if (!memberCount) return [];
-        return row.deploymentEnvironments.map(({ id, ...content }) => ({ environmentId: id, memberCount, ...content }));
+        return row.deploymentEnvironments.filter(hasDeploymentArtifactContentV1)
+            .map(({ id, ...content }) => ({ environmentId: id, memberCount, ...content }));
     }) };
 }
 
@@ -262,6 +264,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             return refuseGraph('graph_dependencies', scope);
         }
         const activeDomainTargets = new Set(activeDomains.map(domain => domain.targetLinkId));
+        const environmentContent = hasDeploymentArtifactContentV1(row) ? deploymentContentReference(row) : null;
         const knownLinks = row.targetLinks.map(projectDeploymentTargetHeader);
         const linkTeardowns = new Map(row.targetLinks.map(link => [link.id, selectLatestDeploymentTeardownFromRows(row.deployments, link.id)]));
         let installations: ReturnType<typeof readDeploymentTeardownInstallationsInTx> | undefined;
@@ -271,6 +274,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             if (!link.deletedAt && link.createdByAccountId !== accountId) return refuseGraph('graph_dependencies', scope);
             const target = { ...scope, targetLinkId: link.id, targetKind: link.targetKind };
             if (link.activeDeploymentId && !receiptSet.has(link.activeDeploymentId)) return refuseGraph('graph_dependencies', target);
+            if (!environmentContent) continue;
             const preloadedTeardown = linkTeardowns.get(link.id)!;
             const blocker = await readDeploymentTargetCleanupBlockerInTx(tx, link, row.runtimeTargetLinkId, activeDomainTargets.has(link.id),
                 { knownLinks, ...preloadedTeardown, readInstallations });
@@ -279,7 +283,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
                 ...(isOwnServerDeploymentTarget(link)
                     ? { place: 'computer' as const, machineIds: link.machines.map(member => member.machineId) } : { place: 'platform' as const }),
                 projectName: projectNames.get(row.projectSourceId) ?? '',
-                environmentContent: deploymentContentReference(row), targetContent: deploymentContentReference(link) });
+                environmentContent, targetContent: deploymentContentReference(link) });
         }
         if (row.automations.some(automation => automation.accountId !== accountId && !automation.deletedAt)) {
             return refuseGraph('foreign_automation', scope);

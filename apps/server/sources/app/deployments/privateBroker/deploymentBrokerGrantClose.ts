@@ -1,11 +1,12 @@
 import { DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
     DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerAccountCloseResultV1Schema,
     isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantCloseV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
-import { plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, type DeploymentContentReference } from '@/app/deployments/deploymentStoredContent';
+import { plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx } from '@/app/deployments/deploymentStoredContent';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
 
@@ -17,7 +18,7 @@ import { submitPrivateBrokerRequest } from './submitPrivateBrokerOperation';
  */
 export async function readDeploymentBrokerGrantClosesInTx(tx: Tx, actorAccountId: string, input: Readonly<{
     homeId: string; owner: ProjectSourceOwnerV1; projectSourceId: string; environmentId: string;
-}>, links: readonly (DeploymentContentReference & Readonly<{ id: string; sourceKind: string }>)[]): Promise<DeploymentBrokerGrantCloseV1[]> {
+}>, links: readonly (RetainedDeploymentArtifactContentReferenceV1 & Readonly<{ id: string; sourceKind: string }>)[]): Promise<DeploymentBrokerGrantCloseV1[]> {
     const pluginLinks = links.filter(link => link.sourceKind === 'plugin');
     const contents = await readPlainDeploymentContentsInTx(tx, actorAccountId,
         pluginLinks.map(link => plainDeploymentTargetLinkReadInput(input.owner, link)));

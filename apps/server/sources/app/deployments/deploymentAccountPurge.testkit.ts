@@ -1315,6 +1315,11 @@ export function deploymentAccountPurgeCases() {
             { environmentId: blogEnvironment.id, targetLinkId: vercel.id, targetKind: 'vercel', place: 'platform', projectName: 'Blog', ...shared },
             { environmentId: blogEnvironment.id, targetLinkId: neon.id, targetKind: 'neon', place: 'platform', projectName: 'Blog', ...shared },
         ]));
+
+        await db.deploymentEnvironment.update({ where: { id: blogEnvironment.id }, data: {
+            deletedAt: new Date(), contentArtifactId: null,
+        } });
+        expect(await readRemaining(f.account.id)).toEqual([{ environmentId: f.environment.id, place: 'computer' }]);
     });
 
     it.each([false, true])('reports a managed deployment until explicit detach after failed teardown (revoked Machine: %s)', async revoked => {
