@@ -20,9 +20,7 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { EmbedRow } from './EmbedRow';
 import { EMBEDS_NEW_PATH, embedDetailPath, isEmbedToken } from './embedsCollection';
@@ -44,13 +42,9 @@ export const EmbedsListScreen = React.memo(function EmbedsListScreen() {
     const names = useEmbedSummaryNames();
     const nowMs = useApiTokenSettingsClock(embeds, useHostActivelyViewed());
 
-    const push = React.useCallback((href: string, tag: string) => {
-        const result = runGuardedNavigation(() => router.push(href as never));
-        if (result !== true) fireAndForget(result, { tag });
-    }, [router]);
-    const openNew = React.useCallback(() => push(EMBEDS_NEW_PATH, 'EmbedsListScreen.new'), [push]);
+    const openNew = React.useCallback(() => router.push(EMBEDS_NEW_PATH as never), [router]);
     usePublishPageCreateAction({ label: t('settingsEmbeds.newEmbed'), testID: 'settings-embeds-new', onPress: openNew });
-    const openEmbed = React.useCallback((token: ApiTokenSettingsToken) => push(embedDetailPath(token.tokenId), 'EmbedsListScreen.open'), [push]);
+    const openEmbed = React.useCallback((token: ApiTokenSettingsToken) => router.push(embedDetailPath(token.tokenId) as never), [router]);
     const empty = presentation === 'empty' || presentation === 'emptyWithRetry';
     const stale = presentation === 'listWithRetry' || presentation === 'emptyWithRetry';
 
