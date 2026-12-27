@@ -6,7 +6,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { describeEngine } from './engineContract';
+import { describeEngine, describeEngineEffort } from './engineContract';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -16,7 +16,9 @@ import { withOpenCodeEngine } from './opencode';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
 import type { SimulatedEngine } from './types';
 
-describeEngine('OpenCode', withOpenCodeEngine);
+const withOpenCodeV2Engine: typeof withOpenCodeEngine = run => withOpenCodeEngine(run, 'managed-v2');
+describeEngine('OpenCode', withOpenCodeEngine, undefined, withOpenCodeEngine, { name: 'V2', withEngine: withOpenCodeV2Engine });
+describeEngineEffort('OpenCode V2', withOpenCodeV2Engine, 'default');
 
 it.each(['with idle', 'before idle'] as const)('carries the same recorded OpenCode V1 paragraphs through a Run (%s)', idle => withOpenCodeEngine(async engine => {
   const thoughtDeltas: string[] = [];

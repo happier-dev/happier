@@ -10,7 +10,10 @@ import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 type Row = Record<string, unknown>;
 type Message = { info: Row & { id: string }; parts: Row[] };
-type PromptBody = Readonly<{ model?: { providerID: string; modelID: string }; variant?: string; parts: readonly (Row & { type: string; text?: string })[] }>;
+type PromptBody = Readonly<{ id?: string; model?: { providerID: string; modelID: string }; variant?: string; parts: readonly (Row & { type: string; text?: string })[] }>;
+type V2Model = { id: string; providerID: string; variant?: string };
+type V2SessionUpdate = { permissions?: readonly { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }[] };
+type PermissionAnswer = { request: Row; reply(decision: string, message?: string): void };
 type Server = { emit(type: string, properties: Row): void; created: Set<string>; stop(): void; stopped: Promise<never> };
 type Turn = { server: Server; sessionID: string; user: Message; assistant: Message; model: Row; waiting: ((message: Message) => void)[]; steered: Message[] };
 
@@ -18,6 +21,31 @@ const MODEL = { providerID: 'anthropic', modelID: 'claude-opus-5-5' };
 const CATALOG = { all: [{ id: MODEL.providerID, models: Object.fromEntries(['claude-sonnet-5-5', MODEL.modelID].map(id => [id, { id, name: id,
   capabilities: { reasoning: true, input: { text: true, image: true } },
   variants: Object.fromEntries(['low', 'medium', 'high'].map(effort => [effort, { reasoningEffort: effort }])) }])) }], connected: [MODEL.providerID] };
+const V2_VERSION = '2.6.7';
+const V2_DEFAULT_MODEL = { providerID: MODEL.providerID, modelID: 'claude-sonnet-5-5' };
+const EMPTY_TOKENS = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+
+const v2Model = (model: Row) => ({ id: model.modelID, providerID: model.providerID, ...(model.variant ? { variant: model.variant } : {}) });
+const v2History = ({ info, parts }: Message) => {
+  const { id, time, role, model, outcome, tokens, finish, error } = info;
+  const entry = { id, time, type: role };
+  if (role === 'model-switched') return { ...entry, model };
+  if (role === 'idle') return { ...entry, outcome };
+  if (role === 'user') return { ...entry, text: parts.map(part => part.text).join('') };
+  return {
+    ...entry, agent: 'build', model: v2Model(info), finish, rawFinish: finish, tokens: tokens ?? EMPTY_TOKENS, cost: 0,
+    ...(error ? { error } : {}),
+    content: parts.map(part => {
+      if (part.type === 'text') return { type: 'text', text: part.text };
+      const { output, error, ...state } = part.state as Row;
+      return { type: 'tool', id: part.callID, name: part.tool, executed: false, state: { ...state,
+        ...(output ? { content: [{ type: 'text', text: output }] } : {}),
+        ...(error ? { error: { type: 'permission.rejected', message: error } } : {}),
+      } };
+    }),
+  };
+};
+
 const LIMIT = { type: 'retry', attempt: 1, message: '5 hour usage limit reached. It will reset in 2 hours.', action: { reason: 'account_rate_limit' } };
 
 const answer = (value: unknown, status = 200) => ({ ok: status < 400, status, statusText: '', headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify(value)).body });
@@ -49,13 +77,16 @@ export type OpenCodeQuestion = Readonly<{ header: string; question: string; mult
 /** OpenCode's own server: requests over HTTP, and one event stream for everything that happens. */
 export const withOpenCodeEngine = (
   run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>,
-  dualSurfaceV1?: 'attached' | 'managed' | 'attached-healthy',
+  serverMode?: 'attached' | 'managed' | 'attached-healthy' | 'managed-v2',
 ) => withTempDir('happier-engine-opencode-', async cwd => {
+  const v2 = serverMode === 'managed-v2';
+  const v1Mode = v2 ? undefined : serverMode;
   const baseUrl = 'http://127.0.0.1:4096';
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const conversations = new Map<string, Message[]>();
-  const answers = new Map<string, (reply: string, message?: string) => void>();
+  const v2Permissions = new Map<string, NonNullable<V2SessionUpdate['permissions']>>();
+  const answers = new Map<string, PermissionAnswer>();
   const questionAnswers = new Map<string, (labels: string[][] | null) => void>();
   let turn: Turn | null = null;
   let status: Row = { type: 'idle' };
@@ -82,23 +113,30 @@ export const withOpenCodeEngine = (
 
   const setStatus = ({ server, sessionID }: Turn, next: Row) => {
     status = next;
-    server.emit('session.status', { sessionID, status });
-    if (status.type === 'idle') server.emit('session.idle', { sessionID });
+    if (!v2) {
+      server.emit('session.status', { sessionID, status });
+      if (status.type === 'idle') server.emit('session.idle', { sessionID });
+    }
   };
-  const store = (server: Server, sessionID: string, info: Row, parts: readonly Row[]): Message => {
-    const id = nextId('msg');
+  const store = (server: Server, sessionID: string, info: Row, parts: readonly Row[], id = nextId('msg')): Message => {
     const message = { info: { id, sessionID, time: { created: Date.now() }, ...info }, parts: parts.map(part => ({ id: nextId('prt'), sessionID, messageID: id, ...part })) };
     conversations.get(sessionID)!.push(message);
-    server.emit('message.updated', { info: message.info });
-    for (const part of message.parts) server.emit('message.part.updated', { part });
+    if (!v2) {
+      server.emit('message.updated', { info: message.info });
+      for (const part of message.parts) server.emit('message.part.updated', { part });
+    }
     return message;
   };
-  const beginAnswer = (server: Server, sessionID: string, user: Message, model: Row) => store(server, sessionID, { role: 'assistant', parentID: user.info.id, mode: 'build', ...model }, []);
+  const beginAnswer = (server: Server, sessionID: string, user: Message, model: Row) => {
+    const assistant = store(server, sessionID, { role: 'assistant', parentID: user.info.id, mode: 'build', ...model }, []);
+    if (v2) server.emit('session.step.started', { sessionID, assistantMessageID: assistant.info.id, agent: 'build', model: v2Model(model), started: Date.now() });
+    return assistant;
+  };
   const putPart = ({ server, sessionID, assistant }: Turn, part: Row) => {
     const known = assistant.parts.find(({ id }) => id === part.id);
     const next = known ? Object.assign(known, part) : { id: nextId('prt'), sessionID, messageID: assistant.info.id, ...part };
     if (!known) assistant.parts.push(next);
-    server.emit('message.part.updated', { part: next });
+    if (!v2) server.emit('message.part.updated', { part: next });
     return next;
   };
   const say = async (text: string, use?: { input: number; output: number }) => {
@@ -111,20 +149,38 @@ export const withOpenCodeEngine = (
       running.assistant.info.tokens = { input: use.input, output: use.output, reasoning: 0,
         cache: { read: 0, write: 0 }, total: use.input + use.output };
     }
-    const part = running.assistant.parts.find(({ type }) => type === 'text') ?? putPart(running, { type: 'text', text: '' });
+    const previous = running.assistant.parts.find(({ type }) => type === 'text');
+    const part = previous ?? putPart(running, { type: 'text', text: '' });
     part.text = `${part.text}${text}`;
-    running.server.emit('message.part.delta', { sessionID: running.sessionID, messageID: running.assistant.info.id, partID: part.id, field: 'text', delta: text });
+    if (v2) {
+      const cursor = { sessionID: running.sessionID, assistantMessageID: running.assistant.info.id, ordinal: 0 };
+      if (!previous) running.server.emit('session.text.started', cursor);
+      running.server.emit('session.text.delta', { ...cursor, delta: text });
+    } else {
+      running.server.emit('message.part.delta', { sessionID: running.sessionID, messageID: running.assistant.info.id, partID: part.id, field: 'text', delta: text });
+    }
   };
   const closeAnswer = ({ server, assistant }: Pick<Turn, 'server' | 'assistant'>, end: Row) => {
     Object.assign(assistant.info, end, { time: { ...assistant.info.time as Row, completed: Date.now() } });
-    server.emit('message.updated', { info: assistant.info });
+    if (v2) {
+      const cursor = { sessionID: assistant.info.sessionID, assistantMessageID: assistant.info.id };
+      const text = assistant.parts.find(part => part.type === 'text')?.text;
+      if (text !== undefined) server.emit('session.text.ended', { ...cursor, ordinal: 0, text });
+      if (end.error) server.emit('session.step.failed', { ...cursor, error: end.error });
+      else server.emit('session.step.ended', { ...cursor, finish: end.finish, rawFinish: end.finish, tokens: assistant.info.tokens ?? EMPTY_TOKENS, cost: 0 });
+    } else server.emit('message.updated', { info: assistant.info });
+  };
+  const settleV2 = ({ server, sessionID }: Turn, outcome: string, details: Row = {}) => {
+    store(server, sessionID, { role: 'idle', outcome }, []);
+    server.emit(`session.execution.${outcome}`, { sessionID, ...details });
   };
   /** Every message that waits in this turn gets the turn's last answer. */
   const endTurn = (end: Row) => {
     const running = readTurn();
     turn = null;
     closeAnswer(running, end);
-    if (end.error) running.server.emit('session.error', { sessionID: running.sessionID, error: end.error });
+    if (v2) settleV2(running, end.error ? 'failed' : 'succeeded', end.error ? { error: end.error } : {});
+    else if (end.error) running.server.emit('session.error', { sessionID: running.sessionID, error: end.error });
     setStatus(running, { type: 'idle' });
     for (const settle of running.waiting) settle(running.assistant);
   };
@@ -144,6 +200,7 @@ export const withOpenCodeEngine = (
     if (fileRefusedBy === 'server') return answer({ name: 'BadRequest', data: { message: 'The attached file is not supported.' } }, 400);
     const choice = body.model ?? MODEL;
     const model = { ...choice, ...(body.variant ? { variant: body.variant } : {}) };
+    const effort = v2 && body.variant === 'default' ? null : body.variant ?? null;
     if (keyRefused) {
       const late: (() => void)[] = [];
       const behind: Server = { ...server, emit: (type, properties) => { late.push(() => server.emit(type, properties)); } };
@@ -156,7 +213,9 @@ export const withOpenCodeEngine = (
       setTimeout(() => { for (const emit of late) emit(); }, 10);
       return answer(assistant);
     }
-    const user = store(server, sessionID, { role: 'user', agent: 'build', model }, body.parts);
+    const user = store(server, sessionID, { role: 'user', agent: 'build', model }, body.parts, body.id);
+    const inbox = { type: 'user', payload: { text }, delivery: 'steer' };
+    if (v2) server.emit('session.inbox.enqueued', { sessionID, inboxID: user.info.id, item: inbox });
     const settled = new Promise<Message>(resolve => {
       if (turn) {
         turn.waiting.push(resolve);
@@ -165,39 +224,50 @@ export const withOpenCodeEngine = (
         return;
       }
       if (!answerLost) {
+        if (v2) {
+          server.emit('session.execution.started', { sessionID });
+          server.emit('session.inbox.delivered', { sessionID, inboxID: user.info.id });
+        }
         turn = { server, sessionID, user, assistant: beginAnswer(server, sessionID, user, model), model, waiting: [resolve], steered: [] };
         setStatus(turn, { type: 'busy' });
       }
-      prompts.push({ text, model: `${choice.providerID}/${choice.modelID}`, effort: body.variant ?? null, conversation: sessionID, resumed: server.created.has(sessionID) ? null : sessionID });
+      prompts.push({ text, model: `${choice.providerID}/${choice.modelID}`, effort, conversation: sessionID, resumed: server.created.has(sessionID) ? null : sessionID });
     });
     if (answerLost) { answerLost = false; server.stop(); }
     if (refusal !== null) endTurn({ error: apiError(refusal, 403) });
     else if (fileRefusedBy) endTurn({ error: apiError('The attached file is not supported.', 400) });
     else if (rejection !== null) endTurn({ error: apiError(rejection, 400) });
+    if (v2) return answer({ data: { id: user.info.id, sessionID, time: user.info.time, ...inbox } });
     return answer(await Promise.race([settled, server.stopped]));
   };
-  const abort = () => {
+  const abort = (sessionID?: string) => {
     stops += 1;
-    const stopped = turn;
-    if (!stopped) return answer(true);
+    const stopped = !sessionID || turn?.sessionID === sessionID ? turn : null;
+    const result = () => answer(v2 ? { interrupted: Boolean(stopped) } : true);
+    if (!stopped) return result();
     if (recordedStop) {
       const emit = recordedStop;
       recordedStop = undefined;
       emit();
-      return answer(true);
+      return result();
     }
     turn = null;
     status = { type: 'idle' };
     const report = () => {
-      const error = { name: 'MessageAbortedError', data: { message: 'The operation was aborted.' } };
-      closeAnswer(stopped, { error });
-      stopped.server.emit('session.error', { sessionID: stopped.sessionID, error });
-      for (const type of ['session.status', 'session.idle']) stopped.server.emit(type, { sessionID: stopped.sessionID, status: { type: 'idle' } });
+      if (v2) {
+        closeAnswer(stopped, { error: { type: 'aborted', message: 'Step interrupted' } });
+        settleV2(stopped, 'interrupted', { reason: 'user' });
+      } else {
+        const error = { name: 'MessageAbortedError', data: { message: 'The operation was aborted.' } };
+        closeAnswer(stopped, { error });
+        stopped.server.emit('session.error', { sessionID: stopped.sessionID, error });
+        for (const type of ['session.status', 'session.idle']) stopped.server.emit(type, { sessionID: stopped.sessionID, status: { type: 'idle' } });
+      }
       for (const settle of stopped.waiting) settle(stopped.assistant);
     };
     if (heldEvents) heldEvents.push(report);
     else report();
-    return answer(true);
+    return result();
   };
 
   const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
@@ -209,8 +279,15 @@ export const withOpenCodeEngine = (
     const stopped = new Promise<never>((_, fail) => { reject = fail; });
     void stopped.catch(() => undefined);
     const write = (stream: ReadableStreamDefaultController<Uint8Array>, event: Row) => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+    const location = { directory: cwd };
+    const envelope = (type: string, data: Row) => v2
+      ? { id: nextId('evt'), ...(type === 'server.connected' ? {} : { created: Date.now() }), type, data }
+      : { type, properties: data };
     const server: Server = { created: new Set(), stopped,
-      emit(type, properties) { for (const stream of streams) write(stream, { type, properties }); },
+      emit(type, properties) {
+        const event = envelope(type, properties);
+        for (const stream of streams) write(stream, event);
+      },
       stop() {
         if (!alive) return;
         alive = false;
@@ -223,12 +300,12 @@ export const withOpenCodeEngine = (
     const request = async ({ pathAndQuery, method = 'GET', body, signal }: ManagedServiceRequest) => {
       if (!alive) throw new Error('The connection was refused');
       const path = pathAndQuery.split('?')[0]!;
-      if (dualSurfaceV1 && path === '/global/health') {
-        if (dualSurfaceV1 === 'attached' && spec.mode.kind === 'attach') throw new DOMException('The operation timed out', 'TimeoutError');
+      if (v1Mode && path === '/global/health') {
+        if (v1Mode === 'attached' && spec.mode.kind === 'attach') throw new DOMException('The operation timed out', 'TimeoutError');
         return answer({ healthy: true, version: '1.19.6' });
       }
-      if (dualSurfaceV1 && path === '/api/health') return answer({ healthy: true });
-      if (dualSurfaceV1 && path.startsWith('/api/')) {
+      if (v1Mode && path === '/api/health') return answer({ healthy: true });
+      if (v1Mode && path.startsWith('/api/')) {
         // Prefix of the OpenCode 1.19.6 web fallback captured from an unknown route.
         return { ...answer(null), headers: { 'content-type': 'text/html' }, body: new Response('<!doctype html>\n<html lang="en">').body };
       }
@@ -249,18 +326,77 @@ export const withOpenCodeEngine = (
           signal.removeEventListener('abort', onAbort!);
         }
       }
-      if (path === '/event') {
+      if (path === (v2 ? '/api/event' : '/event')) {
         return { ...answer(null), headers: { 'content-type': 'text/event-stream' }, body: new ReadableStream<Uint8Array>({ start(stream) {
           streams.add(stream);
           signal?.addEventListener('abort', () => { if (streams.delete(stream)) stream.close(); }, { once: true });
-          write(stream, { type: 'server.connected', properties: {} });
+          write(stream, envelope('server.connected', v2 ? { stream: nextId('evt') } : {}));
         } }) };
       }
-      if (path === '/session' && method === 'POST') {
+      if (path === (v2 ? '/api/session' : '/session') && method === 'POST') {
         const sessionID = nextId('ses');
         conversations.set(sessionID, []);
         server.created.add(sessionID);
-        return answer({ id: sessionID, directory: cwd });
+        if (!v2) return answer({ id: sessionID, directory: cwd });
+        const { permissions } = read<V2SessionUpdate>();
+        if (permissions !== undefined) v2Permissions.set(sessionID, permissions);
+        return answer({ data: { id: sessionID, location, permissions } });
+      }
+      if (v2) {
+        const noContent = () => ({ ...answer(null, 204), body: null });
+        if (path === '/api/info') return answer({ version: V2_VERSION, pid: process.pid, urls: [baseUrl] });
+        if (path === '/api/session/active') return answer({ data: turn ? { [turn.sessionID]: { type: 'running' } } : {} });
+        if (path === '/api/session') return answer({ data: Array.from(conversations.keys(), id => ({ id, location })) });
+        if (path === '/api/plugin') return answer({ location, data: [{ id: 'models-dev' }] });
+        if (path === '/api/provider') return answer({ location, data: CATALOG.all.map(({ id }) => ({ id })) });
+        if (path === '/api/model/default') return answer({ location, data: v2Model(V2_DEFAULT_MODEL) });
+        if (path === '/api/model') return answer({ location, data: CATALOG.all.flatMap(provider =>
+          Object.values(provider.models).map(model => ({ ...model, providerID: provider.id, variants: Object.keys(model.variants).map(id => ({ id })) }))) });
+        if (path === '/api/agent') return answer({ location, data: [{ id: 'build', name: 'Build' }] });
+        if (path === '/api/permission/request') return answer({ location, data: Array.from(answers.values(), ({ request }) => request) });
+        if (path === '/api/form' || path === '/api/command' || path === '/api/skill') return answer({ location, data: [] });
+        const [, , resource, sessionID, operation, requestID, suboperation] = path.split('/');
+        const instructions = /^\/api\/experimental\/session\/([^/]+)\/instructions\/entries\/happier$/u.exec(path);
+        if (instructions && conversations.has(instructions[1]!) && (method === 'PUT' || method === 'DELETE')) return noContent();
+        const messages = sessionID && conversations.get(sessionID);
+        if (resource !== 'session' || !sessionID) return answer({ error: 'Not Found' }, 404);
+        if (!operation && method === 'PATCH') {
+          if (!messages) return answer({ _tag: 'SessionNotFoundError', sessionID, message: `Session not found: ${sessionID}` }, 404);
+          const { permissions } = read<V2SessionUpdate>();
+          if (permissions !== undefined) v2Permissions.set(sessionID, permissions);
+          return noContent();
+        }
+        if (!messages) return answer({ error: 'Not Found' }, 404);
+        const model = messages.findLast(({ info }) => info.role === 'model-switched')?.info.model as V2Model | undefined;
+        if (!operation && method === 'GET') return answer({ data: { id: sessionID, location, agent: 'build', model, permissions: v2Permissions.get(sessionID) } });
+        if (operation === 'model' && method === 'POST') {
+          const selected = read<{ model: V2Model }>().model;
+          store(server, sessionID, { role: 'model-switched', model: selected }, []);
+          server.emit('session.model.selected', { sessionID, model: selected });
+          return noContent();
+        }
+        if (operation === 'agent' && method === 'POST') return noContent();
+        if (operation === 'prompt' && method === 'POST') {
+          const { id, text } = read<{ id?: string; text: string }>();
+          return prompt(server, sessionID, { id, parts: [{ type: 'text', text }],
+            model: model ? { modelID: model.id, providerID: model.providerID } : V2_DEFAULT_MODEL,
+            variant: model?.variant });
+        }
+        if (operation === 'message' && method === 'GET') {
+          if (!requestID) return answer({ data: messages.map(v2History) });
+          const message = messages.find(({ info }) => info.id === requestID);
+          return message ? answer({ data: v2History(message) }) : answer({ error: 'Not Found' }, 404);
+        }
+        if (operation === 'interrupt' && method === 'POST') return abort(sessionID);
+        if (operation === 'permission' && suboperation === 'reply' && method === 'POST') {
+          const pending = requestID && answers.get(requestID);
+          if (!pending || pending.request.sessionID !== sessionID) return answer({ error: 'Not Found' }, 404);
+          const { decision, message } = read<{ decision: string; message?: string }>();
+          server.emit('permission.replied', { sessionID, requestID, reply: decision });
+          pending.reply(decision, message);
+          return noContent();
+        }
+        return answer({ error: 'Not Found' }, 404);
       }
       if (path === '/session/status') return answer(turn && status.type !== 'idle' ? { [turn.sessionID]: status } : {});
       if (area === 'session' && action === 'message') {
@@ -285,7 +421,7 @@ export const withOpenCodeEngine = (
       if (area === 'session' && !action) return answer({ id, directory: cwd });
       if (area === 'permission' && action === 'reply') {
         const { reply, message } = read<{ reply: string; message?: string }>();
-        answers.get(id!)?.(reply, message);
+        answers.get(id!)?.reply(reply, message);
         return answer(true);
       }
       if (area === 'question' && action) {
@@ -303,7 +439,7 @@ export const withOpenCodeEngine = (
 
   const unreadEvents = createUnreadEventReport('OpenCode');
   const { exec, logger: fixtureLogger, storage } = createContextFixture({ managedServerBaseUrl: baseUrl });
-  const engineExec: Pick<typeof exec, 'systemTools' | 'run'> = dualSurfaceV1 ? {
+  const engineExec: Pick<typeof exec, 'systemTools' | 'run'> = serverMode ? {
     systemTools: { ...exec.systemTools, async resolve(request) {
       return { ...await exec.systemTools.resolve(request), executable: { kind: 'systemTool', id: OPEN_CODE_SYSTEM_TOOL_ID } };
     } },
@@ -311,7 +447,7 @@ export const withOpenCodeEngine = (
       if (spec.args?.join(' ') !== '--version') throw new Error('Expected the OpenCode version command');
       return {
         termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-        stdout: new TextEncoder().encode('1.19.6\n'),
+        stdout: new TextEncoder().encode(v2 ? `${V2_VERSION}\n` : '1.19.6\n'),
         stderr: new Uint8Array(),
         stdoutTruncated: false,
         stderrTruncated: false,
@@ -327,7 +463,7 @@ export const withOpenCodeEngine = (
   } };
   await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
     agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec: engineExec, logger, settings: unsetAccountSettings, storage, connectedAccounts, managedServices: { supervise } },
-    ...(dualSurfaceV1?.startsWith('attached') ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
+    ...(v1Mode?.startsWith('attached') ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       freeze() {
@@ -362,7 +498,7 @@ export const withOpenCodeEngine = (
         const emit = () => {
           for (const { type, properties } of recorded) {
             if (type === 'permission.asked') {
-              recordedApproval = new Promise(resolve => answers.set(properties.id as string, resolve));
+              recordedApproval = new Promise(resolve => answers.set(properties.id as string, { request: properties, reply: resolve }));
             } else if (type === 'message.updated') {
               const info = properties.info as Message['info'];
               const sessionID = info.sessionID as string;
@@ -414,6 +550,7 @@ export const withOpenCodeEngine = (
         // A steered message is read after the current answer and gets one of its own.
         for (const user of running.steered.splice(0)) {
           closeAnswer(running, { finish: 'stop' });
+          if (v2) running.server.emit('session.inbox.delivered', { sessionID: running.sessionID, inboxID: user.info.id });
           running.assistant = beginAnswer(running.server, running.sessionID, user, running.model);
           if (steeredAnswer !== undefined) await say(steeredAnswer);
         }
@@ -430,20 +567,36 @@ export const withOpenCodeEngine = (
       },
       async askForTool({ name, input }, runAllowedTool) {
         const running = readTurn();
-        const tool = name.toLowerCase();
+        const tool = v2 && name === 'Bash' ? 'shell' : name.toLowerCase();
         // OpenCode asks for every tool that changes files under one name.
         const permission = ['write', 'patch'].includes(tool) ? 'edit' : tool;
         const id = nextId('per');
         const callID = nextId('call');
         const part = putPart(running, { type: 'tool', callID, tool, state: { status: 'running', input } });
+        const { sessionID, server } = running;
+        const messageID = running.assistant.info.id;
+        const resources = permission === 'edit' && 'filePath' in input ? [input.filePath] : Object.values(input);
+        const call = { sessionID, assistantMessageID: messageID, id: callID };
+        if (v2) {
+          server.emit('session.tool.input.started', { ...call, name: tool });
+          server.emit('session.tool.called', { ...call, input, executed: false });
+        }
+        const request = v2
+          ? { id, sessionID, action: permission, resources, save: ['*'], source: { type: 'tool', messageID, id: callID } }
+          : { id, sessionID, permission, patterns: resources, metadata: {}, always: ['*'], tool: { messageID, callID } };
         const [reply, message] = await new Promise<[string, string?]>(resolve => {
-          answers.set(id, (...given) => resolve(given));
-          running.server.emit('permission.asked', { id, sessionID: running.sessionID, permission, patterns: permission === 'edit' && 'filePath' in input ? [input.filePath] : Object.values(input), metadata: {}, always: ['*'],
-            tool: { messageID: running.assistant.info.id, callID } });
+          answers.set(id, { request, reply: (...given) => resolve(given) });
+          server.emit('permission.asked', request);
         });
+        answers.delete(id);
         const allowed = reply !== 'reject';
         if (allowed) await runAllowedTool?.();
-        putPart(running, { id: part.id, state: { input, ...(allowed ? { status: 'completed', output: 'ok' } : { status: 'error', error: message ?? 'The user rejected permission to use this specific tool call.' }) } });
+        const error = message ?? 'The user rejected permission to use this specific tool call.';
+        putPart(running, { id: part.id, state: { input, ...(allowed ? { status: 'completed', output: 'ok' } : { status: 'error', error }) } });
+        if (v2) {
+          if (allowed) server.emit('session.tool.success', { ...call, content: [{ type: 'text', text: 'ok' }], executed: false });
+          else server.emit('session.tool.failed', { ...call, error: { type: 'permission.rejected', message: error }, executed: false });
+        }
         // A plain refusal ends the turn; one with a reason lets the model go on.
         if (!allowed && message === undefined) endTurn({ finish: 'tool-calls' });
         else {

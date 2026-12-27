@@ -49,42 +49,44 @@ afterEach(async ({ task }) => {
 
 const COMPLETED = { status: 'completed', reason: '' };
 
-/** Exercise two distinct choices at the vendor and at the person's read surface. */
-export function describeEngineEffort(agent: string, withEngine: WithSimulatedEngine) {
+/** Exercise distinct choices at the vendor and at the person's read surface. */
+export function describeEngineEffort(agent: string, withEngine: WithSimulatedEngine, clear?: 'default') {
   it.each(['Session', 'Run'] as const)(`${agent} keeps the chosen effort in a %s`, surface => withEngine(async engine => {
     const first = engine.effort;
     if (!first) throw new Error('The fixture must offer an effort choice');
     const next = first === 'high' ? 'low' : 'high';
-    const readEffort = async (conversation: EngineConversation, promptCount: number) => {
+    const choices = clear ? [first, next, clear] : [first, next];
+    const checkEffort = async (conversation: EngineConversation, promptCount: number, effort: string) => {
       await waitFor(() => expect(engine.vendor.prompts).toHaveLength(promptCount));
       await engine.vendor.say('Done.');
       await engine.vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
-      return { vendor: engine.vendor.prompts[promptCount - 1]!.effort, shown: conversation.shownChoice().effort };
+      expect(engine.vendor.prompts[promptCount - 1]!.effort).toBe(effort === clear ? null : effort);
+      if (effort !== clear) expect(conversation.shownChoice().effort).toBe(effort);
     };
-    const readings = [];
     if (surface === 'Session') {
       const session = await openSession(engine, 'First message');
       try {
-        readings.push(await readEffort(session, 1));
-        await session.chooseEffort(next);
-        await session.send('Next message');
-        readings.push(await readEffort(session, 2));
+        await checkEffort(session, 1, first);
+        for (const [index, effort] of choices.slice(1).entries()) {
+          await session.chooseEffort(effort);
+          await session.send(`Message ${index + 2}`);
+          await checkEffort(session, index + 2, effort);
+        }
       } finally {
         await session.dispose();
       }
     } else {
       // Run configuration is chosen at launch, so a new choice starts a new Run.
-      for (const [index, effort] of [first, next].entries()) {
+      for (const [index, effort] of choices.entries()) {
         const run = await startRun({ ...engine, effort }, `Message ${index + 1}`);
         try {
-          readings.push(await readEffort(run, index + 1));
+          await checkEffort(run, index + 1, effort);
         } finally {
           await run.dispose();
         }
       }
     }
-    expect(readings).toEqual([{ vendor: first, shown: first }, { vendor: next, shown: next }]);
   }));
 }
 
@@ -506,10 +508,11 @@ const readTemporaryFolders = () => {
 
 /** The shared contract, with a focused Session journey for a route used only from the terminal. */
 export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, recording?: VendorRecording,
-  withToolOnlyEngine = withEngine, terminalJourney?: {
-    name: string;
-    run(engine: SimulatedEngine, conversation: EngineConversation): Promise<void>;
-  }) => describe(agent, () => {
+  withToolOnlyEngine = withEngine, additionalRoute?:
+    | { name: string; run(engine: SimulatedEngine, conversation: EngineConversation): Promise<void> }
+    | { name: string; withEngine: WithSimulatedEngine }) => describe(agent, () => {
+  const terminalJourney = additionalRoute && 'run' in additionalRoute ? additionalRoute : undefined;
+  const coreRoute = additionalRoute && 'withEngine' in additionalRoute ? additionalRoute : undefined;
   // These ACP doubles emit an assistant preamble when they receive the prompt.
   const preamble = ['Antigravity', 'Copilot', 'Cursor', 'FX', 'Kiro', 'Oh My Pi'].includes(agent) ? 'Working on it.' : '';
   if (!terminalJourney) it.each(['Session', 'kept Run', 'one-time Run'] as const)('tool, then no last word as a %s', surface => withToolOnlyEngine(async engine => {
@@ -548,10 +551,10 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
   const surfaces = [['Session', openSession], ['background Run', startRun]] as const;
   describe.each(terminalJourney ? surfaces.slice(0, 1) : surfaces)('as a %s', (surface, start) => {
     /** `notApplicable` reports a scenario as skipped with its reason, never as passed. */
-    const check = (name: string, act: (engine: SimulatedEngine, notApplicable: (why: string) => never) => Promise<void>) => {
+    const check = (name: string, act: (engine: SimulatedEngine, notApplicable: (why: string) => never) => Promise<void>, fixture = withEngine) => {
       const fault = Object.entries(OPEN_FAULTS).find(([scenarioStart]) => `${agent}, ${surface}: ${name}`.startsWith(scenarioStart.replace('*', agent)))?.[1];
       return (fault ? it.fails : it)(fault ? `${name} [open fault ${fault}]` : name,
-        context => withEngine(async engine => {
+        context => fixture(async engine => {
           const folders = readTemporaryFolders();
           readStage = () => ({ running: engine.vendor.running, messages: engine.vendor.prompts.length, stops: engine.vendor.stops,
             folders: readTemporaryFolders().filter(name => !folders.includes(name)) });
@@ -563,7 +566,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     /** Starts the conversation with one message and waits until the vendor runs it. */
     const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>,
       whyNot: (engine: SimulatedEngine) => string | false | Promise<string | false> = () => false,
-      input = 'First message', runInSession = false) => check(name, async (engine, notApplicable) => {
+      input = 'First message', runInSession = false, fixture = withEngine) => check(name, async (engine, notApplicable) => {
       const reason = await whyNot(engine);
       if (reason) return notApplicable(reason);
       const conversation = runInSession && surface === 'background Run'
@@ -578,7 +581,12 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       } finally {
         await conversation.dispose();
       }
-    });
+    }, fixture);
+
+    const coreScenario = (name: string, act: Parameters<typeof scenario>[1]) => {
+      scenario(name, act);
+      if (coreRoute) scenario(`${coreRoute.name}: ${name}`, act, undefined, undefined, undefined, coreRoute.withEngine);
+    };
 
     const finishWithFixtureAnswer = async (vendor: SimulatedEngine['vendor']) => {
       if (agent === 'OpenCode' || agent === 'Pi') await vendor.say('The requested work is complete.');
@@ -590,7 +598,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       return;
     }
 
-    scenario('sends the first message with the chosen model and effort and shows the answer', async ({ vendor, model, effort }, conversation) => {
+    coreScenario('sends the first message with the chosen model and effort and shows the answer', async ({ vendor, model, effort }, conversation) => {
       const rows = observeAppRows(conversation);
       rows.live();
       await vendor.say('Hello from the vendor');
@@ -726,7 +734,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect(await conversation.outcome()).toEqual(COMPLETED);
     }, ({ vendor }) => vendor.askForFileEdit ? false : 'the vendor does not use the ACP file-diff frame');
 
-    scenario('runs a tool the person allows and refuses one the person denies', async ({ vendor }, conversation) => {
+    coreScenario('runs a tool the person allows and refuses one the person denies', async ({ vendor }, conversation) => {
       const allowed = vendor.askForTool(TOOL);
       await conversation.answer('approved');
       expect(await allowed).toBe('allowed');
@@ -858,7 +866,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect({ turns: vendor.prompts.length, steers: vendor.steers, stops: vendor.stops }).toEqual({ turns: 1, steers: [], stops: 0 });
     });
 
-    scenario('stops the turn and takes the next message in the same vendor conversation', async ({ vendor }, conversation) => {
+    coreScenario('stops the turn and takes the next message in the same vendor conversation', async ({ vendor }, conversation) => {
       await conversation.stop();
       expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
       await waitFor(() => expect(vendor.stops).toBe(1));
@@ -1052,7 +1060,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       }
     });
 
-    scenario('continues its own vendor conversation, model and effort from what was stored', async ({ vendor, model, effort }, conversation) => {
+    coreScenario('continues its own vendor conversation, model and effort from what was stored', async ({ vendor, model, effort }, conversation) => {
       await finishWithFixtureAnswer(vendor);
       await conversation.outcome();
       const reopened = await conversation.reopen('Second message');
