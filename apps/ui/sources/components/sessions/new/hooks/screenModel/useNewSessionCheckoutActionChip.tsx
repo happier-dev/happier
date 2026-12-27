@@ -154,6 +154,7 @@ function buildPullRequestReviewStep(
 
 export function useNewSessionCheckoutActionChip(params: Readonly<{
     repoScmSnapshot: ScmWorkingSnapshot | null;
+    refreshRepoScmSnapshot?: () => void;
     checkoutChipModel: NewSessionCheckoutChipModel;
     checkoutPickerOpen: boolean;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -281,6 +282,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     const pullRequestStep = React.useMemo(() => pullRequestReview && onPullRequestCheckout
         ? buildPullRequestReviewStep(pullRequestReview, onPullRequestCheckout) : null,
     [pullRequestReview, onPullRequestCheckout]);
+    const refreshRepoScmSnapshot = params.refreshRepoScmSnapshot;
     return React.useMemo<AgentInputExtraActionChip | null>(() => {
         const rootStep = pullRequestStep ?? picker?.rootStep;
         if (!rootStep) return null;
@@ -291,6 +293,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
             placement: getNewSessionCheckoutActionChipPlacement(),
             collapsedOptionsPopover: {
                 presentation: 'list',
+                onOpen: pullRequestStep ? undefined : refreshRepoScmSnapshot,
                 title: t('newSession.checkout.selectTitle'),
                 label,
                 icon: (tint: string) => normalizeNodeForView(<Icon name="git-branch" size={16} color={tint} />),
@@ -314,5 +317,5 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
                 />
             ),
         };
-    }, [checkoutPickerOpen, picker, pullRequestReview?.label, pullRequestStep, setCheckoutPickerOpen]);
+    }, [checkoutPickerOpen, picker, pullRequestReview?.label, pullRequestStep, refreshRepoScmSnapshot, setCheckoutPickerOpen]);
 }

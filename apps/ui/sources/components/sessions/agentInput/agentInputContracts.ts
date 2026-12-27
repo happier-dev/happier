@@ -256,6 +256,7 @@ export type AgentInputCollapsedOptionsPopover =
     }>)
     | (AgentInputCollapsedOptionsPopoverBase & Readonly<{
         presentation: 'list';
+        onOpen?: () => void;
         options?: undefined;
     }> & (
         | Readonly<{ rootStep: SelectionListStep; buildRootStep?: never }>

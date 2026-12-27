@@ -473,6 +473,64 @@ describe('workflow project target control', () => {
         expect(onWorkspace).toHaveBeenLastCalledWith({ kind: 'project_checkout' });
     });
 
+    it('refreshes Workspace on reopen, keeps the selection and rows, and shares a pending machine read', async () => {
+        let snapshot = repoSnapshot();
+        let reply: Promise<unknown> | undefined;
+        const read = machineRpc.getMockImplementation()!;
+        const readFacts = vi.fn(async () => reply ?? { success: true, snapshot });
+        machineRpc.mockImplementation(request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT
+            ? readFacts() : read(request));
+        const onWorkspace = vi.fn();
+        const screen = await renderControl({
+            target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' },
+            onChange: vi.fn(),
+            workspace: { value: { kind: 'new_worktree', source: { kind: 'original' } }, onChange: onWorkspace },
+        });
+        const open = () => screen.pressByTestIdAsync('workflow-editor-project-checkout');
+        const popover = () => screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.open)!;
+        const close = async () => {
+            await act(async () => { popover().props.onRequestClose(); });
+        };
+        const checkoutPaths = () => stepOptions(popover().props.rootStep as SelectionListStep, 'worktree:existing')
+            .map(option => option.subtitle);
+
+        await open();
+        await vi.waitFor(() => expect(checkoutPaths()).toContain('/repo/payments-feature-auth'));
+        const selected = popover().props.selectedOptionId;
+        await close();
+
+        // The Machine changes independently of the editor and its SCM cache.
+        const newPath = '/repo/payments-billing';
+        snapshot = ScmWorkingSnapshotSchema.parse({
+            ...snapshot, fetchedAt: 2,
+            repo: { ...snapshot.repo, worktrees: [...(snapshot.repo.worktrees ?? []),
+                { path: newPath, branch: 'billing', isCurrent: false }] },
+        });
+        const nextRead = Promise.withResolvers<unknown>();
+        reply = nextRead.promise;
+        const readsBeforeReopen = readFacts.mock.calls.length;
+        await open();
+        expect(checkoutPaths()).toEqual(['/repo/payments-feature-auth']);
+        expect(popover().props.selectedOptionId).toBe(selected);
+        await vi.waitFor(() => expect(readFacts).toHaveBeenCalledTimes(readsBeforeReopen + 1));
+
+        await close();
+        await open();
+        expect(checkoutPaths()).toEqual(['/repo/payments-feature-auth']);
+        await act(async () => { nextRead.resolve({ success: true, snapshot }); });
+        await vi.waitFor(() => expect(checkoutPaths()).toContain(newPath));
+        expect(readFacts).toHaveBeenCalledTimes(readsBeforeReopen + 1);
+        expect(popover().props.selectedOptionId).toBe(selected);
+        expect(onWorkspace).not.toHaveBeenCalled();
+
+        await close();
+        reply = Promise.resolve({ success: false, error: 'Machine unavailable' });
+        await open();
+        await vi.waitFor(() => expect(readFacts).toHaveBeenCalledTimes(readsBeforeReopen + 2));
+        expect(checkoutPaths()).toContain(newPath);
+        expect(popover().props.selectedOptionId).toBe(selected);
+    });
+
     it('opens the step-scope checkout picker from another control, with the step rows, and closes on a choice', async () => {
         const { WorkflowStepWorkspacePicker } = await import('./WorkflowProjectTargetControl');
         const sameAsWorkflow = vi.fn();

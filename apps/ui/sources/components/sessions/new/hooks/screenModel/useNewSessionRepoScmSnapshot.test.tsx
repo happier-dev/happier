@@ -4,8 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
-import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
-
 import { useNewSessionRepoScmSnapshot } from './useNewSessionRepoScmSnapshot';
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 
@@ -79,24 +77,6 @@ function makeSnapshot(partial?: Partial<ScmWorkingSnapshot>): ScmWorkingSnapshot
     };
 }
 
-function createFocusFixture() {
-    let focused = true;
-    const isFocused = () => focused;
-    return {
-        setFocused(next: boolean) { focused = next; },
-        Wrapper({ children }: React.PropsWithChildren) {
-            return <DestinationInstanceContext.Provider value={{
-                tabId: 'checkout-picker',
-                ref: { kind: 'workflow', params: { id: 'checkout-picker' } },
-                pathname: '/workflows/checkout-picker',
-                visible: true,
-                focused,
-                isFocused,
-            }}>{children}</DestinationInstanceContext.Provider>;
-        },
-    };
-}
-
 describe('useNewSessionRepoScmSnapshot', () => {
     it('carries the selected server and Home through every cache and SCM read', async () => {
         readCachedSnapshotForMachinePathMock.mockReset();
@@ -160,7 +140,7 @@ describe('useNewSessionRepoScmSnapshot', () => {
         }));
 
 
-        expect(hook.getCurrent()).toEqual(cachedSnapshot);
+        expect(hook.getCurrent().snapshot).toEqual(cachedSnapshot);
 
         const refreshedSnapshot = makeSnapshot({ fetchedAt: 2, branch: { head: 'next', upstream: 'origin/main', ahead: 0, behind: 0, detached: false } });
         await act(async () => {
@@ -168,38 +148,32 @@ describe('useNewSessionRepoScmSnapshot', () => {
         });
         await flushHookEffects();
 
-        expect(hook.getCurrent()).toEqual(refreshedSnapshot);
+        expect(hook.getCurrent().snapshot).toEqual(refreshedSnapshot);
         await hook.unmount();
     });
 
-    it('keeps the published snapshot when a focus refresh finds the same repository facts', async () => {
+    it('keeps the published snapshot when a picker refresh finds the same repository facts', async () => {
         const cachedSnapshot = makeSnapshot({ fetchedAt: 1 });
         readCachedSnapshotForMachinePathMock.mockReturnValue(cachedSnapshot);
         readCachedWorktreesEnrichmentMock.mockReturnValue(null);
         // The service stamps every fetch with its own clock, so an unchanged repository is a new object.
         fetchSnapshotForMachinePathMock.mockImplementation(async () => makeSnapshot({ fetchedAt: Date.now() }));
         fetchWorktreesEnrichmentMock.mockResolvedValue(null);
-        let renders = 0;
+        let commits = 0;
 
-        const destination = createFocusFixture();
         const hook = await renderHook(() => {
-            renders += 1;
+            React.useEffect(() => { commits += 1; });
             return useNewSessionRepoScmSnapshot({ machineId: 'machine-a', path: '/repo' });
-        }, { wrapper: destination.Wrapper });
+        });
         await flushHookEffects();
-        const published = hook.getCurrent();
-        const rendersBeforeRefresh = renders;
+        const published = hook.getCurrent().snapshot;
+        const commitsBeforeRefresh = commits;
+        const readsBeforeRefresh = fetchSnapshotForMachinePathMock.mock.calls.length;
 
-        for (let focus = 0; focus < 3; focus += 1) {
-            destination.setFocused(false);
-            await hook.rerender();
-            destination.setFocused(true);
-            await hook.rerender();
-        }
-
-        expect(hook.getCurrent()).toBe(published);
-        // Each blur/refocus above explicitly renders once. Publishing identical SCM facts must add no renders.
-        expect(renders - rendersBeforeRefresh).toBe(6);
+        await act(async () => { hook.getCurrent().refreshSnapshot(); });
+        expect(fetchSnapshotForMachinePathMock).toHaveBeenCalledTimes(readsBeforeRefresh + 1);
+        expect(hook.getCurrent().snapshot).toBe(published);
+        expect(commits).toBe(commitsBeforeRefresh);
         await hook.unmount();
     });
 
@@ -259,7 +233,7 @@ describe('useNewSessionRepoScmSnapshot', () => {
         }), { initialProps: { enrichWorktrees: false } });
 
         await flushHookEffects();
-        expect(hook.getCurrent()?.repo.worktrees).toHaveLength(2);
+        expect(hook.getCurrent().snapshot?.repo.worktrees).toHaveLength(2);
         expect(fetchWorktreesEnrichmentMock).not.toHaveBeenCalled();
         await hook.rerender({ enrichWorktrees: true });
         await flushHookEffects();
@@ -271,7 +245,7 @@ describe('useNewSessionRepoScmSnapshot', () => {
             worktreePaths: ['/repo', '/repo/.worktrees/feature'],
         });
 
-        const final = hook.getCurrent();
+        const final = hook.getCurrent().snapshot;
         expect(final?.repo.worktrees?.[0]?.changeCount).toBe(4);
         expect(final?.repo.worktrees?.[0]?.lastActivityAt).toBe(1_700_000_000_000);
         expect(final?.repo.worktrees?.[1]?.changeCount).toBe(0);
@@ -302,7 +276,7 @@ describe('useNewSessionRepoScmSnapshot', () => {
 
         await flushHookEffects();
 
-        const final = hook.getCurrent();
+        const final = hook.getCurrent().snapshot;
         expect(final?.repo.worktrees?.[0]?.changeCount).toBeUndefined();
         expect(final?.repo.worktrees?.[0]?.path).toBe('/repo');
         await hook.unmount();
@@ -335,7 +309,7 @@ describe('useNewSessionRepoScmSnapshot', () => {
             path: '/repo',
         }));
 
-        const seed = hook.getCurrent();
+        const seed = hook.getCurrent().snapshot;
         expect(seed?.repo.worktrees?.[0]?.changeCount).toBe(7);
         expect(seed?.repo.worktrees?.[0]?.lastActivityAt).toBe(1_700_000_000_000);
 
@@ -378,12 +352,12 @@ describe('useNewSessionRepoScmSnapshot', () => {
         );
 
         await flushHookEffects();
-        expect(hook.getCurrent()?.repo.rootPath).toBe('/repo');
+        expect(hook.getCurrent().snapshot?.repo.rootPath).toBe('/repo');
 
         // Switch the bound path to a sibling worktree of the same repo.
         await hook.rerender({ machineId: 'machine-a', path: '/repo/.dev/worktree/feature' });
 
-        const afterSwitch = hook.getCurrent();
+        const afterSwitch = hook.getCurrent().snapshot;
         expect(afterSwitch).not.toBeNull();
         expect(afterSwitch?.repo.worktrees?.map((worktree) => worktree.path)).toEqual([
             '/repo',
@@ -418,40 +392,11 @@ describe('useNewSessionRepoScmSnapshot', () => {
             { initialProps: { machineId: 'machine-a', path: '/repo' } },
         );
         await flushHookEffects();
-        expect(hook.getCurrent()?.repo.rootPath).toBe('/repo');
+        expect(hook.getCurrent().snapshot?.repo.rootPath).toBe('/repo');
 
         await hook.rerender({ machineId: 'machine-a', path: '/different-repo' });
-        expect(hook.getCurrent()).toBeNull();
+        expect(hook.getCurrent().snapshot).toBeNull();
         await hook.unmount();
     });
 
-    it('refreshes the snapshot when a workspace destination regains focus', async () => {
-        const first = makeSnapshot({ fetchedAt: 99 });
-        const refreshed = makeSnapshot({ fetchedAt: 100, stashCount: 1 });
-        readCachedSnapshotForMachinePathMock.mockReturnValue(null);
-        readCachedWorktreesEnrichmentMock.mockReturnValue(null);
-        fetchSnapshotForMachinePathMock.mockReset()
-            .mockResolvedValueOnce(first)
-            .mockResolvedValueOnce(refreshed);
-        fetchWorktreesEnrichmentMock.mockResolvedValue(null);
-
-        const destination = createFocusFixture();
-        const hook = await renderHook(() => useNewSessionRepoScmSnapshot({
-            machineId: 'machine-a',
-            path: '/repo',
-        }), { wrapper: destination.Wrapper });
-        await vi.waitFor(() => expect(hook.getCurrent()).toEqual(first));
-        expect(fetchSnapshotForMachinePathMock).toHaveBeenCalledTimes(1);
-
-        destination.setFocused(false);
-        await hook.rerender();
-        expect(hook.getCurrent()).toEqual(first);
-        expect(fetchSnapshotForMachinePathMock).toHaveBeenCalledTimes(1);
-
-        destination.setFocused(true);
-        await hook.rerender();
-        await vi.waitFor(() => expect(hook.getCurrent()).toEqual(refreshed));
-        expect(fetchSnapshotForMachinePathMock).toHaveBeenCalledTimes(2);
-        await hook.unmount();
-    });
 });

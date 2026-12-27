@@ -809,7 +809,7 @@ function ProjectCheckoutPicker(props: Readonly<{
     const ownAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const anchorRef = props.controlled?.anchorRef ?? ownAnchorRef;
     const chipContext = useSessionAuthoringChipRenderContext(anchorRef);
-    const repoScmSnapshot = useNewSessionRepoScmSnapshot({
+    const { snapshot: repoScmSnapshot, refreshSnapshot } = useNewSessionRepoScmSnapshot({
         serverId: props.serverId,
         machineId: target.machineId,
         path: target.directory,
@@ -894,6 +894,7 @@ function ProjectCheckoutPicker(props: Readonly<{
                     currentUiContextCommandScope={scope === undefined ? undefined : `${scope}.checkout.list`}
                     open={open}
                     anchorRef={anchorRef}
+                    onOpen={refreshSnapshot}
                     rootStep={picker.rootStep}
                     selectedOptionId={picker.selectedOptionId}
                     onSelect={() => {
@@ -943,6 +944,7 @@ function ProjectCheckoutPicker(props: Readonly<{
                 currentUiContextCommandScope={scope === undefined ? undefined : `${scope}.checkout.list`}
                 open={open}
                 anchorRef={anchorRef}
+                onOpen={refreshSnapshot}
                 rootStep={picker.rootStep}
                 selectedOptionId={picker.selectedOptionId}
                 onSelect={() => {

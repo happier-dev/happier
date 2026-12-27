@@ -2266,7 +2266,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const [checkoutPickerOpen, setCheckoutPickerOpen] = React.useState(false);
     const [reviewedPromptLink, setReviewedPromptLink] = React.useState<typeof linkedPrompt>(null);
     const reviewingPullRequest = expandedPromptLink !== null && reviewedPromptLink === expandedPromptLink;
-    const repoScmSnapshot = useNewSessionRepoScmSnapshot({
+    const { snapshot: repoScmSnapshot, refreshSnapshot: refreshRepoScmSnapshot } = useNewSessionRepoScmSnapshot({
         serverId: targetServerId,
         machineId: backgroundDetailsReady ? selectedMachineId : null,
         path: selectedPath,
@@ -5320,6 +5320,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         initialTriggers,
         onInitialTriggersChange: setInitialTriggers,
         repoScmSnapshot: cloudSelected ? null : repoScmSnapshot,
+        refreshRepoScmSnapshot,
         checkoutChipModel,
         organizationPlacementActionChips: organizationPlacementState.actionChips,
         sessionAccess: accessDraftState.chip,

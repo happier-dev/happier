@@ -1,5 +1,4 @@
 import * as React from "react";
-import { DestinationInstanceContext } from "@/components/appShell/workspace/destinationInstanceContext";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushHookEffects, renderHook } from "@/dev/testkit";
 
@@ -190,24 +189,11 @@ describe("W79 UI new-session & sandbox picker cost contracts", () => {
         await hook.unmount();
     });
 
-    it("useNewSessionRepoScmSnapshot fetches once (not twice) on mount, path change and destination refocus", async () => {
+    it("useNewSessionRepoScmSnapshot fetches once on mount and each path change", async () => {
         mocks.readCachedSnapshotForMachinePath.mockReturnValue(null);
         mocks.readCachedWorktreesEnrichment.mockReturnValue(null);
         mocks.fetchSnapshotForMachinePath.mockResolvedValue(null);
         mocks.fetchWorktreesEnrichment.mockResolvedValue(null);
-
-        let focused = true;
-        const isFocused = () => focused;
-        function Wrapper({ children }: React.PropsWithChildren) {
-            return <DestinationInstanceContext.Provider value={{
-                tabId: "new-session",
-                ref: { kind: "newSession", params: {} },
-                pathname: "/new",
-                focused,
-                visible: true,
-                isFocused,
-            }}>{children}</DestinationInstanceContext.Provider>;
-        }
 
         const hook = await renderHook(
             (props: { path: string }) =>
@@ -217,11 +203,10 @@ describe("W79 UI new-session & sandbox picker cost contracts", () => {
                     path: props.path,
                     enabled: true,
                 }),
-            { initialProps: { path: "/repo-a" }, wrapper: Wrapper },
+            { initialProps: { path: "/repo-a" } },
         );
         await flushHookEffects();
 
-        // The focused destination also activates the refresh on mount.
         // The read is scheduled after the composer's first paint, so wait for it.
         await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(1));
 
@@ -229,15 +214,6 @@ describe("W79 UI new-session & sandbox picker cost contracts", () => {
         await hook.rerender({ path: "/repo-b" });
         await flushHookEffects();
         await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(2));
-
-        // Genuine screen refocus later still refreshes (+1).
-        focused = false;
-        await hook.rerender();
-        expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(2);
-        focused = true;
-        await hook.rerender();
-        await flushHookEffects();
-        await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(3));
 
         await hook.unmount();
     });

@@ -50,6 +50,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     selectedMachineSpawnReadiness?: MachineSpawnReadiness | null;
     selectedMachineManagedPresence?: MachineManagedPresence | null;
     repoScmSnapshot: ScmWorkingSnapshot | null;
+    refreshRepoScmSnapshot?: () => void;
     checkoutChipModel: NewSessionCheckoutChipModel;
     checkoutPickerOpen: boolean;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -232,6 +233,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
 
     const checkoutActionChip = useNewSessionCheckoutActionChip({
         repoScmSnapshot: params.repoScmSnapshot,
+        refreshRepoScmSnapshot: params.refreshRepoScmSnapshot,
         checkoutChipModel: params.checkoutChipModel,
         checkoutPickerOpen: params.checkoutPickerOpen,
         setCheckoutPickerOpen: params.setCheckoutPickerOpen,

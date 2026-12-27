@@ -147,7 +147,7 @@ describe("W82-S4 zero-RPC optimistic New-Session composer shell cost contracts",
       serverId: "server-1", machineId: "m-1", path: "/repo", enabled: true,
     }));
     // Cached chip data visible immediately on frame 1 (0 flash!), 0 live RPCs!
-    expect(hook.getCurrent()).toBe(cached);
+    expect(hook.getCurrent().snapshot).toBe(cached);
     expect(scmMocks.fetchSnapshot).toHaveBeenCalledTimes(0);
 
     await raf.flushOneFrame();

@@ -538,6 +538,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                     return place(props.activeExtraCollapsedPopoverAnchor,
                         <AgentInputSelectionListPopover
                             open
+                            onOpen={popover.onOpen}
                             anchorRef={anchorRef}
                             rootStep={rootStep}
                             selectedOptionId={popover.selectedOptionId ?? null}

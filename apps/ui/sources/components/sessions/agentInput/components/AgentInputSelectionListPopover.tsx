@@ -21,6 +21,7 @@ const DEFAULT_TEST_ID = 'agent-input-selection-list-popover';
 export type AgentInputSelectionListPopoverProps = Readonly<{
     currentUiContextCommandScope?: string;
     open: boolean;
+    onOpen?: () => void;
     anchorRef: React.RefObject<any>;
     boundaryRef?: React.RefObject<any> | null;
     rootStep: SelectionListStep;
@@ -62,6 +63,11 @@ export type AgentInputSelectionListPopoverProps = Readonly<{
  * keyboard nav and break the cross-slide measurements.
  */
 export function AgentInputSelectionListPopover(props: AgentInputSelectionListPopoverProps): React.ReactElement {
+    const { open, onOpen } = props;
+    React.useEffect(() => {
+        if (open) onOpen?.();
+    }, [onOpen, open]);
+
     return (
         <AgentInputSelectionPopover
             open={props.open}
