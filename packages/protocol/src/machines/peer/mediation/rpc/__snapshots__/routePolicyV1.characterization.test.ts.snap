@@ -5826,6 +5826,21 @@ exports[`preserves every declared method and complete effective policy through d
   },
   {
     "agentMachineReach": "drive",
+    "method": "daemon.workflow.projectFiles.copy",
+    "ownerPacket": "PMS-5",
+    "rationale": "Copying Project files requires Home admission for the scheduled Run and its exact source installation.",
+    "routeClass": "server_required",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "auth",
+    "sharedMachineAccess": "custodian_only",
+  },
+  {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionCreation.prepare.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
