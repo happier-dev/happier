@@ -2,6 +2,7 @@ import {
     readStoredSessionMessages,
     type SessionMessagesStateLike,
 } from "@happier-dev/session-core/messages";
+import { readVoiceAgentTurnPayloadFromMeta } from '@happier-dev/protocol/messages/structured/voiceAgentTurnLocalId';
 import { storage } from '@/sync/domains/state/storage';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import { hasVoiceTranscriptNoteMeta } from './voiceTranscriptNoteMeta';
@@ -63,8 +64,11 @@ function resolveExactAssistantEntryId(
     for (const message of messages) {
         const record = readRecord(message);
         if (!record || !isAssistantTranscriptTurn(record)) continue;
+        // The computer writes a native answer under its own row id; the row names the output turn it belongs to.
+        const nativeTurn = readVoiceAgentTurnPayloadFromMeta(record.meta);
         const matchesProjectedIdentity = (
-            record.realID === assistantEntryId
+            (nativeTurn?.role === 'assistant' && nativeTurn.streamId === assistantEntryId)
+            || record.realID === assistantEntryId
             || record.localId === assistantEntryId
             || record.id === assistantEntryId
         );

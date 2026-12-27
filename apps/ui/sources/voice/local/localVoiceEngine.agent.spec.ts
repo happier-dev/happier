@@ -3027,6 +3027,101 @@ describe('local voice engine agent behavior', () => {
         }
     });
 
+    it.each([
+        { streamsSpeech: true, name: 'spoken piece by piece' },
+        { streamsSpeech: false, name: 'spoken in one go' },
+    ])('knows its own later words and marks exactly the interrupted answer: $name', async ({ streamsSpeech }) => {
+        const storage = await getStorage();
+        const { settings } = storage.getState();
+        const local = readLocalConversationVoiceSettings(settings.voice);
+        storage.__setState({ settings: { ...settings, voice: {
+            ...settings.voice, providerId: 'local_conversation', spokenReplies: 'always',
+            welcome: { ...settings.voice.welcome, enabled: false },
+            providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', stt: { ...local.stt, provider: 'device' },
+                handsFree: { ...local.handsFree, enabled: true, endpointing: { silenceMs: 0, minSpeechMs: 0 } },
+                tts: { ...local.tts, provider: 'device', autoSpeakReplies: true, bargeInEnabled: true },
+                streaming: { ...local.streaming, enabled: true, ttsEnabled: streamsSpeech },
+            } } },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const hear = (transcript: string) => emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 0.9 }] });
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        await localVoiceEngine.toggleLocalVoiceTurn(control);
+        await voiceAgentSessions.ensureRunning(control);
+        const { voiceConversationBindingResolver } = await import('@/voice/binding/VoiceConversationBindingResolver');
+        const { selectVoiceTranscriptEntriesForConversationSession } = await import('@/voice/transcript/voiceTranscriptSelectors');
+        const { expoSpeechStop } = await import('./localVoiceEngine.testHarness');
+        const conversation = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: control })!.conversationSessionId;
+        // The open Voice conversation demands its rows, as its page does.
+        const { registerSessionRealtimeTranscriptConsumer } = await import('@/sync/runtime/sessionRealtimeTranscriptConsumers');
+        let closeConversation = registerSessionRealtimeTranscriptConsumer(conversation);
+
+        const pieces = ['The weather today is sunny and warm.', 'Tomorrow the harbour opens early for visitors.'];
+        const answer = pieces.join(' ');
+        const streamId = 'stream-later-words';
+        // The computer writes the finished answer before it reports the end of the reply.
+        const writeAnswer = (id: string, text: string) => publishLocalVoiceAssistantMessage({
+            sessionId: conversation, id: `row-${id}`, localId: `${id}:assistant`, text,
+            meta: { sentFrom: 'voice_agent', source: 'cli', happier: { kind: 'voice_agent_turn.v1', payload: {
+                v: 1, epoch: 0, role: 'assistant', voiceAgentId: 'voice-agent', runId: 'run', streamId: id, ts: Date.now() } } },
+        });
+        const held = streamsSpeech ? pieces[1] : answer;
+        const heldStarted = createDeferred<void>();
+        let stopHeld = () => {};
+        expoSpeechSpeak.mockImplementation((text, options) => {
+            options.onStart?.();
+            if (text !== held) return options.onDone?.();
+            stopHeld = () => options.onStopped?.();
+            heldStarted.resolve();
+        });
+        expoSpeechStop.mockImplementation(() => stopHeld());
+        startTurnRpc.mockResolvedValueOnce({ streamId });
+        readTurnRpc.mockImplementationOnce(async () => {
+            await writeAnswer(streamId, answer);
+            return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, nextCursor: 3, done: true, events: [
+                ...pieces.map((text, seq) => ({ t: 'voice_output', output: { v: 1, kind: 'speech_segment', turnId: streamId, seq, segmentId: `${streamId}:${seq}`, text } })),
+                { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: 2, text: answer } },
+            ] });
+        });
+        const turn = localVoiceEngine.sendLocalVoiceAgentTextTurn(control, 'What is new?', {
+            localId: 'later-words-input', deliveryCommand: 'interrupt_and_send' });
+        const readClock = Date.now.bind(Date);
+        try {
+            await heldStarted.promise;
+            expect(localVoiceEngine.getLocalVoiceState().status).toBe('speaking');
+            vi.spyOn(Date, 'now').mockImplementation(() => readClock() + 5_000);
+            const turnsBefore = startTurnRpc.mock.calls.length;
+            const capturesBefore = speechRecStart.mock.calls.length;
+            hear('tomorrow the harbour opens early');
+            await vi.waitFor(() => expect(speechRecStart.mock.calls.length).toBeGreaterThan(capturesBefore));
+            expect(expoSpeechStop).not.toHaveBeenCalled();
+            expect(startTurnRpc).toHaveBeenCalledTimes(turnsBefore);
+            expect(localVoiceEngine.getLocalVoiceState().status).toBe('speaking');
+
+            await writeAnswer('stream-other', 'Another answer that nobody interrupted.');
+            startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: 'Calling her.' }));
+            const interruption = 'please cancel that and call my mother instead now';
+            hear(interruption);
+            await turn;
+            expect(expoSpeechStop).toHaveBeenCalled();
+            await vi.waitFor(() => expect(startTurnRpc).toHaveBeenCalledTimes(turnsBefore + 1));
+            expect(startTurnRpc.mock.lastCall?.[0].payload).toMatchObject({ message: expect.stringContaining(interruption) });
+            closeConversation();
+            closeConversation = registerSessionRealtimeTranscriptConsumer(conversation);
+            const answers = selectVoiceTranscriptEntriesForConversationSession(storage.getState(), conversation)
+                .filter(entry => entry.kind === 'assistant');
+            expect(answers.filter(entry => entry.interrupted).map(entry => entry.text)).toEqual([answer]);
+            expect(answers.map(entry => entry.text)).toContain('Another answer that nobody interrupted.');
+        } finally {
+            stopHeld();
+            await turn;
+            closeConversation();
+        }
+    });
+
     it('streams agent deltas into chunked device TTS playback when enabled', async () => {
         const storage = await getStorage();
         storage.__setState({

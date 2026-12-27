@@ -527,10 +527,11 @@ function noteAssistantFinalAvailable(assistantEntryId: string | null): void {
 function noteTtsStarted(
   ttsText: string | null | undefined,
   assistantEntryId: string | null = null,
+  startsReply = true,
 ): void {
   noteAssistantFinalAvailable(assistantEntryId);
-  ttsPlaybackClock.markStarted();
-  bargeInController.onTtsStarted(ttsText);
+  if (startsReply) ttsPlaybackClock.markStarted();
+  bargeInController.onTtsStarted(ttsText, startsReply);
 }
 
 function noteTtsStopped(): void {

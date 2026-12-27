@@ -86,9 +86,10 @@ export async function sendVoiceTextTurn(params: {
    * welcome speak. Without it both gates are inert for replies — harmless while
    * the loop is half-duplex (mic torn down during a reply), but a
    * self-interruption risk the moment full-duplex keeps the mic open over reply
-   * TTS.
+   * TTS. A reply spoken in pieces reports all its words so far with each piece;
+   * `startsReply` is true for the first one only.
    */
-  onTtsStarted?: (replyText: string, assistantEntryId: string | null) => void;
+  onTtsStarted?: (replyText: string, assistantEntryId: string | null, startsReply: boolean) => void;
   /**
    * Update the exact persisted assistant final bound to the active playback.
    * Streaming speech may begin before this identity exists.
@@ -268,29 +269,29 @@ async function dispatchVoiceTextTurn(
     }
   };
 
-  // Seed the barge-in echo guard + protected-head window once, at the reply's
-  // first transition to `speaking`, and clear it on every reply exit
-  // (success/abort/failure/interrupt). Seeding once (not per streamed chunk)
-  // keeps the protected head + the echo guard's AEC "just started" window
-  // anchored to the start of the reply rather than resetting on each chunk.
-  let ttsGuardSeeded = false;
+  // Seed the barge-in echo guard + protected-head window at the reply's first
+  // transition to `speaking`, and clear it on every reply exit
+  // (success/abort/failure/interrupt). Each later piece adds its words, so the
+  // guard knows everything spoken, while the protected head + the echo guard's
+  // AEC "just started" window stay anchored to the start of the reply.
+  let spokenReplyText = '';
   let currentAssistantEntryId: string | null = null;
   const noteAssistantFinal = (assistantEntryId: string | null) => {
     currentAssistantEntryId = normalizeNonEmptyString(assistantEntryId);
     params.onAssistantFinalAvailable?.(currentAssistantEntryId);
   };
   const seedReplyTtsGuard = (replyText: string, assistantEntryId?: string | null) => {
-    if (ttsGuardSeeded) return;
     const trimmed = replyText.trim();
     if (!trimmed) return;
     if (assistantEntryId !== undefined) noteAssistantFinal(assistantEntryId);
-    ttsGuardSeeded = true;
-    params.onTtsStarted?.(trimmed, currentAssistantEntryId);
+    const startsReply = !spokenReplyText;
+    spokenReplyText = startsReply ? trimmed : `${spokenReplyText} ${trimmed}`;
+    params.onTtsStarted?.(spokenReplyText, currentAssistantEntryId, startsReply);
   };
   const clearReplyTtsGuard = () => {
     noteAssistantFinal(null);
-    if (!ttsGuardSeeded) return;
-    ttsGuardSeeded = false;
+    if (!spokenReplyText) return;
+    spokenReplyText = '';
     params.onTtsStopped?.();
   };
 
@@ -310,6 +311,8 @@ async function dispatchVoiceTextTurn(
     try {
       throwIfAborted();
       let currentOutputTurnId: string | null = null;
+      // The turn whose accepted answer the computer writes itself; the row carries this id.
+      let nativeAnswerTurnId: string | null = null;
       let canonicalTurnFinalized = false;
       let canonicalTurnCancelled = false;
       let speakHandle: TtsSpeakHandle | null = null;
@@ -371,6 +374,7 @@ async function dispatchVoiceTextTurn(
       const beginOutputTurn = (turnId: string) => {
         if (currentOutputTurnId === turnId) return;
         currentOutputTurnId = turnId;
+        nativeAnswerTurnId = null;
         canonicalOutputTurnIds.add(turnId);
         canonicalTurnFinalized = false;
         canonicalTurnCancelled = false;
@@ -535,7 +539,14 @@ async function dispatchVoiceTextTurn(
         }
         if (finalAccepted && !canonicalTurnFinalized) {
           canonicalTurnFinalized = true;
-          await finalizeStreamedTurn();
+          if (!uiOwnsTranscriptProjection) nativeAnswerTurnId = event.turnId;
+          noteAssistantFinal(nativeAnswerTurnId);
+          try {
+            await finalizeStreamedTurn();
+          } finally {
+            // Its words are over: speech during the next step interrupts something else.
+            noteAssistantFinal(null);
+          }
         }
       };
 
@@ -545,9 +556,9 @@ async function dispatchVoiceTextTurn(
         assistantEntryId: string | null,
       ) => {
         if (!autoSpeak || !assistantText.trim()) return;
+        if (streamingSpeechEnabled && currentOutputTurnId && canonicalTurnFinalized) return;
         noteAssistantFinal(assistantEntryId);
         if (streamingSpeechEnabled && currentOutputTurnId) {
-          if (canonicalTurnFinalized) return;
           if (queuedChunkCount === 0) {
             queueSpokenChunk(toSpeechText(assistantText));
           }
@@ -600,7 +611,7 @@ async function dispatchVoiceTextTurn(
         },
         onAssistantTurn: async ({ assistantText, turnIndex }) => {
           throwIfAborted();
-          let assistantEntryId: string | null = null;
+          let assistantEntryId = nativeAnswerTurnId;
           if (projectedConversationSessionId && uiOwnsTranscriptProjection) {
             assistantEntryId = await persistVoiceConversationSpokenAssistantText({
               conversationSessionId: projectedConversationSessionId,

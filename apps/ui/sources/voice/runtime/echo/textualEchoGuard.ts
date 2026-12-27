@@ -102,8 +102,8 @@ export function resolveTextualEchoDecision(args: Readonly<{
 }
 
 export type TextualEchoGuard = Readonly<{
-    /** Record that the agent began speaking the given text. */
-    onTtsStarted: (ttsText: string | null | undefined) => void;
+    /** Record what the agent has spoken of its reply. A later piece keeps the time the reply started. */
+    onTtsStarted: (ttsText: string | null | undefined, startsReply?: boolean) => void;
     /** Record that the agent stopped speaking. */
     onTtsStopped: () => void;
     /** True if the candidate should be dropped as echo against the current TTS state. */
@@ -133,9 +133,9 @@ export function createTextualEchoGuard(deps: Readonly<{
     };
 
     return {
-        onTtsStarted: (text) => {
+        onTtsStarted: (text, startsReply = true) => {
             ttsText = normalizeInterruptionTranscript(text) || null;
-            ttsStartedAt = ttsText ? now() : null;
+            if (startsReply) ttsStartedAt = ttsText ? now() : null;
         },
         onTtsStopped: () => {
             ttsText = null;
