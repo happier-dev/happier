@@ -437,6 +437,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         readActiveTurnPermissionWitness: () => currentOperations.readActiveTurnPermissionWitness?.() ?? null,
         readActiveTurnInputId: () => currentOperations.readActiveTurnInputId?.() ?? null,
         readTurnStartingInputId: (turnId: string) => currentOperations.readTurnStartingInputId?.(turnId) ?? null,
+        readCurrentTurnAuthorityInput: () => currentOperations.readCurrentTurnAuthorityInput?.() ?? null,
         readActiveTurnAdmissionWitness: () => currentOperations.readActiveTurnAdmissionWitness?.() ?? null,
         beginTurnLifecycle() {
             currentOperations.beginTurnLifecycle();
@@ -682,8 +683,8 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             return await respondToPermission(requestId, approved);
         },
         ...(currentOperations.explicitTurnCancellationSupported === false ? { explicitTurnCancellationSupported: false } : {}),
-        async cancelTurn() {
-            await currentOperations.cancelTurn();
+        async cancelTurn(reason?: Parameters<PluginRuntimeHookOperations['cancelTurn']>[0]) {
+            await currentOperations.cancelTurn(reason);
         },
         readActiveTurnId: () => currentOperations.readActiveTurnId(),
         cancelTurnById: (turnId, onRequest) => currentOperations.cancelTurnById(turnId, onRequest),
