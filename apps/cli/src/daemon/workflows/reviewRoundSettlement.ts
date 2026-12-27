@@ -38,37 +38,37 @@ export async function settleWorkflowReviewRound(input: Readonly<{
   const original = ReviewRoundBindingV1Schema.safeParse(accepted.inputs.reviewRound);
   if (!original.success && !accepted.materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1)) return;
 
-  const invocations = await input.readInvocations();
-  let binding = original.success ? original.data : undefined;
-  let preparedSequence = -1n;
-  for (const invocation of invocations) {
-    if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
-      || invocation.execution.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) continue;
-    const prepared = getPreparedRoundSchema().safeParse(invocation.result);
-    const sequence = BigInt(invocation.sequence ?? '0');
-    if (prepared.success && sequence > preparedSequence) {
-      binding = prepared.data.reviewRound;
-      preparedSequence = sequence;
-    }
-  }
-  if (!binding) return;
-
-  const context = buildWorkflowActionContext({ ...accepted, runId, signal: input.signal }, input.requesterWorkAttributionV1);
-  const runs: ReviewRunReferenceV1[] = [{ kind: 'workflow', runId }];
-  const nativeRuns = new Set<string>();
-  for (const invocation of invocations) {
-    const execution = invocation.execution;
-    const machineId = invocation.workspace?.descriptor?.machineId;
-    if (!machineId || !execution) continue;
-    const actual = execution.kind === 'detached_run' ? [{ runId: execution.runId }]
-      : execution.kind === 'action' && execution.actionId === REVIEW_START_ACTION_ID_V1 ? execution.awaitedRuns ?? [] : [];
-    for (const run of actual) {
-      if (nativeRuns.has(run.runId)) continue;
-      nativeRuns.add(run.runId);
-      runs.push({ kind: 'execution', runId: run.runId, machineId });
-    }
-  }
   try {
+    const invocations = await input.readInvocations();
+    let binding = original.success ? original.data : undefined;
+    let preparedSequence = -1n;
+    for (const invocation of invocations) {
+      if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
+        || invocation.execution.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) continue;
+      const prepared = getPreparedRoundSchema().safeParse(invocation.result);
+      const sequence = BigInt(invocation.sequence ?? '0');
+      if (prepared.success && sequence > preparedSequence) {
+        binding = prepared.data.reviewRound;
+        preparedSequence = sequence;
+      }
+    }
+    if (!binding) return;
+
+    const context = buildWorkflowActionContext({ ...accepted, runId, signal: input.signal }, input.requesterWorkAttributionV1);
+    const runs: ReviewRunReferenceV1[] = [{ kind: 'workflow', runId }];
+    const nativeRuns = new Set<string>();
+    for (const invocation of invocations) {
+      const execution = invocation.execution;
+      const machineId = invocation.workspace?.descriptor?.machineId;
+      if (!machineId || !execution) continue;
+      const actual = execution.kind === 'detached_run' ? [{ runId: execution.runId }]
+        : execution.kind === 'action' && execution.actionId === REVIEW_START_ACTION_ID_V1 ? execution.awaitedRuns ?? [] : [];
+      for (const run of actual) {
+        if (nativeRuns.has(run.runId)) continue;
+        nativeRuns.add(run.runId);
+        runs.push({ kind: 'execution', runId: run.runId, machineId });
+      }
+    }
     const services = await input.resolveReviewServices?.(context);
     if (!services?.records) throw Object.assign(new Error('review_record_unavailable'), { code: 'review_record_unavailable' });
     let reviewerOutcomes: ReviewReviewerOutcomeV1[] | undefined;

@@ -1,3 +1,4 @@
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import type { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
@@ -14,19 +15,33 @@ import { createSessionReviewAnswerRunRef } from '@/agent/reviews/normalize/sessi
 import { normalizeParsedReviewContent } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
 import { parseTrailingJsonObject } from '@/agent/executionRuns/profiles/shared/parseTrailingJsonObject';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import type { StoredCredentials } from '@/persistence';
+import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
 import type { WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
+import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { readWorkflowSessionReplyFailureCode } from './stepExecution';
+
+type StepParams = Parameters<WorkflowStepExecutor>[0];
+type ReviewStepInput = Pick<StepParams['input'], 'values'>;
 
 /** Actual Session input correspondence supplied by the Session execution owner. */
 export type WorkflowSessionReviewInput = Readonly<{
-  params: Parameters<WorkflowStepExecutor>[0];
+  params: StepParams;
   sessionId: string;
   localInputId: string;
   rawText: string;
 }>;
 
+type RetainedWorkflowSessionReviewInput = Omit<WorkflowSessionReviewInput, 'params'> & Readonly<{
+  params: Pick<StepParams, 'runId' | 'originSessionId' | 'invocation' | 'invocationRecordId' | 'workspace'> & Readonly<{
+    step: Pick<StepParams['step'], 'id'>;
+    input: ReviewStepInput;
+  }>;
+}>;
+
 /** The Review round and reviewer an input was prepared for, when it is a reviewer's. */
-export function readWorkflowSessionReviewStep(input: Parameters<WorkflowStepExecutor>[0]['input']) {
+export function readWorkflowSessionReviewStep(input: ReviewStepInput) {
   const selection = input.values.map(value => ReviewSessionInputV1Schema.safeParse(value)).find(value => value.success);
   const prepared = input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value)).find(value => value.success);
   return selection?.success && prepared?.success ? { reviewerId: selection.data.reviewerId, prepared: prepared.data } : null;
@@ -34,7 +49,7 @@ export function readWorkflowSessionReviewStep(input: Parameters<WorkflowStepExec
 
 /** A terminal reviewer outcome is a Review receipt so sibling reviewers can finish. */
 export function projectWorkflowSessionReviewResult(
-  params: Parameters<WorkflowStepExecutor>[0],
+  params: Readonly<{ input: ReviewStepInput; signal?: AbortSignal }>,
   result: WorkflowStepExecutionResult,
 ): WorkflowStepExecutionResult {
   if (result.kind !== 'failed' && result.kind !== 'cancelled') return result;
@@ -55,8 +70,41 @@ export function projectWorkflowSessionReviewResult(
   };
 }
 
+/** Open the Review services and Session metadata for the retained reviewer input. */
+export async function materializeAuthorizedWorkflowSessionReview(
+  input: RetainedWorkflowSessionReviewInput,
+  context: ActionExecutorContext,
+  deps: Readonly<{
+    credentials: StoredCredentials;
+    serverId: string;
+    actionExecutor: Pick<RpcActionExecutor, 'execute'>;
+    resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
+  }>,
+): Promise<WorkflowStepExecutionResult> {
+  const services = await deps.resolveReviewServices?.(context);
+  if (!services?.comments) return { kind: 'failed', code: 'review_comment_persistence_unavailable' };
+  const owner = await resolveWorkflowAuthorizedSession({ credentials: deps.credentials,
+    sessionId: input.sessionId, machineId: input.params.workspace.machineId,
+    ...(context.signal ? { signal: context.signal } : {}) });
+  if (!owner) return { kind: 'failed', code: 'review_comment_session_unavailable' };
+  const agentId = resolveAgentIdFromSessionMetadata(owner.metadata);
+  if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
+  return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments,
+    workspace: { machineId: owner.machineId, path: input.params.workspace.directory }, agentId,
+    executeCapturedFile: async request => {
+      const result = await deps.actionExecutor.execute('scm.diff.file', request, context);
+      return result.ok ? result.result : null;
+    },
+    ...(services.records ? { reviewRecords: services.records } : {}),
+    executeCapturedComparison: async request => {
+      const result = await deps.actionExecutor.execute('scm.diffSummary.capture', request, context);
+      return result.ok ? result.result : null;
+    },
+    serverId: deps.serverId });
+}
+
 /** Publish Session-authored content through the same signed ReviewComment owner as native reviews. */
-export async function materializeWorkflowSessionReview(input: WorkflowSessionReviewInput & Readonly<{
+export async function materializeWorkflowSessionReview(input: RetainedWorkflowSessionReviewInput & Readonly<{
   context: ActionExecutorContext;
   comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
   reviewRecords?: ReviewRecordPortV1;

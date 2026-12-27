@@ -22,7 +22,6 @@ import {
   isWorkflowActionApprovalInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema, workflowAdmissionReviewIdV1, WorkflowRunObservationReservationResponseV1Schema,
 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
@@ -126,8 +125,7 @@ import {
   type WorkflowStepExecutor,
 } from './coordinator';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
-import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
-import { materializeWorkflowSessionReview } from './reviewSessionStep';
+import { materializeAuthorizedWorkflowSessionReview } from './reviewSessionStep';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
 import { bindAutomationWorkflowInputs, isWorkflowJsonObject, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
@@ -3932,26 +3930,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(action ? { action } : {}),
           materializeReview: async input => {
             const context = await detachedRunDeps.buildActionContext({ ...input.params, workDepth: accepted.workDepth });
-            const services = await params.execution.detachedRun.actionExecutor.resolveReviewServices?.(context);
-            if (!services?.comments) return { kind: 'failed', code: 'review_comment_persistence_unavailable' };
-            const owner = await resolveWorkflowAuthorizedSession({ credentials: params.execution.credentials,
-              sessionId: input.sessionId, machineId: input.params.workspace.machineId,
-              ...(context.signal ? { signal: context.signal } : {}) });
-            if (!owner) return { kind: 'failed', code: 'review_comment_session_unavailable' };
-            const agentId = resolveAgentIdFromSessionMetadata(owner.metadata);
-            if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
-            return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments,
-              workspace: { machineId: owner.machineId, path: input.params.workspace.directory }, agentId,
-              executeCapturedFile: async request => {
-                const result = await params.execution.detachedRun.actionExecutor.execute('scm.diff.file', request, context);
-                return result.ok ? result.result : null;
-              },
-              ...(services.records ? { reviewRecords: services.records } : {}),
-              executeCapturedComparison: async request => {
-                const result = await params.execution.detachedRun.actionExecutor.execute('scm.diffSummary.capture', request, context);
-                return result.ok ? result.result : null;
-              },
-              serverId: params.execution.serverIdentityId ?? params.execution.serverId });
+            return await materializeAuthorizedWorkflowSessionReview(input, context, {
+              credentials: params.execution.credentials,
+              actionExecutor: params.execution.detachedRun.actionExecutor,
+              resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
+              serverId: params.execution.serverIdentityId ?? params.execution.serverId,
+            });
           },
           ...(params.execution.sessionInput ? { sessionInput: params.execution.sessionInput } : {}),
           ...(params.execution.originSessionInput ? { originSessionInput: params.execution.originSessionInput } : {}),

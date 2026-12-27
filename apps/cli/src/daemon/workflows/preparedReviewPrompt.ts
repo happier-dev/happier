@@ -7,8 +7,14 @@ import { describeEarlierReviewFindings } from '../../agent/reviews/prompt/earlie
 
 type ReviewFile = ScmComparison['inventory']['files'][number];
 
-const promptBytes = (text: string) => Buffer.byteLength(
+const framedBytes = (text: string) => Buffer.byteLength(
   renderDiscussionContextBlockV1([{ kind: 'host_reference_metadata', text }]), 'utf8');
+const emptyFrameBytes = framedBytes('');
+const promptBytes = (text: string) => framedBytes(text) - emptyFrameBytes;
+const sectionSeparator = '\n\n';
+const pathSeparator = ', ';
+const omissionNotice = (paths: string) =>
+  `Changes not shown here: ${paths}. Read them by comparing the before and after revisions in the repository folder. If you can't, say so and return a partial review.`;
 
 function describeFile(file: ReviewFile): string {
   const lines = file.linesAdded === undefined || file.linesRemoved === undefined ? '' : `, +${file.linesAdded} -${file.linesRemoved}`;
@@ -44,21 +50,28 @@ export function describePreparedReviewForPrompt(value: unknown, reservedBytes = 
     ...(comparison.inventory.reasons.length ? ['', ...comparison.inventory.reasons] : []),
     ...(earlierFindings.length ? ['', ...describeEarlierReviewFindings(earlierFindings)] : []),
   ].join('\n');
+  const missing = selected.filter(path => !indexed.has(path));
+  const omitted = new Set(files.filter(file => inScope.has(file.path)));
+  const omittedPaths = () => [...missing, ...Array.from(omitted, file => file.path)];
+  const noticeBytes = promptBytes(sectionSeparator + omissionNotice(''));
+  const allOmitted = omittedPaths();
   let remaining = MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES - reservedBytes - promptBytes(head);
+  if (allOmitted.length) remaining -= promptBytes(sectionSeparator + omissionNotice(allOmitted.join(pathSeparator)));
+
   const changes: string[] = [];
-  const omitted = selected.filter(path => !indexed.has(path));
-  for (const file of files) {
-    if (!inScope.has(file.path)) continue;
+  // Trade each reserved path (or the final notice) for the complete, encoded patch section.
+  for (const file of omitted) {
     const diff = file.evidence.unifiedDiff;
-    const section = diff ? `Changes in ${file.path}:\n${diff}` : null;
-    const bytes = section ? promptBytes(section) : 0;
-    // The names of what is left out need room too.
-    if (section && bytes + promptBytes(file.path) <= remaining) {
-      changes.push(section);
-      remaining -= bytes;
-    } else omitted.push(file.path);
+    if (!diff) continue;
+    const section = `Changes in ${file.path}:\n${diff}`;
+    const releasedBytes = promptBytes(file.path)
+      + (missing.length + omitted.size === 1 ? noticeBytes : promptBytes(pathSeparator));
+    const cost = promptBytes(sectionSeparator + section) - releasedBytes;
+    if (cost > remaining) continue;
+    changes.push(section);
+    omitted.delete(file);
+    remaining -= cost;
   }
-  return [head, ...changes,
-    ...(omitted.length ? [`Changes not shown here: ${omitted.join(', ')}. Read them by comparing the before and after revisions in the repository folder. If you can't, say so and return a partial review.`] : []),
-  ].join('\n\n');
+  const paths = omittedPaths();
+  return [head, ...changes, ...(paths.length ? [omissionNotice(paths.join(pathSeparator))] : [])].join(sectionSeparator);
 }

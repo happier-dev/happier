@@ -30,11 +30,16 @@ import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION
 import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { materializeAuthorizedWorkflowSessionReview, projectWorkflowSessionReviewResult, readWorkflowSessionReviewStep } from './reviewSessionStep';
 import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, workflowMayHaveRetainedPaidWork,
   WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
 
 type WorkflowReviewSettlementContext = Pick<Parameters<typeof settleWorkflowReviewRound>[0],
   'resolveReviewServices' | 'requesterWorkAttributionV1'>;
+
+type WorkflowSessionReviewRecoveryContext = WorkflowReviewSettlementContext & Readonly<{
+  sessionReview?: Omit<Parameters<typeof materializeAuthorizedWorkflowSessionReview>[2], 'resolveReviewServices'>;
+}>;
 
 function hasActiveWorkflowRunCustody(run: WorkflowRunSummaryV1): boolean {
   return !isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState === 'pending';
@@ -149,7 +154,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
   retryFailedPublications?: boolean;
-} & (
+} & WorkflowSessionReviewRecoveryContext & (
   | Readonly<{ parentAttempt: number; expectedRevision?: never }>
   | Readonly<{ expectedRevision: number; parentAttempt?: number }>
 )>): WorkflowInvocationRecoveryFactWriter {
@@ -355,7 +360,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       }
     }
     const step = resolved?.leaf;
-    if (!step || (step.kind !== 'step' && step.kind !== 'action')) return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
+    if (!resolved || !step || (step.kind !== 'step' && step.kind !== 'action')) return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
     const execution = observation.execution ?? invocation.progress.execution;
     if (step.kind === 'action') {
       const consent = readWorkflowProjectSetupConsentHold(step.actionId, observation.result);
@@ -371,12 +376,47 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       const validated = validateExecutionRunProfileResult(value, { kind: 'json', schema });
       return validated.ok ? { ...observation, result: validated.value } : { kind: 'failed', code: 'schema_mismatch' };
     }
-    const value = step.pauseForReview && invocation.progress.review?.resultSource?.kind === 'published'
-      && invocation.progress.result !== undefined
-      ? { encoding: 'typed' as const, value: invocation.progress.result }
+    const published = step.pauseForReview && invocation.progress.review?.resultSource?.kind === 'published'
+      ? invocation.progress.result : undefined;
+    let value = published !== undefined
+      ? { encoding: 'typed' as const, value: published }
       : execution?.kind === 'session' || execution?.kind === 'session_ready'
       ? typeof observation.result === 'string' ? { encoding: 'raw_text' as const, value: observation.result } : null
       : execution?.kind === 'detached_run' ? { encoding: 'typed' as const, value: observation.result } : null;
+    const authored = invocation.progress.input;
+    const input = { values: isWorkflowJsonObject(authored) && Array.isArray(authored.input) ? authored.input : [] };
+    if (published === undefined && execution?.kind === 'session' && readWorkflowSessionReviewStep(input)) {
+      const accepted = await readAcceptedSnapshot();
+      const workspace = invocation.progress.workspace?.descriptor;
+      if (!params.sessionReview || !accepted || !workspace) {
+        return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
+      }
+      const { id: runId, origin } = params.run;
+      const invocationRecordId = invocation.index.id;
+      const context = buildWorkflowActionContext({ ...accepted, runId, sourceKey: resolved.sourceKey,
+        workspace, invocationRecordId,
+        ...(origin.kind === 'automation' && origin.cause ? { automationCause: origin.cause } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      }, params.requesterWorkAttributionV1);
+      params.signal?.throwIfAborted();
+      // The reply stays in its Session: while the Review can't be reached, the step stays open for the next recovery.
+      const materialized = await materializeAuthorizedWorkflowSessionReview({
+        params: { input, workspace, step, runId, invocationRecordId, invocation: invocation.progress,
+          ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}) },
+        sessionId: execution.sessionId, localInputId: execution.localInputId,
+        rawText: typeof observation.result === 'string' ? observation.result : '',
+      }, context, { ...params.sessionReview, resolveReviewServices: params.resolveReviewServices }).catch((error: unknown) => {
+        params.signal?.throwIfAborted();
+        logger.warn('[workflowRecovery] Review unavailable; the reviewer step remains open', { runId, error });
+        return null;
+      });
+      if (!materialized || (materialized.kind === 'failed' && materialized.code === 'review_comment_persistence_unavailable')) {
+        return { kind: 'unresolved', code: 'review_comment_persistence_unavailable' };
+      }
+      const receipt = projectWorkflowSessionReviewResult({ input, ...(params.signal ? { signal: params.signal } : {}) }, materialized);
+      if (receipt.kind !== 'completed') return receipt;
+      value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
+    }
     const decoded = value ? decodeWorkflowStepResultObservation(step, value) : null;
     return decoded?.ok ? { ...observation, result: decoded.value }
       : { kind: 'failed', code: value?.encoding === 'raw_text'
@@ -678,7 +718,7 @@ async function recoverInvocationCustody(params: Readonly<{
   onInvocationSettled?: RecoveredInvocationPublisher;
   paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onCompletionPending?: (index: WorkflowRunInvocationIndexV1, wait: () => Promise<void>) => void;
-}> & WorkflowReviewSettlementContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
+}> & WorkflowSessionReviewRecoveryContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
   const reconciled: ReconciledInvocationTransition[] = [];
   let allResolved = true;
   let cancellationRequested = false;
@@ -867,6 +907,10 @@ async function recoverInvocationCustody(params: Readonly<{
       const transition = await commitObservation(invocation, observed, {
         deferRootRefresh: true,
         ...(preResolvedActionLeaf !== undefined ? { preResolvedLeaf: preResolvedActionLeaf } : {}),
+      }).catch((error: unknown) => {
+        // One step that can't be settled yet stays open and doesn't hold up the other Runs of this pass.
+        if (!(error instanceof Error && 'code' in error && error.code === 'workflow_outcome_unresolved')) throw error;
+        return null;
       });
       if (!transition) {
         allResolved = false;
@@ -1066,7 +1110,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
-}> & WorkflowReviewSettlementContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
+}> & WorkflowSessionReviewRecoveryContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
   let inFlight: Promise<ReadonlyMap<string, WorkflowReviewSettlementFailure>> | null = null;
   const requestedRecovery = new Map<string | undefined, Readonly<{ trigger: WorkflowRecoveryTrigger; signal?: AbortSignal }>>();
   const completionWaits = new Set<string>();
@@ -1105,6 +1149,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       reconcileInvocation: params.reconcileInvocation, ...(signal ? { signal } : {}),
       ...(params.paidWorkActionExecutor ? { paidWorkActionExecutor: params.paidWorkActionExecutor } : {}),
       resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
+      ...(params.sessionReview ? { sessionReview: params.sessionReview } : {}),
       ...(params.onReviewEntered ? { onReviewEntered: params.onReviewEntered } : {}),
       ...(params.onInvocationSettled ? { onInvocationSettled: params.onInvocationSettled } : {}),
       onCompletionPending: (index, wait) => {

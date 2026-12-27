@@ -26,3 +26,25 @@ it('names changes that do not fit a reviewer input and keeps the round the host 
   expect(input.text).toContain('Changes not shown here: large.ts');
   expect(input.values).toEqual([prepared]);
 });
+
+it('keeps a near-limit patch whole alongside the omitted paths and checkout instructions', async () => {
+  const maxBytes = MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES;
+  const omitted = Array.from({ length: 12 }, (_, index) =>
+    file(`src/${'nested/'.repeat(12)}file-${index}.ts`, '<'.repeat(maxBytes / 2)));
+  const patchHead = '@@ -0,0 +1 @@\n+';
+  const patchTail = '\n+export const complete = true;\n';
+  const baseline = await materialize(prepare([file('included.ts', patchHead + patchTail), ...omitted]));
+  const body = 'a'.repeat(maxBytes - Buffer.byteLength(baseline.text, 'utf8') - 32);
+  const input = await materialize(prepare([
+    file('included.ts', patchHead + body + patchTail),
+    ...omitted.slice(0, -1),
+    file(omitted.at(-1)!.path, patchHead + 'b'.repeat(96) + '\n'),
+  ]));
+
+  expect(Buffer.byteLength(input.text, 'utf8')).toBeLessThanOrEqual(maxBytes);
+  expect(input.text.includes(`Changes in included.ts:\\n${patchHead.replace('\n', '\\n')}${body}`)).toBe(true);
+  expect(input.text).toContain('+export const complete = true;');
+  expect(input.text).toContain(`Changes not shown here: ${omitted.map(entry => entry.path).join(', ')}`);
+  expect(input.text).toContain('comparing the before and after revisions in the repository folder');
+  expect(input.text).toContain('return a partial review');
+});

@@ -832,6 +832,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         serverIdentityId: input.serverIdentityId,
         storage,
         paidWorkActionExecutor: actionExecutor,
+        sessionReview: { credentials: params.credentials, serverId: input.serverIdentityId ?? serverId, actionExecutor },
         resolveReviewServices: async context => {
           const caller = context?.actionCaller;
           const hasAdmittedRequester = context?.externalActionExecutionAuthorization || context?.actionRequestAttributionV1
