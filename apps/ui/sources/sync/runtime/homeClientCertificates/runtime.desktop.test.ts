@@ -6,6 +6,9 @@ import { createDesktopHostInternals, desktopHttpFrame } from '@/dev/testkit/harn
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 
+// Keep the interactive modal renderer outside this native HTTP boundary test.
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
 const origin = 'https://managed.example.test:8443';
 const endpoint = `${origin}/home`;
 const policy = JSON.stringify({
@@ -202,6 +205,10 @@ describe('Tauri managed Home certificate transport', () => {
                 loginWithCredentials,
                 returnTo: '/',
             })).resolves.toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+            expect(host.calls.filter(call => call.command === 'desktop_http_fetch'
+                && (call.args.clientConfig as { url: string }).url === `${endpoint}/v1/auth/mtls`).map(call => call.args.clientConfig)).toEqual([
+                expect.objectContaining({ method: 'POST', certificateLease: 'native-lease', maxRedirections: 0 }),
+            ]);
             expect(loginWithCredentials).not.toHaveBeenCalled();
             expect(host.calls.some(call => call.command === 'plugin:opener|open_url')).toBe(false);
         } finally {
