@@ -41,7 +41,7 @@ import { backupSourceTitle, managedDatabaseTitle } from './databasePresentation'
 import { DeploymentRestoreMysqlDestinationV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentUiRestoreInput } from './deploymentActions';
 import { readDeploymentActionError, readDeploymentInventoryFailure } from './deploymentActionOutcome';
-import { formatDeploymentBackupExcludedSchemas, presentDeploymentRestoreReceiptGuidance, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { deploymentActionRefusalRemedy, formatDeploymentBackupExcludedSchemas, presentDeploymentRestoreReceiptGuidance, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import {
   isDeploymentRestoreCheckStale,
   readDeploymentRestorePreparation,
@@ -472,6 +472,10 @@ function DeploymentRestoreSheet(
       ? { label, onPress: () => { onClose(); open(); } } : undefined };
   };
   const refusalRecovery = openableRecovery(refusal?.failure);
+  const refusalPresentation = refusal ? presentActionFailureOutcome(refusal.failure ?? {
+    errorCode: refusal.code,
+    error: refusal.code,
+  }, 'deployment', deploymentActionRefusalRemedy(refusal.code)) : null;
   if (step.kind === 'choose') {
     const loadFailure = choices.status === 'failed' ? choices.failure : null;
     const loadRecovery = openableRecovery(loadFailure);
@@ -665,11 +669,11 @@ function DeploymentRestoreSheet(
                   ? t('projects.deployments.restoreBackupUnusable')
                   : t('projects.deployments.restoreRefused')
             }
-            reason={preflightRecovery?.remedy ?? refusalRecovery?.remedy}
+            reason={preflightRecovery?.remedy ?? refusalRecovery?.remedy ?? refusalPresentation?.reason ?? undefined}
             action={refusalRecovery?.action}
             diagnosticCode={refusal.code}
-            diagnosticDetail={refusal.failure ? presentActionFailureOutcome(refusal.failure, 'deployment')
-              .technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') : undefined}
+            diagnosticDetail={refusal.failure ? refusalPresentation?.technicalDetails
+              .map(line => `${line.label}: ${line.value}`).join('\n') : undefined}
           />
         ) : null}
         {setChrome ? null : footer}

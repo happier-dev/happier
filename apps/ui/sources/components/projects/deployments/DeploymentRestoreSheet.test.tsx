@@ -969,6 +969,21 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(summary).not.toContain('pg_restore:');
   });
 
+  it('shows the typed restore refusal before opening Technical details', async () => {
+    const view = await renderRestore(() => ({ ok: false, errorCode: 'secret_missing' }));
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      const choice = `project-deployments.restore.choice.${snapshotId}`;
+      await view.until(choice);
+      await view.screen.pressByTestIdAsync(choice);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.refused');
+      expect(view.screen.getTextContent()).toContain('A required secret is missing');
+    } finally { view.dispose(); }
+  });
+
   it('says that the place holds no backups any more, and leads to the backup setup', async () => {
     const recovery = vi.fn();
     const view = await renderRestore(() => ({ ok: false, errorCode: 'backup_repository_missing' }), 'postgres', recovery);
