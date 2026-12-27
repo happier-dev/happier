@@ -85,6 +85,11 @@ vi.mock('../../../../../server/sources/storage/db', async () => {
     const { createMachineAdmissionPersistenceBoundary } = await import('../../../../../server/sources/app/api/testkit/machineAdmissionPersistenceBoundary');
     return { db: createMachineAdmissionPersistenceBoundary(() => home.accountId).db };
 });
+vi.mock('../../../../../server/sources/storage/prisma', async importOriginal => {
+    const sqlite = await importOriginal<typeof import('../../../../../server/sources/storage/prisma')>();
+    const { db } = await import('../../../../../server/sources/storage/db');
+    return { ...sqlite, withSqliteReadSnapshot: db.$transaction };
+});
 
 // Network boundaries only: the machine RPC transport (daemon discovery) and the viewer relay socket.
 const boundary = vi.hoisted(() => ({
