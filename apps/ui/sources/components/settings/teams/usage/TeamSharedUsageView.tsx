@@ -176,7 +176,7 @@ export function TeamSharedUsageAgentMix(props: TeamUsagePeople & Readonly<{
         // An Agent whose amount is unknown is named beside the bar, which would otherwise look complete.
         const missing = unknown.length > 0 ? `${unknown.map((agent) => usageAgentTitle(agent.agentId, agent.label)).join(', ')}: ${t('common.unavailable')}` : null;
         const note = missing ?? (total > 0 ? null : figure.value === null ? t('common.unavailable')
-          : usage.totals.eventCount === 0 && figure.bound === 'exact' ? t('teams.usage.shared.nothingUsed') : memberAmount(usage, metric));
+          : usage.totals.eventCount === 0 && figure.value === 0 && figure.bound === 'exact' ? t('teams.usage.shared.nothingUsed') : memberAmount(usage, metric));
         const spoken = parts.map((part) => `${usageAgentTitle(part.agentId, part.label)} ${formatTeamSharedUsageAmount(part.value, metric, figure.currency)}`);
         return (
           <View key={accountId} style={styles.mixRow} accessible accessibilityLabel={[people.name(accountId), ...spoken, ...(note ? [note] : [])].join(', ')}>

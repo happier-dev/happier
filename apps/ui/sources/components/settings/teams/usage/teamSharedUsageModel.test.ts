@@ -42,6 +42,32 @@ describe('what a Team shares, added up', () => {
     expect(readTeamSharedUsageFigure(usages([member({ accountId: 'di', days: [] })]), 'cost')).toMatchObject({ value: 0, bound: 'exact' });
   });
 
+  it('counts a charge once when it settles on a day without new work', () => {
+    const ada = member({ accountId: 'ada', days: [3, 1.25, null] });
+    const [workDay, chargeDay] = ada.usage!.days;
+    const noTokens = { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+    const settled = { ...ada, usage: { ...ada.usage!, days: [workDay!, { ...chargeDay!, eventCount: 0, tokens: noTokens }] } };
+    expect(series([settled])[0]!.points.map((point) => point.y)).toEqual([3, 1.25, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(addTeamSharedUsageAmounts(settled.usage.days, 'cost')).toMatchObject({ value: 4.25, bound: 'exact', costKind: 'estimated' });
+    expect(readTeamSharedUsageFigure([settled.usage], 'cost').value).toBe(4.25);
+    // A period that holds only the charge, from a source that nothing else is known about.
+    const onlyCharge = { ...settled.usage, days: settled.usage.days.slice(1), totals: { ...settled.usage.totals, ...settled.usage.days[1]! },
+      coverage: { ...settled.usage.coverage, status: 'unknown' as const, reasons: ['unknown_source' as const] } };
+    expect(readTeamSharedUsageFigure([onlyCharge], 'cost')).toMatchObject({ value: 1.25, bound: 'partial' });
+    const unpricedWork = { ...settled, usage: { ...settled.usage, days: settled.usage.days.map((day) => day.eventCount === 0 ? day
+      : { ...day, cost: { ...day.cost, estimatedUsd: null, reportedUsd: null } }) } };
+    expect(teamSharedUsageUnpricedBuckets([unpricedWork], { ...range, granularity: 'week' })).toEqual([]);
+  });
+
+  it('calls a recorded amount partial when nothing says how complete its source is', () => {
+    const complete = member({ accountId: 'ada', days: [3] });
+    const report = member({ accountId: 'bo', days: [2], coverage: { status: 'unknown', reasons: ['unknown_source'] } });
+    for (const metric of ['tokens', 'cost'] as const) {
+      expect(readTeamSharedUsageFigure(usages([report]), metric)).toMatchObject({ value: metric === 'cost' ? 2 : 200_000, bound: 'partial' });
+      expect(readTeamSharedUsageFigure(usages([complete, report]), metric)).toMatchObject({ value: metric === 'cost' ? 5 : 500_000, bound: 'partial' });
+    }
+  });
+
   it('puts who shares first, the largest amount leading, and keeps the Home’s order for the rest', () => {
     const rows = [member({ accountId: 'none-1' }), member({ accountId: 'small', days: [1] }), member({ accountId: 'none-2' }), member({ accountId: 'large', days: [9] })];
     expect(orderTeamSharedUsageMembers(rows, 'cost').map((row) => row.accountId)).toEqual(['large', 'small', 'none-1', 'none-2']);

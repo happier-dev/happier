@@ -74,13 +74,15 @@ describe('Team usage budget notices', () => {
         await sendDueTeamUsageBudgetNotices(env, at('2026-09-04'));
         expect(await everybody(team)).toEqual([['member', 'team'], ['member', 'team'], ['self'], []]);
         const [own] = await noticesOf(team.ada.id);
-        expect(own).toMatchObject({ source: { kind: 'host', topic: 'team_usage_budget' }, type: 'update', title: 'You are over your budget in Orchard',
+        expect(own).toMatchObject({ source: { kind: 'host', topic: 'team_usage_budget' }, type: 'update',
+            // Usage reported live does not say whether older use is missing.
+            title: 'You are over your budget in Orchard. Usage history is incomplete.',
             teamUsageBudget: { teamId: team.teamId, teamName: 'Orchard', about: 'self', month: '2026-09', monthlyUsd: 30 } });
         // A plain member learns their own amount and never the Team's.
         // The Team's id is random and may contain any digits.
         expect(JSON.stringify(own).replaceAll(team.teamId, '')).not.toContain('40');
         expect((await noticesOf(team.owner.id)).find(notice => notice.teamUsageBudget?.about === 'member')).toMatchObject({
-            title: 'Ada is over their budget in Orchard', teamUsageBudget: { memberName: 'Ada', monthlyUsd: 30 } });
+            title: 'Ada is over their budget in Orchard. Usage history is incomplete.', teamUsageBudget: { memberName: 'Ada', monthlyUsd: 30 } });
     });
 
     it('says only that a budget is used up in a Team that asks for its own sign-in, once per person', async () => {

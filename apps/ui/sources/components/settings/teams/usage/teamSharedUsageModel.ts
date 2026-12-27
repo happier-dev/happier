@@ -1,5 +1,5 @@
 import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, hasTeamSharedUsageEvidenceV1, prepareTeamSharedUsageCoverageV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
+import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, hasTeamSharedUsageCostV1, hasTeamSharedUsageEvidenceV1, prepareTeamSharedUsageCoverageV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageSessionTitlesV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import type { TeamSharedUsageMemberV1, TeamSharedUsageV1, TeamUsageSharingLevelV1, TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
@@ -120,7 +120,7 @@ export function orderTeamSharedUsageMembers(members: readonly TeamSharedUsageMem
 export function teamSharedUsageUnpricedBuckets(members: readonly TeamSharedUsageMemberV1[], range: UsageCalendarRange): readonly string[] {
   const priced = new Map<string, boolean>();
   for (const day of members.filter(isSharingMember).flatMap(({ usage }) => usage.days)) {
-    if (day.eventCount === 0) continue;
+    if (!hasTeamSharedUsageCostV1(day)) continue;
     const id = String(resolveUsageBucketBounds(range.granularity, day.bucketStartMs, range.timeZoneOffsetMinutes).bucketStartMs);
     priced.set(id, priced.get(id) === true || projectUsageCostBucket(day.cost, 'auto').amountUsd !== null);
   }
@@ -146,7 +146,7 @@ export function teamSharedUsageSeries(input: Readonly<{
       buckets.set(bucketStartMs, {
         timestamp: bucketStartMs / 1000,
         tokens: addUsageMeasurements(earlier?.tokens ?? null, day.eventCount === 0 ? 0 : resolveUsageMeasuredTokens(day.tokens).total),
-        cost: addUsageMeasurements(earlier?.cost ?? null, day.eventCount === 0 ? 0 : projectUsageCostBucket(day.cost, 'auto').amountUsd),
+        cost: addUsageMeasurements(earlier?.cost ?? null, hasTeamSharedUsageCostV1(day) ? projectUsageCostBucket(day.cost, 'auto').amountUsd : 0),
         reportCount: (earlier?.reportCount ?? 0) + day.eventCount,
       });
     }
