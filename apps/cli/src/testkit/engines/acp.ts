@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
+import { RequestError } from '@agentclientprotocol/sdk/unstable';
 
 import { PLUGIN_MANIFEST as DEVIN_MANIFEST } from '../../../../../packages/plugins/devin/src/manifest';
 import { createDevinCloudRuntime } from '../../../../../packages/plugins/devin/src/agent/cloud/runtime';
@@ -307,7 +308,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
                 write(socket, { id: promptId, result: { stopReason: 'cancelled' } });
                 // The response to this request confirms the client has read the preceding reply.
                 const id = `flush-${promptId}`;
-                const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
+                const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve,
+                  reject(error) {
+                    // ACP acknowledges the barrier by rejecting the unknown fixture method.
+                    if ('code' in error && error.code === RequestError.methodNotFound().code) resolve();
+                    else reject(error);
+                  },
+                }));
                 write(socket, { id, method: '_fixture/flush', params: {} });
                 await flushed;
               });
