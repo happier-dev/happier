@@ -2775,7 +2775,9 @@ describe('Environment Telemetry capability views', () => {
     const hostedCalls: ReturnType<typeof HostedAnalyticsQueryInputV1Schema.parse>[] = [];
     let eventName = 'signup';
     let receiveBatch: () => void = () => { throw new Error('The active Product view did not subscribe'); };
-    const subscribe: typeof observeHostedChanges = (address, onChanged) => {
+    let watchResult: Parameters<typeof observeHostedChanges>[2];
+    const subscribe: typeof observeHostedChanges = (address, onChanged, onWatchResult) => {
+      watchResult = onWatchResult;
       expect(address.lifetime.scope).toEqual(scope);
       expect(address).toMatchObject({ serverId: homeIdentity, environmentId: hostedDetail.environment.id });
       receiveBatch = onChanged;
@@ -3011,6 +3013,13 @@ describe('Environment Telemetry capability views', () => {
       expect(hostedCalls.filter(call => call.operation === 'overview')).toHaveLength(2);
       await waitForHomeGovernance(() => expect(activeActorCounts('2').every(count => count > 0)).toBe(true));
       expect(retentionReads()).toBe(2);
+      const retryWatch = vi.fn(() => watchResult?.(null, retryWatch));
+      await act(async () => watchResult?.('hosted_analytics_watch_unavailable', retryWatch));
+      expect(screen.findByTestId(`${testId}.unavailable`)).not.toBeNull();
+      expect(screen.findByTestId(`${testId}.events.row.first-purchase`)).not.toBeNull();
+      await screen.pressByTestIdAsync(`${testId}.unavailable-action`);
+      expect(retryWatch).toHaveBeenCalledOnce();
+      expect(screen.findByTestId(`${testId}.unavailable`)).toBeNull();
       const beforeComparison = hostedCalls.length;
       const beforeComparisonEnvironmentReads = comparisonEnvironmentReads;
       const chart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && typeof node.props.onLayout === 'function')[0];

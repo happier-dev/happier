@@ -139,6 +139,7 @@ export function ProductAnalyticsTab(
     /** Undefined while the collector's first status is pending. Later changes are pushed. */
     refreshKey: number | null | undefined;
     refreshRevision?: number;
+    watchFailure?: { code: string; retry: () => void };
     offlineSince?: number | null;
     collectorReadiness: ProductReadiness | null;
     lifetime?: ServerAccountScopeLifetime | null;
@@ -200,7 +201,7 @@ export function ProductAnalyticsTab(
   }
   const read = overview?.kind === 'ready' ? overview.value : null;
   const funnel = selectedFunnel?.kind === 'ready' ? selectedFunnel.value : null;
-  const failure = overview?.failure ?? null;
+  const failure = props.watchFailure ?? overview?.failure ?? null;
   const funnelStatus = React.useMemo<ProductFunnelStatus | undefined>(() => {
     if (!selectedFunnel) return FUNNEL_READING;
     if (selectedFunnel.kind === 'failed') return { kind: 'failed', ...selectedFunnel.failure };
@@ -447,7 +448,7 @@ export function ProductAnalyticsTab(
     }));
   }, [read, funnel, windowMs]);
   const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
-  const observedUntil = offlineSince ?? (overview?.kind === 'ready' && overview.failure ? overview.value.query.now : null);
+  const observedUntil = offlineSince ?? (read && failure ? read.query.now : null);
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && kpis && trend
     ? { ...read.data, offlineSince: observedUntil, kpis, trend, funnel: funnel?.funnel ?? null, funnels, activeFunnelId, markers, live: liveNow }
@@ -458,7 +459,7 @@ export function ProductAnalyticsTab(
       data={data}
       refreshing={presentedRefreshKey !== undefined && overviewPending}
       failure={failure}
-      onRetry={() => setAttempt((value) => value + 1)}
+      onRetry={props.watchFailure?.retry ?? (() => setAttempt((value) => value + 1))}
       environmentName={props.environmentName}
       collectorName={props.collectorName}
       window={props.window}

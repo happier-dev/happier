@@ -143,3 +143,34 @@ it('catches up Hosted Analytics once when its pooled secondary Home certificate 
         account.dispose();
     }
 });
+
+it('carries a Hosted Analytics watch refusal and retries on the same socket', async () => {
+    let allowWatch = false;
+    boundary.setSocketAckResponder(async ({ event, payload }) => {
+        if (event !== HOSTED_ANALYTICS_WATCH_EVENT_V1) return null;
+        if (!HostedAnalyticsWatchV1Schema.parse(payload).active || allowWatch) return { ok: true };
+        return { ok: false, code: 'hosted_analytics_watch_unavailable' };
+    });
+    const account = await captureLazyActionAccountContext(protectedHome.id);
+    const refresh = vi.fn();
+    const watchResult = vi.fn<(code: string | null, retry: () => void) => void>();
+    const stop = observeHostedAnalyticsChanges({
+        lifetime: account.accountLifetime, serverId: 'analytics-source', environmentId: 'environment',
+    }, refresh, watchResult);
+    try {
+        await vi.waitFor(() => {
+            expect(refresh).toHaveBeenCalledTimes(1);
+            expect(watchResult).toHaveBeenCalledWith('hosted_analytics_watch_unavailable', expect.any(Function));
+        });
+        allowWatch = true;
+        watchResult.mock.calls[0]![1]();
+        await vi.waitFor(() => {
+            expect(refresh).toHaveBeenCalledTimes(2);
+            expect(watchResult).toHaveBeenLastCalledWith(null, expect.any(Function));
+        });
+        expect(boundary.socketBoundaries.map(dial => dial.serverUrl)).toEqual([url]);
+    } finally {
+        stop();
+        account.dispose();
+    }
+});

@@ -253,11 +253,23 @@ function HostedProductAnalyticsPanel(
   const transportOverride = React.useContext(TelemetryCaptureTransportContext);
   const { serverId, id: environmentId } = environment;
   const observeChanges = transportOverride.observeHostedChanges ?? observeHostedAnalyticsChanges;
-  const [refreshRevision, setRefreshRevision] = React.useState<number>();
+  const [subscription, setSubscription] = React.useState<{
+    lifetime: ServerAccountScopeLifetime;
+    environmentId: string;
+    revision?: number;
+    failure?: { code: string; retry: () => void };
+  }>();
+  const currentSubscription = subscription?.lifetime === lifetime && subscription.environmentId === environmentId
+    ? subscription : undefined;
+  const refreshRevision = currentSubscription?.revision;
   React.useEffect(() => {
     if (!active) return;
+    const update = (patch: (current: NonNullable<typeof subscription>) => NonNullable<typeof subscription>) =>
+      setSubscription(current => patch(current?.lifetime === lifetime && current.environmentId === environmentId
+        ? current : { lifetime, environmentId }));
     return observeChanges({ lifetime, serverId, environmentId },
-      () => setRefreshRevision(value => (value ?? 0) + 1));
+      () => update(current => ({ ...current, revision: (current.revision ?? 0) + 1 })),
+      (code, retry) => update(current => ({ ...current, failure: code === null ? undefined : { code, retry } })));
   }, [active, lifetime, serverId, environmentId, observeChanges]);
   const [windowId, setWindowId] = React.useState<WindowId>('day');
   const language = usePreferredLanguage();
@@ -310,6 +322,7 @@ function HostedProductAnalyticsPanel(
             window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
             refreshKey={refreshRevision === undefined ? undefined : null}
             refreshRevision={refreshRevision}
+            watchFailure={currentSubscription?.failure}
             lifetime={lifetime}
             projectSourceId={environment.projectSourceId}
             environmentId={environment.id}

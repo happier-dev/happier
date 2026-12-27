@@ -14,7 +14,7 @@ type WatchSocket = Parameters<typeof emitWithAckCancellable<unknown, WatchEvent>
 
 /** Match notifications to the admitted partition and renew the watch on the transport's reconnect. */
 export function bindHostedAnalyticsChanges({
-  socket, socketId, source, subscriptionId, signal, timeoutMs, isCurrent, invalidate,
+  socket, socketId, source, subscriptionId, signal, timeoutMs, isCurrent, invalidate, onWatchResult,
 }: Readonly<{
   socket: WatchSocket;
   socketId(): string | null | undefined;
@@ -24,9 +24,11 @@ export function bindHostedAnalyticsChanges({
   timeoutMs?: number;
   isCurrent(): boolean;
   invalidate(): void;
+  onWatchResult?(failure: string | null, retry: () => void): void;
 }>) {
   const address = { v: 1, subscriptionId, ...source } as const;
   let declaredSocketId: string | undefined;
+  let requestedSocketId: string | undefined;
   let disposed = false;
   const current = () => !disposed && !signal.aborted && isCurrent();
   const receive = (payload: unknown) => {
@@ -37,15 +39,18 @@ export function bindHostedAnalyticsChanges({
     const id = socketId();
     if (!current() || !id || id === declaredSocketId) return;
     declaredSocketId = id;
+    requestedSocketId = id;
     void emitWithAckCancellable({
       socket, event: HOSTED_ANALYTICS_WATCH_EVENT_V1, payload: { ...address, active: true },
       signal, timeoutMs, cancelIssuedRequest: false,
-    }).then(raw => {
-      // The read carries any typed source refusal to the surface.
-      HostedAnalyticsWatchResultV1Schema.parse(raw);
-    }).catch(() => undefined).then(() => {
-      if (current() && socketId() === id) invalidate();
-    }).catch(() => undefined);
+    }).then(raw => HostedAnalyticsWatchResultV1Schema.parse(raw))
+      .catch(() => ({ ok: false as const, code: 'hosted_analytics_watch_unavailable' }))
+      .then(result => {
+        if (!current() || socketId() !== id) return;
+        if (!result.ok) declaredSocketId = undefined;
+        onWatchResult?.(result.ok ? null : result.code, declare);
+        invalidate();
+      }).catch(() => undefined);
   };
   socket.on(HOSTED_ANALYTICS_CHANGED_EVENT_V1, receive);
   socket.on('connect', declare);
@@ -56,7 +61,7 @@ export function bindHostedAnalyticsChanges({
       disposed = true;
       socket.off('connect', declare);
       socket.off(HOSTED_ANALYTICS_CHANGED_EVENT_V1, receive);
-      if (socket.connected && declaredSocketId && declaredSocketId === socketId()) {
+      if (socket.connected && requestedSocketId && requestedSocketId === socketId()) {
         socket.emit(HOSTED_ANALYTICS_WATCH_EVENT_V1, { ...address, active: false });
       }
     },
