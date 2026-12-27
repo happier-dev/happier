@@ -172,7 +172,7 @@ async function readArtifactBudgetInTx(tx: Tx, owner: ArtifactOwnerV1, env: NodeJ
     if (owner.kind === 'team') {
         const limits = tableHasArtifactAccountLimit(table) ? await readTeamLimitsInTx(tx, owner.teamId, env, now) : null;
         const limit = limits?.pooledLimits.artifactStorageBytes;
-        const teamPool = table.ok && limits?.plan ? { teamId: owner.teamId, table, now } : undefined;
+        const teamPool = limits?.teamPool ?? undefined;
         return { config: readArtifactStorageEnv(env), teamId: owner.teamId, teamPool,
             limitBytes: limit == null ? null : storageSize(limit) };
     }

@@ -1584,6 +1584,7 @@ export const de: TranslationStructure = {
         endsGrace: ({ date, days }: { date: string; days: number }) => `Endet am ${date}. Danach verschwindet ${days} Tage lang nichts.`,
         overdue: 'Wir konnten deine letzte Zahlung nicht bestätigen. Aktualisiere deine Karte oder prüfe es erneut.',
         paymentRetrying: 'Deine letzte Zahlung hat nicht geklappt. Der Zahlungsanbieter versucht es vielleicht noch einmal. Um anders zu bezahlen, wähle „Abrechnung verwalten“.',
+        teamPaymentUnconfirmed: 'Wir konnten die letzte Zahlung deines Teams nicht bestätigen. Der Teaminhaber kann die Abrechnung prüfen.',
         manage: 'Verwalten',
         checkAgain: 'Erneut prüfen',
         cancel: 'Abbrechen',

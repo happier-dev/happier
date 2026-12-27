@@ -1832,6 +1832,7 @@ export const pl: TranslationStructure = {
             `Kończy się ${date}. Potem przez ${days} ${plural({ count: days, one: 'dzień', few: 'dni', many: 'dni' })} nic nie zniknie.`,
         overdue: 'Nie udało się potwierdzić Twojej ostatniej płatności. Zaktualizuj kartę lub sprawdź ponownie.',
         paymentRetrying: 'Twoja ostatnia płatność nie powiodła się. Operator płatności może spróbować ponownie. Aby zapłacić inaczej, wybierz „Zarządzaj płatnościami”.',
+        teamPaymentUnconfirmed: 'Nie udało nam się potwierdzić ostatniej płatności Twojego zespołu. Właściciel zespołu może sprawdzić rozliczenia.',
         manage: 'Zarządzaj',
         checkAgain: 'Sprawdź ponownie',
         cancel: 'Anuluj',

@@ -448,11 +448,18 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const currentPlan = planStanding.state === 'current' ? planStanding.plan : null;
     const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
     // Its receipts and payment details stay with the billing provider after a plan ends.
-    const manageablePlan = paidPlans && projectedPlan !== null
+    const manageablePlan = paidPlans && projectedPlan?.via === 'account'
         && canOpenBillingManageHere(projectedPlan.source);
-    // Before the paid period ends the provider has said the payment failed; after it, the Home only hasn't heard.
-    const overdueNotice = !currentPlan?.overdue ? null
-        : t(manageablePlan && currentPlan.endsAt !== null && currentPlan.endsAt > Date.now() ? 'planSurface.paymentRetrying' : 'planSurface.overdue');
+    let overdueNotice: string | null = null;
+    if (currentPlan?.overdue) {
+        if (currentPlan.via === 'team') {
+            overdueNotice = t('planSurface.teamPaymentUnconfirmed');
+        } else {
+            // A failure reported before the paid period ends may still be retried.
+            const providerMayRetry = manageablePlan && currentPlan.endsAt !== null && currentPlan.endsAt > Date.now();
+            overdueNotice = t(providerMayRetry ? 'planSurface.paymentRetrying' : 'planSurface.overdue');
+        }
+    }
     const manageableSupporter = !manageablePlan && hostedCheckout && data?.supporter.active === true && data.supporter.recurringSince !== null
         && (accountBilling || Boolean(data.offers?.portalUrl));
     const hero = paidPlans ? (

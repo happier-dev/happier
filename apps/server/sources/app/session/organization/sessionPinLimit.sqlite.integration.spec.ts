@@ -6,6 +6,7 @@ import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transit
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 
@@ -75,13 +76,37 @@ describe("session pin limit follows the Account's plan", () => {
         expect(await pin(sessionIds[2]!)).toHaveProperty("pin");
     });
 
-    it("a live plan raises the limit and reordering cannot create membership", async () => {
+    it("enforces the Always-On plan pin limit without reading purchased add-ons", async () => {
+        const managedProductId = randomUUID();
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
+            v: 1, graceDays: 90, teams: null, supporter: null,
+            plans: [{ ...PLUS, prices: [{ interval: "month", amountMinor: 299, currency: "usd" }] }],
+            alwaysOn: { planId: PLUS.id, managedServers: { polarProductId: managedProductId, amountMinor: 400 },
+                serverMonitors: { polarProductId: randomUUID(), amountMinor: 500 } },
+        });
         const { accountId, sessionIds } = await createAccountWithSessions(4, "plus");
-        for (const sessionId of sessionIds.slice(0, 3)) {
-            expect(await setSessionPin({ accountId, authentication, sessionId, request: { pinned: true } })).toHaveProperty("pin");
+        const addOnKey = `billing.polar-monthly-add-ons.v1:${accountId}`;
+        await db.simpleCache.create({ data: {
+            key: addOnKey,
+            value: JSON.stringify({ managedServers: { productId: managedProductId, units: 2 }, serverMonitors: null }),
+        } });
+        let addOnReads = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model !== "SimpleCache" || request.action !== "findUnique") return;
+            const args = request.args as { where?: { key?: string } } | undefined;
+            if (args?.where?.key === addOnKey) addOnReads++;
+        } });
+        try {
+            for (const sessionId of sessionIds.slice(0, 3)) {
+                expect(await setSessionPin({ accountId, authentication, sessionId, request: { pinned: true } })).toHaveProperty("pin");
+            }
+            expect(await setSessionPin({ accountId, authentication, sessionId: sessionIds[3]!, request: { pinned: true } }))
+                .toEqual({ error: "session-pin-limit-exceeded", limit: 3 });
+        } finally {
+            stop();
         }
-        expect(await setSessionPin({ accountId, authentication, sessionId: sessionIds[3]!, request: { pinned: true } }))
-            .toEqual({ error: "session-pin-limit-exceeded", limit: 3 });
+        expect(addOnReads).toBe(0);
+        // Reordering still cannot create membership.
         expect(await reorderSessionPins({
             accountId, authentication,
             request: {

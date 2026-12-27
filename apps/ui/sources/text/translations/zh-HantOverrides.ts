@@ -1709,6 +1709,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         endsGrace: ({ date, days }: { date: string; days: number }) => `${date} 結束。之後 ${days} 天內不會移出任何內容。`,
         overdue: '我們無法確認你的上一次付款。請更新信用卡，或再檢查一次。',
         paymentRetrying: '你的上一次付款未成功。付款服務商可能會再次嘗試。如需更換付款方式，請選擇「管理帳單」。',
+        teamPaymentUnconfirmed: '我們未能確認你的團隊上一次的付款。團隊擁有者可以查看帳單。',
         manage: '管理',
         checkAgain: '再檢查一次',
         cancel: '取消',

@@ -452,21 +452,36 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         polar.reachPeriodEnd(teamId);
         await deliver(teamId, "subscription.past_due");
         expect(polar.charges(teamId).at(-1)).toEqual({ reason: "subscription_cycle", amount: 3 * SEAT_CENTS, paid: false });
-        expect(await readPlan(first)).toMatchObject({ id: "pro", via: "team" });
+        expect.soft(await readPlan(first)).toMatchObject({ id: "pro", via: "team", renews: true, overdue: true });
         expect((await readSeats(teamId, owner)).billingActions).toMatchObject({ paymentOverdue: true, portalAvailable: true });
+        const failedSubscription = polar.live(teamId);
+        const nextEnd = failedSubscription.end;
+        failedSubscription.end = Date.now() - 60_000;
+        await deliver(teamId, "subscription.updated");
+        expect.soft(await readPlan(first)).toMatchObject({
+            id: "pro", via: "team", endsAt: failedSubscription.end, renews: true, overdue: true,
+        });
+        await db.account.update({
+            where: { id: second },
+            data: { plan: "pro", planSource: "polar", planEndsAt: new Date(nextEnd) },
+        });
+        expect(await readPlan(second)).toMatchObject({ id: "pro", via: "account", overdue: false });
+        failedSubscription.end = nextEnd;
+        await db.account.update({ where: { id: second }, data: { plan: null, planSource: null, planEndsAt: null } });
         // The Team is one subscriber, whatever its seats; its members pay nothing themselves.
         expect(await subscribers()).toEqual(["team team pays"]);
         polar.state.cardRefused = false;
         polar.payOpenBill(teamId);
         await deliver(teamId, "subscription.active");
         expect((await readSeats(teamId, owner)).billingActions).not.toHaveProperty("paymentOverdue");
+        expect(await readPlan(first)).toMatchObject({ via: "team", renews: true, overdue: false, graceEndsAt: null });
         expect(await db.team.findUniqueOrThrow({ where: { id: teamId } })).toMatchObject({ planVoiceBillingBlocked: false, paidSeats: 3 });
 
         const ending = await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
         expect(ending.json(), ending.body).toEqual({ status: "scheduled" });
         expect(await readSeats(teamId, owner)).toMatchObject({ billingActions: { cancellationScheduled: true,
             periodEndsAt: new Date(polar.live(teamId).end).toISOString() } });
-        expect(await readPlan(first)).toMatchObject({ id: "pro", via: "team" });
+        expect(await readPlan(first)).toMatchObject({ id: "pro", via: "team", renews: false, overdue: false, graceEndsAt: null });
         expect(await subscribers()).toEqual(["team team pays"]);
         const chargesBeforeEnd = polar.charges(teamId).length;
         polar.reachPeriodEnd(teamId);
@@ -489,6 +504,15 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         const revenue = await db.billingRevenueEntry.findMany({ where: { accountId: owner }, select: { grossCents: true } });
         expect(revenue.reduce((sum, entry) => sum + entry.grossCents, 0))
             .toBe(polar.charges(teamId).reduce((sum, charge) => sum + charge.amount, 0));
+
+        // Polar ends the repurchased subscription immediately, without a prior scheduled end.
+        const immediateEnd = polar.live(teamId);
+        immediateEnd.status = "canceled";
+        immediateEnd.endedAt = Date.now() - 1000;
+        await deliver(teamId, "subscription.revoked");
+        expect(await readPlan(first)).toMatchObject({
+            via: "team", renews: false, overdue: false, graceEndsAt: expect.any(Number),
+        });
     });
 
     describe("extras a member without a plan of their own pays for", () => {

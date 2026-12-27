@@ -510,7 +510,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             expect(third).toMatchObject([
                 { accountId: accounts[4]!.id, ownerKind: "account", ownerId: accounts[4]!.id,
                     inGrace: false, graceEndsAt: null, planConfigAvailable: true },
-                { accountId: accounts[5]!.id, ownerKind: "team", ownerId: graceTeam.id,
+                { accountId: accounts[5]!.id, ownerKind: "account", ownerId: accounts[5]!.id,
                     inGrace: true, graceEndsAt: new Date("2027-01-04T12:00:00.000Z"), planConfigAvailable: true },
             ]);
             const unknownPlan = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {

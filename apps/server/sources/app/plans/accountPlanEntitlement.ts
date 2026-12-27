@@ -94,6 +94,16 @@ function scaleTeamLimit(limit: number, seats: number): number {
 type RegisteredMachinePool = Readonly<{ teamId: string; table: ResolvedLimitTable; limit: number }>;
 type TeamAccountPool = Readonly<{ teamId: string; table: ResolvedLimitTable; now: Date; limits: AccountLimitsV1 }>;
 
+function resolveTeamAccountPool(
+    table: ResolvedLimitTable,
+    team: Readonly<{ id: string; paidSeats: number }>,
+    resolved: Readonly<{ limits: AccountLimitsV1; graceEndsAt: Date | null }>,
+    now: Date,
+): TeamAccountPool | null {
+    if (resolved.graceEndsAt !== null) return null;
+    return { teamId: team.id, table, now, limits: poolTeamLimitsBySeats(resolved.limits, team.paidSeats) };
+}
+
 /** Cloud's machine registration allowance belongs to the active paid Team pool. */
 function resolveRegisteredMachinePool(
     table: ResolvedLimitTable,
@@ -169,7 +179,7 @@ function resolveWinningAccountEntitlement(
         planRenews: row.planRenews, supporterRing: row.supporterRing,
         ...(options.includeVoiceBilling === false ? {} : { planVoiceBillingBlocked: row.planVoiceBillingBlocked }) };
     const resolved = resolveAccountPlan({ account, table, now });
-    const personal = { account, resolved, team: null, teamPool: null, runPool: null, registeredMachinePool: null };
+    const personal = { account, resolved, team: null, teamPool: null, registeredMachinePool: null };
     if (!table.ok || !row.teamId || row.teamPaidSeats === null) return personal;
     const teamResolved = resolveTeamPlanLimits(table, row.teamPlanEndsAt, now);
     if (!teamResolved) return personal;
@@ -179,17 +189,15 @@ function resolveWinningAccountEntitlement(
             planVoiceBillingBlocked: row.teamPlanVoiceBillingBlocked ?? false,
         }) };
     const registeredMachinePool = resolveRegisteredMachinePool(table, team, teamResolved.graceEndsAt);
-    const teamPool: TeamAccountPool = { teamId: team.id, table, now,
-        limits: poolTeamLimitsBySeats(teamResolved.limits, team.paidSeats) };
-    const runPool = teamResolved.graceEndsAt === null ? teamPool : null;
+    const teamPool = resolveTeamAccountPool(table, team, teamResolved, now);
     return {
-        account, team, teamPool, runPool, registeredMachinePool,
-        resolved: runPool ? {
+        account, team, teamPool, registeredMachinePool,
+        resolved: teamPool ? {
             ...teamResolved,
             limits: {
                 ...teamResolved.limits,
-                concurrentInteractiveRuns: runPool.limits.concurrentInteractiveRuns,
-                automationConcurrentRuns: runPool.limits.automationConcurrentRuns,
+                concurrentInteractiveRuns: teamPool.limits.concurrentInteractiveRuns,
+                automationConcurrentRuns: teamPool.limits.automationConcurrentRuns,
                 ...(registeredMachinePool && { registeredPersistentMachinesMax: registeredMachinePool.limit }),
             },
         } : teamResolved,
@@ -256,9 +264,11 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
             plan: row.plan, planSource: row.planSource, planEndsAt: row.planEndsAt,
         }, table, now: input.now });
         const winner = row.teamId ? resolveTeamPlanLimits(table, row.teamPlanEndsAt, input.now) ?? personal : personal;
-        return { accountId: row.accountId, ownerKind: row.teamId ? 'team' as const : 'account' as const,
-            ownerId: row.teamId ?? row.accountId,
-            inGrace: winner.graceEndsAt !== null, graceEndsAt: winner.graceEndsAt,
+        const inGrace = winner.graceEndsAt !== null;
+        const quotaTeamId = inGrace ? null : row.teamId;
+        return { accountId: row.accountId, ownerKind: quotaTeamId ? 'team' as const : 'account' as const,
+            ownerId: quotaTeamId ?? row.accountId,
+            inGrace, graceEndsAt: winner.graceEndsAt,
             planConfigAvailable: table.plans.size === 0 || row.plan === null || table.plans.has(row.plan),
             effectivePlanId: row.effectivePlanId, effectivePlanSource: row.effectivePlanSource,
             effectivePlanEndsAt: row.effectivePlanEndsAt, nearLimit: row.nearLimit };
@@ -282,10 +292,8 @@ async function readHostedBaseEntitlementInTx(
 
 export async function readAccountLimitsInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()) {
     const table = resolveLimitTable(env);
-    const result = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
-    if (!result) return UNLIMITED_ACCOUNT_LIMITS;
-    return withAlwaysOnLimits(result.resolved.limits, table.ok && table.config?.alwaysOn
-        ? await readAlwaysOnCapacityInTx(tx, accountId, table, result.resolved) : null);
+    const result = await readAccountPlanEntitlementInTx(tx, accountId, table, now, { includeVoiceBilling: false });
+    return result?.resolved.limits ?? UNLIMITED_ACCOUNT_LIMITS;
 }
 
 const MANAGED_SERVER_ENROLLMENT_PREFIX = 'deployment.managed-server-enrollment.v1:';
@@ -577,7 +585,6 @@ export type HostedAccountLimitsResult =
         voiceBillingBlocked: boolean;
         team: Readonly<{ id: string; paidSeats: number; planEndsAt: Date | null }> | null;
         teamPool: TeamAccountPool | null;
-        runPool: TeamAccountPool | null;
         registeredMachinePool: RegisteredMachinePool | null;
         limits: AccountLimitsV1;
         allowances: ResolvedAccountAllowances;
@@ -603,7 +610,6 @@ export function resolveHostedAccountLimits(
         voiceBillingBlocked: (entitlement.team ?? entitlement.account).planVoiceBillingBlocked === true,
         team: entitlement.team,
         teamPool: entitlement.teamPool,
-        runPool: entitlement.runPool,
         registeredMachinePool: entitlement.registeredMachinePool,
         limits,
         allowances: resolveAccountAllowances(limits, { selfHosted }),
@@ -661,6 +667,7 @@ export type ResolvedTeamLimits = Readonly<{
     teamId: string;
     paidSeats: number;
     plan: PlanDefinitionV1 | null;
+    teamPool: TeamAccountPool | null;
     limits: AccountLimitsV1;
     pooledLimits: AccountLimitsV1;
     allowances: ResolvedAccountAllowances;
@@ -693,6 +700,7 @@ function resolveTeamLimitsFromRow(
             teamId: team.id,
             paidSeats: team.paidSeats,
             plan: null,
+            teamPool: null,
             limits: table.base,
             pooledLimits: table.base,
             allowances,
@@ -701,14 +709,16 @@ function resolveTeamLimitsFromRow(
     }
     const teamLimits = withTeamAnalyticsPoolLimit(table, resolved.limits, resolved.graceEndsAt !== null);
     const registeredMachinePool = resolveRegisteredMachinePool(table, team, resolved.graceEndsAt);
-    const pooledLimits = {
-        ...poolTeamLimitsBySeats(teamLimits, team.paidSeats),
+    const teamPool = resolveTeamAccountPool(table, team, { ...resolved, limits: teamLimits }, now);
+    const pooledLimits = teamPool ? {
+        ...teamPool.limits,
         ...(registeredMachinePool && { registeredPersistentMachinesMax: registeredMachinePool.limit }),
-    };
+    } : table.base;
     return {
         teamId: team.id,
         paidSeats: team.paidSeats,
         plan: resolved.plan,
+        teamPool,
         limits: teamLimits,
         pooledLimits,
         allowances: resolveAccountAllowances(teamLimits, { selfHosted }),
@@ -927,8 +937,8 @@ export async function admitConcurrentInteractiveRunInTx(
             { cap: 'concurrentInteractiveRuns', accountId: input.accountId },
         );
     }
-    if (hosted.runPool) await acquireTeamMutationLockInTx(tx, hosted.runPool.teamId);
-    const activeTopLevelTurns = await countConcurrentInteractiveRunsInTx(tx, input.accountId, hosted.runPool);
+    if (hosted.teamPool) await acquireTeamMutationLockInTx(tx, hosted.teamPool.teamId);
+    const activeTopLevelTurns = await countConcurrentInteractiveRunsInTx(tx, input.accountId, hosted.teamPool);
     return applyHostedCapRolloutMode(
         checkFiniteAllowance(allowance, activeTopLevelTurns, 1, 'concurrent_interactive_runs_limit'),
         allowance,
@@ -963,8 +973,8 @@ export async function admitAutomationConcurrentRunInTx(
             { cap: 'automationConcurrentRuns', accountId },
         );
     }
-    if (hosted.runPool) await acquireTeamMutationLockInTx(tx, hosted.runPool.teamId);
-    const activeRuns = await countConcurrentAutomationRunsInTx(tx, accountId, hosted.runPool);
+    if (hosted.teamPool) await acquireTeamMutationLockInTx(tx, hosted.teamPool.teamId);
+    const activeRuns = await countConcurrentAutomationRunsInTx(tx, accountId, hosted.teamPool);
     return applyHostedCapRolloutMode(
         checkFiniteAllowance(allowance, activeRuns, 1, 'automation_concurrent_runs_limit'),
         allowance,
@@ -999,14 +1009,14 @@ export async function admitHostedIngressEventInTx(
     if (input.requireSharedAppEntitlement && !hasHostedSharedAppEntitlement(table, entitlement.resolved)) {
         return { ok: false, error: 'always_on_required' };
     }
-    const { limits } = entitlement.resolved;
-    const allowance = resolveAccountAllowances(limits, { selfHosted: table.plans.size === 0 }).hostedIngressEventsPerMonth;
+    const { teamPool } = entitlement;
+    const allowance = resolveAccountAllowances(teamPool?.limits ?? entitlement.resolved.limits,
+        { selfHosted: table.plans.size === 0 }).hostedIngressEventsPerMonth;
     if (allowance.kind === 'unlimited') return { ok: true, allowance };
-    const owner = entitlement.team
-        ? { ownerKind: 'team', ownerId: entitlement.team.id } as const
+    const owner = teamPool
+        ? { ownerKind: 'team', ownerId: teamPool.teamId } as const
         : { ownerKind: 'account', ownerId: input.accountId } as const;
-    const baseLimit = allowance.kind === 'limited' ? allowance.value : 0;
-    const limit = entitlement.teamPool?.limits.hostedIngressEventsPerMonth ?? baseLimit;
+    const limit = allowance.kind === 'limited' ? allowance.value : 0;
     const usage = await reserveHostedUsageBucketInTx(tx, {
         ...owner, accountId: input.accountId, metric: 'hosted_ingress_events', now, limit,
         delta: Math.max(1, input.requestedEvents ?? 1), settleImmediately: true,
@@ -1123,8 +1133,8 @@ async function readGrowthUsageOwnerInTx(tx: Tx, accountId: string, teamId: strin
     const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
     if (!hosted.ok) return hosted;
     return { ok: true as const, allowance: hosted.allowances[GROWTH_LIMIT_KEY_BY_METRIC[metric]],
-        ownerKind: hosted.team ? 'team' as const : 'account' as const,
-        ownerId: hosted.team?.id ?? accountId };
+        ownerKind: hosted.teamPool ? 'team' as const : 'account' as const,
+        ownerId: hosted.teamPool?.teamId ?? accountId };
 }
 
 /** Scheduling checks the selected payer's current funded tier without spending a future unit. */

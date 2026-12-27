@@ -15,8 +15,8 @@ function storedInstant(now: Date): Date | number {
     return getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? now.getTime() : now;
 }
 
-function operationalLimitSql(table: ResolvedLimitTable, now: Date,
-    value: (limits: AccountLimitsV1) => number, teamValue: (limits: AccountLimitsV1, inGrace: boolean) => Prisma.Sql): Prisma.Sql {
+function operationalLimitSql(table: ResolvedLimitTable, now: Date, activeTeamId: Prisma.Sql | null,
+    value: (limits: AccountLimitsV1) => number, teamValue: (limits: AccountLimitsV1) => Prisma.Sql): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
     const current = storedInstant(now);
     const personalCases = [...table.plans].map(([planId, plan]) => sql.sql`
@@ -24,10 +24,9 @@ function operationalLimitSql(table: ResolvedLimitTable, now: Date,
           AND (account.${id('planEndsAt')} IS NULL OR account.${id('planEndsAt')} > ${current})
         THEN (0 + ${value(plan.limits)})`);
     const personal = sql.sql`(CASE ${sql.join(personalCases, ' ')} ELSE (0 + ${value(table.base)}) END)`;
-    if (!table.teamPlan) return personal;
-    return sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL THEN
-        CASE WHEN candidate.${id('planEndsAt')} IS NULL OR candidate.${id('planEndsAt')} > ${current}
-            THEN ${teamValue(table.teamPlan.limits, false)} ELSE ${teamValue(table.base, true)} END
+    if (!activeTeamId || !table.teamPlan) return personal;
+    return sql.sql`(CASE WHEN ${activeTeamId} IS NOT NULL THEN ${teamValue(table.teamPlan.limits)}
+        WHEN candidate.${id('id')} IS NOT NULL THEN (0 + ${value(table.base)})
         ELSE ${personal} END)`;
 }
 
@@ -59,7 +58,7 @@ export function nearLimitAccountCandidatesSql(now: Date, hasTeam: boolean): Pris
     `;
 }
 
-export function nearLimitPredicateSql(table: ResolvedLimitTable, now: Date, hasTeam: boolean): Prisma.Sql {
+export function nearLimitPredicateSql(table: ResolvedLimitTable, now: Date, activeTeamId: Prisma.Sql | null): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
     if (table.plans.size === 0) return sql.sql`FALSE`;
     const clamp = sql.raw(getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? 'MIN' : 'LEAST');
@@ -67,12 +66,11 @@ export function nearLimitPredicateSql(table: ResolvedLimitTable, now: Date, hasT
     const accountId = sql.sql`account.${id('id')}`;
     const bucketPredicates = RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
         const personal = isPersonalAccountQuotaMeter(metric);
-        const usesPool = hasTeam && !personal;
-        const ownerKind = usesPool
-            ? sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL THEN 'team' ELSE 'account' END)` : sql.sql`'account'`;
-        const ownerId = usesPool
-            ? sql.sql`COALESCE(candidate.${id('id')}, ${accountId})` : accountId;
-        const base = operationalLimitSql(table, now, limits => bucketLimit(limits, metric, false) ?? 0, limits => {
+        const poolId = personal ? null : activeTeamId;
+        const ownerKind = poolId
+            ? sql.sql`(CASE WHEN ${poolId} IS NOT NULL THEN 'team' ELSE 'account' END)` : sql.sql`'account'`;
+        const ownerId = poolId ? sql.sql`COALESCE(${poolId}, ${accountId})` : accountId;
+        const base = operationalLimitSql(table, now, activeTeamId, limits => bucketLimit(limits, metric, false) ?? 0, limits => {
             const value = bucketLimit(limits, metric, false) ?? 0;
             return !personal && bucketLimitIsPooledPerSeat(metric)
                 ? sql.sql`${value} * candidate.${id('paidSeats')}` : sql.sql`(0 + ${value})`;
@@ -85,9 +83,9 @@ export function nearLimitPredicateSql(table: ResolvedLimitTable, now: Date, hasT
               AND bucket.${id('metric')} = ${metric})`;
         return sql.sql`COALESCE(${used}, 0) * 5 > ${limit} * 4`;
     });
-    const voiceBase = operationalLimitSql(table, now, limits => (limits.voiceMinutesPerMonth ?? 0) * 60,
+    const voiceBase = operationalLimitSql(table, now, activeTeamId, limits => (limits.voiceMinutesPerMonth ?? 0) * 60,
         limits => sql.sql`(0 + ${(limits.voiceMinutesPerMonth ?? 0) * 60})`);
-    const voiceBlocked = hasTeam ? sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL
+    const voiceBlocked = activeTeamId ? sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL
         THEN candidate.${id('planVoiceBillingBlocked')}
         ELSE account.${id('planVoiceBillingBlocked')} END)` : sql.sql`account.${id('planVoiceBillingBlocked')}`;
     const voiceGrant = grantAmountSql(sql.sql`'account'`, sql.sql`account.${id('id')}`, 'voice_seconds', period, now);

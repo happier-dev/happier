@@ -115,9 +115,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     if (!entitlement) return null;
     const { account, resolved, team } = entitlement;
     const endsAt = (team ? team.planEndsAt : account.planEndsAt)?.getTime() ?? null;
-    // A Team records only a scheduled end. A plan ended at once shows by its passed date.
+    // The Team cancellation flag covers scheduled and immediate ends. A late renewal can still be open.
     const renews = team
-        ? !team.planCancellationScheduled && endsAt !== null && endsAt > now.getTime()
+        ? !team.planCancellationScheduled && endsAt !== null
         : account.planRenews;
     const supporterActive = isActiveSupporterRecord(record);
     const wallet = readWalletConfig(params.env);
@@ -188,7 +188,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 graceEndsAt: resolved.graceEndsAt?.getTime() ?? null,
                 // A failed renewal already carries the next period's end while the provider may try again.
                 overdue: renews && endsAt !== null
-                    && (endsAt < now.getTime() || (!team && account.planVoiceBillingBlocked === true)),
+                    && (endsAt < now.getTime() || (team ?? account).planVoiceBillingBlocked === true),
             }
             : null,
         limits: table.ok ? {

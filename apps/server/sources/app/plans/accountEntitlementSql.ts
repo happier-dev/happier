@@ -17,6 +17,18 @@ function storedInstant(date: Date): Date | number {
     return getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? date.getTime() : date;
 }
 
+function activeTeamPeriodSql(alias: 'eligible' | 'candidate', now: Date): Prisma.Sql {
+    const { sql, identifier: id } = storageSql();
+    const end = sql.sql`${sql.raw(alias)}.${id('planEndsAt')}`;
+    return sql.sql`(${end} IS NULL OR ${end} > ${storedInstant(now)})`;
+}
+
+function activeQuotaTeamIdSql(hasTeam: boolean, now: Date): Prisma.Sql | null {
+    if (!hasTeam) return null;
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`(CASE WHEN ${activeTeamPeriodSql('candidate', now)} THEN candidate.${id('id')} END)`;
+}
+
 export function paidTeamGraceCutoff(table: ResolvedLimitTable, now: Date): Date {
     return new Date(now.getTime() - table.graceDays * DAY_MS);
 }
@@ -45,10 +57,9 @@ export function winningTeamJoinSql(table: LimitTable, now: Date): Prisma.Sql {
               AND eligible.${id('archivedAt')} IS NULL
               AND eligible.${id('paidSeats')} > 0
               AND (eligible.${id('planEndsAt')} IS NULL OR eligible.${id('planEndsAt')} > ${cutoff})
-              AND (eligible.${id('planEndsAt')} IS NULL OR eligible.${id('planEndsAt')} > ${current}
+              AND (${activeTeamPeriodSql('eligible', now)}
                    OR account.${id('plan')} IS NULL OR account.${id('planEndsAt')} <= ${current})
-            ORDER BY CASE WHEN eligible.${id('planEndsAt')} IS NULL OR eligible.${id('planEndsAt')} > ${current}
-                          THEN 0 ELSE 1 END,
+            ORDER BY CASE WHEN ${activeTeamPeriodSql('eligible', now)} THEN 0 ELSE 1 END,
                      eligible.${id('paidSeats')} DESC, member.${id('teamId')} ASC
             LIMIT 1
         )`;
@@ -218,7 +229,7 @@ function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitle
           ${input.accountIds === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} IN (${sql.join(input.accountIds)})`}
           ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${planMatch}`}
           ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} IN (${sql.join([...planBillingSourceFilterValues(input.source)])})`}
-          ${input.nearLimit ? sql.sql`AND ${table.ok ? nearLimitPredicateSql(table, input.now, hasTeam) : sql.sql`FALSE`}` : sql.sql``}
+          ${input.nearLimit ? sql.sql`AND ${table.ok ? nearLimitPredicateSql(table, input.now, activeQuotaTeamIdSql(hasTeam, input.now)) : sql.sql`FALSE`}` : sql.sql``}
           ${queue ? sql.sql`AND ${queue.candidate}` : sql.sql``}
     ` };
 }
@@ -231,7 +242,7 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
     const { sql, identifier: id } = storageSql();
     const { hasTeam, effective, queue, matchingAccounts } = accountEntitlementSelectionSql(input.table, input);
     const nearLimit = input.table.ok && (input.includeNearLimit || queue)
-        ? nearLimitPredicateSql(input.table, input.now, hasTeam) : sql.sql`FALSE`;
+        ? nearLimitPredicateSql(input.table, input.now, activeQuotaTeamIdSql(hasTeam, input.now)) : sql.sql`FALSE`;
     const projection = sql.sql`
         SELECT account.${id('id')} AS ${id('accountId')}, account.${id('plan')},
             account.${id('planSource')}, account.${id('planEndsAt')}, account.${id('planRenews')},

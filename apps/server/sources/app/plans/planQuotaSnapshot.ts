@@ -20,9 +20,9 @@ export function isPersonalAccountQuotaMeter(meter?: string): boolean {
 }
 
 /** Hosted buckets follow the winning Team except for Account-scoped usage. */
-export function resolveAccountQuotaOwner(accountId: string, team: Readonly<{ id: string }> | null, meter?: string) {
-    return team && !isPersonalAccountQuotaMeter(meter)
-        ? { ownerKind: 'team' as const, ownerId: team.id }
+export function resolveAccountQuotaOwner(accountId: string, teamId: string | null, meter?: string) {
+    return teamId && !isPersonalAccountQuotaMeter(meter)
+        ? { ownerKind: 'team' as const, ownerId: teamId }
         : { ownerKind: 'account' as const, ownerId: accountId };
 }
 
@@ -85,17 +85,18 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const entitlement = input.entitlement
         ?? await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: true });
     if (!entitlement.ok) return null;
-    const owner = resolveAccountQuotaOwner(input.accountId, entitlement.team);
-    const limits = entitlement.teamPool?.limits ?? entitlement.limits;
+    const { teamPool } = entitlement;
+    const owner = resolveAccountQuotaOwner(input.accountId, teamPool?.teamId ?? null);
+    const limits = teamPool?.limits ?? entitlement.limits;
     const { meters, voiceGrantSeconds } = await readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now,
         includeVoiceGrant: true,
-        ...(entitlement.team ? { personalQuota: { accountId: input.accountId, limits: entitlement.limits } } : {}) });
+        ...(teamPool ? { personalQuota: { accountId: input.accountId, limits: entitlement.limits } } : {}) });
     const voice = await readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement, {
         monthlyGrantSeconds: voiceGrantSeconds,
     });
     const connectedMachines = await countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now);
-    const concurrentAgents = await countConcurrentInteractiveRunsInTx(tx, input.accountId, entitlement.runPool);
-    const workflowRuns = await countConcurrentAutomationRunsInTx(tx, input.accountId, entitlement.runPool);
+    const concurrentAgents = await countConcurrentInteractiveRunsInTx(tx, input.accountId, teamPool);
+    const workflowRuns = await countConcurrentAutomationRunsInTx(tx, input.accountId, teamPool);
     const [ownHours] = await readHomeComputerSourcesInTx(tx, input.accountId, input.env, now);
     const wallet = await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId: null }, ownHours?.allowance ?? { kind: 'disabled' }, now);
     const vault = await tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },

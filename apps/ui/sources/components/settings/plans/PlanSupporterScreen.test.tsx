@@ -1367,6 +1367,25 @@ describe('PlanSupporterScreen', () => {
         await both.unmount();
     });
 
+    it('shows a Team member whose payment is pending without offering to manage the Team bill', async () => {
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, true, true);
+        respond = () => Response.json({
+            ...freeOnCloud([]),
+            limits: limits(365, 30, 500),
+            plan: { id: 'plus', name: 'Plus', via: 'team', source: 'team', endsAt: Date.now() - 86_400_000, renews: true,
+                graceEndsAt: Date.now() + 89 * 86_400_000, overdue: true },
+        });
+        const screen = await renderScreen(<PlanSupporterScreen supporter plans />);
+        await flush();
+        await flush();
+        const shown = screen.getTextContent();
+        expect(shown).toContain(t('planSurface.teamPaymentUnconfirmed'));
+        expect(shown).not.toContain(t('planSurface.overdue'));
+        expect(shown).toContain(t('planSurface.youreOn', { plan: 'Plus' }));
+        expect(shown).not.toContain(t('planSurface.manageBilling'));
+        await screen.unmount();
+    });
+
     it.each(['web', 'ios', 'android'] as const)('offers the one-time Company Supporter Pass on the web only, and no Hosted Home, on %s', async (os) => {
         Platform.OS = os;
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };

@@ -1781,6 +1781,7 @@ export const ca: TranslationStructure = {
         endsGrace: ({ date, days }: { date: string; days: number }) => `Acaba el ${date}. No se’n va res durant els ${days} dies següents.`,
         overdue: 'No hem pogut confirmar el teu últim pagament. Actualitza la targeta o torna-ho a comprovar.',
         paymentRetrying: 'El teu últim pagament no s’ha completat. Pot ser que el proveïdor de pagaments ho torni a provar. Per pagar d’una altra manera, tria «Gestiona la facturació».',
+        teamPaymentUnconfirmed: 'No hem pogut confirmar l’últim pagament del teu equip. La persona propietària de l’equip pot revisar la facturació.',
         manage: 'Gestiona',
         checkAgain: 'Torna-ho a comprovar',
         cancel: 'Cancel·la',

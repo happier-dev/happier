@@ -169,8 +169,9 @@ describe("Account plan state on a real database", () => {
         const later = new Date(Date.now() + 20 * DAY_MS);
         expect(await readSeat({ planEndsAt: later })).toMatchObject({ via: 'team', renews: true, overdue: false });
         expect(await readSeat({ planEndsAt: later, planCancellationScheduled: true })).toMatchObject({ via: 'team', renews: false });
-        // A plan ended at once carries no scheduled end: the passed date alone says it is over.
-        expect(await readSeat({ planEndsAt: new Date(Date.now() - 1000) })).toMatchObject({ via: 'team', renews: false, overdue: false });
+        // Immediate cancellation records the same end flag as a scheduled cancellation.
+        expect(await readSeat({ planEndsAt: new Date(Date.now() - 1000), planCancellationScheduled: true }))
+            .toMatchObject({ via: 'team', renews: false, overdue: false });
     });
 
     it("projects the next remaining Voice pack expiration in the quota meter", async () => {

@@ -1815,6 +1815,7 @@ export const es: TranslationStructure = {
         endsGrace: ({ date, days }: { date: string; days: number }) => `Termina el ${date}. Nada se va durante los ${days} días siguientes.`,
         overdue: 'No pudimos confirmar tu último pago. Actualiza tu tarjeta o vuelve a comprobarlo.',
         paymentRetrying: 'Tu último pago no se completó. Es posible que el proveedor de pagos lo intente de nuevo. Para pagar de otra forma, elige «Gestionar facturación».',
+        teamPaymentUnconfirmed: 'No hemos podido confirmar el último pago de tu equipo. La persona propietaria del equipo puede revisar la facturación.',
         manage: 'Gestionar',
         checkAgain: 'Volver a comprobar',
         cancel: 'Cancelar',

@@ -488,7 +488,7 @@ export async function applyHomeBillingBulk(input: Readonly<{
             const accountOwnerIds = new Set<string>();
             const teamOwnerIds = new Set<string>();
             for (const row of rows) {
-                const owner = resolveAccountQuotaOwner(row.accountId, row.ownerKind === 'team' ? { id: row.ownerId } : null,
+                const owner = resolveAccountQuotaOwner(row.accountId, row.ownerKind === 'team' ? row.ownerId : null,
                     admitted.meter);
                 (owner.ownerKind === 'team' ? teamOwnerIds : accountOwnerIds).add(owner.ownerId);
             }
@@ -538,7 +538,7 @@ export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
     if (!target) return { status: "rejected", code: "home_account_not_found" };
     const limits = await readHostedAccountLimitsInTx(tx, target.id, input.env, input.now, { includeVoiceBilling: false });
     if (!limits.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
-    const owner = resolveAccountQuotaOwner(target.id, limits.team, input.meter);
+    const owner = resolveAccountQuotaOwner(target.id, limits.teamPool?.teamId ?? null, input.meter);
     const grant = await applyUsageGrantInTx(tx, {
         ...owner,
         meter: input.meter, amount: input.amount, now: input.now,
