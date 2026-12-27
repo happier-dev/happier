@@ -77,7 +77,7 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
   }
 
   if (!await visit(artifact.id, root)) return null;
-  const prompts = [];
+  const prompts: NonNullable<Parameters<typeof freezeRegistryWorkflowV1>[0]['prompts']> = [];
   for (const sourceRef of promptCandidates) {
     const prompt = await account.readArtifact(sourceRef, { fresh: true, ownerOnly: true, signal });
     if (prompt?.access !== 'owner' || prompt.rawHeader?.kind !== PROMPT_DOC_ARTIFACT_KIND_V2 || typeof prompt.body !== 'string') continue;

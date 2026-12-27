@@ -31,6 +31,7 @@ import {
   storePublishDestinationIndexUrl,
   storePublishDestinationForListing,
   type CommunityIndexPublisherFailure,
+  type CommunityIndexPublisherResult,
   type StorePublishDestination,
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import type { CommunityIndexRepublishReceiptV1, StorePublishedAsV1 } from '@happier-dev/protocol/registries';
@@ -255,10 +256,10 @@ export function StorePublishSheet(
           payload: publication.payload,
           ...(expectedWorkflowVersion ? { expectedWorkflowVersion } : {}),
         })
-      : await publishCommunityListingToDestination(selectedDestination, input!);
+      : await publishCommunityListingToDestination(selectedDestination, input!).then((created): CommunityIndexPublisherResult<CommunityIndexRepublishReceiptV1> =>
+          created.ok ? { ok: true, value: { ...created.value, status: 'live' } } : created);
     if (result.ok) {
-      const status = 'status' in result.value ? result.value.status : 'live';
-      await saveSourceLink({ ...result.value, status, destination: selectedDestination });
+      await saveSourceLink({ ...result.value, destination: selectedDestination });
     }
     else setPhase({ kind: 'draft', failure: result });
   }, [existingListing, expectedWorkflowVersion, input, publication.payload, publishedAs, saveSourceLink, selectedDestination, toFile, scope, onClose]);
