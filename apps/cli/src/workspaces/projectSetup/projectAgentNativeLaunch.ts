@@ -76,7 +76,11 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             prepareMemberProjectAccess?: Parameters<HostAgentNativeLaunchPreparation>[3]) {
             const dotenvPreparations = new Map<string, ProjectDotenvPreparation>();
             const runtimeEnvironments = new Map<string, Readonly<Record<string, string>>>();
-            const originalEnvironment = Object.freeze({ ...(environment ?? runtime.hostEnvironment ?? process.env) });
+            const hostEnvironment = runtime.hostEnvironment ?? process.env;
+            const originalEnvironment = Object.freeze({ ...(environment ?? hostEnvironment) });
+            // The Agent also gets what its person exported on this computer. Only what the start itself chose goes before the Project's .env files.
+            const chosenEnvironment = environment && Object.fromEntries(Object.entries(environment)
+                .filter(([name, value]) => value !== hostEnvironment[name]));
             launchSignal = signal;
             signal = AbortSignal.any([signal, ingress.signal, ...(input.operation ? [input.operation.signal] : [])]);
             preparationSignal = signal;
@@ -129,7 +133,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 },
                 platform: { os: (runtime.platform ?? process.platform) === 'win32' ? 'windows' : runtime.platform ?? process.platform,
                     arch: runtime.arch ?? process.arch },
-                ...(environment ? { configEnvironment: environment } : runtime.configEnvironment ? { configEnvironment: runtime.configEnvironment } : {}),
+                ...(chosenEnvironment ? { configEnvironment: chosenEnvironment } : runtime.configEnvironment ? { configEnvironment: runtime.configEnvironment } : {}),
                 ...(runtime.secretEnvironment ? { secretEnvironment: runtime.secretEnvironment } : {}),
                 ...(input.resolveSecretInputs ? { resolveSecretInputs: input.resolveSecretInputs } : {}),
                 ...(leavesSetupOut ? { withoutSetup: true } : {}),

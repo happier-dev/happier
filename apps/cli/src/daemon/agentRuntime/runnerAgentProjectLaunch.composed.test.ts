@@ -992,6 +992,22 @@ it.each(['missing', 'stale'] as const)('refuses a %s required Project secret bef
   expect(h.nativeEffects()).toBe(0);
 });
 
+it("gives the Agent the Project's .env.local value before an exported one, and the start's own choice before both", async () => {
+  const h = await harness({ hostToolchain: true });
+  vi.stubEnv('DATABASE_URL', 'exported');
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  await writeFile(join(h.cwd, '.happier/project.json'), JSON.stringify({ version: 1, toolchain: { kind: 'host' },
+    environmentVariables: [{ name: 'DATABASE_URL', kind: 'config', required: true }] }));
+  await writeFile(join(h.cwd, '.env.local'), 'DATABASE_URL=project-file\n');
+  // A person's own Session hands over everything they exported.
+  const exported = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const read = async (environment: Record<string, string>) => (await h.invocation.prepareAgentNativeLaunch(
+    new AbortController().signal, h.cwd, environment))?.projectLaunch?.launchEnvironment?.DATABASE_URL;
+
+  expect(await read(exported)).toBe('project-file');
+  expect(await read({ ...exported, DATABASE_URL: 'chosen' })).toBe('chosen');
+});
+
 it('prepares a detached Run through its production invocation services and issued native launch qualifier', async () => {
   const h = await harness();
   const executable = { kind: 'systemTool' as const, id: 'fixture.agent' };
