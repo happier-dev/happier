@@ -72,7 +72,7 @@ async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Pro
         const page = await listSessionsForAccount({
             userId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
             source: { kind: "legacy", storage: input.archivedOnly ? "archived" : "active",
-                activeOnly: input.activeOnly, cursor: input.cursor ?? undefined, limit: input.limit },
+                activeOnly: input.activeOnly, cursor: input.cursor ?? undefined, limit: input.limit, includePinned: false },
             rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming(request),
         });
         if (!page || !("sessions" in page)) {

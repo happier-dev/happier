@@ -276,6 +276,22 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(result.value.sessions).not.toContainEqual(expect.objectContaining({ id: foreign!.id }));
         });
 
+        it("paginates Sessions in activity order even when an older Session is pinned", async () => {
+            const [older, newer] = await Promise.all([1000, 2000].map(activity => db.session.create({
+                data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
+                    meaningfulActivityAt: new Date(activity) },
+            })));
+            await db.sessionPin.create({ data: { accountId, sessionId: older!.id } });
+
+            const first = await call("session.list", { limit: 1 });
+            expect(first).toMatchObject({ value: {
+                sessions: [expect.objectContaining({ id: newer!.id })], hasNext: true, nextCursor: expect.any(String),
+            } });
+            expect(await call("session.list", { limit: 1, cursor: first.value.nextCursor })).toMatchObject({ value: {
+                sessions: [expect.objectContaining({ id: older!.id })], hasNext: false,
+            } });
+        });
+
         it("opens authorized plain Discussions without a Machine", async () => {
             const created = await createDiscussion({
                 actorAccountId: accountId, authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: "present_user" }),
