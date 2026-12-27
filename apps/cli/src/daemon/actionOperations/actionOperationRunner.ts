@@ -699,7 +699,9 @@ export function createActionOperationRunner(deps: Readonly<{
             deps.store.fail(operationId, reviewedFailure?.success ? reviewedFailure.data : ActionOperationFailureV1ReadSchema.parse(failure), failureResult);
             if (isHandoff) {
               const { details: _executorDetails, ...refusal } = executionResult;
-              return { ...refusal, ...(failure.details ? { details: failure.details } : {}) };
+              return { ...refusal, ...(failure.handoffRecovery
+                ? { details: { ...failure.details, handoffRecovery: failure.handoffRecovery } }
+                : failure.details ? { details: failure.details } : {}) };
             }
           }
           return executionResult;

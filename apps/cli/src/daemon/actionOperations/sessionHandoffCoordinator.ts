@@ -1,5 +1,5 @@
 import { SessionHandoffPrepareTargetResponseSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema, SessionHandoffAbortResponseSchema, SessionHandoffCommitResponseSchema, SessionHandoffStartResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SessionHandoffSourceStoppedV1Schema, SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -357,18 +357,19 @@ export async function coordinateTrackedSessionHandoff(
 
   publishPhase(input.publishOwnerUpdate, 'packaging_session_state', 'Preparing session state');
   const startedAction = await input.start();
-  if (!startedAction.ok) {
-    input.signal.throwIfAborted();
-    await abortWorkspace();
-    return withWorkspaceAbortFailure(startedAction);
-  }
-  const startedFailure = readFailure(startedAction.result, 'session_handoff_start_failed');
+  const startedFailure = startedAction.ok
+    ? readFailure(startedAction.result, 'session_handoff_start_failed')
+    : startedAction;
   if (startedFailure) {
     input.signal.throwIfAborted();
     await abortWorkspace();
-    return withWorkspaceAbortFailure(startedFailure);
+    const settled = withWorkspaceAbortFailure(startedFailure);
+    if (SessionHandoffSourceStoppedV1Schema.safeParse(asRecord(settled.details)?.handoffRecovery).success) {
+      input.publishOwnerUpdate({ outcome: settled });
+    }
+    return settled;
   }
-  const started = SessionHandoffStartResponseSchema.safeParse(startedAction.result);
+  const started = SessionHandoffStartResponseSchema.safeParse(startedAction.ok ? startedAction.result : undefined);
   if (!started.success) {
     await abortWorkspace();
     return withWorkspaceAbortFailure({ ok: false, errorCode: 'session_handoff_start_invalid', error: 'session_handoff_start_invalid' });

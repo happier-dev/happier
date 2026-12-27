@@ -38,6 +38,7 @@ import { SessionHandoffStateTransferSchema } from '../../../sessions/control/han
 import {
   SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE,
   SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE,
+  SessionHandoffSourceStoppedV1Schema,
   SessionHandoffSourceExportFailureDetailsV1Schema,
   SessionHandoffTargetImportFailureDetailsV1Schema,
 } from '../../../sessions/control/handoff/handoffStatus.js';
@@ -131,8 +132,12 @@ export function projectSessionHandoffFailureDetails(
 ) {
   if (actionId !== SESSION_HANDOFF_ACTION_ID_V1) return undefined;
   switch (failure.errorCode) {
-    case SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE:
-      return SessionHandoffSourceExportFailureDetailsV1Schema.safeParse(failure.details).data;
+    case SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE: {
+      const details = SessionHandoffSourceExportFailureDetailsV1Schema.safeParse(failure.details);
+      if (details.success) return details.data;
+      const handoffRecovery = SessionHandoffSourceStoppedV1Schema.safeParse(readRecord(failure.details).handoffRecovery);
+      return handoffRecovery.success ? { diagnostics: [], handoffRecovery: handoffRecovery.data } : undefined;
+    }
     case SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE:
       return SessionHandoffTargetImportFailureDetailsV1Schema.safeParse(failure.details).data;
     case 'workspace_private_checkout_required':

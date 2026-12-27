@@ -90,7 +90,7 @@ describe('action operation observation RPC handlers', () => {
     const initial = await runner.observe(request);
     if (actionId === 'session.handoff') {
       expect(initial).toMatchObject({ ok: false, ...refusal });
-      if (isPublic) expect(initial).toHaveProperty('details', details);
+      if (isPublic) expect(initial).toHaveProperty('details', handoffRecovery ? { ...details, handoffRecovery } : details);
       else expect(initial).not.toHaveProperty('details');
     }
 

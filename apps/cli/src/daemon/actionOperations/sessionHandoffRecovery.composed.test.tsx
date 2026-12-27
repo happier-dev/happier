@@ -8,6 +8,7 @@ import {
   readActionOperationTerminalResultV1,
 } from '@happier-dev/protocol/actions/operations/v1';
 import { buildStartPendingStatus } from '@/api/machine/sessionHandoff/prepareTargetState';
+import { unwrapActionResultForRpc } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 
 import { createActionOperationRunner } from './actionOperationRunner';
@@ -68,11 +69,13 @@ afterAll(() => network.dispose());
 
 describe('observed handoff recovery', () => {
   it.each([
+    { phase: 'export', source: 'stopped', targetAbortStatus: 'aborted', showsRecovery: true },
+    { phase: 'export', source: 'already_inactive', targetAbortStatus: 'aborted', showsRecovery: false },
     { phase: 'prepare', source: 'stopped', targetAbortStatus: 'aborted', showsRecovery: true },
     { phase: 'resume', source: 'stopped', targetAbortStatus: 'aborted', showsRecovery: true },
     { phase: 'resume', source: 'stopped', targetAbortStatus: 'failed', showsRecovery: false },
     { phase: 'prepare', source: 'already_inactive', targetAbortStatus: 'aborted', showsRecovery: false },
-  ] as const)('handles recovery after target $phase fails with source $source and target abort $targetAbortStatus', async ({ phase, source, targetAbortStatus, showsRecovery }) => {
+  ] as const)('handles recovery after $phase fails with source $source and target abort $targetAbortStatus', async ({ phase, source, targetAbortStatus, showsRecovery }) => {
     const uiStore = createUiOperationStore();
     const requestId = 'handoff-request';
     const presentation = openObservedSessionHandoffProgressModal({ requestId, ...scope, serverId: home, store: uiStore });
@@ -82,7 +85,8 @@ describe('observed handoff recovery', () => {
       resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }) });
     const input = { sessionId: scope.sessionId, targetMachineId, targetPath: '/repo' };
     let sourceReached = false;
-    const errorCode = phase === 'prepare' ? 'session_handoff_prepare_failed' : 'session_handoff_resume_failed';
+    const errorCode = phase === 'export' ? 'source_export_failed'
+      : phase === 'prepare' ? 'session_handoff_prepare_failed' : 'session_handoff_resume_failed';
     const failTarget = async () => {
       expect(sourceReached).toBe(true);
       return { ok: false, errorCode, error: errorCode,
@@ -93,26 +97,37 @@ describe('observed handoff recovery', () => {
       handoffId, phase: 'staging_target', status: machineId === targetMachineId ? targetAbortStatus : 'aborted',
     } }));
     try {
-      await runner.observe({
+      const result = await runner.observe({
         actionId: spec.id, scope, requestId, input, response: 'terminal',
         execute: ({ signal, publishOwnerUpdate }) => coordinateTrackedSessionHandoff({
           input, signal, publishOwnerUpdate,
           resolveSource: async () => ({ ok: true, sourceMachineId: scope.machineId, sessionStorageMode: 'persisted' }),
           start: async () => {
             sourceReached = true;
+            if (phase === 'export') {
+              return { ok: true, result: { ok: false, errorCode, error: errorCode,
+                ...(showsRecovery ? { details: { handoffRecovery: recovery } } : {}) } };
+            }
             return { ok: true, result: { handoffId, targetPath: '/repo', status: {
               ...buildStartPendingStatus({ handoffId, sourceStopState: source }), transportStrategy: 'server_routed_stream',
             } } };
           },
           workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never, bootstrap: unexpected }),
           checkExistingTarget: unexpected,
-          prepareTarget: phase === 'prepare' ? failTarget : async () => prepared,
+          prepareTarget: phase === 'export' ? unexpected : phase === 'prepare' ? failTarget : async () => prepared,
           observePreparedTarget: unexpected,
           resumeTarget: phase === 'resume' ? failTarget : unexpected,
           confirmTarget: unexpected, commitTarget: unexpected, cleanupSource: unexpected, abort,
         }),
       });
-      expect(abort.mock.calls).toHaveLength(2);
+      if (phase === 'export') {
+        expect(abort).not.toHaveBeenCalled();
+        const reply = unwrapActionResultForRpc(spec.id, result);
+        if (showsRecovery) expect.soft(reply).toMatchObject({ ok: false, errorCode, details: { handoffRecovery: recovery } });
+        else expect(reply).not.toHaveProperty('details');
+      } else {
+        expect(abort.mock.calls).toHaveLength(2);
+      }
       const snapshot = ActionOperationSnapshotV1Schema.parse(JSON.parse(JSON.stringify(daemonStore.get(scope, 'handoff-operation'))));
       expect(snapshot).toMatchObject({ state: 'failed', error: { errorCode } });
       if (showsRecovery) {
