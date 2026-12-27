@@ -143,6 +143,7 @@ import {
   type DeploymentRecoveryTarget,
 } from './deploymentActionOutcome';
 import { Modal } from '@/modal';
+import { readMaintenanceApprovalDomains } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createDeploymentActions } from './deploymentActions';
 import { prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
@@ -886,23 +887,22 @@ export const DeploymentEnvironmentDetail = React.memo(
         compact={props.phone} emphasis={ready ? 'secondary' : 'primary'} placement={ready ? 'section' : 'facts'} />
     ) : null;
     const { review, environmentId } = props;
-    // Turn the page on or off for the whole Environment. Each Domain's replacement keeps its own review: a held one opens
-    // the page's approval, and the first refused Domain is the press's outcome.
+    // Turn the page on or off for the whole Environment. The Action lists the Domains it will write, and that list is the
+    // one question in either direction. Refused Domains are named with their reason; the page shows what the others are now.
     const setMaintenance = previewActions && detail.environment.capabilities.manage && ownDomains.length > 0
-      ? (enabled: boolean) => {
-          const run = () => maintenanceChange.press(async () => {
-            const result = await previewActions.setMaintenance({ environmentId, enabled });
-            const held = result.outcomes.find((entry) => 'kind' in entry && entry.kind === 'approval_request_created');
-            if (held && 'artifactId' in held) review.request(held.artifactId);
-            const refused = result.outcomes.find((entry) => 'ok' in entry && entry.ok === false);
-            return refused && 'errorCode' in refused ? refused : { ok: true as const };
+      ? (enabled: boolean) => void maintenanceChange.press(async () => {
+          const { outcomes } = await previewActions.setMaintenance({ environmentId, enabled }, undefined, ({ preview }) => {
+            const listed = (readMaintenanceApprovalDomains(preview) ?? []).join(', ');
+            return enabled ? Modal.confirm(t('projects.deployments.maintenance.confirmTitle'),
+              t('projects.deployments.maintenance.confirmBody', { domains: listed }), { confirmText: t('projects.deployments.maintenance.turnOn') })
+              : Modal.confirm(t('projects.deployments.maintenance.turnOffMenu'), listed, { confirmText: t('projects.deployments.maintenance.turnOff') });
           });
-          if (!enabled) { void run(); return; }
-          void Modal.confirm(t('projects.deployments.maintenance.confirmTitle'),
-            t('projects.deployments.maintenance.confirmBody', { domains: ownDomains.flatMap((item) => item.content.hostname
-              ? [item.content.hostname] : []).join(', ') }),
-            { confirmText: t('projects.deployments.maintenance.turnOn') }).then((confirmed) => { if (confirmed) void run(); });
-        }
+          const refused = outcomes.flatMap((entry) => 'errorCode' in entry ? [entry] : []);
+          if (!refused[0]) return { ok: true };
+          if (refused.length < outcomes.length) domains.retry();
+          return { ...refused[0], subject: ownDomains.flatMap((item) => refused.some((entry) => entry.domainId === item.domain.id
+            && entry.errorCode === refused[0]!.errorCode) && item.content.hostname ? [item.content.hostname] : []).join(', ') };
+        })
       : null;
     const deployAction = props.deploy;
     const deploy: typeof props.deploy = deployAction ? async (...args) => {
@@ -2361,6 +2361,7 @@ export function DeployOutcomeBanner(
   const { openRecovery } = controller;
   // A refusal whose way forward is a review needs the person, not a retry of a failure: amber, paired with that review.
   const needsReview = recovery?.nextAction.destination === 'review';
+  const named = (text: string | undefined) => text && outcome.subject ? `${outcome.subject}: ${text}` : text;
   return (
     <AttentionBanner
       testID={props.copy === 'promote' ? 'project-deployments.promote.refused' : `project-deployments.outcome.refused.${outcome.reason}`}
@@ -2398,7 +2399,7 @@ export function DeployOutcomeBanner(
                   ? t('projects.deployments.domainChangeFailedTitle')
                 : t('projects.deployments.deployFailedTitle')
       }
-      description={
+      description={named(
         rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : unconfirmedDns ? t('projects.deployments.editors.domainDnsUnconfirmed')
@@ -2413,7 +2414,7 @@ export function DeployOutcomeBanner(
                   machine: props.machine,
                 })
               : leadsNowhere ? (failedReceipt ? undefined : t('projects.deployments.refusedBeforeLogs'))
-              : failure?.reason ?? refusalConsequence(outcome.code))
+              : failure?.reason ?? refusalConsequence(outcome.code)))
       }
       {...(rebind && props.onRebindManagedDatabase
         ? { action: { label: rebind.label, onPress: props.onRebindManagedDatabase } }

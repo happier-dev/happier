@@ -7389,13 +7389,18 @@ back to the admitted routing metadata. Team content uses the Environment owner's
 existing Artifact grant path. Refused Action admission creates no private content.
 
 In 0.3 development, `deployments.environments.maintenance.set` accepts
-`serverId`, `environmentId`, and `enabled`. It submits one ordinary Domain Add
-replacement per retained own-server Domain. Each replacement pins its source
-Artifact and current revisions. The signed requester opens the pinned Domain
+`serverId`, `environmentId`, and `enabled`. It submits one Domain Add
+replacement per retained own-server Domain. When Domain Add asks first, the
+Action asks once: the question names every Domain, and its reviewed plan pins
+each Domain, target link and source Artifact plus the Environment revision.
+After the yes, each replacement uses the revision the previous one returned.
+A change to any pinned fact before the yes returns `approval_stale` without a
+write. The App always shows that question before turning the page on. A
+plugin the person pressed asks only where they or their Team saved an Ask.
+The signed requester opens the pinned Domain
 body through ordinary Artifact access, including a Team grant. The controller
 changes `maintenancePage` and uses the existing private candidate and
-compare-and-swap path. Each Domain returns its result, refusal, or pending
-approval. The Action never retries a stale replacement.
+compare-and-swap path. Each Domain returns its result or refusal. The Action never retries a stale replacement.
 
 For managed Caddy ingress, maintenance returns HTTP 503 after existing access
 checks and without `Retry-After`. The application stays running. Outside HTTP

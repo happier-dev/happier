@@ -165,7 +165,8 @@ export interface DeploymentActions {
     readLogs(input: Omit<Extract<DeploymentLogsReadInputV1, { kind: 'build' }>, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.logs.read'>>;
     readReferenceFacts(input: DeploymentUiReferenceFactsInput, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentActionOutput<typeof DEPLOYMENT_DRIFT_READ_ACTION_ID_V1>>;
     addDomain(input: DeploymentUiDomainAddInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.add'>>;
-    setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.maintenance.set'>>;
+    setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation,
+        confirmation?: DeploymentStepConfirmation): Promise<DeploymentActionOutput<'deployments.environments.maintenance.set'>>;
     removeDomain(input: DeploymentUiDomainInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.remove'>>;
     previewDomainDns(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentDomainDnsPreviewResultV1Schema>>;
     offerDomainAddress(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentDomainAddressOfferResultV1Schema>['addressOffer']>;
@@ -526,12 +527,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         },
         /**
          * Serve or stop serving the maintenance page on every own-server Domain of the Environment (owner 11-28). The
-         * Action coordinates; each Domain replacement keeps its own review and returns its own outcome.
+         * Action asks at most once for all of them, and each Domain returns its own outcome.
          */
-        async setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation) {
+        async setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation,
+            confirmation?: DeploymentStepConfirmation) {
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.environments.maintenance.set'].parse(await invoke(
-                'deployments.environments.maintenance.set', { ...input, serverId: lifetime.scope.serverId }, operation));
+                'deployments.environments.maintenance.set', { ...input, serverId: lifetime.scope.serverId }, operation, confirmation));
         },
         /** Remove one address. The caller can supply its completed review. */
         async removeDomain(input: DeploymentUiDomainInput, operation?: UiActionOperation) {

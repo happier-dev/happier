@@ -5,7 +5,7 @@ import type { TargetActionApprovalRequestV1 } from './targetActionApprovalReques
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { isNativeSecretFillAction } from '../actions/executor/confidentialInputs.js';
-import { isDeploymentChildRootActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, isDeploymentChildRootActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { HostReviewedChildrenPlanV1Schema } from '../actions/executor/hostReviewedChildrenV1.js';
 import { isManagedRetainedControlInvocation } from '../machines/managed/actionsV1.js';
 import { MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -222,7 +222,8 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     // The Account root's reviewed native effects retain their original host.
     // App replay would discard the Machine custody needed by those children.
     // Home stores the reviewed "Keep", but only this host's signed parent may send it as a deployment's child.
-    if (reviewed.success && reviewed.data.children.some(child => typeof child.action === 'string'
+    // A maintenance switch is the exception: Home admits each Domain write under its own root, which the App requests.
+    if (actionId !== DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 && reviewed.success && reviewed.data.children.some(child => typeof child.action === 'string'
       && (child.action === MANAGED_RETENTION_UPDATE_ACTION_ID_V1
         || resolveActionExecutionPlacementForInput(getActionSpec(child.action), child.input ?? child.scopeInput, origin.caller, origin.surface) === 'machine'))) {
       return { kind: 'daemon', machineId: origin.target.machineId };

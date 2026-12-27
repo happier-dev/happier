@@ -71,6 +71,8 @@ export type DeploymentActionOutcome =
       failure?: ActionExecuteFailure;
       /** What the press asked for (an exact pull-request head), from the caller that made it: the remedy speaks to it. */
       request?: DeploymentRefusalRequestV1;
+      /** The refused items of a press that changed several. */
+      subject?: string;
     }>;
 
 export type DeploymentPartialResult = NonNullable<ReturnType<typeof readDeploymentPartialResult>>;
@@ -102,7 +104,7 @@ export type DeploymentRefusalReason =
 
 type ReceiptResult =
   | Readonly<{ ok: true; deploymentId?: string; cancellation?: 'pending_controller' }>
-  | Readonly<{ ok: false; error: string; deploymentId?: string; details?: unknown; diagnostic?: unknown;
+  | Readonly<{ ok: false; error: string; subject?: string; deploymentId?: string; details?: unknown; diagnostic?: unknown;
       failureCause?: ActionExecuteFailure['failureCause']; effectAttempted?: boolean }>;
 
 /** A typed refusal code and the way a person can act on it; the one classifier for every deployment press. */
@@ -138,7 +140,7 @@ export function readDeploymentActionResult(
     return { ...readDeploymentRefusal(result.error), failure: { ...failure, details: details ?? result } };
   }
   const progress = readDeploymentPartialResult(failure);
-  return { ...readDeploymentRefusal(result.error), ...(progress ? { progress } : {}),
+  return { ...readDeploymentRefusal(result.error), ...(progress ? { progress } : {}), ...(result.subject ? { subject: result.subject } : {}),
     ...(details !== undefined || result.failureCause !== undefined || result.effectAttempted !== undefined ? { failure } : {}) };
 }
 

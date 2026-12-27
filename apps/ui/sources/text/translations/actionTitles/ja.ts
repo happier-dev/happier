@@ -2050,6 +2050,8 @@ export const jaApprovalSummaries = {
     "Restart the terminal. Anything running in it stops.": "ターミナルを再起動します。実行中の処理は停止します。",
     "Change how much memory this session can use.": "このセッションが使用できるメモリ量を変更します。",
     "Remove this session’s memory ceiling.": "このセッションのメモリ上限を解除します。",
+    "Turn on the maintenance page for {domains}.": "{domains} のメンテナンスページをオンにします。",
+    "Turn off the maintenance page for {domains}.": "{domains} のメンテナンスページをオフにします。",
     "Create the records required by this Domain using the selected DNS account, hosted zone and TTL. Existing records are preserved.": "選択した DNS アカウント、ホストゾーン、TTL で、このドメインに必要なレコードを作成します。既存のレコードは保持されます。",
     "Permanently erase the events for one actor in the selected Environment.": "選択した環境で、1 人のアクターのイベントを完全に削除します。",
     "Remove a folder. The documents in it are kept.": "フォルダーを削除します。中のドキュメントは保持されます。",

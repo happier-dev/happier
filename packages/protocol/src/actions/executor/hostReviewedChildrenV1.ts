@@ -29,6 +29,12 @@ export function readReviewedDeploymentDomainRemovalsV1(plan: HostReviewedChildre
   });
 }
 
+/** The card reads the addresses of a maintenance question back from the stored request. */
+export function readMaintenanceApprovalDomains(preview: unknown): string[] | undefined {
+  const { maintenanceDomains } = readRecord(preview);
+  return Array.isArray(maintenanceDomains) && maintenanceDomains.every(name => typeof name === 'string') ? maintenanceDomains : undefined;
+}
+
 export type AdmittedHostReviewedChildrenV1 = Readonly<{
   parentActionId: ActionId;
   parentInputDigest: string;

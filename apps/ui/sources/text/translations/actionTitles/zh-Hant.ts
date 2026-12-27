@@ -2050,6 +2050,8 @@ export const zhHantApprovalSummaries = {
     "Restart the terminal. Anything running in it stops.": "重新啟動終端機。其中執行的程式將停止。",
     "Change how much memory this session can use.": "變更這個工作階段可使用的記憶體用量。",
     "Remove this session’s memory ceiling.": "移除這個工作階段的記憶體上限。",
+    "Turn on the maintenance page for {domains}.": "開啟 {domains} 的維護頁面。",
+    "Turn off the maintenance page for {domains}.": "關閉 {domains} 的維護頁面。",
     "Create the records required by this Domain using the selected DNS account, hosted zone and TTL. Existing records are preserved.": "使用所選的 DNS 帳戶、託管區域和 TTL 建立這個網域所需的記錄。現有記錄會保留。",
     "Permanently erase the events for one actor in the selected Environment.": "永久刪除所選環境中單一行為主體的事件。",
     "Remove a folder. The documents in it are kept.": "移除資料夾。其中的文件會保留。",

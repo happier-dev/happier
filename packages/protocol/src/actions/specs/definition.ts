@@ -87,6 +87,8 @@ export type ApprovalPresentationContext = Readonly<{
   teamMemberSeat?: TeamMemberSeatApproval;
   /** The repository a Git question is about, read when the question was asked. */
   scmRepository?: ScmApprovalRepository;
+  /** The addresses a maintenance page switch covers, read when the question was asked. */
+  maintenanceDomains?: readonly string[];
   /** The restore preview's captured reason a Machine snapshot is unavailable. */
   deploymentRestoreSnapshotUnavailable?: import('../../deployments/deploymentBackupRestoreV1.js').DeploymentNativeSnapshotUnavailableV1;
   /** The package script a terminal runs, read by the computer that asks: the request carries only its id. */

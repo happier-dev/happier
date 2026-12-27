@@ -35,7 +35,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
-import { describeApprovalActionFields, getApprovalFieldValues, readPackageScriptApprovalName, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
+import { describeApprovalActionFields, getApprovalFieldValues, readMaintenanceApprovalDomains, readPackageScriptApprovalName, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveApprovalPhrase, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { formatFieldChoice } from './approvalFieldValues';
@@ -599,6 +599,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const scmRepository = readScmApprovalRepository(input.preview);
     const packageScript = readPackageScriptApprovalName(input.preview);
+    const maintenanceDomains = readMaintenanceApprovalDomains(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1
         ? appendTeamCredentialSourceSummary('', teamCredentialSources) : '';
@@ -626,6 +627,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         teamCredentialSources: spawnCredentialSuffix ? [] : teamCredentialSources,
         ...(teamMember ? { teamMemberPresentation: teamMember } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
         ...(scmRepository ? { scmRepository } : {}), ...(packageScript ? { packageScript } : {}),
+        ...(maintenanceDomains ? { maintenanceDomains } : {}),
         formatGovernanceSummary: review => {
             if (review.kind === 'homeLayout' && (review.effect.kind === 'groupCreate' || review.effect.kind === 'addGroup')) {
                 homeLayoutTitle = t('actionConfirmations.governance.homeLayout.groupCreateTitle');

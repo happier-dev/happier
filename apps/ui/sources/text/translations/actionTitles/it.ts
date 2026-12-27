@@ -2050,6 +2050,8 @@ export const itApprovalSummaries = {
     "Restart the terminal. Anything running in it stops.": "Riavvia il terminale. Le operazioni in corso si interrompono.",
     "Change how much memory this session can use.": "Cambia la quantità di memoria che questa sessione può usare.",
     "Remove this session’s memory ceiling.": "Rimuovi il limite di memoria di questa sessione.",
+    "Turn on the maintenance page for {domains}.": "Attiva la pagina di manutenzione per {domains}.",
+    "Turn off the maintenance page for {domains}.": "Disattiva la pagina di manutenzione per {domains}.",
     "Create the records required by this Domain using the selected DNS account, hosted zone and TTL. Existing records are preserved.": "Crea i record richiesti da questo dominio usando l’account DNS, la zona ospitata e il TTL selezionati. I record esistenti vengono conservati.",
     "Permanently erase the events for one actor in the selected Environment.": "Elimina definitivamente gli eventi di un attore nell’ambiente selezionato.",
     "Remove a folder. The documents in it are kept.": "Rimuovi una cartella. I documenti al suo interno vengono conservati.",

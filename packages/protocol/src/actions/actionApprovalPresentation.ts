@@ -6,6 +6,7 @@ import { projectTargetActionApprovalInput } from './targetActionApprovalInputPro
 export { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
 export { readTeamMemberApprovalPresentation, readTeamMemberSeatApproval } from './specs/teamMemberApproval.js';
 export { readScmApprovalRepository } from './specs/scmApproval.js';
+export { readMaintenanceApprovalDomains } from './executor/hostReviewedChildrenV1.js';
 export { readPackageScriptApprovalName } from './specs/machineTerminal.js';
 
 import { StructuredQuestionAnswersV1Schema } from '../tools/structuredQuestionAnswersV1.js';

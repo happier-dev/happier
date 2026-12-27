@@ -25,7 +25,7 @@ import type { ActionSettingsActionId } from '../actionSettings.js';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure, ActionExecuteResult, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1, HostReviewedChildInvocationV1 } from './types.js';
 import { invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildV1, readHostReviewedChildOperationV1, retainHostReviewedChildCredentialScopeAdmissionV1, type HostReviewedChildPolicyV1 } from './deploymentRoleChild.js';
 import { HostReviewedChildrenPlanV1Schema, readReviewedDeploymentDomainRemovalsV1 } from './hostReviewedChildrenV1.js';
-import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentDomainDnsVerifyActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentDomainDnsVerifyActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 
 /** Stored review facts are closed; they never create a host invocation port. */
 export function readHostReviewedChildrenPlanV1(value: unknown): HostReviewedChildrenPlanV1 | undefined {
@@ -158,9 +158,10 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   // lists only the Start. The Start still lists its own Project files steps, answered by that same review.
   const admittedStart = admittedChild && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
   // Create retains its exact-head person requirement. Configure retains its
-  // demanded bindings writer after the destination proof and backup save.
+  // demanded bindings writer after the destination proof and backup save. The
+  // maintenance switch still lists its Domain writes, which only a saved Ask holds.
   if (admittedChild && !admittedStart && actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
-    && actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1)
+    && actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 && actionId !== DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1)
     return { admittedReviewedChild: true, reviewRequired: false };
   // A private-schema host original is still original work.
   const machineRuntimeDemand = reviewedChild || admittedStart ? null
@@ -302,6 +303,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     const childContext = childId === 'projects.open'
       && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1)
       && context.surface === 'ui' && context.authority === 'present_user' || newComputerChildren.length > 0 && childId === MANAGED_ACQUIRE_ACTION_ID_V1 && !sharesAgentApprovalDefault(surface)
+      || admittedChild && actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1
       ? { ...readChildPolicyContext(), bypassApprovals: true } : readChildPolicyContext();
     const policy = (consumesReview || answeredByCreation) && surface.kind !== 'ambiguous'
       ? { action: child.action, role: child.role, surface: surface.surface }

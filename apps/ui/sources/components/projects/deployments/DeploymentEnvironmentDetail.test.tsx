@@ -3522,6 +3522,64 @@ describe('Project deployments page', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it.each([
+    { enabled: false, ask: true }, { enabled: true, ask: true }, { enabled: true, ask: false },
+  ])('asks once for both Domains, then names the refused one beside the changed one (turn on: $enabled, "Ask first" saved: $ask)', async ({ enabled, ask }) => {
+    const { t } = await import('@/text');
+    const { Modal } = await import('@/modal');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink,
+      source: { kind: 'host' as const, id: 'own-server' } } })) };
+    const { environment } = detail;
+    const rows = ['shop', 'blog'].map(id => ({ id, hostname: `${id}.example.test`, maintenancePage: !enabled }));
+    for (const row of rows) await account.createArtifactDocument({ artifactId: `${row.id}-content`,
+      header: { kind: 'deployment-domain.v1', title: row.hostname }, body: '{}' });
+    const domain = (id: string) => ({ v: 1 as const, id, environmentId: environment.id, targetLinkId: environment.runtimeTargetLinkId!, revision: 1,
+      state: 'active' as const, contentArtifactId: `${id}-content`, contentHeaderVersion: 1, contentBodyVersion: 1,
+      createdByAccountId: scope.accountId, createdAtMs: 1, updatedAtMs: 1 });
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${environment.id}`, {
+      body: { ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
+    homes.answer(scope.serverId, `/v1/deployments/environments/${environment.id}/domains`, {
+      body: { ok: true, environmentId: environment.id, revision: environment.revision, domains: rows.map(row => domain(row.id)), nextCursor: null } });
+    if (ask) await homes.requireUiApproval(scope.serverId, 'deployments.domains.add');
+    const writes: string[] = [];
+    await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: environment.controllerMachineId,
+      actionId: 'deployments.domains.add', tokenEpoch: 0, execute: raw => {
+        const { domainId } = raw as { domainId: string };
+        writes.push(domainId);
+        if (domainId === 'blog') return { ok: false, error: 'deployment_conflict' };
+        rows[0]!.maintenancePage = enabled;
+        return { ok: true, environmentId: environment.id, revision: environment.revision + 1, domain: domain(domainId) };
+      } });
+    vi.mocked(Modal.confirm).mockReset().mockImplementation(async () => { expect(writes).toEqual([]); return true; });
+    const { controller } = controllerFor({ detail, listDomains: async () => ({ ok: true as const, value: { nextCursor: null,
+      items: rows.map(row => ({ domain: domain(row.id), title: row.hostname, content: { hostname: row.hostname,
+        target: { service: 'app', containerPort: 3000 }, maintenancePage: row.maintenancePage } })) } }) });
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+      onOpenReceipt={() => {}} lifetime={account.accountLifetime} />);
+    const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'maintenance'));
+    const banner = (id: string) => screen.findAllByType(AttentionBanner).find(node => node.props.testID === `project-deployments.${id}`)?.props.description;
+    const outcomes = () => JSON.stringify(screen.findAllByType(DeployOutcomeBanner).map(node => node.props.controller?.outcome));
+    try {
+      await waitForHomeGovernance(() => expect(menu()?.props.items.find((item: { id: string }) => item.id === 'maintenance').title)
+        .toBe(t(enabled ? 'projects.deployments.maintenance.turnOnMenu' : 'projects.deployments.maintenance.turnOffMenu')));
+      await act(async () => { menu()!.props.onSelect('maintenance'); });
+      await waitForHomeGovernance(() => expect(writes, outcomes()).toEqual(['shop', 'blog']));
+      expect(vi.mocked(Modal.confirm).mock.calls).toEqual([[expect.any(String), expect.stringMatching(/shop\.example\.test, blog\.example\.test/),
+        { confirmText: t(enabled ? 'projects.deployments.maintenance.turnOn' : 'projects.deployments.maintenance.turnOff') }]]);
+      await waitForHomeGovernance(() => expect(banner('outcome.refused.other'), outcomes()).toMatch(/^blog\.example\.test: ./));
+      // The page reads the Domains again: the one that changed shows its new state.
+      const stillOn = t('projects.deployments.maintenance.onBody', { domains: enabled ? 'shop.example.test' : 'blog.example.test' });
+      await waitForHomeGovernance(() => expect(banner('environment.attention.maintenance')).toBe(stillOn));
+    } finally { await screen.unmount(); account.dispose(); await act(async () => { controller.retire(); }); }
+  });
+
   describe('the first deploy ends on the live address (FIRST-DEPLOY-URL-1112)', () => {
     const liveDomains = (targetLinkId: string): DeploymentReadTransportV1['listDomains'] => async () => ({ ok: true as const, value: {
       items: [{

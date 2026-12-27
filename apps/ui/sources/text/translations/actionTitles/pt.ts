@@ -2050,6 +2050,8 @@ export const ptApprovalSummaries = {
     "Restart the terminal. Anything running in it stops.": "Reiniciar o terminal. Tudo o que estiver em execução nele para.",
     "Change how much memory this session can use.": "Alterar a quantidade de memória que esta sessão pode usar.",
     "Remove this session’s memory ceiling.": "Remover o limite de memória desta sessão.",
+    "Turn on the maintenance page for {domains}.": "Ativar a página de manutenção de {domains}.",
+    "Turn off the maintenance page for {domains}.": "Desativar a página de manutenção de {domains}.",
     "Create the records required by this Domain using the selected DNS account, hosted zone and TTL. Existing records are preserved.": "Criar os registos necessários para este domínio com a conta DNS, a zona alojada e o TTL escolhidos. Os registos existentes são mantidos.",
     "Permanently erase the events for one actor in the selected Environment.": "Apagar permanentemente os eventos de um ator no ambiente selecionado.",
     "Remove a folder. The documents in it are kept.": "Remover uma pasta. Os documentos que contém são mantidos.",

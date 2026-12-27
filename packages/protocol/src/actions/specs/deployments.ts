@@ -633,10 +633,18 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   ...deploymentBrokerCredentialSpecs.map(spec => ({ ...spec, ...deploymentBrokerCredentialApproval })),
   {
     ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, 'Turn on or off the maintenance page',
-      undefined, 'Serve or stop serving a maintenance page on this Environment’s own-server Domains. Each Domain retains its normal review and result.'),
-    // This Action coordinates; each ordinary Domain replacement owns its effect approval.
+      undefined, 'Serve or stop serving a maintenance page on this Environment’s own-server Domains. When changing a Domain asks first, one question names them all. Each Domain returns its own result.'),
+    // This Action coordinates: the approval choice for changing a Domain decides whether it asks, once for all of them.
     safety: 'safe',
     approval: { result: 'none' },
+    // Turning it on takes the site away from visitors, so the App always asks for that.
+    approvalPolicy: { uiConfirmation: 'direct', uiConfirmationForInput: input => readRecord(input).enabled === true },
+    approvalPresentation: { summary: (input, context) => {
+      const domains = context?.maintenanceDomains?.join(', ');
+      if (!domains) return null;
+      return phrase(context, readRecord(input).enabled === false ? 'Turn off the maintenance page for {domains}.'
+        : 'Turn on the maintenance page for {domains}.', { domains });
+    } },
     originalExecution: { accountRoot: 'allowed' },
     inputHints: { description: 'Show or remove the maintenance page on this Environment’s own-server Domains.', fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },

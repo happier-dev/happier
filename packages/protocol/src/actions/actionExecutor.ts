@@ -70,7 +70,7 @@ import { prepareTypedArtifactWriteV1, refuseGenericTypedArtifactWriteV1, restore
 import { admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
 import { withScmRefineInputAuthorizationV1 } from './executor/scmRefineInputPurpose.js';
 import { readHostRootInputCredentialActionV1 } from './executor/hostRootInputCredentialAction.js';
-import { createHostReviewedChildPortV1, invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedParentV1, readHostReviewedChildOperationV1, readHostReviewedChildRootV1, readDeploymentRoleRootInputV1, hasHostReviewedChildCredentialScopeAdmissionV1, retainHostReviewedChildAdmissionV1, retainHostReviewedChildOperationContextV1 } from './executor/deploymentRoleChild.js';
+import { createHostReviewedChildPortV1, invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildPlanV1, readHostAdmittedReviewedParentV1, readHostReviewedChildOperationV1, readHostReviewedChildRootV1, readDeploymentRoleRootInputV1, hasHostReviewedChildCredentialScopeAdmissionV1, retainHostReviewedChildAdmissionV1, retainHostReviewedChildOperationContextV1 } from './executor/deploymentRoleChild.js';
 import { prepareHostReviewedChildrenV1, readHostReviewedChildrenPlanV1 } from './executor/deploymentRoleApproval.js';
 import { describeTeamSetupBatch, runTeamSetupBatch } from './executor/teamSetup.js';
 import { TEAM_SETUP_RUN_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
@@ -604,7 +604,7 @@ import { AutomationOccurrenceActionIdSchema, AutomationOccurrenceInputSchemas } 
 import { ExternalUrlOpenInputSchema } from './externalLinkActionFamily.js';
 import { FileSaveInputSchema } from './fileSaveActionFamily.js';
 import { executeFileSave } from './executor/fileSave.js';
-import { executeDeploymentAction, executeEnvironmentMaintenance } from './executor/deploymentAction.js';
+import { executeDeploymentAction, executeEnvironmentMaintenance, maintenanceChildRole, maintenanceReviewedChildren, prepareEnvironmentMaintenance } from './executor/deploymentAction.js';
 import { readDeploySuggestionCatalogV1 } from './executor/deploySuggestions.js';
 import { DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentBrokerCredentialActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { checkDeploySuggestionV1 } from '../deployments/suggestions/deploySuggestionsV1.js';
@@ -5565,6 +5565,31 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       preparedHostReviewedChildren = { children: describeTeamSetupBatch(setup) };
     }
+    if (actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 && !existingAdmission) {
+      const parentRequestId = normalizeId(ctx.actionRequestId);
+      if (!parentRequestId) return { ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' };
+      const maintenance = await prepareEnvironmentMaintenance(DeploymentActionInputSchemasV1[actionId].parse(admittedInput), ctx, deps);
+      if ('errorCode' in maintenance) return maintenance;
+      const childId = DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1;
+      preparedHostReviewedChildren = { children: maintenanceReviewedChildren(maintenance), executeAdmittedAction: ({ input, context }) =>
+        executeEnvironmentMaintenance(maintenance, (replacement, machineId) => {
+          const role = maintenanceChildRole(replacement.domainId);
+          const externalActionTarget = { kind: 'machine' as const, machineId };
+          const childInput = { ...replacement, requestKey: nextChildRequestId(childId, parentRequestId) };
+          // One answered question listed every Domain, so its writes ask nothing again.
+          if (readHostAdmittedReviewedChildPlanV1(context.hostReviewedChild, { action: childId, role })) return invokeHostReviewedChildV1({
+            parent: { actionId, input: projectNativeJsonValueForTransport(input) as Record<string, JsonValue> }, context, reviewAdmitted: true,
+            child: { action: childId, role, input: projectNativeJsonValueForTransport(childInput) },
+            execute: (reviewedInput, child) => executeHostChild(childId, reviewedInput, { ...child, externalActionTarget }),
+          });
+          const sessionChild = context.executeOrdinaryChildAction;
+          return executeChild(childId, childInput, { ...context, externalActionTarget }, false,
+            sessionChild && ((id, ordinaryInput, child) => sessionChild(id, ordinaryInput, {
+              actionRequestId: child.actionRequestId, signal: child.signal, serverId: child.serverId,
+              expectedAccountId: child.expectedAccountId, externalActionTarget: child.externalActionTarget,
+            })));
+        }) };
+    }
     const declaredHostReviewedChildren = !existingAdmission && spec.hostReviewedChildren
       ? typeof spec.hostReviewedChildren === 'function'
         ? spec.hostReviewedChildren(admittedInput)
@@ -9481,26 +9506,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const catalog = await readDeploySuggestionCatalogV1(ctx, deps, (childId, childInput) => executeHostChild(childId, childInput, ctx));
           return { ok: true, result: checkDeploySuggestionV1(input.suggestion, catalog) };
         }
-        if (actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1) {
-          const input = DeploymentActionInputSchemasV1[actionId].parse(data);
-          const parentRequestId = normalizeId(ctx.actionRequestId);
-          if (!parentRequestId) return { ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' };
-          const sessionChild = ctx.executeOrdinaryChildAction;
-          return executeEnvironmentMaintenance(input, ctx, deps, (replacement, machineId) => {
-            const childId = DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1;
-            return executeChild(childId, { ...replacement, requestKey: nextChildRequestId(childId, parentRequestId) },
-              { ...ctx, externalActionTarget: { kind: 'machine', machineId } }, false,
-              sessionChild && ((id, input, child) => sessionChild(id, input, {
-                actionRequestId: child.actionRequestId, signal: child.signal, serverId: child.serverId,
-                expectedAccountId: child.expectedAccountId, externalActionTarget: child.externalActionTarget,
-              })));
-          });
-        }
         if (actionId === 'deployments.environments.get' && existingAdmission?.readAdmittedEnvironment) {
           const result = await existingAdmission.readAdmittedEnvironment(ctx);
           return result.ok ? { ok: true, result } : result;
         }
-        if (isDeploymentActionIdV1(actionId)) {
+        // The maintenance switch already ran from its prepared Domain list.
+        if (isDeploymentActionIdV1(actionId) && actionId !== DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1) {
           return executeDeploymentAction(actionId, data as z.infer<(typeof DeploymentActionInputSchemasV1)[typeof actionId]>,
             ctx, deps, actionId === 'deployments.environments.create' && deploymentReview !== undefined
               ? DeploymentEnvironmentCreationReviewV1Schema.parse(deploymentReview) : undefined,

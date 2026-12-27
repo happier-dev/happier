@@ -2050,6 +2050,8 @@ export const caApprovalSummaries = {
     "Restart the terminal. Anything running in it stops.": "Reinicia el terminal. S’aturarà tot el que s’hi estigui executant.",
     "Change how much memory this session can use.": "Canvia la quantitat de memòria que pot fer servir aquesta sessió.",
     "Remove this session’s memory ceiling.": "Treu el límit de memòria d’aquesta sessió.",
+    "Turn on the maintenance page for {domains}.": "Activa la pàgina de manteniment de {domains}.",
+    "Turn off the maintenance page for {domains}.": "Desactiva la pàgina de manteniment de {domains}.",
     "Create the records required by this Domain using the selected DNS account, hosted zone and TTL. Existing records are preserved.": "Crea els registres que requereix aquest domini amb el compte DNS, la zona allotjada i el TTL triats. Els registres existents es conserven.",
     "Permanently erase the events for one actor in the selected Environment.": "Esborra definitivament els esdeveniments d’un actor a l’entorn seleccionat.",
     "Remove a folder. The documents in it are kept.": "Suprimeix una carpeta. Es conserven els documents que conté.",

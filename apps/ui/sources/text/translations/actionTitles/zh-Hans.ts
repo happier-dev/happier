@@ -2050,6 +2050,8 @@ export const zhHansApprovalSummaries = {
     "Restart the terminal. Anything running in it stops.": "重新启动终端。其中运行的程序将停止。",
     "Change how much memory this session can use.": "更改此会话可使用的内存量。",
     "Remove this session’s memory ceiling.": "移除此会话的内存上限。",
+    "Turn on the maintenance page for {domains}.": "开启 {domains} 的维护页面。",
+    "Turn off the maintenance page for {domains}.": "关闭 {domains} 的维护页面。",
     "Create the records required by this Domain using the selected DNS account, hosted zone and TTL. Existing records are preserved.": "使用所选的 DNS 账户、托管区域和 TTL 创建此域名所需的记录。现有记录会保留。",
     "Permanently erase the events for one actor in the selected Environment.": "永久删除所选环境中一个行为主体的事件。",
     "Remove a folder. The documents in it are kept.": "移除文件夹。其中的文档会保留。",

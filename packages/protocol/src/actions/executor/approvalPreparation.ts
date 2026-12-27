@@ -24,6 +24,8 @@ import { machineAccessApprovalDisclosure } from '../specs/machine/access.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { prepareBrowserReviewedClick } from './browser.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+import { readMaintenanceDomainNames } from './deploymentAction.js';
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
@@ -800,6 +802,8 @@ export async function prepareApprovalRequest(params: Readonly<{
   ]);
   const crewUpdate = params.actionId === CREW_UPDATE_ACTION_ID_V1
     ? await prepareCrewUpdateApprovalFacts(params.input, params.context, params.deps.artifactAction) : undefined;
+  const maintenanceDomains = params.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1
+    ? await readMaintenanceDomainNames(params.hostReviewedChildren, params.context, params.deps) : undefined;
   // A pressed contributed Action is reviewed by its own declaration, not by the generic `action.invoke` host Action.
   const defaultPreview = {
     actionId: params.actionId,
@@ -808,7 +812,9 @@ export async function prepareApprovalRequest(params: Readonly<{
     actionArgs: observedInput,
     summary: buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
       ...(teamMemberPresentation ? { teamMemberPresentation } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
-      ...(scmRepository ? { scmRepository } : {}), ...(crewUpdate ? { crewUpdate } : {}), teamCredentialSources }),
+      ...(scmRepository ? { scmRepository } : {}), ...(crewUpdate ? { crewUpdate } : {}),
+      ...(maintenanceDomains ? { maintenanceDomains } : {}), teamCredentialSources }),
+    ...(maintenanceDomains ? { maintenanceDomains } : {}),
     ...(crewUpdate ? { crewUpdate } : {}),
     ...(teamMemberPresentation ? { teamMemberPresentation } : {}),
     ...(teamMemberSeat ? { teamMemberSeat } : {}),

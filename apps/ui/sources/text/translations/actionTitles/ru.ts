@@ -2050,6 +2050,8 @@ export const ruApprovalSummaries = {
     "Restart the terminal. Anything running in it stops.": "Перезапустить терминал. Все запущенные в нём процессы остановятся.",
     "Change how much memory this session can use.": "Изменить объём памяти, доступный этой сессии.",
     "Remove this session’s memory ceiling.": "Снять ограничение памяти для этой сессии.",
+    "Turn on the maintenance page for {domains}.": "Включить страницу обслуживания для {domains}.",
+    "Turn off the maintenance page for {domains}.": "Выключить страницу обслуживания для {domains}.",
     "Create the records required by this Domain using the selected DNS account, hosted zone and TTL. Existing records are preserved.": "Создать необходимые домену записи с выбранным аккаунтом DNS, зоной и TTL. Существующие записи сохранятся.",
     "Permanently erase the events for one actor in the selected Environment.": "Окончательно удалить события одного участника в выбранном окружении.",
     "Remove a folder. The documents in it are kept.": "Удалить папку. Документы внутри неё сохранятся.",

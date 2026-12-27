@@ -1,6 +1,6 @@
 import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
-import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { observeHostedAnalyticsChanges } from '@/deployments/observeHostedAnalyticsChanges';
 import {
@@ -1122,7 +1122,10 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // A mounted press can carry its own reviewed parent into the daemon. It never answers an "Ask first" that the
         // person, their Team or the profile saved for the step; only their live approval of the parent does.
         const savedAsk = !confirmedHostEffect && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
-            && await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope);
+            && (await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope)
+                // The maintenance switch follows the choice saved for changing a Domain.
+                || spec.id === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 && await hasSavedAsk(DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
+                    parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope));
         const reviewedParent = savedAsk ? undefined : candidateReviewedParent;
         // An exact service read on the Action's installed Machine uses its captured
         // service owner. Relaying it would spend the root proof on a different RPC effect.

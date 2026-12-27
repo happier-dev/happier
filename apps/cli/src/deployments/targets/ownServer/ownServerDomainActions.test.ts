@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -339,7 +340,7 @@ it('publishes only the maintenance toggle and returns a refused Domain body as a
     const result = await executor.execute('deployments.environments.maintenance.set',
         { serverId, environmentId, enabled: false }, {
             serverId, runtimeAccountId: accountId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-            actionRequestId: 'turn-off-maintenance',
+            actionRequestId: 'turn-off-maintenance', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
             async executeOrdinaryChildAction(actionId, raw, options) {
                 expect(actionId).toBe(DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1);
                 const input = DeploymentActionInputSchemasV1[DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1].parse(raw);

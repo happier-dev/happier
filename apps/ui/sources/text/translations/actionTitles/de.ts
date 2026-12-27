@@ -2050,6 +2050,8 @@ export const deApprovalSummaries = {
     "Restart the terminal. Anything running in it stops.": "Das Terminal neu starten. Laufende Programme darin werden beendet.",
     "Change how much memory this session can use.": "Ändern, wie viel Arbeitsspeicher diese Session nutzen darf.",
     "Remove this session’s memory ceiling.": "Das Speicherlimit dieser Session aufheben.",
+    "Turn on the maintenance page for {domains}.": "Die Wartungsseite für {domains} einschalten.",
+    "Turn off the maintenance page for {domains}.": "Die Wartungsseite für {domains} ausschalten.",
     "Create the records required by this Domain using the selected DNS account, hosted zone and TTL. Existing records are preserved.": "Die für diese Domain nötigen Einträge mit dem ausgewählten DNS-Konto, der gehosteten Zone und der TTL erstellen. Vorhandene Einträge bleiben erhalten.",
     "Permanently erase the events for one actor in the selected Environment.": "Die Ereignisse eines Akteurs in der ausgewählten Umgebung dauerhaft löschen.",
     "Remove a folder. The documents in it are kept.": "Einen Ordner entfernen. Die darin enthaltenen Dokumente bleiben erhalten.",
