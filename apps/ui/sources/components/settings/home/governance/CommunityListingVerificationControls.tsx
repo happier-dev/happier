@@ -11,16 +11,19 @@ import { t } from '@/text';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
 
+type ListingDecision = 'restore' | 'verificationGrant' | 'verificationRevoke';
+
 /** Explicit slug-addressed operator Actions also reach listings with no reports. The Home owns permission. */
-export function CommunityListingVerificationControls({ context }: Readonly<{ context: HomeAdministrationContext }>) {
-    const [pending, setPending] = React.useState<'verificationGrant' | 'verificationRevoke' | null>(null);
+export function CommunityListingVerificationControls({ context, onRestored }: Readonly<{ context: HomeAdministrationContext; onRestored: () => void }>) {
+    const [pending, setPending] = React.useState<ListingDecision | null>(null);
     const inFlight = React.useRef(false);
-    const change = async (operation: 'verificationGrant' | 'verificationRevoke') => {
+    const change = async (operation: ListingDecision) => {
         if (inFlight.current) return;
         inFlight.current = true;
         setPending(operation);
         try {
-            const label = t(operation === 'verificationGrant'
+            const restoring = operation === 'restore';
+            const label = restoring ? t('homeGovernance.communityReports.restoreAction') : t(operation === 'verificationGrant'
                 ? 'homeGovernance.communityReports.verificationGrant' : 'homeGovernance.communityReports.verificationRevoke');
             // Capture before the prompts: changing Home or signing in as someone else cannot retarget this decision.
             let slug = '';
@@ -29,14 +32,18 @@ export function CommunityListingVerificationControls({ context }: Readonly<{ con
                 slug = (await Modal.prompt(t('homeGovernance.communityReports.verificationListingTitle'),
                     t('homeGovernance.communityReports.verificationListingBody')))?.trim() ?? '';
                 if (!slug) return false;
-                reason = (await Modal.prompt(label, t('homeGovernance.communityReports.verificationReason'),
+                const title = restoring ? t('homeGovernance.communityReports.restoreTitle', { listing: slug }) : label;
+                const body = restoring ? t('homeGovernance.communityReports.restoreBody') : t('homeGovernance.communityReports.verificationReason');
+                reason = (await Modal.prompt(title, body,
                     { placeholder: t('homeGovernance.person.publicProfileReason'), confirmText: label }))?.trim() ?? '';
                 return reason.length > 0;
             });
             if (!target) return;
             const outcome = await moderateCommunityIndex({ scope: target.scope, decision: { operation, slug, reason } });
             if (outcome.kind === 'succeeded') {
-                publishPresentationNotice({ key: `community-verification:${slug}`, severity: 'info', message: `${label}: ${slug}` });
+                const key = restoring ? 'community-restore' : 'community-verification';
+                publishPresentationNotice({ key: `${key}:${slug}`, severity: 'info', message: `${label}: ${slug}` });
+                if (restoring) onRestored();
                 return;
             }
             if (outcome.kind === 'approval_pending') {
@@ -52,7 +59,8 @@ export function CommunityListingVerificationControls({ context }: Readonly<{ con
         }
     };
     const disabled = pending !== null || !context.mutationsAvailable || context.approvalPending;
-    return <ItemGroup title={t('homeGovernance.communityReports.verificationTitle')}
+    return <>
+        <ItemGroup title={t('homeGovernance.communityReports.verificationTitle')}
         description={t('homeGovernance.communityReports.verificationDescription')} surface="none">
         <SectionButtonRow>
             <RoundButton size="small" display="secondary" title={t('homeGovernance.communityReports.verificationGrant')}
@@ -60,5 +68,12 @@ export function CommunityListingVerificationControls({ context }: Readonly<{ con
             <RoundButton size="small" display="secondary" title={t('homeGovernance.communityReports.verificationRevoke')}
                 disabled={disabled} loading={pending === 'verificationRevoke'} onPress={() => change('verificationRevoke')} testID="home-community-verification-revoke" />
         </SectionButtonRow>
-    </ItemGroup>;
+        </ItemGroup>
+        <ItemGroup surface="none">
+            <SectionButtonRow>
+                <RoundButton size="small" display="secondary" title={t('homeGovernance.communityReports.restore')}
+                    disabled={disabled} loading={pending === 'restore'} onPress={() => change('restore')} testID="home-community-listing-restore" />
+            </SectionButtonRow>
+        </ItemGroup>
+    </>;
 }

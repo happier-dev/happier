@@ -530,7 +530,7 @@ function CommunityReportsQueue(
           data={rows}
           keyExtractor={(item) => item.key}
           renderItem={renderRow}
-          ListHeaderComponent={<>{props.header}<CommunityListingVerificationControls context={context} /></>}
+          ListHeaderComponent={<>{props.header}<CommunityListingVerificationControls context={context} onRestored={refresh} /></>}
           initialNumToRender={6}
           maxToRenderPerBatch={4}
           windowSize={7}

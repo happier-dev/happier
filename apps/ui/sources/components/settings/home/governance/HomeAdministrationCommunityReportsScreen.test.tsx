@@ -472,6 +472,30 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     });
   });
 
+  it('restores a restricted listing by address after its only report is dismissed', async () => {
+    const home = await addHome();
+    const dismissPath = '/v1/community-index/operator/reports/report-notice/dismiss';
+    harness.answer(home, `GET ${REPORTS_PATH}`, {
+      body: { reports: [{ ...REPORTS[0], listingOperation: 'restore' }] },
+    });
+    harness.answer(home, dismissPath, { body: { ok: true } });
+    harness.answer(home, RESTORE_PATH, { body: { ok: true } });
+    const screen = await renderScreen(reportsPage(home));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-row:report-notice')).not.toBeNull());
+    await openReport(screen, 'report-notice');
+    modalState.promptResult = 'Resolved report';
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports: [] } });
+    await screen.pressByTestIdAsync('home-community-report-dismiss');
+    await finishDecision(screen, dismissPath);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-empty')).not.toBeNull());
+
+    modalState.promptResults = ['pricing-page-kit', 'Confirmed restored rights'];
+    await screen.pressByTestIdAsync('home-community-listing-restore');
+    await finishDecision(screen, RESTORE_PATH);
+    await waitForHomeGovernance(() => expect(harness.requestsFor(RESTORE_PATH)).toHaveLength(1));
+    expect(harness.requestsFor(RESTORE_PATH)[0]).toMatchObject({ serverId: home, input: { reason: 'Confirmed restored rights' } });
+  });
+
   it('dismisses a report from a Home that omits its listing operation', async () => {
     const home = await addHome();
     const { listingOperation: _operation, ...report } = REPORTS[2];
