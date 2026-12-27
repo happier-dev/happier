@@ -3584,8 +3584,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   async start(params: ExecutionRunIngressStartParams & Readonly<{ requestedBy?: ExecutionRunRequestedBy }>, startCaller?: ExecutionRunStartCaller): Promise<ExecutionRunStartResult> {
-    const { actionRequestAttributionV1, requestedBy = actionRequestAttributionV1 ?? 'not_named', ...start } = params;
-    return await this.startWithRetainedRuntime({ ...start, requestedBy }, undefined, undefined, startCaller);
+    const requestedBy = params.requestedBy ?? params.actionRequestAttributionV1 ?? 'not_named';
+    return await this.startWithRetainedRuntime({ ...params, requestedBy }, undefined, undefined, startCaller);
   }
 
   /** The Run's store, created once; a start binds the store its launch already registered into. */

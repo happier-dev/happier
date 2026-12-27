@@ -46,7 +46,7 @@ export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams
   Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>
   & Readonly<{ /** Saved Secrets the Run's Preset names; the start adds them to its overlay. */ presetSecretReferences?: Readonly<Record<string, string>> }>;
 type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
-export type ExecutionRunRequestedStartParams = Omit<ExecutionRunIngressStartParams, 'actionRequestAttributionV1'> & RequestedBy;
+export type ExecutionRunRequestedStartParams = ExecutionRunIngressStartParams & RequestedBy;
 export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
   'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'> & Readonly<{
     heldStartEnvironment?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').RunStartEnvironmentV1;

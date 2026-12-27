@@ -282,6 +282,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const homeIdentity = 'srv_run-home';
   let turnHome = homeIdentity;
   let turnRequester = guest.accountId;
+  let wake: Awaited<ReturnType<ExecutionRunHostBridge['takeWorkerUpdate']>> | undefined;
   if (scenario === 'ordinary_run_authority' || protectedGuest) {
     // The guest's hosted Session owns its Run. Home refuses the raw user-scoped
     // relay for this guest, as it does when the daemon owns the connection.
@@ -313,7 +314,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     getActiveTurnAdmissionWitness: () => ({ turnId: nativeTurnId, inputId: 'source-input', userMessageSeq: 1, userMessageSeqs: [1],
       agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth },
       callerPermissionMode: permission, causalPermissionAuthority: causalAuthority(),
-      ...(protectedGuest ? { actionRequestAttributionV1: { requestRef: 'source-input',
+      ...(wake !== undefined ? { actionRequestAttributionV1: wake?.actionRequestAttributionV1 }
+        : protectedGuest ? { actionRequestAttributionV1: { requestRef: 'source-input',
         // The turn carries Home's public identity, while the Session keeps its lent sign-in under a local profile.
         persona: { serverId: homeIdentity, sessionId: h.sessionId },
         requester: { serverId: turnHome, accountId: turnRequester }, origin: null } } : {}),
@@ -586,6 +588,44 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect(await runTool(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({
         ok: false, errorCode: 'execution_run_not_found',
       });
+      if (!manager) throw new Error('Missing Session Run host');
+      const completed = await manager.takeWorkerUpdate(h.sessionId, new AbortController().signal);
+      expect(completed?.update.workerId).toBe(runId);
+      completed?.acknowledgeAccepted();
+      for (const surface of ['cli', 'rpc'] as const) {
+        const personStart = await rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+          ...request, intent: 'delegate', waitForCompletion: false,
+          runClass: 'long_lived', ioMode: 'streaming', retentionPolicy: 'resumable',
+          launchOrigin: { kind: 'session', sessionId: h.sessionId, draftCorrelationId: `person-${surface}` },
+        }, { ...(surface === 'rpc' ? { verifiedPeerAuthority: 'present_user' as const,
+          admissionResult: { ok: true as const, localSessionAuthorization: {
+            kind: 'session.write' as const, authority: 'sessionOwner' as const, sessionId: h.sessionId,
+          } } } : {}), localActionContext: {
+          surface, actionCaller: { kind: 'host' },
+          ...(surface === 'cli' ? { authority: 'account_automation' as const,
+            admittedSessionRunStarter: { sessionId: h.sessionId, accountId: guest.accountId }, requesterWorkAttributionV1: guest }
+            : { authority: 'present_user' as const, runtimeAccountId: guest.accountId }),
+        } });
+        expect(personStart, `${surface}: ${JSON.stringify(personStart)}`).toMatchObject({ runId: expect.any(String) });
+        const personRunId = z.object({ runId: z.string() }).parse(personStart).runId;
+        const stopped = await manager.stop(personRunId);
+        wake = await manager.takeWorkerUpdate(h.sessionId, new AbortController().signal);
+        expect(wake?.update.workerId).toBe(personRunId);
+        const got = await runTool(EXECUTION_RUN_GET_ACTION_ID_V1, { runId: personRunId });
+        expect(got, `${surface}: ${JSON.stringify(got)}`).toMatchObject({
+          ok: true, result: { run: { runId: personRunId, status: stopped.status } },
+        });
+        expect(await runTool(EXECUTION_RUN_LIST_ACTION_ID_V1, {})).toMatchObject({
+          ok: true, result: { runs: expect.arrayContaining([expect.objectContaining({ runId: personRunId })]) },
+        });
+        expect(await runTool(EXECUTION_RUN_WAIT_ACTION_ID_V1, { runId: personRunId })).toMatchObject({
+          ok: true, result: { status: stopped.status },
+        });
+        expect(await runTool(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: personRunId })).toMatchObject({
+          ok: true, result: { status: stopped.status, outcome: 'already_finished' },
+        });
+        wake?.acknowledgeAccepted();
+      }
       return;
     }
     const refuse = async (input: Record<string, unknown>, errorCode: string) => {

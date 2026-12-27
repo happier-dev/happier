@@ -858,6 +858,16 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           isRecord(reviewRound) ? reviewRound : undefined));
       const requesterReviewPorts = invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
+      // The admitted Session owner remains the requester when the Run wakes their Agent.
+      // Keep that attribution alongside the start's existing launch authority.
+      const personStarter = caller?.[personRunStarterAccountId];
+      const homeIdentity = personStarter && hasProtectedObservationScope(params.context)
+        ? params.context.readHomeServerIdentityId?.() : undefined;
+      const actionRequestAttributionV1 = sessionId && personStarter && homeIdentity ? {
+        requestRef: caller?.actionRequestId ?? randomUUID(),
+        requester: { serverId: homeIdentity, accountId: personStarter },
+        persona: { serverId: homeIdentity, sessionId }, origin: null,
+      } : undefined;
       const startCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;
       const detachedStartEnvironments = runRequester?.runSignIns?.startEnvironments;
       const hasStartEnvironmentReceipt = invocation?.heldStartEnvironment?.receipt !== undefined
@@ -867,6 +877,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...runStartRequest,
         ...(requesterReviewPorts ? { requesterReviewPorts } : {}),
         requestedBy,
+        ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
         ...(isOwnWorkflowStepV1(actionOptions?.actionCaller) ? { ownWorkflowStep: true as const } : {}),
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(actionOptions?.startedCrewRow ? { startedCrewRow: actionOptions.startedCrewRow } : {}),
