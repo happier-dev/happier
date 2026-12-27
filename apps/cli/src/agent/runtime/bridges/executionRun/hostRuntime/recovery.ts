@@ -137,6 +137,14 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
         publish(projected);
     };
 
+    const settleRecoveryInterruption = (event: Exclude<TerminalTurn, { kind: 'turn-complete' }>): void => {
+        void settle(event);
+        if (!admittedSource) {
+            publish({ kind: 'runtime-ended', cause: 'processExited', retryable: true, sequence: 0,
+                sessionId: request.sessionId, emittedAtMs: Date.now() });
+        }
+    };
+
     const recover = async (failure: FailedTurn, attempt: NativeRuntimeRecoveryAttempt): Promise<void> => {
         const interrupted = activeInput;
         const nativeIdentity = providerSessionId;
@@ -215,7 +223,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
             const diagnostic = error instanceof Error && 'code' in error && typeof error.code === 'string'
                 ? { code: error.code, message: error.message, severity: 'error' as const }
                 : failure.diagnostic;
-            settle({ ...failure, diagnostic });
+            settleRecoveryInterruption({ ...failure, diagnostic });
         }
     };
 
@@ -330,10 +338,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     recovery = null;
                     attempt.abort(new Error('Execution Run recovery cancelled'));
                     const emittedAtMs = Date.now();
-                    settle({ kind: 'turn-cancelled', turnId: nativeTurnId!, cause: input.reason === 'user' ? 'user' : 'hostShutdown', sequence: 0, sessionId: request.sessionId, emittedAtMs });
-                    if (!admittedSource) {
-                        publish({ kind: 'runtime-ended', cause: 'processExited', retryable: true, sequence: 0, sessionId: request.sessionId, emittedAtMs });
-                    }
+                    settleRecoveryInterruption({ kind: 'turn-cancelled', turnId: nativeTurnId!, cause: input.reason === 'user' ? 'user' : 'hostShutdown', sequence: 0, sessionId: request.sessionId, emittedAtMs });
                     return { status: 'requested' as const, turnId: input.turnId };
                 }
                 const turnId = activeInput?.delivery.turnId === input.turnId ? nativeTurnId! : input.turnId;

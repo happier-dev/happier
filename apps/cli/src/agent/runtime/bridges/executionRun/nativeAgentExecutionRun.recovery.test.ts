@@ -232,13 +232,18 @@ describe('native Session Run recovery before terminalization', () => {
         } finally { await f.host.dispose(); }
     });
 
-    it('preserves a typed native resume refusal instead of masking it with the preceding capacity failure', async () => {
-        const f = fixture(async () => ({ status: 'continue', input: 'Continue', async prepareResume() { return undefined; } }),
-            { resumeFailure: Object.assign(new Error('Native state unavailable'), { code: 'native_resume_state_missing' }) });
+    it.each(['open', 'prepare'] as const)('rejects the next send when recovery fails during %s after retirement', async phase => {
+        const refusal = Object.assign(new Error('Native state unavailable'), { code: 'native_resume_state_missing' });
+        const f = fixture(async () => ({ status: 'continue', input: 'Continue', async prepareResume() {
+            if (phase === 'prepare') throw refusal;
+            return undefined;
+        } }), phase === 'open' ? { resumeFailure: refusal } : {});
         try {
-            await f.host.provisionRuntime({ initialPrompt: 'Perform effect once' });
+            const { runtimeId } = await f.host.provisionRuntime({ initialPrompt: 'Perform effect once' });
             await expect(f.host.waitForTurnCompletion?.()).rejects.toThrow('Native state unavailable');
-            expect(f.sends).toHaveLength(1);
+            expect(f.disposals).toEqual([1]);
+            await expect(f.host.deliverInput(runtimeId, { text: 'Next message' }, { localId: 'next-message' })).rejects.toThrow();
+            expect(f.sends.map(send => send.input.text)).toEqual(['Perform effect once']);
         } finally { await f.host.dispose(); }
     });
 
