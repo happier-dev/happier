@@ -4,6 +4,7 @@ import type {
 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { describeRetention as describeSharedRetention, formatRetentionDuration as formatSharedRetentionDuration,
   type ManagedDurationLabels } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
@@ -51,6 +52,14 @@ function durationLabels(): ManagedDurationLabels {
 
 export function formatRetentionDuration(ms: number): string {
   return formatSharedRetentionDuration(ms, durationLabels());
+}
+
+export function describeProviderStopDeletion(retentionCapabilities: RetentionCapabilitiesV1 | undefined): string | undefined {
+  const notice = resolveProviderDeletionNoticeV1({ retentionCapabilities });
+  if (!notice) return undefined;
+  return notice.at === undefined
+    ? t('cloudComputers.keptAfterStop', { days: notice.rule.afterMs / DAY_MS })
+    : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(notice.at) });
 }
 
 export function describeRetention(

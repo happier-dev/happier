@@ -307,7 +307,7 @@ function staticRetentionQualification(machine: ManagedMachineFullV1, url: URL, i
             launchSchema: { type: 'object', properties: { cpu: { type: 'integer' }, image: { type: 'string' } }, additionalProperties: false },
             resourceSchema: { type: 'object', properties: { resourceId: { type: 'string' } }, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
             billing: machine.reviewedFacts?.billing ?? { location: 'cloud', stoppedBilling: 'billed' },
-            retention: { supportedIntents },
+            retention: { supportedIntents, deletionNotices: machine.reviewedFacts?.retentionCapabilities.deletionNotices },
             actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' },
         } }],
     }) : { available: true };
@@ -2000,6 +2000,58 @@ describe('managed Machine detail', () => {
                     expect(screen.getTextContent()).toContain(t('surfaceState.asOf', { time: formatAsOfTime(123) }));
                     expect(screen.getTextContent()).not.toContain(t('managedMachines.creation.resourceReady'));
                     break;
+            }
+        } finally { await screen.unmount(); }
+    });
+    it.each([undefined, null, 1_800_000_000_000])('shows the provider deletion rule before Stop and in Keep (%s)', async at => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-provider-deletion.test', scope: 'tab' });
+        const homeId = 'srv_managed_provider_deletion';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id },
+            { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const launch = { provider, schemaVersion: 1, name: 'Provider computer', choices: {} };
+        const controller = { machineId: 'provider-controller', installationId: 'provider-installation' };
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
+            id: controller.machineId, installationId: controller.installationId, active: true, activeAt: Date.now(),
+        })]);
+        const retention = { kind: 'unused' as const, afterMs: 3_600_000, effect: 'stop' as const };
+        const machine: ManagedMachineFullV1 = { id: 'provider-deletion', homeId, custodianAccountId: 'owner', launch, controller,
+            enrolledMachineId: 'provider-guest', allocation: 'bound', creationState: 'active',
+            resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention, wakeOnAcceptedMessage: false,
+            observation: { availability: 'present', power: 'running', observedAt: 123 },
+            reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'not-billed' },
+                prerequisites: [], retention, wakeOnAcceptedMessage: false,
+                retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'],
+                    deletionNotices: at === undefined ? undefined : [{ kind: 'stopped-storage', consequence: 'disk-deleted',
+                        rule: { kind: 'after-stop', afterMs: 14 * 86_400_000 }, ...(at === null ? {} : { at }) }] } } };
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            const qualification = staticRetentionQualification(machine, url, init);
+            if (qualification) return qualification;
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('managed-machine.stop')).not.toBeNull());
+            const receipt = screen.tree.findByType(MachineConfigurationReceipt);
+            const keep = screen.tree.findByType(ManagedMachinePolicySection).props.keep;
+            const afterStop = t('cloudComputers.keptAfterStop', { days: 14 });
+            if (at === undefined) {
+                expect(receipt.props.model.secondaryNote).toBeUndefined();
+                expect(keep.consequence(retention)).not.toContain(afterStop);
+            } else {
+                const warning = at === null ? afterStop : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(at) });
+                expect(receipt.props.model.secondaryNote).toBe(warning);
+                expect(screen.getTextContent()).toContain(warning);
+                expect(keep.consequence(retention)).toContain(warning);
+                expect(keep.consequence({ kind: 'until-delete' })).not.toContain(warning);
             }
         } finally { await screen.unmount(); }
     });

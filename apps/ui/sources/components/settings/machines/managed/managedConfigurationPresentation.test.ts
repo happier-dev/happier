@@ -4,6 +4,7 @@ import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionI
 import { ValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatPriceSource, presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
 import { describeRetention, describeRetentionPolicy, formatRetentionDuration } from './managedRetentionPresentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -147,6 +148,20 @@ const reviewedFacts = { launch: { ...launch, name: 'Unrelated later name' }, con
     optionStatus: 'current' as const, prerequisites: [], billing: { location: 'cloud' as const, stoppedBilling: 'billed' as const },
     retentionCapabilities: { supportedIntents: ['delete' as const] }, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false,
     prices: [{ amount: '0.0119', currency: 'EUR', unit: 'hour', source: 'native', observedAt: 10 }] };
+it.each([undefined, null, 1_800_000_000_000])('shows the reviewed provider deletion rule on the receipt (%s)', at => {
+    const afterMs = 14 * 86_400_000;
+    const retention = { kind: 'unused' as const, afterMs: 3_600_000, effect: 'stop' as const };
+    const receipt = buildManagedConfigurationReceipt({ launch, providerTitle: 'Provider', reviewedFacts: {
+        ...reviewedFacts, retention, retentionCapabilities: { supportedIntents: ['stop'], deletionNotices: at === undefined ? undefined : [{
+            kind: 'stopped-storage', rule: { kind: 'after-stop', afterMs }, consequence: 'disk-deleted',
+            ...(at === null ? {} : { at }),
+        }] },
+    } });
+    const facts = receipt.facts.map(fact => fact.value).join(' ');
+    const afterStop = t('cloudComputers.keptAfterStop', { days: 14 });
+    if (at === undefined) expect(facts).not.toContain(afterStop);
+    else expect(facts).toContain(at === null ? afterStop : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(at) }));
+});
 describe('the phone summary of a configuration', () => {
     const nativeFacts = { size: { id: 'cx32', title: 'CX32', cpuCores: 4 }, image: { id: 'ubuntu', title: 'Ubuntu 24.04' },
         location: { id: 'fsn1', title: 'Falkenstein', countryCode: 'DE' } };

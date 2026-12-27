@@ -70,7 +70,7 @@ import { projectMachineManagedPresence, type MachineManagedPresence } from '@/ut
 import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
 import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
-import { describeKeepCosts, describeRetention, describeRetentionConsequence, formatRetentionDuration, retentionParking } from './managedRetentionPresentation';
+import { describeKeepCosts, describeProviderStopDeletion, describeRetention, describeRetentionConsequence, formatRetentionDuration, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -765,6 +765,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: () => reviewDependencies() }] : []),
     ].map(action => controllerGone && canManage ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
+    const providerStopDeletion = describeProviderStopDeletion(capabilities);
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
         setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,
@@ -786,7 +787,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 && candidate.installationId === receiptController.installationId), controllerMachines),
         credentialPresentations: credentialPresentation.presentationsByKey, othersAccounts: creatorScoped }),
         ...(includedHours?.kind === 'home' && includedHours.size ? { spec: managedSizeDimensions(cloudComputerSizeFacts(includedHours.size)).join(' · ') } : {}),
-        ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}) };
+        ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}),
+        ...(providerStopDeletion && allReceiptActions.some(action => action.testID === 'managed-machine.stop')
+            ? { secondaryNote: providerStopDeletion } : {}) };
     const credentialNames = receipt.facts.filter(fact => fact.id.startsWith('credential:')).map(fact => fact.value).join(', ');
     const nativeEndState = resolveManagedNativeEndState({
         provider: provisionerPresentation.title ?? policyParent?.providerTitle ?? t('common.machine'),
@@ -805,14 +808,18 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // A provider that parks by suspending says Suspend, from the same resolver that picks the native intent.
     const parking = retentionParking(supportedIntents);
     // On included hours nothing is billed here: what a rule means is the hours it uses, or what it deletes.
-    const consequence = (retention: MachineRetentionPolicyV1['retention']) => includedHours
-        ? retention.kind !== 'until-delete' && retention.effect === 'delete'
-            ? describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' }) : t('cloudComputers.hoursWhileOn')
-        : billing && providerName
-        ? describeRetentionConsequence(retention, { location: billing.location, stoppedBilling: billing.stoppedBilling, provider: providerName,
-            ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
-            parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
-        : describeRetention(retention, undefined, parking);
+    const consequence = (retention: MachineRetentionPolicyV1['retention']) => {
+        const description = includedHours
+            ? retention.kind !== 'until-delete' && retention.effect === 'delete'
+                ? describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' }) : t('cloudComputers.hoursWhileOn')
+            : billing && providerName
+                ? describeRetentionConsequence(retention, { location: billing.location, stoppedBilling: billing.stoppedBilling, provider: providerName,
+                    ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
+                    parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
+                : describeRetention(retention, undefined, parking);
+        return providerStopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
+            ? `${description} ${providerStopDeletion}` : description;
+    };
     const creationContext: ManagedCreationContext = { provider: providerName, operation, guestPayloadStale,
         ...(reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
             machineId: enrolledMachine.id, installationId: enrolledMachine.installationId,
