@@ -30,7 +30,7 @@ describe('resolveSessionRunnerRuntimeState', () => {
       processStartTimeMs: 100, processCommandHash: 'launcher-hash', processCommand: 'launcher' };
     adoptTrackedSessionRunnerIdentity(tracked, { pid: 456, processStartTimeMs: 200,
       processCommandHash: 'runner-hash',
-      processCommand: 'node /cli/versions/0.3.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon' });
+      processCommand: 'node /cli/versions/0.3.0/package-dist/index.mjs codex --happy-starting-mode remote --started-by daemon --happy-herdr-session-name happier --happy-herdr-socket-path /other/versions/0.4.0/package-dist/index.mjs' });
     const state = resolveSessionRunnerRuntimeState({ sessionId: 'wrapped', tracked,
       currentIdentity: { status: 'known', source: 'launch_spec', comparableId: 'version:0.3.0' } });
     const readProcessIdentityByPidFn = vi.fn(async (pid: number) => ({ pid, processStartTimeMs: 200, command: 'runner' }));

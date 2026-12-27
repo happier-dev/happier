@@ -5,7 +5,7 @@ import { resolveLiveRunnerSnapshotFingerprints } from './resolveLiveRunnerSnapsh
 describe('resolveLiveRunnerSnapshotFingerprints', () => {
   it('enumerates immutable snapshot identities from the tracked live-runner registry', () => {
     const result = resolveLiveRunnerSnapshotFingerprints([
-      { processCommand: 'node /repo/apps/cli/.runner-snapshots/old-live/index.mjs claude' },
+      { processCommand: 'node /repo/apps/cli/.runner-snapshots/old-live/index.mjs claude --happy-herdr-session-name happier --happy-herdr-socket-path /tmp/.runner-snapshots/unrelated/index.mjs' },
       { childProcess: { spawnargs: ['node', '/repo/apps/cli/.runner-snapshots/new-live/index.mjs', 'codex'] } },
     ]);
 

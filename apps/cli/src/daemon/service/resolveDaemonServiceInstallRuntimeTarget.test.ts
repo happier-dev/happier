@@ -9,6 +9,7 @@ import {
   resolveDaemonServiceInstallRuntimeTarget,
   resolveManagedDaemonServiceShimPath,
 } from './resolveDaemonServiceInstallRuntimeTarget';
+import { planDaemonServiceInstall } from './plan';
 
 const tempDirs: string[] = [];
 
@@ -55,6 +56,39 @@ async function createHomebrewKeg(prefix: string, version: string): Promise<strin
   await symlink(join('..', 'Cellar', 'happier', version), join(prefix, 'opt', 'happier'));
   return kegExecutable;
 }
+
+it.skipIf(process.platform === 'win32')('renders a selected JavaScript wrapper with its entrypoint and a compiled CLI directly', async () => {
+  const happierHomeDir = await mkdtemp(join(tmpdir(), 'happier-service-js-wrapper-'));
+  tempDirs.push(happierHomeDir);
+  const wrapper = join(happierHomeDir, 'run-javascript');
+  const compiledCli = join(happierHomeDir, 'happier');
+  const packageDist = join(happierHomeDir, 'package-dist');
+  const packagedEntry = join(packageDist, 'index.mjs');
+  await writeFile(wrapper, '#!/bin/sh\n', { mode: 0o755 });
+  await mkdir(packageDist);
+  await writeFile(packagedEntry, 'export {};\n');
+  const originalArgv = process.argv;
+  process.argv = [process.execPath, packagedEntry];
+  try {
+    const processEnv = { HAPPIER_HOME_DIR: happierHomeDir, HAPPIER_JS_RUNTIME_PATH: wrapper };
+    const render = (target: Awaited<ReturnType<typeof resolveDaemonServiceInstallRuntimeTarget>>) =>
+      planDaemonServiceInstall({
+        platform: 'linux', channel: 'stable', mode: 'user', targetMode: 'default-following',
+        userHomeDir: happierHomeDir, happierHomeDir, instanceId: 'default',
+        serverUrl: 'https://relay.example.test', publicServerUrl: 'https://relay.example.test',
+        webappUrl: 'https://relay.example.test', ...target,
+      }).files[0]?.content;
+    expect(render(await resolveDaemonServiceInstallRuntimeTarget({ processEnv })))
+      .toContain(`ExecStart=${wrapper} ${packagedEntry} daemon start-sync --takeover`);
+    expect(render(await resolveDaemonServiceInstallRuntimeTarget({ processEnv, explicitNodePath: compiledCli })))
+      .toContain(`ExecStart=${compiledCli} daemon start-sync --takeover`);
+    const explicitEntryPath = join(happierHomeDir, 'custom.mjs');
+    expect(render(await resolveDaemonServiceInstallRuntimeTarget({ processEnv, explicitEntryPath })))
+      .toContain(`ExecStart=${wrapper} ${explicitEntryPath} daemon start-sync --takeover`);
+  } finally {
+    process.argv = originalArgv;
+  }
+});
 
 describe('the runtime a background service records for a Homebrew CLI', () => {
   it.skipIf(process.platform === 'win32')('is the keg-independent opt path, which still resolves after brew upgrade', async () => {
