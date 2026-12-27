@@ -372,7 +372,7 @@ export function createSimulatorFrameProducerCaptureAdapter(
                         return applyProducerControl({
                             control: { v: 1, streamId: control.streamId, sourceId: input.sourceId,
                                 eventId: `${control.streamId}:${control.kind}`, kind },
-                            reasonCode: control.reasonCode,
+                            ...(typeof control.reasonCode === 'string' ? { reasonCode: control.reasonCode } : {}),
                             sourceId: input.sourceId, streamId: startInput.streamId, session: producerSession,
                         });
                     },

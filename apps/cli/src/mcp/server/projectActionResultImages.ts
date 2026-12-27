@@ -44,7 +44,7 @@ export async function projectActionResultImages(params: Readonly<{
     sessionId: string | null | undefined;
     /** The Session a Browser Action was addressed to, when it is not the bound one. */
     browserSessionId?: string | null;
-    workingDirectory: string | undefined;
+    workingDirectory: string | null | undefined;
 }>): Promise<McpImageContent[]> {
     const actionId = typeof params.actionId === 'string' ? params.actionId.trim() : '';
     const verify = async (sessionId: string | null | undefined, image: Readonly<Record<string, unknown>>,

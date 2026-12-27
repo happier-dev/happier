@@ -258,6 +258,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 || [...profileReplacements].some(([id, replacement]) => id !== sessionId && replacement.command.profileId === profileId))) {
                 return unavailable('profile_policy_denied', 'This browser profile is already open in another Session.');
             }
+            return undefined;
         }
 
         async function launchSession(

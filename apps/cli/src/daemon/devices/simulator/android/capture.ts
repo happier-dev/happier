@@ -287,6 +287,7 @@ function createRestartCaptureProducer(
                     if (applied.ok) adaptiveController.markApplied();
                     return applied;
                 }
+                return undefined;
             };
 
             const onForwardedFrame = adaptiveController
@@ -311,6 +312,7 @@ function createRestartCaptureProducer(
                         windowCapBreached = true;
                         return evaluateWindow(now());
                     }
+                    return undefined;
                 }
                 : undefined;
 
