@@ -499,9 +499,9 @@ export async function createServedMachineActionRelay(params: Readonly<{
             serverUrl: home.serverUrl, serverIdentityId: home.serverIdentityId, accountId: home.accountId, machineId, actionId,
             tokenEpoch: home.tokenEpoch ?? 0, ...(home.encryption ? { encryption: home.encryption } : {}),
             // The receiving daemon reports its RPC failure as the Action's execution failure.
-            execute: async (input: unknown, opened?: Readonly<{ invocation?: ExternalActionRequesterInvocationV1 }>) => {
+            execute: async (input: unknown, opened: Readonly<{ target: MachineTarget; invocation?: ExternalActionRequesterInvocationV1 }>) => {
                 try { return await params.execute(actionId, input, { serverId: home.serverId, machineId, accountId: home.accountId,
-                    ...(opened?.invocation ? { invocation: opened.invocation } : {}) }); }
+                    ...(opened.invocation ? { invocation: opened.invocation } : {}) }); }
                 catch (error) { return { [relayedFailure]: { errorCode: readRpcErrorCode(error) ?? 'action_failed',
                     error: error instanceof Error ? error.message : 'action_failed',
                     ...(error instanceof Error && 'failureCause' in error ? { failureCause: error.failureCause } : {}),

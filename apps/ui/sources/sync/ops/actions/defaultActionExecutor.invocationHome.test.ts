@@ -295,6 +295,7 @@ describe('default Action original Home selection', () => {
                                     actionId, surface: 'api', caller: { kind: 'host' }, serverId: homeId, externalActionTarget: request.envelope.target }),
                                     preview: { kind: 'session_spawn', directory: '/workspace/project' } } } } });
                         expect(opened.invocation.presentUserConfirmation).toMatchObject({ reviewDigest: 'a'.repeat(43) });
+                        if (request.envelope.requestId === undefined) throw new Error('Expected a confirmed spawn request ID');
                         confirmedSpawnRequests.add(request.envelope.requestId);
                     }
                     if (operation === 'spawn acknowledgement loss') return new Response(null, { status: 502 });

@@ -285,7 +285,7 @@ describe('trusted token UI encryption lifecycle', () => {
             const { prepareConnectionProfile } = await import('@/sync/engine/settings/approvalProfileConnections');
             const prepared = await prepareConnectionProfile(account, prior.id, 'retry');
             if (!prepared.ok) throw new Error('Could not open the profile for Retry');
-            await expect(reapplyCurrentAccountApiTokensProfile({ profileUpdate: prepared.update }, { accountContext: account }))
+            await expect(reapplyCurrentAccountApiTokensProfile({ profileUpdate: { ...prepared.update, kind: 'retry' } }, { accountContext: account }))
                 .resolves.toEqual({ updatedCount: 1, notUpdatedCount: 1 });
 
             await executeUiApiTokenApprovalProfileAction(account, { tokenId: subject.tokenId, profileId: prior.id }, 'retry');

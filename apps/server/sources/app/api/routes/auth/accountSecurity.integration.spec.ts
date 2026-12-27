@@ -387,7 +387,7 @@ describe("Account Security native password lifecycle", () => {
         const targetCredential = {
             v: 1 as const,
             kind: "password_verifier" as const,
-            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes("newly enrolled password value")) },
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1 as const, hash: await hashPasswordMaterial(passwordSignInFixtureBytes("newly enrolled password value")) },
         };
         const requestDigest = createPasswordCredentialMutationDigestV1({
             v: 1,

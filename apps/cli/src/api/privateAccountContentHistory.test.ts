@@ -124,6 +124,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
       const envelope = repair.keyEnvelopes[0]!;
       const { dataKey } = await openResourceDataKey({ credentials: replaced, mode: 'e2ee', purpose: 'saved-secret',
         dataEncryptionKey: envelope.encryptedDataKey });
+      if (dataKey === null) throw new Error('Expected the repaired envelope to open');
       try {
         expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee',
           storedContent: prepared.storedContent, resourceDataKey: dataKey }) !== null).toBe(true);

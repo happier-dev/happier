@@ -33,7 +33,7 @@ describe('requester Session spawn credential disposition', () => {
     it('uses ready published custody for an owned Machine without reopening the grant list', async () => {
         await expect(readRequesterSessionSpawnDisposition({
             accountId: 'alice', machineId: 'machine',
-            publishedAccess: { custodian: { accountId: 'alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+            publishedAccess: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
             readAccess: async () => { throw new Error('Addressed access unavailable'); },
         })).resolves.toEqual({ kind: 'own' });
     });
