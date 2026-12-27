@@ -2207,6 +2207,8 @@ export type DeploymentsActionResultById = {
             reason: string;
             requiredGrantCount: number;
             missingGrantCount: number;
+            affectedPurposes?: ('backupDestination' | 'registry' | 'variable')[] | undefined;
+            viewerCanUseAffectedSecrets?: boolean | undefined;
         };
         runtimeReinstall?: undefined | {
             reason: 'machine_installation_replaced';
