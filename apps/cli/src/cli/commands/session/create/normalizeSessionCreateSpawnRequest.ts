@@ -23,7 +23,7 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readStoredCredentials } from '@/persistence';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { createCliMcpServerStore } from '@/settings/mcp/mcpServerStore';
+import { readCliMcpServerCatalogFromCredentials } from '@/settings/mcp/mcpServerStore';
 import { readSkillLibraryItems } from '@/prompts/skills/library/readSkillLibraryItems';
 import { readAccountPluginSkills } from '@/prompts/skills/library/readAccountPluginSkills';
 import type { UnavailableAgentPlugin } from '@/plugins/projection/registry/types';
@@ -109,7 +109,7 @@ function defaultNormalizerDeps(): SessionCreateSpawnRequestNormalizerDeps {
       const credentials = await readStoredCredentials();
       if (!credentials) throw Object.assign(new Error('Capability catalogs unavailable'), { code: 'catalog_unavailable' });
       const [mcp, skills] = await Promise.all([
-        kinds.mcp ? createCliMcpServerStore({ credentials }).readCatalog() : null,
+        kinds.mcp ? readCliMcpServerCatalogFromCredentials(credentials) : null,
         kinds.skills ? readSkillLibraryItems({ ...createCredentialedAccountArtifactStore(credentials),
           readPluginSkills: (signal, skillIds) => readAccountPluginSkills({ credentials, signal, skillIds, availableOnly: true }) }) : [],
       ]);

@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import * as persistence from '@/persistence';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -188,6 +193,33 @@ describe('normalizeSessionCreateSpawnRequest', () => {
     expect(normalized.input).not.toHaveProperty('initialInput');
     expect(parsed.spawnRequest.connectedServicesAuthIntent).toEqual({ kind: 'default' });
   });
+  it('resolves a named MCP server from Home without first loading Account Settings', async () => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'mcp-create-account' })).toString('base64url')}.signature`;
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: {
+        status: 'present', revision: 1, content: { t: 'plain', v: { v: 1,
+          servers: [{ id: 'server-docs', name: 'docs', transport: 'stdio',
+            stdio: { command: 'echo', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+          bindings: [],
+        } },
+      } };
+      throw new Error(`Unexpected Home request: ${path}`);
+    });
+    expect(getActiveAccountSettingsSnapshot()).toBeNull();
+    const result = await runWithServerHttpBaseUrl('https://mcp-create.example.test', () =>
+      normalizeSessionCreateSpawnRequest({
+        directory: '/workspace', backendTargetKey: 'agent:happier.agent.muse/muse',
+        capabilitySelectionNames: { mcp: { include: ['docs'], exclude: [] }, skills: { include: [], exclude: [] } },
+      }, createDeps()));
+    expect(result.input.capabilitySelection?.mcp?.forceIncludeServerIds).toEqual(['server-docs']);
+    expect(getActiveAccountSettingsSnapshot()).toBeNull();
+  });
+
   it('resolves repeated capability names to catalog IDs and rejects missing names with not_found', async () => {
     const deps = {
       ...createDeps(),
