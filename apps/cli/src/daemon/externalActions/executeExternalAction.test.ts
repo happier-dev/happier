@@ -2873,7 +2873,7 @@ describe('executeExternalAction', () => {
         currentAccountId: accountPrincipal.accountId,
         admitPlainOwnAccount: async () => {
           await admitCliReportedAccountMode('plain', custody === 'plain' ? { token: '', encryption: null } : {
-            token: '', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(17) }, accountE2eeCustody: custody,
+            token: '', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) }, accountE2eeCustody: custody,
           });
         },
       } : {}),

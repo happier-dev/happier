@@ -3,6 +3,7 @@ import nacl from 'tweetnacl';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
   ExternalActionExecutionAuthorizationV1Schema,
+  type ExternalActionExecutionAuthorizationBindingV1,
   openExternalActionResponseV2,
   sealExternalActionRequestV2,
 } from '@happier-dev/protocol/actions';
@@ -56,7 +57,7 @@ describe('installed Account admission at Action dispatch', () => {
     const principal = { accountId, authority: 'present_user', authentication } as const;
     const binding = { accountId, custodianAccountId: accountId, authentication,
       accountEncryptionMode: 'plain', serverIdentityId, actionId, requestId, target, machineId: target.machineId,
-      installationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) };
+      installationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } satisfies ExternalActionExecutionAuthorizationBindingV1;
     const result = await executeExternalAction({ ...input, actionId, principal, envelope,
       executionAuthorization: { v: 1, token: 'home-authorization', binding } });
     expect(result).toMatchObject({ kind: 'response', response: {
@@ -77,7 +78,7 @@ describe('installed Account admission at Action dispatch', () => {
     });
     const binding = { ...frame, custodianAccountId: accountId, machineId: target.machineId, installationId,
       accountEncryptionMode: 'e2ee', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-      ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) };
+      ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) } satisfies ExternalActionExecutionAuthorizationBindingV1;
     const result = await executeExternalAction({ ...input, actionId, envelope,
       principal: { accountId, authority: 'present_user', authentication },
       executionAuthorization: { v: 1, token: 'home-authorization', binding },
@@ -99,7 +100,7 @@ describe('installed Account admission at Action dispatch', () => {
     const principal = { ...connection, authority: 'account_automation' as const };
     const binding = { ...connection, custodianAccountId: accountId, serverIdentityId, machineId: target.machineId,
       installationId, accountEncryptionMode: 'e2ee', homeMcp: true, actionId, requestId, target,
-      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) };
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } satisfies ExternalActionExecutionAuthorizationBindingV1;
     const result = await executeExternalAction({ ...input, actionId, principal, envelope,
       executionAuthorization: { v: 1, token: 'home-authorization', binding } });
     expect(result).toMatchObject({ kind: 'response', response: {

@@ -106,9 +106,10 @@ describe('local isolation saved preset reference', () => {
       }
       if (rootOnly) {
         const custody = await prepareApiTokenDeploymentAccountProjection(accountAuthorization, undefined, {
-          resolveEncryption: async () => ({ serverIdentityId: 'home', material: { type: 'contentRoot', contentRoot },
-            accountContentEncryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) },
-            resolveAuthenticatedOwnAccountId: async () => 'requester' }),
+          openedOwnAccountRoot: {
+            encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) },
+            assistant: true,
+          },
         });
         try {
           expect(readRequesterAccountEncryptionMaterialSnapshot(accountAuthorization)?.material.type).toBe('contentRoot');

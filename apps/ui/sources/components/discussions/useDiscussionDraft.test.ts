@@ -61,6 +61,7 @@ describe('useDiscussionDraft', () => {
             cipher: createSessionDraftCipher({
                 accountStorage: createSessionDraftAccountStorageFixture('plain'),
                 getSessionContext: () => null,
+                randomBytes: length => new Uint8Array(length),
             }),
             transport: { read: async () => ({ status: 'absent' }), list: async () => ({ items: [] }), mutate },
         });
@@ -421,9 +422,11 @@ describe('useDiscussionDraft', () => {
         await first.unmount();
         const restored = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress }));
         expect(restored.getCurrent().mentions).toEqual(mentions);
-        act(() => writeDiscussionSessionDraft({ scope, address: existingAddress, patch: {
-            text: `Ask ${sessionAlex}`, mentions: [mention('happier.session', 'session:session-alex', 'Alex', 4)],
-        } }));
+        act(() => {
+            writeDiscussionSessionDraft({ scope, address: existingAddress, patch: {
+                text: `Ask ${sessionAlex}`, mentions: [mention('happier.session', 'session:session-alex', 'Alex', 4)],
+            } });
+        });
         await vi.waitFor(() => expect(restored.getCurrent().text).toBe(`Ask ${sessionAlex}`));
         act(() => restored.getCurrent().setText(`Please Ask ${sessionAlex}`));
         expect(restored.getCurrent().mentions).toEqual([mention('happier.session', 'session:session-alex', 'Alex', 11)]);

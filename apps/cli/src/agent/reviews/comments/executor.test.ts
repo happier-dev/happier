@@ -290,9 +290,12 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
             threadId: 'private-comment', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
         const { structural, sensitive } = splitReviewCommentV1(comment);
         const sensitiveEnvelope = sealReviewCommentSensitiveEnvelopeV1({
-            structural, sensitive, mode, ...(mode === 'e2ee' ? { material: original } : {}),
-            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }),
-            randomBytes: size => new Uint8Array(size).fill(23),
+            structural, sensitive,
+            ...(mode === 'e2ee' ? {
+                mode, material: original,
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 }),
+                randomBytes: size => new Uint8Array(size).fill(23),
+            } : { mode }),
         });
         vi.mocked(axios.get).mockReset().mockResolvedValue({ status: 200, data: { comment: { v: 1, structural, sensitiveEnvelope } } });
         const execute = createCliReviewCommentActionExecutorFromCredentials({

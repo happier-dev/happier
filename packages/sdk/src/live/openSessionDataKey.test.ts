@@ -4,7 +4,7 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
-import sessionMessageContent from '../../../protocol/src/crypto/fixtures/sessionMessageContentV1.json';
+import sessionMessageContent from '../../../protocol/src/crypto/fixtures/sessionMessageContentV1.json' with { type: 'json' };
 import { createSessionContentEncryption, openSessionDataKey } from './openSessionDataKey.js';
 
 describe('openSessionDataKey', () => {
