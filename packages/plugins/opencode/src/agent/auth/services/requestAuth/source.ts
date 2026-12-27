@@ -235,7 +235,7 @@ export default {
       if (!state) return;
       let outcome = null;
       try {
-        outcome = await requestAuthReportExactFailure(evt.response, state.lease, evt.request.signal);
+        outcome = await requestAuthReportExactFailure(evt.response, evt.request.url, state.lease, evt.request.signal);
       } catch {
         // Preserve the exact upstream rejection if daemon recovery is unavailable.
       }
@@ -253,7 +253,7 @@ export default {
       evt.response = await fetch(prepared.request);
       if (evt.response.status === 401 || evt.response.status === 429) {
         try {
-          await requestAuthReportExactFailure(evt.response, freshLease, evt.request.signal);
+          await requestAuthReportExactFailure(evt.response, prepared.request.url, freshLease, prepared.request.signal);
         } catch {
           // The one allowed replay remains the observable upstream response.
         }

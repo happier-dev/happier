@@ -1,11 +1,14 @@
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_VERSION,
+  CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH,
+  CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH,
+  CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH,
   type RequestAuthHeadersV1,
 } from '@happier-dev/protocol/connect/connected-account-request-auth';
 
@@ -150,41 +153,56 @@ describe('OpenCode request-auth plugin source', () => {
     expect(headers.get('x-api-key')).toBeNull();
   });
 
-  it('loads through the released V2 definition ABI and injects the bound bearer at the request hook', async () => {
+  it.each([401, 429])('reports HTTP %i with each request’s lease and replays once', async status => {
     const root = await mkdtemp(join(tmpdir(), 'happier-opencode-request-auth-v2-'));
-    const path = join(root, 'plugin.mjs');
-    await writeFile(path, buildOpenCodeRequestAuthV2PluginSource({
-      provider: 'openai',
-      purpose: {
-        consumer: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
-        purpose: 'openai-codex-model-request',
-      },
-      requestAuthClientSource: CLIENT_SOURCE,
-    }), 'utf8');
-    const lookup = vi.fn()
-      .mockResolvedValueOnce({
-        headers: { authorization: 'Bearer bound-v2-token', 'ChatGPT-Account-Id': 'bound-account' },
-        facts: {},
-        credentialContext: { credentialRevision: 'revision-v2' },
-      })
-      .mockResolvedValueOnce({
-        headers: { authorization: 'Bearer refreshed-v2-token', 'ChatGPT-Account-Id': 'bound-account' },
-        facts: {},
-        credentialContext: { credentialRevision: 'revision-v2-refreshed' },
-      });
-    const reportAuth = vi.fn(async () => ({ status: 'current_changed' }));
-    globalThis.__happierOpenCodeRequestAuthTest = {
-      lookup,
-      reportAuth,
-      reportQuota: vi.fn(),
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const capabilityPath = join(root, 'capability.json');
+    await writeFile(capabilityPath, JSON.stringify({
+      v: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_VERSION,
+      materializationId: 'fixture', subjectScopeDigest: 'a'.repeat(64),
+      capability: 'b'.repeat(43), httpPort: 41111,
+    }));
+    const purpose = {
+      consumer: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+      purpose: 'openai-codex-model-request',
     };
-    const hooks = new Map<string, (event: Record<string, unknown>) => Promise<void>>();
-    const plugin = await import(`${pathToFileURL(path).href}?${Math.random()}`);
-
-    expect(plugin.default).toMatchObject({
-      id: 'happier-request-auth-openai',
-      setup: expect.any(Function),
+    const source = buildOpenCodeRequestAuthV2PluginSource({
+      provider: 'openai',
+      purpose,
+      requestAuthClientSource: buildConnectedAccountRequestAuthClientSource({
+        capabilityPathEnv: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
+        capabilityPath,
+      }),
     });
+    const materials = ['first', 'second'].map((accountId, index) => ({
+      headers: { authorization: `Bearer fixture-${accountId}`, 'ChatGPT-Account-Id': accountId },
+      facts: {},
+      credentialContext: {
+        account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId },
+        credentialRevision: `csr_${String(index).repeat(22)}`,
+      },
+    } satisfies RequestAuthHeadersV1));
+    const refusal = () => Response.json({ error: { type: 'usage_limit_reached' } }, { status });
+    const upstream = vi.fn(async (_input: Request) => refusal());
+    const reportPath = status === 401 ? CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH : CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH;
+    const reports: unknown[] = [];
+    let lookups = 0;
+    vi.stubGlobal('fetch', async (input: string | Request, init?: RequestInit) => {
+      if (input instanceof Request) return upstream(input);
+      const url = new URL(input);
+      expect(url.origin).toBe('http://127.0.0.1:41111');
+      const body: unknown = JSON.parse(String(init?.body));
+      if (url.pathname === CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH) {
+        expect(body).toEqual({ purpose });
+        return Response.json({ ok: true, value: materials[lookups++] });
+      }
+      expect(url.pathname).toBe(reportPath);
+      reports.push(body);
+      return Response.json({ ok: true, value: { status: 'current_changed' } });
+    });
+    const hooks = new Map<string, (event: Record<string, unknown>) => Promise<void>>();
+    const plugin = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+    expect(plugin.default.id).toBe('happier-request-auth-openai');
     await plugin.default.setup({
       session: {
         hook: async (name: string, handler: (event: Record<string, unknown>) => Promise<void>) => {
@@ -192,36 +210,36 @@ describe('OpenCode request-auth plugin source', () => {
         },
       },
     });
-    const event: Record<string, unknown> = {
+    const event = {
       request: new Request('https://chatgpt.com/backend-api/responses', {
         method: 'POST',
-        headers: { authorization: 'Bearer native-must-not-leak' },
+        headers: { authorization: 'Bearer fixture-native' },
         body: JSON.stringify({ model: 'gpt-5', input: [] }),
       }),
     };
-    await hooks.get('http.request')?.(event);
+    await hooks.get('http.request')!(event);
+    const destination = 'https://chatgpt.com/backend-api/codex/responses';
+    expect(event.request.url).toBe(destination);
+    expect(event.request.headers.get('authorization')).toBe('Bearer fixture-first');
+    expect(event.request.headers.get('chatgpt-account-id')).toBe('first');
 
-    const request = event.request as Request;
-    expect(request.url).toBe('https://chatgpt.com/backend-api/codex/responses');
-    expect(request.headers.get('authorization')).toBe('Bearer bound-v2-token');
-    expect(request.headers.get('chatgpt-account-id')).toBe('bound-account');
-    expect(lookup).toHaveBeenCalledOnce();
+    const responseEvent = { request: event.request, response: refusal() };
+    await hooks.get('http.response')!(responseEvent);
 
-    const upstream = vi.fn<typeof fetch>(async () => new Response('ok', { status: 200 }));
-    vi.stubGlobal('fetch', upstream);
-    const responseEvent: Record<string, unknown> = {
-      request,
-      response: new Response('expired', { status: 401 }),
-    };
-    await hooks.get('http.response')?.(responseEvent);
-
-    expect((responseEvent.response as Response).status).toBe(200);
-    expect(reportAuth).toHaveBeenCalledOnce();
-    expect(lookup).toHaveBeenCalledTimes(2);
-    expect((upstream.mock.calls[0]?.[0] as Request).url)
-      .toBe('https://chatgpt.com/backend-api/codex/responses');
-    expect(new Headers((upstream.mock.calls[0]?.[0] as Request).headers).get('authorization'))
-      .toBe('Bearer refreshed-v2-token');
+    expect(reports).toEqual(materials.map(({ credentialContext }) => ({
+      credentialContext,
+      normalizedFailure: { class: status === 401 ? 'authentication' : 'quota', evidence: {
+        httpStatus: status, evidenceSource: { kind: 'structured' },
+        ...(status === 401 ? { limitCategory: 'auth_invalid', quotaScope: 'unknown' }
+          : { limitCategory: 'usage_limit', quotaScope: 'account', providerCode: 'usage_limit_reached' }),
+      } },
+    })));
+    expect(lookups).toBe(2);
+    expect(upstream).toHaveBeenCalledOnce();
+    const retried = upstream.mock.calls[0]?.[0];
+    expect(retried?.url).toBe(destination);
+    expect(retried?.headers.get('authorization')).toBe('Bearer fixture-second');
+    expect(responseEvent.response).toBe(await upstream.mock.results[0]?.value);
   });
 
   it('loads the real generated asset through pinned OpenCode 1.14.41 export semantics', async () => {
