@@ -13,6 +13,7 @@ import { renderScreen as renderBaseScreen } from '@/dev/testkit/render/renderScr
 import { standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -81,6 +82,8 @@ async function renderResume() {
     }),
     sharedEnabled: false,
   });
+  const binding = await resolveServerCredentialAccountScope(account.scope.serverId);
+  expect(binding).toMatchObject({ kind: 'bound', scope: account.scope });
   const credentials = account.credentials;
   const wrapper = ({ children }: React.PropsWithChildren) => (
     <InjectedAuthProvider credentials={credentials}>
@@ -220,21 +223,16 @@ describe('Session settings: Side questions', () => {
   it('says in the Answered by description whether it forks or answers from replayed context', async () => {
     const screen = await renderResume();
     // The consequence lives in Answered by's own description (lab), never in a row of its own.
-    const answeredByDescription = () => screen.findAll((node) =>
-      typeof node.props.testID === 'string'
-      && /^settings-session-sideQuestion-runner-[A-Za-z]+-description$/.test(node.props.testID)
-      && typeof node.type === 'string');
-    const describedAs = (key: string) => answeredByDescription()
-      .some((node) => JSON.stringify(node.props.children ?? '').includes(key));
-    await vi.waitFor(() => expect(describedAs('sideQuestion.settings.sameAsSessionDescription')).toBe(true));
+    const answeredByDescription = () => screen.findAllByType(Item)
+      .find((row) => row.props.title === 'sideQuestion.settings.answeredBy')?.props.subtitle;
+    await vi.waitFor(() => expect(answeredByDescription()).toBe('sideQuestion.settings.sameAsSessionDescription'));
     await act(async () => {
       sideQuestionRunner(screen)!.props.onChange({
         v: 1,
         modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'default' },
-      } as never);
+      });
     });
-    await vi.waitFor(() => expect(describedAs('sideQuestion.settings.specificRunnerDescription')).toBe(true));
-    expect(describedAs('sideQuestion.settings.sameAsSessionDescription')).toBe(false);
+    await vi.waitFor(() => expect(answeredByDescription()).toBe('sideQuestion.settings.specificRunnerDescription'));
   });
 
   it('shows full-transcript access as unavailable while Tools is No tools, keeping the stored choice', async () => {
