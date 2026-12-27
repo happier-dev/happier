@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { hostedRealtimeBridgeProviderId } from '@/voice/providers/hostedRealtimeBridge';
+
 import { applyPostgresMigrations } from '../prismaMigrations';
 
 // Real PostgreSQL boundary; temporary tables isolate plan fixtures from retained data.
@@ -33,8 +35,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Stage 1 worker 
             INSERT INTO "Automation" SELECT i::text, i>19800, NULL FROM generate_series(1,20000) i;
             INSERT INTO "AutomationTrigger" SELECT lpad(i::text,8,'0'), i::text, CASE WHEN i>19800 THEN 'pluginEvent'::"AutomationTriggerKind" ELSE 'schedule'::"AutomationTriggerKind" END, true, NULL, NULL, 'monitor', 'home-monitor', timestamp '2026-01-01'+i*interval '1 second' FROM generate_series(1,20000) i;
             INSERT INTO "Deployment" SELECT lpad(i::text,8,'0'), 'e', CASE WHEN i>19900 THEN 'queued' WHEN i>19800 THEN 'running' ELSE 'succeeded' END, NULL, '{}'::jsonb, timestamp '2026-01-01'+i*interval '1 second' FROM generate_series(1,20000) i;
-            INSERT INTO "VoiceSessionLease" SELECT lpad(i::text,8,'0'), CASE WHEN i>19800 THEN 'happier-hosted-realtime-bridge' ELSE 'other' END, timestamp '2026-01-01', CASE WHEN i<=19800 THEN timestamp '2026-01-02' END, timestamp '2026-01-02'+i*interval '1 second', NULL, 'conversation' FROM generate_series(1,20000) i;
         `);
+        await client.query(`
+            INSERT INTO "VoiceSessionLease" SELECT lpad(i::text,8,'0'), CASE WHEN i>19800 THEN $1 ELSE 'other' END, timestamp '2026-01-01', CASE WHEN i<=19800 THEN timestamp '2026-01-02' END, timestamp '2026-01-02'+i*interval '1 second', NULL, 'conversation' FROM generate_series(1,20000) i;
+        `, [hostedRealtimeBridgeProviderId]);
         const indexNames = [...new Set(cases.map(([, index]) => index))];
         const indexes = await client.query<{ indexdef: string }>(`
             SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = ANY($2::text[])
@@ -65,10 +69,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Stage 1 worker 
         ['Hosted deployment queue page', 'Deployment_hosted_queued_id_idx', `SELECT id,"environmentId" FROM "Deployment" WHERE state='queued' AND "acceptedControllerMachineId" IS NULL AND "acceptedHostedOperation" IS NOT NULL AND id>'00019900' ORDER BY id LIMIT 1`],
         ['Hosted running recovery page', 'Deployment_hosted_running_startedAt_id_idx', `SELECT id,"environmentId","startedAt" FROM "Deployment" WHERE state='running' AND "acceptedControllerMachineId" IS NULL AND "acceptedHostedOperation" IS NOT NULL AND "startedAt"<=timestamp '2026-01-02' AND ("startedAt">timestamp '2026-01-01 05:30' OR ("startedAt"=timestamp '2026-01-01 05:30' AND id>'00019800')) ORDER BY "startedAt",id LIMIT 32`],
         ['Hosted running next deadline', 'Deployment_hosted_running_startedAt_id_idx', `SELECT "startedAt" FROM "Deployment" WHERE state='running' AND "acceptedControllerMachineId" IS NULL AND "acceptedHostedOperation" IS NOT NULL AND "startedAt">timestamp '2026-01-01' ORDER BY "startedAt",id LIMIT 1`],
-        ['Stale bridge leases with conversation anti-join', 'VoiceSessionLease_hosted_bridge_stale_v2_idx', `SELECT id,"providerConversationId","lastHeartbeatAt","claimedAt","expiresAt" FROM "VoiceSessionLease" l WHERE "providerId"='happier-hosted-realtime-bridge' AND "claimedAt" IS NOT NULL AND "endedAt" IS NULL AND ("lastHeartbeatAt"<=timestamp '2026-01-02' OR ("lastHeartbeatAt" IS NULL AND "claimedAt"<=timestamp '2026-01-02')) AND NOT EXISTS (SELECT 1 FROM "VoiceConversation" c WHERE c."leaseId"=l.id) ORDER BY "expiresAt",id LIMIT 100`],
+        ['Stale bridge leases with conversation anti-join', 'VoiceSessionLease_hosted_bridge_stale_v3_idx', `SELECT id,"providerConversationId","lastHeartbeatAt","claimedAt","expiresAt" FROM "VoiceSessionLease" l WHERE "providerId"=$1 AND "claimedAt" IS NOT NULL AND "endedAt" IS NULL AND ("lastHeartbeatAt"<=timestamp '2026-01-02' OR ("lastHeartbeatAt" IS NULL AND "claimedAt"<=timestamp '2026-01-02')) AND NOT EXISTS (SELECT 1 FROM "VoiceConversation" c WHERE c."leaseId"=l.id) ORDER BY "expiresAt",id LIMIT 100`, [hostedRealtimeBridgeProviderId]],
     ] as const;
-    it.each(cases)('%s', async (_label, index, sql) => {
-        const plan = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`);
+    it.each(cases)('%s', async (_label, index, sql, bindings) => {
+        const plan = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, bindings ? [...bindings] : undefined);
         expect(JSON.stringify(plan.rows)).toContain(index);
     });
 });
