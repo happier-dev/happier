@@ -120,6 +120,8 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
     const name = providerCatalogFields.optionalString(row, 'display_name');
     const capabilities = providerCatalogFields.optionalData(row, 'capabilities');
     const trainedForToolUse = providerCatalogFields.optionalData(capabilities, 'trained_for_tool_use') === true;
+    const vision = providerCatalogFields.optionalData(capabilities, 'vision');
+    const imageInput = typeof vision !== 'boolean' ? undefined : vision ? 'supported' as const : 'unsupported' as const;
     const reasoning = providerCatalogFields.optionalData(capabilities, 'reasoning');
     const allowed = providerCatalogFields.optionalData(reasoning, 'allowed_options');
     const defaultEffort = providerCatalogFields.optionalData(reasoning, 'default');
@@ -155,7 +157,8 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
     const contextWindow = defaultInstance?.contextWindowTokens
       ?? providerCatalogFields.contextWindowTokens(row, 'max_context_length');
     const modelMetadata = {
-      ...(trainedForToolUse || modelOptions.length > 0 ? { capabilities: {
+      ...(trainedForToolUse || modelOptions.length > 0 || imageInput ? { capabilities: {
+        ...(imageInput ? { imageInput } : {}),
         ...(trainedForToolUse ? { toolRoundTrips: 'supported' as const } : {}),
         ...(modelOptions.length ? { reasoningControls: 'supported' as const } : {}),
       } } : {}),

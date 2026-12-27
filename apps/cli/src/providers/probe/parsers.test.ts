@@ -203,6 +203,19 @@ describe('parseProviderCatalogResponse', () => {
     });
   });
 
+  it('keeps what LM Studio says about pictures, for the model and its loaded instance', () => {
+    const row = (key: string, capabilities?: object) => ({ key, type: 'llm', loaded_instances: [{ id: `${key}:2` }], ...(capabilities ? { capabilities } : {}) });
+    const { models } = parseCatalog('lmstudio-native-models', { models: [
+      row('sees', { vision: true }), row('blind', { vision: false }), row('unstated', { trained_for_tool_use: true }), row('silent'),
+    ] });
+    expect(models.map(({ id, capabilities }) => [id, capabilities])).toEqual([
+      ['sees', { imageInput: 'supported' }], ['sees:2', { imageInput: 'supported' }],
+      ['blind', { imageInput: 'unsupported' }], ['blind:2', { imageInput: 'unsupported' }],
+      ['unstated', { toolRoundTrips: 'supported' }], ['unstated:2', { toolRoundTrips: 'supported' }],
+      ['silent', undefined], ['silent:2', undefined],
+    ]);
+  });
+
   it('keeps legacy LM Studio rows without type metadata and rejects malformed explicit types', () => {
     expect(parseCatalog('lmstudio-native-models', {
       models: [{ key: 'legacy/model', loaded_instances: [] }],
