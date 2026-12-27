@@ -2412,14 +2412,17 @@ the source supplies one. A scheduled Run on a saved Workflow uses the accepted
 revision frozen during admission. A changed revision or an older checkpoint
 without a revision leaves a versioned observation eligible to run again.
 Checkpoints without revision information remain readable, and unversioned
-observations can still compare with each other.
+observations can still compare with each other. The checkpoint retains the
+original JSON type, and object key order does not affect the comparison.
+Existing text observations remain readable and keep their reservation keys.
 
 For machine claims and observation reservations, Home takes the reading of the
 trigger's most recently created successful Run, even when an older Run finishes
 later.
 
 Load matching 0.3 Protocol, daemon and SDK readers before using the revised
-checkpoint contract. Earlier development readers expected a numeric revision.
+checkpoint contract. Earlier development readers expected a text observation
+or, in earlier builds, a numeric revision.
 The inspected 0.2 frontier at `925f6a1937210baf971b51d886704dd26099d0f9` has
 no Workflow checkpoint contract.
 

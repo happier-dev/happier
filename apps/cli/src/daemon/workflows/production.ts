@@ -28,7 +28,7 @@ import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavail
 import type { WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
@@ -3972,7 +3972,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
     }
 
-    let previousObservationFingerprint: Readonly<{ fingerprint: string; workflowRevision?: WorkflowArtifactRevisionV1 }> | undefined;
+    let previousObservationFingerprint: Readonly<{ fingerprint: JsonValue; workflowRevision?: WorkflowArtifactRevisionV1 }> | undefined;
     // Old checkpoints carry Artifact versions only. Resolve inline and catalog
     // observations through the source-scoped reservation on the accepted Run.
     if (observationSourceScope === undefined && accepted.definition.observationFingerprint !== undefined && claim.lastSucceededRun) {
@@ -3988,7 +3988,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: previous.runId },
             envelope: parseWorkflowStoredContentEnvelopeV1(previous.checkpointEnvelope),
           });
-          if (opened.kind === 'available' && opened.content.observationFingerprint) {
+          if (opened.kind === 'available' && opened.content.observationFingerprint !== undefined) {
             previousObservationFingerprint = {
               fingerprint: opened.content.observationFingerprint,
               ...(opened.content.observationFingerprintRevision !== undefined
@@ -4010,8 +4010,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     const reserveObservation = observationTriggerId === undefined || accepted.definition.observationFingerprint === undefined
       ? undefined
-      : async (fingerprint: string) => {
-        const scope = JSON.stringify(observationSourceScope === undefined
+      : async (fingerprint: JsonValue) => {
+        // Sort structured readings without changing the existing text reservation keys.
+        const scope = createCanonicalJsonSigningInput(observationSourceScope === undefined
           ? ['happier:workflow-observation-reservation:v1', observationTriggerId,
             workflowRevision?.headerVersion ?? null, workflowRevision?.bodyVersion ?? null, fingerprint]
           : ['happier:workflow-observation-reservation:v2', observationTriggerId, observationSourceScope, fingerprint]);

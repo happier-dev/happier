@@ -8,6 +8,7 @@ import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/ste
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
@@ -1788,11 +1789,16 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(settled?.lifecycle).toBe('outcome_uncertain');
   });
 
-  it('D1-R6-FINGERPRINT: evaluates non-result (input.*) observationFingerprint before downstream work', async () => {
-    const store = createInMemoryWorkflowCoordinatorStore();
+  it.each([
+    { kind: 'legacy text', first: '42', same: '42', changed: 42, previous: '42' },
+    { kind: 'number', first: 42, same: 42, changed: 43, previous: undefined },
+    { kind: 'JSON', first: { build: 42, passed: true }, same: { passed: true, build: 42 },
+      changed: { passed: false, build: 42 }, previous: undefined },
+    { kind: 'false', first: false, same: false, changed: true, previous: undefined },
+  ])('compares $kind observations before downstream work and lets a manual Run through', async ({ first, same, changed, previous }) => {
     const executedSteps: string[] = [];
-    const coordinator = createTestWorkflowCoordinator({
-      store,
+    const createCoordinator = () => createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace: async () => ({
         ok: true,
         workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
@@ -1806,7 +1812,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
 
     const definition = {
       version: 1 as const,
-      inputs: [{ name: 'snapshot', valueType: 'string' as const, required: true }],
+      inputs: [{ name: 'snapshot', valueType: 'json' as const, required: true }],
       defaults: { agentTarget },
       observationFingerprint: { kind: 'input' as const, name: 'snapshot' },
       blocks: [
@@ -1821,31 +1827,30 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       ],
     };
 
-    const skipped = await coordinator.run({
-      runId: 'd1-r6-input-fp-unchanged',
-      inputs: { snapshot: 'fp-v1' },
+    const run = (runId: string, snapshot: JsonValue, fingerprint: JsonValue | undefined, bypassObservationDedupe = false) => createCoordinator().run({
+      runId,
+      inputs: { snapshot },
       definition,
-      previousObservationFingerprint: { fingerprint: 'fp-v1' },
+      ...(fingerprint !== undefined ? { previousObservationFingerprint: { fingerprint } } : {}),
+      bypassObservationDedupe,
       executionTarget: { kind: 'session' },
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
     });
-    expect(skipped).toMatchObject({
-      state: 'skipped',
-      reason: 'unchanged',
-      skippedReason: 'unchanged',
-    });
+
+    const baseline = previous ?? (await run('first', first, undefined)).observationFingerprint;
+    executedSteps.length = 0;
+    expect(await run('unchanged', same, baseline)).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     expect(executedSteps).toEqual([]);
 
-    const ran = await coordinator.run({
-      runId: 'd1-r6-input-fp-changed',
-      inputs: { snapshot: 'fp-v2' },
-      definition,
-      previousObservationFingerprint: { fingerprint: 'fp-v1' },
-      executionTarget: { kind: 'session' },
-      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-    });
-    expect(ran.state).toBe('succeeded');
+    const updated = await run('changed', changed, baseline);
+    expect(updated.state).toBe('succeeded');
     expect(executedSteps).toEqual(['downstream']);
+    expect(await run('unchanged-after-change', changed, updated.observationFingerprint))
+      .toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    expect(executedSteps).toEqual(['downstream']);
+
+    expect(await run('manual', changed, updated.observationFingerprint, true)).toMatchObject({ state: 'succeeded' });
+    expect(executedSteps).toEqual(['downstream', 'downstream']);
   });
 
   it('D1: rechecks an equal claim snapshot after a newer handoff', async () => {
@@ -1912,7 +1917,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
     });
     const dispatched: string[] = [];
-    const reservations: string[] = [];
+    const reservations: JsonValue[] = [];
     const createCoordinator = () => createTestWorkflowCoordinator({
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace: async () => ({ ok: true, workspace }),
@@ -1922,8 +1927,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         return { kind: 'completed', result: 'reviewed' };
       },
     });
-    const acceptedFingerprints = new Set<string>();
-    const reserveObservation = async (value: string) => {
+    const acceptedFingerprints = new Set<JsonValue>();
+    const reserveObservation = async (value: JsonValue) => {
       reservations.push(value);
       if (acceptedFingerprints.has(value)) return false;
       acceptedFingerprints.add(value);

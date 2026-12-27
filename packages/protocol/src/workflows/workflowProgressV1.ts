@@ -1052,7 +1052,7 @@ export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictOb
   /** Final panel's agreed reviewed tree, present only on succeeded review Runs. */
   endFingerprint: z.optional(z.string().check(z.minLength(1))),
   /** Committed observation fingerprint from the last accepted handoff (succeeded Run). */
-  observationFingerprint: z.optional(z.string().check(z.minLength(1))),
+  observationFingerprint: z.optional(StrictJsonValueSchema),
   /** Workflow definition revision that committed `observationFingerprint`. */
   observationFingerprintRevision: z.optional(WorkflowArtifactRevisionV1Schema),
   rootRecordId: WorkflowInvocationRecordIdSchema,

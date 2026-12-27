@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol";
+import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import {
     openWorkflowCheckpointStoredEnvelopeV1,
     parseWorkflowStoredContentEnvelopeV1,
@@ -339,11 +340,12 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                     inputs: snapshot === undefined ? {} : { snapshot }, automationCause: cause,
                     executionTarget: { kind: 'session' },
                     authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-                    ...(fingerprint ? { previousObservationFingerprint: { fingerprint } } : {}),
+                    ...(fingerprint !== undefined ? { previousObservationFingerprint: { fingerprint } } : {}),
                     bypassObservationDedupe: cause.kind === 'manual',
-                    ...(cause.kind === 'trigger' ? { reserveObservation: async (reading: string) => (await reserveWorkflowRunObservation({
+                    ...(cause.kind === 'trigger' ? { reserveObservation: async reading => (await reserveWorkflowRunObservation({
                         accountId, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt,
-                        accountCurrentness: run.accountCurrentness, key: createHash('sha256').update(reading).digest('base64url'),
+                        accountCurrentness: run.accountCurrentness,
+                        key: createHash('sha256').update(createCanonicalJsonSigningInput(reading)).digest('base64url'),
                     })).reserved } : {}),
                 });
                 if (result.state !== 'succeeded' && result.state !== 'skipped') throw new Error(`unexpected outcome ${result.state}`);

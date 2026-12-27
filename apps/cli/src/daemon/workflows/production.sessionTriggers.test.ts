@@ -3,6 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitHeldWorkflowRunEncryptionV1, type HeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -16,6 +17,7 @@ import {
   type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1,
 } from '@happier-dev/protocol';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -97,7 +99,7 @@ function claim(source: WorkflowDefinitionV1, previous?: string): WorkflowClaimFo
   };
 }
 
-function previousCheckpoint(endFingerprint?: string, observation?: Readonly<{ value: string; revision: WorkflowArtifactRevisionV1 }>) {
+function previousCheckpoint(endFingerprint?: string, observation?: Readonly<{ value: JsonValue; revision: WorkflowArtifactRevisionV1 }>) {
   // Deliberately construct the old/new wire bytes, including an absent value.
   return JSON.stringify({ t: 'plain', v: { v: 2, binding: { v: 1, purpose: 'checkpoint', accountId, runId: previousRunId },
     content: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'previous-root', nextSequence: '1',
@@ -166,13 +168,14 @@ afterEach(() => vi.restoreAllMocks());
 describe('scoped workflow claim admission', () => {
   it.each([
     { sourceKind: 'saved', bodyVersion: 4, reserved: true, expectedState: 'succeeded' },
+    { sourceKind: 'saved', bodyVersion: 3, reserved: true, expectedState: 'skipped', fingerprint: false },
+    { sourceKind: 'saved', bodyVersion: 3, reserved: true, expectedState: 'skipped', fingerprint: 'same-check-failure' },
     { sourceKind: 'automation', bodyVersion: 3, reserved: true, expectedState: 'succeeded' },
     { sourceKind: 'automation', bodyVersion: 3, reserved: false, expectedState: 'skipped' },
     { sourceKind: 'automation', bodyVersion: 4, reserved: true, expectedState: 'succeeded' },
     { sourceKind: 'automation', bodyVersion: 4, reserved: false, expectedState: 'skipped' },
   ] as const)('settles a $sourceKind observation as $expectedState at body version $bodyVersion with reservation $reserved',
-    async ({ sourceKind, bodyVersion, reserved, expectedState }) => {
-      const fingerprint = 'same-check-failure';
+    async ({ sourceKind, bodyVersion, reserved, expectedState, fingerprint = 'same-check-failure' }) => {
       const revision = { headerVersion: 2, bodyVersion };
       const source: WorkflowAcceptedSnapshotV1['source'] = sourceKind === 'saved'
         ? { kind: 'saved', definitionId: 'workflow-1', revision, savedBy: null }
@@ -228,13 +231,12 @@ describe('scoped workflow claim admission', () => {
     });
 
   it.each(['inline', 'catalog', 'saved'] as const)('runs an unchanged observation once per accepted %s source', async (kind) => {
-    const fingerprint = 'same-check-failure';
     const triggerId = AutomationTriggerIdSchema.parse('check-first-schedule');
     let previous: WorkflowClaimForCoordination['lastSucceededRun'];
     const reservedKeys = new Map<string, string>();
-    async function run(revision: number, currentRunId: string, scheduledFor: number) {
-      const authored: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
-        observationFingerprint: { kind: 'literal', value: fingerprint },
+    async function run(revision: number, currentRunId: string, scheduledFor: number, reading: JsonValue = 'same-check-failure') {
+      const authored: WorkflowDefinitionV1 = { version: 1, inputs: [{ name: 'reading', valueType: 'json', required: true }], defaults: {},
+        observationFingerprint: { kind: 'input', name: 'reading' },
         blocks: [{ kind: 'if', id: 'check', when: { kind: 'compare', operator: 'eq',
           left: { kind: 'literal', value: kind === 'inline' ? revision : 1 }, right: { kind: 'literal', value: 0 } },
         then: [{ kind: 'finish', id: 'empty', outcome: 'no_work' }], otherwise: [] }],
@@ -245,7 +247,7 @@ describe('scoped workflow claim admission', () => {
           : { kind: 'automation', automationId: 'automation-1', definitionId: `saved-workflow-${revision}`,
               revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null };
       const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: authored, context: {
-        source, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        source, inputs: { reading }, machineId, executionTarget: { kind: 'session' },
         workspaceTarget: { project }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
       }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
       if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
@@ -286,8 +288,21 @@ describe('scoped workflow claim admission', () => {
 
     await expect(run(1, runId, 1_800_000_000_000)).resolves.toMatchObject({ state: 'succeeded' });
     await expect(run(2, previousRunId, 1_800_000_060_000)).resolves.toMatchObject({ state: 'succeeded' });
+    if (kind === 'saved') {
+      // The digest issued before JSON observations must still suppress the same text after upgrade.
+      const preUpgradeKey = createHash('sha256').update(JSON.stringify([
+        'happier:workflow-observation-reservation:v2', triggerId, ['saved', 'saved-workflow-2', 1, 1], 'same-check-failure',
+      ])).digest('base64url');
+      expect(reservedKeys.has(preUpgradeKey)).toBe(true);
+    }
     await expect(run(2, '41eacdca-06ca-44e1-b26b-b2c91a005b59', 1_800_000_120_000))
       .resolves.toMatchObject({ state: 'skipped', reason: 'unchanged' });
+    if (kind === 'saved') {
+      await expect(run(2, '41eacdca-06ca-44e1-b26b-b2c91a005b60', 1_800_000_180_000, { build: 42, passed: true }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+      await expect(run(2, '41eacdca-06ca-44e1-b26b-b2c91a005b61', 1_800_000_240_000, { passed: true, build: 42 }))
+        .resolves.toMatchObject({ state: 'skipped', reason: 'unchanged' });
+    }
   });
 
   it.each([

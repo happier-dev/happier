@@ -535,10 +535,12 @@ record covers the whole attempt. A check that finishes before starting an
 Agent shows **0 agent turns**. The count is left out if the Run resumes
 without the earlier turn observations.
 
-Check first uses the check's returned `fingerprint` to skip automatic runs when
-nothing has changed. Return this as text that changes whenever the work changes;
-the sample derives it from the current findings and requires you to configure a
-real check first. To choose another value, open **How and where it runs →
+In 0.3 development builds, Check first compares the selected JSON value to skip
+automatic runs when nothing has changed. For example, return a build number or
+text that changes whenever the work changes. The sample derives its `fingerprint`
+from the current findings and requires you to configure a real check first.
+Manual starts run the Workflow even when the value is unchanged. To choose
+another value, open **How and where it runs →
 More settings → Skip when unchanged**. You can replace or clear the selection;
 save the Workflow to apply your changes.
 A **Check first** inside a Group never sets **Skip when unchanged**

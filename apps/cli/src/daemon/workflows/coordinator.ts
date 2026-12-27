@@ -435,7 +435,7 @@ export type WorkflowCoordinatorResult = Readonly<{
   skippedSummary?: string;
   observedAgentTurns?: number;
   /** Resolved observation fingerprint to commit into the persistent checkpoint on accepted handoff. */
-  observationFingerprint?: string;
+  observationFingerprint?: WorkflowJsonValue;
 }>;
 
 type Frame = WorkflowScopeFrame & {
@@ -1180,9 +1180,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     hasApprovedOperation?: boolean;
     cancelCleanup?: true;
     /** Persisted observation fingerprint from the last succeeded Run's checkpoint. */
-    previousObservationFingerprint?: Readonly<{ fingerprint: string; workflowRevision?: WorkflowArtifactRevisionV1 }>;
+    previousObservationFingerprint?: Readonly<{ fingerprint: WorkflowJsonValue; workflowRevision?: WorkflowArtifactRevisionV1 }>;
     /** Home's idempotent reservation for this exact triggered Run and observation. */
-    reserveObservation?: (fingerprint: string) => Promise<boolean>;
+    reserveObservation?: (fingerprint: WorkflowJsonValue) => Promise<boolean>;
     /** Current Workflow definition revision for revision-scoped fingerprint deduplication. */
     workflowRevision?: WorkflowArtifactRevisionV1;
     /** Bypasses observation fingerprint deduplication ("Run again anyway"). */
@@ -1299,7 +1299,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           })()
           : context;
         const frontier = await runContext.deps.store.readFrontier();
-        let resolvedObservationFingerprint: string | undefined;
+        let resolvedObservationFingerprint: WorkflowJsonValue | undefined;
         let observationSkippedUnchanged = false;
         const observationFingerprintRef = seed?.kind === 'test_step' ? undefined : definition.observationFingerprint;
         const observationEvaluatesBeforeBody = observationFingerprintRef !== undefined
@@ -1309,15 +1309,17 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           : -1;
         const evaluateObservationFingerprint = async (): Promise<boolean> => {
           if (observationFingerprintRef === undefined || resolvedObservationFingerprint !== undefined) return false;
-          const rawFingerprint = await resolveWorkflowValueReference(
+          const fingerprint = await resolveWorkflowValueReference(
             observationFingerprintRef,
             createResolutionRuntime(inputs, root, deps.store, deps.sessionContext),
           );
-          if (typeof rawFingerprint !== 'string' || rawFingerprint.length === 0) return false;
-          resolvedObservationFingerprint = rawFingerprint;
+          // A check without a reading has nothing to compare: the Run goes on.
+          if (fingerprint === null || fingerprint === '') return false;
+          resolvedObservationFingerprint = fingerprint;
           if (!bypassObservationDedupe && (reserveObservation
-            ? !await reserveObservation(rawFingerprint)
-            : previousObservationFingerprint?.fingerprint === rawFingerprint
+            ? !await reserveObservation(fingerprint)
+            : previousObservationFingerprint !== undefined
+              && sameStrictJsonValue(previousObservationFingerprint.fingerprint, fingerprint)
               && sameStrictJsonValue(previousObservationFingerprint.workflowRevision, workflowRevision))) {
             observationSkippedUnchanged = true;
             return true;
