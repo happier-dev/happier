@@ -93,6 +93,35 @@ describe('attentionDeliveryPolicyV1 quiet hours', () => {
     })).toMatchObject({ delivery: 'suppress', reason: 'quiet_hours' });
   });
 
+  it.each([
+    { foregroundBehavior: 'silent', quietHoursBehavior: 'suppress', delivery: 'suppress', reason: 'quiet_hours' },
+    { foregroundBehavior: 'off', quietHoursBehavior: 'silent', delivery: 'suppress', reason: 'foreground_suppressed' },
+    { foregroundBehavior: 'off', quietHoursBehavior: 'suppress', delivery: 'suppress', reason: 'foreground_suppressed' },
+    { foregroundBehavior: 'silent', quietHoursBehavior: 'deliver', delivery: 'silent', reason: 'foreground_suppressed' },
+    { foregroundBehavior: 'full', quietHoursBehavior: 'deliver', delivery: 'deliver', reason: 'deliver' },
+  ])('combines foreground $foregroundBehavior and Quiet Hours $quietHoursBehavior for outside-session interrupts', ({
+    foregroundBehavior, quietHoursBehavior, delivery, reason,
+  }) => {
+    const policy = parseAccountSettings({ attentionDeliveryPolicyV1: {
+      foregroundBehavior,
+      quietHours: {
+        enabled: true,
+        timezone: 'UTC',
+        windows: [{ startLocalTime: '09:00', endLocalTime: '17:00' }],
+      },
+      channels: { local_notification: { quietHoursBehavior } },
+    } }).attentionDeliveryPolicyV1;
+
+    expect(resolveAttentionDecision({
+      policy,
+      event: 'permission_request',
+      channel: 'local_notification',
+      foregroundState: 'foreground',
+      sameSessionVisible: false,
+      now: new Date('2026-05-03T12:30:00Z'),
+    })).toMatchObject({ delivery, reason });
+  });
+
   it('applies an overnight window to the day on which the window starts', () => {
     const parsed = parseAccountSettings({
       attentionDeliveryPolicyV1: {

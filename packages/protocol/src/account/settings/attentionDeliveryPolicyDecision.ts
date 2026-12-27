@@ -373,16 +373,11 @@ export function resolveAttentionDeliveryPolicyDecision(
   if (params.terminalFrontmost === true && shouldSuppressForTerminalFrontmost(channel)) {
     return buildDecision({ ...base, delivery: 'suppress', reason: 'terminal_frontmost' });
   }
-  if (
-    params.foregroundState === 'foreground'
+  const restrictInForeground = params.foregroundState === 'foreground'
     && (channel === 'expo_push' || channel === 'local_notification')
-    && policy.foregroundBehavior !== 'full'
-  ) {
-    return buildDecision({
-      ...base,
-      delivery: policy.foregroundBehavior === 'silent' ? 'silent' : 'suppress',
-      reason: 'foreground_suppressed',
-    });
+    && policy.foregroundBehavior !== 'full';
+  if (restrictInForeground && policy.foregroundBehavior === 'off') {
+    return buildDecision({ ...base, delivery: 'suppress', reason: 'foreground_suppressed' });
   }
   if (quietHoursActive) {
     const behavior =
@@ -393,9 +388,12 @@ export function resolveAttentionDeliveryPolicyDecision(
           ?? channelConfig.quietHoursBehavior
           ?? ATTENTION_DELIVERY_CHANNEL_DEFAULT_QUIET_HOURS_BEHAVIOR[channel as AttentionDeliveryChannelId]
           ?? 'suppress';
-    if (behavior !== 'deliver') {
+    if (behavior === 'suppress' || (behavior === 'silent' && !restrictInForeground)) {
       return buildDecision({ ...base, delivery: behavior, reason: 'quiet_hours' });
     }
+  }
+  if (restrictInForeground) {
+    return buildDecision({ ...base, delivery: 'silent', reason: 'foreground_suppressed' });
   }
 
   return buildDecision({ ...base, delivery: 'deliver', reason: 'deliver' });
