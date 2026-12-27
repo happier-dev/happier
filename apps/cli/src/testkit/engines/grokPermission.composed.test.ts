@@ -61,3 +61,28 @@ it('still stops a Grok Session when a person refuses the same command', () => wi
     expect(await session.outcome()).toMatchObject({ status: 'cancelled', reason: '' });
   } finally { await session.dispose(); }
 }));
+
+it('delivers the next Grok Session input after cancellation evidence, with the old RPC still pending', () => withGrokEngine(async engine => {
+  const session = await openSession(engine, 'Inspect recent changes');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const reply = askToRunShell(engine);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.answer('denied');
+    expect(await reply).toEqual({ outcome: denied });
+    await engine.vendor.replay!([{
+      method: '_x.ai/session/prompt_complete', params: {
+        sessionId: '$conversation', promptId: '$correlation', stopReason: 'cancelled', agentResult: null,
+        ...permissionRejected.result._meta,
+      },
+    }]);
+    expect(await session.outcome()).toMatchObject({ status: 'cancelled' });
+    await session.send('Continue without using the shell');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.prompts[1]?.text).toContain('Continue without using the shell');
+    await engine.vendor.say('The requested review is ready.');
+    await engine.vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(session.shown()).toContain('The requested review is ready.');
+  } finally { await session.dispose(); }
+}));

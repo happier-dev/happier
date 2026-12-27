@@ -80,7 +80,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let messageRefusal: string | null = null;
     let conversations = 0;
     let launchEnv: Readonly<Record<string, string | undefined>> = {};
-    let live: { socket: Socket; sessionId: string; promptId: Message['id']; turnId: number } | null = null;
+    let live: { socket: Socket; sessionId: string; promptId: Message['id']; correlationId: string; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
     let recordedApproval: Promise<void> | undefined;
     let recordedStop: (() => void) | undefined;
@@ -255,7 +255,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           } else if (method === 'session/prompt') {
             // Kimi also numbers the turns it starts by itself; they are in its journal.
             const turnId = Math.max(prompts.length, wire.journal === 'kimi' ? readFileSync(journalPath(params.sessionId), 'utf8').split('"turn.ended"').length - 1 : 0);
-            live = { socket, sessionId: params.sessionId, promptId: id, turnId };
+            live = { socket, sessionId: params.sessionId, promptId: id, correlationId: params._meta?.promptId ?? '', turnId };
             prompts.push({ text: promptText(params.prompt),
               model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed });
             if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
@@ -454,9 +454,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               await recordedApproval;
               recordedApproval = undefined;
             }
-            const { socket, sessionId, promptId } = readLive();
+            const { socket, sessionId, promptId, correlationId } = readLive();
             const recorded = fillRecording<Message>(frames, {
-              conversation: sessionId, workspace: cwd, turn: String(promptId),
+              conversation: sessionId, workspace: cwd, turn: String(promptId), correlation: correlationId,
               ...(promptId === undefined ? {} : { prompt: promptId }),
             });
             const emit = async () => {

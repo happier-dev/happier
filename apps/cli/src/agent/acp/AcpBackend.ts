@@ -703,6 +703,14 @@ export class AcpBackend implements CatalogAcpBackend {
     if (this.disposed || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) {
       return false;
     }
+    if (outcome.kind === 'cancelled') {
+      // The provider ended this exact prompt. Its delayed RPC reply no longer owns dispatch.
+      this.endedPromptTurnGeneration = this.turnGeneration;
+      if (this.rawPromptRequestTurnGeneration === this.turnGeneration) {
+        this.rawPromptRequest = null;
+        this.rawPromptRequestTurnGeneration = null;
+      }
+    }
     this.settlePendingPromptSubmissionEffect(this.turnGeneration, 'completion');
     this.finalizeTurnOutcome(
       outcome.kind === 'completed'
