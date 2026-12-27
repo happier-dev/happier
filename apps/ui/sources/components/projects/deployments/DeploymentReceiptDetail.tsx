@@ -438,7 +438,7 @@ export const DeploymentReceiptDetail = React.memo(
     const rollbackPressKey = (deploymentId: string, restoreBackupId?: string) => JSON.stringify([deploymentId, restoreBackupId]);
     const rollbackDisabled = (deploymentId: string) => requestingRollback || reviewPending
       || (recoveringRollback && !rollbackPress.isLastPress(rollbackPressKey(deploymentId)));
-    // Every press is reviewed or refused by the Action owner (the approval page is its confirmation); none here.
+    // The Action owner asks before replacing data and applies the person’s approval policy.
     const hosted = readHostedDeploymentTarget(environmentValue);
     const rollBack = (deploymentId: string, restoreBackupId?: string) => {
       if (!rollback) return;
@@ -529,16 +529,12 @@ export const DeploymentReceiptDetail = React.memo(
       ? readDeploymentRefusalRecovery('deployment_content_unavailable')?.remedy : null;
     // Deploy again leads the failure when nothing better does; a phone already holds it in its pinned bar.
     const bannerAgain = deployment.state === 'failed' && !rollbackTarget && !retryRollbackTo && againTarget !== null && !phone;
-    const chooseRecovery = () => {
-      if (!rollbackTarget) return;
-      if (backupTarget && migrationPolicy === 'ask') {
-        Modal.alert(t('projects.deployments.chooseRecovery'), t('projects.deployments.chooseRecoveryBody'), [
-          { text: t('projects.deployments.restoreBackupAndCode'), onPress: () => rollBack(backupTarget.deploymentId, backupId) },
-          ...(codeTarget ? [{ text: t('projects.deployments.rollbackCodeOnly'), onPress: () => rollBack(codeTarget.deploymentId) }] : []),
-          { text: t('common.cancel'), style: 'cancel' },
-        ]);
-      } else rollBack(rollbackTarget.deploymentId, backupTarget ? backupId : undefined);
-    };
+    const rollbackCodeAction = backupTarget && migrationPolicy === 'ask' && codeTarget ? {
+      label: t('projects.deployments.rollbackCodeOnly'),
+      testID: 'project-deployments.receipt.outcome.failed.rollbackCodeOnly',
+      disabled: requestingRollback || reviewPending,
+      onPress: () => rollBack(codeTarget.deploymentId),
+    } : null;
     const stripFacts = receiptFacts({
       facts,
       // A succeeded receipt says its address in the outcome row; any other live one says it here.
@@ -802,14 +798,14 @@ export const DeploymentReceiptDetail = React.memo(
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.
                 actionPlacement={rollbackTarget || retryRollbackTo || bannerAgain || recoveryNext ? 'below' : undefined}
                 action={rollbackTarget ? {
-                  label: backupTarget ? t(migrationPolicy === 'ask' ? 'projects.deployments.chooseRecovery' : 'projects.deployments.restoreBackupAndCode')
+                  label: backupTarget ? t('projects.deployments.restoreBackupAndCode')
                     : migrationRan ? t('projects.deployments.rollbackCodeOnly')
                       : t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(rollbackTarget.revision) }),
                   icon: 'arrow-arc-left',
                   display: 'default',
                   loading: requestingRollback,
                   disabled: requestingRollback || reviewPending,
-                  onPress: chooseRecovery,
+                  onPress: () => rollBack(rollbackTarget.deploymentId, backupTarget ? backupId : undefined),
                 } : retryRollbackTo ? {
                   // A failed rollback's way forward is the same rollback again, to the release it was restoring.
                   label: sourceLabel === null ? t('projects.deployments.rollback')
@@ -824,7 +820,7 @@ export const DeploymentReceiptDetail = React.memo(
                 control={investigateControl}
                 // One way forward leads (lab envFail: Investigate, then the cause's fix, then a quiet Deploy again):
                 // beside a rollback the cause's fix stays quiet; beside the cause's fix, Deploy again does.
-                moreActions={rollbackTarget || retryRollbackTo ? (recoveryNext ? [recoveryNext] : undefined)
+                moreActions={rollbackTarget || retryRollbackTo ? [rollbackCodeAction, recoveryNext].filter(action => action !== null)
                   : recoveryNext && againAction ? [{ ...againAction, testID: 'project-deployments.receipt.outcome.failed.deployAgain' }]
                   : undefined}
                 details={failureCode ? [failureCode] : undefined}

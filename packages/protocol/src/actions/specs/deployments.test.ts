@@ -952,6 +952,50 @@ describe('Deployment Action front door', () => {
     expect(reviews).toEqual([reviewed]);
     expect(dispatched).toEqual(reviewed);
   });
+  it.each([
+    { name: 'code only', restore: false, ask: false, surface: 'ui', questions: 0 },
+    { name: 'restore data', restore: true, ask: false, surface: 'ui', questions: 1 },
+    { name: 'explicit Ask', restore: false, ask: true, surface: 'ui', questions: 1 },
+    { name: 'agent policy', restore: false, ask: false, surface: 'agent', questions: 0 },
+  ] as const)('counts rollback confirmations for $name', async ({ restore, ask, surface, questions }) => {
+    const actionId = 'deployments.rollback';
+    const input = { serverId: 'home', environmentId: 'staging', expectedRevision: 1, requestKey: 'rollback-press',
+      targetLinkId: 'runtime', expectedTargetLinkRevision: 1, deploymentId: 'retained',
+      contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1,
+      ...(restore ? { restoreBackupId: 'backup-before-migration' } : {}) };
+    let prompts = 0;
+    let approvalRequests = 0;
+    let effects = 0;
+    const executor = createActionExecutor({
+      prepareDeploymentAction: async () => ({ input, preview: { rollbackData: restore ? 'restoreBackup' : 'keep' } }),
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: input.environmentId } }),
+      presentUserActionConfirmation: async () => { prompts++; return true; },
+      approvalsCreate: async () => { approvalRequests++; return { artifactId: 'agent-review' }; },
+      deploymentAction: async () => {
+        effects++;
+        return { ok: true, environmentId: input.environmentId, revision: 2,
+          deploymentId: 'rollback-result', deploymentRevision: 1, state: 'succeeded' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute(actionId, input, {
+      surface, authority: surface === 'ui' ? 'present_user' : 'account_automation',
+      serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account', actionRequestId: 'rollback-press',
+      actionCaller: surface === 'ui' ? { kind: 'host' } : { kind: 'session', sessionId: 'requesting-session', starterDepth: 0, turnDepth: 0 },
+      defaultSessionId: 'requesting-session', defaultSessionMachineId: 'requesting-machine',
+      actionsSettings: { v: 1, actions: ask ? { [actionId]: { approvalRequiredSurfaces: ['ui'] } } : {} },
+    });
+    expect(prompts).toBe(questions);
+    if (surface === 'agent') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(approvalRequests).toBe(1);
+      expect(effects).toBe(0);
+    } else {
+      expect(result).toMatchObject({ ok: true });
+      expect(approvalRequests).toBe(0);
+      expect(effects).toBe(1);
+    }
+  });
+
   // Activate with P41/P42's admitted candidate producer and its live finite-exec consumer.
   it('admits an exact receipt selector without caller-owned Environment context', () => {
     const receipt = getActionSpec('deployments.receipts.get');

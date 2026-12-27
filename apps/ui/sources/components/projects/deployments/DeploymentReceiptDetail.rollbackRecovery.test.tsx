@@ -135,6 +135,7 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
           presentUserConfirmation: transport.invocation.presentUserConfirmation,
           serverId, serverIdentityId: homeId, runtimeAccountId: accountId, actionRequestId: transport.requestId,
           externalActionTarget: transport.target, externalActionExecutionAuthorization: transport.authorization,
+          actionsSettings: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } },
           originalActionEnvelope: transport.envelope,
         });
         return result.ok ? result.result : result;

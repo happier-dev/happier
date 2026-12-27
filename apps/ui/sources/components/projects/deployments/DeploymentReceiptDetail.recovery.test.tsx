@@ -283,7 +283,6 @@ describe('failed deployment migration recovery', () => {
     { policy: 'restoreBackupAndRollbackCode', capture: true, choice: 'restore' },
     { policy: 'ask', capture: true, choice: 'restore' },
     { policy: 'ask', capture: true, choice: 'code' },
-    { policy: 'ask', capture: true, choice: 'cancel' },
     { policy: 'rollbackCodeOnly', capture: true, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: 'atAnEarlierPlace', choice: 'code' },
     { policy: 'ask', capture: 'atAnEarlierPlace', choice: 'code' },
@@ -399,7 +398,8 @@ describe('failed deployment migration recovery', () => {
         deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
         accountId={scope.accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={rollback}
         cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} /></PluginSurfaceDestinationNavigationBindingProvider>);
-      const actionId = 'project-deployments.receipt.outcome.failed.action';
+      const actionId = policy === 'ask' && capture === true && choice === 'code'
+        ? 'project-deployments.receipt.outcome.failed.rollbackCodeOnly' : 'project-deployments.receipt.outcome.failed.action';
       await act(async () => { await waitForTestEvent(screen.subscribe,
         () => screen.findByTestId('project-deployments.receipt.outcome.failed'), value => value !== null); });
       const offered = () => screen.findAllByType(AgentActionButton);
@@ -437,26 +437,13 @@ describe('failed deployment migration recovery', () => {
       expect(offered()).toHaveLength(0);
       expect(triage.runs).toEqual([]);
       await screen.pressByTestIdAsync(actionId);
-      if (policy === 'ask' && capture === true) {
-        expect(observed).toBeUndefined();
-        const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
-        expect(buttons).toHaveLength(3);
-        const button = choice === 'cancel' ? buttons?.find(button => button.style === 'cancel')
-          : buttons?.find(button => choice === 'restore' ? /backup/i.test(button.text) : /code only/i.test(button.text));
-        expect(button).toBeDefined();
-        await act(async () => { button?.onPress?.(); });
-      }
-      if (choice === 'cancel') {
-        expect(observed).toBeUndefined();
-        expect(homes.requestsFor('/v1/actions/deployments.rollback')).toHaveLength(0);
-      } else {
-        let result: unknown;
-        await act(async () => { result = await completion; });
-        expect(observed, JSON.stringify(result)).toMatchObject({ environmentId: detail.environment.id, deploymentId: incumbent.deployment.id,
-          ...(choice === 'restore' ? { restoreBackupId: snapshotId } : {}) });
-        if (choice === 'code') expect(observed).not.toHaveProperty('restoreBackupId');
-        expect(homes.requestsFor('/v1/actions/deployments.rollback')).toHaveLength(1);
-      }
+      expect(Modal.alert).not.toHaveBeenCalled();
+      let result: unknown;
+      await act(async () => { result = await completion; });
+      expect(observed, JSON.stringify(result)).toMatchObject({ environmentId: detail.environment.id, deploymentId: incumbent.deployment.id,
+        ...(choice === 'restore' ? { restoreBackupId: snapshotId } : {}) });
+      if (choice === 'code') expect(observed).not.toHaveProperty('restoreBackupId');
+      expect(homes.requestsFor('/v1/actions/deployments.rollback')).toHaveLength(1);
     } finally {
       answerRecords();
       await installed?.dispose();
