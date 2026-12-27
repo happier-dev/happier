@@ -939,7 +939,7 @@ resolveServerFeaturesSnapshot?: () =>
                 serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir,
                 installedCredentials: params.credentials, installationId: externalActionInstallationIdentity.installationId, ...(args.signal ? { signal: args.signal } : {}) });
             }
-            return true;
+            return !admitted?.workflowRoleReferences || workflowReplayRequester !== null;
           }
         : invocationApprovalCurrentness;
       const prepareRequesterApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
@@ -1937,8 +1937,10 @@ resolveServerFeaturesSnapshot?: () =>
                       // The step that asked is still waiting: its Agent's questions go to it, as without an Ask.
                       ...(approvedStep ? readHeldWorkflowStepInteraction(approvedStep) : {}),
                       ...(ingress ? { rpcContext: ingress } : {}),
-                      ...(options?.localActionContext ?? ingress?.localActionContext
-                        ? { localActionContext: options?.localActionContext ?? ingress?.localActionContext } : {}),
+                      ...(approvedStep?.workflowRoleReferences ? { localActionContext: { ...options?.localActionContext,
+                        workflowRoleReferences: approvedStep.workflowRoleReferences } }
+                        : options?.localActionContext ?? ingress?.localActionContext
+                          ? { localActionContext: options?.localActionContext ?? ingress?.localActionContext } : {}),
                     });
                 },
               },

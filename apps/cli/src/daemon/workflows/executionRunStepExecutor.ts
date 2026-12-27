@@ -8,6 +8,7 @@ import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/pr
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
 
@@ -117,7 +118,11 @@ async function actionContextFor(
 ): Promise<RpcActionExecutorContext> {
   const approvalProfileId = observation ? observation.runtimeSelection.approvalProfileId : params.execution.approvalProfileId;
   const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId });
-  const admittedContext = { ...await deps.buildActionContext({ ...params, workDepth: deps.workDepth }), actionCaller: workflowContext.actionCaller };
+  const admittedContext = {
+    ...await deps.buildActionContext({ ...params, workDepth: deps.workDepth }),
+    actionCaller: workflowContext.actionCaller,
+    workflowSessionInput: workflowContext.workflowSessionInput,
+  };
   const carried = deps.startHost ? await resolveTokenStartContext(admittedContext, { ...deps.startHost, workflowStep: true,
     started: Boolean(params.invocation.execution || params.observationOnly), ...(params.signal ? { signal: params.signal } : {}) }) : null;
   if (carried && !carried.ok) throw new WorkflowExecutionRunCompositionError(carried.errorCode, carried.error);
@@ -506,9 +511,11 @@ function workflowExecutionRunStartContext(
   context: RpcActionExecutorContext,
   localInputId: string,
   workDepth: number,
+  roleReferences?: RpcActionExecutorContext['workflowRoleReferences'],
 ) {
   return {
     ...context,
+    workflowRoleReferences: roleReferences?.length ? roleReferences : undefined,
     // This creates an already-admitted Workflow Agent leaf. The Action caller
     // still carries its accepted authorization and currentness checks; it is
     // not a new Agent request that would re-admit or increment the Run depth.
@@ -898,7 +905,8 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
       await params.beforeInputAdmission(renderedText);
       assertWorkflowAdmissionSignal(params.signal);
-      const startContext = workflowExecutionRunStartContext(context, localInputId, deps.workDepth);
+      const startContext = workflowExecutionRunStartContext(context, localInputId, deps.workDepth,
+        params.role && projectRoleInstructionStackV1(params.role.instructions));
       const started = await deps.actionExecutor.execute(
         'execution.run.start',
         {

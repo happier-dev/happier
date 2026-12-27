@@ -229,6 +229,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.actionAutomationPort ? { actionAutomationPort: localActionContext.actionAutomationPort } : {}),
         ...(localActionContext?.startedCrewRunRow ? { startedCrewRunRow: localActionContext.startedCrewRunRow,
           startedCrewRunRole: localActionContext.startedCrewRunRole } : {}),
+        ...(localActionContext?.workflowRoleReferences ? { workflowRoleReferences: localActionContext.workflowRoleReferences } : {}),
         ...(localActionContext?.agentStartWorkDepth !== undefined ? { agentStartWorkDepth: localActionContext.agentStartWorkDepth } : {}),
         ...(localActionContext?.agentStartWorkspaceWrites !== undefined ? { agentStartWorkspaceWrites: localActionContext.agentStartWorkspaceWrites } : {}),
         ...(localActionContext?.approvalProfileId !== undefined ? { approvalProfileId: localActionContext.approvalProfileId } : {}),

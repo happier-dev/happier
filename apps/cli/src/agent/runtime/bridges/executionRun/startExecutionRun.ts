@@ -52,6 +52,7 @@ import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { demandAdmittedRoleOverrides } from '@/session/roles/admittedRoleOverrides';
 import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
+import { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
@@ -259,10 +260,11 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
+  'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
   const {
     signal: _signal,
     resolvedRole: _resolvedRole,
+    workflowRolePrompt: _workflowRolePrompt,
     roleSessionMetadata: _roleSessionMetadata,
     promptCredentials: _promptCredentials,
     reviewNarration: _reviewNarration,
@@ -574,6 +576,19 @@ async function startAdmittedExecutionRunInWorkspace(
         credentials: args.params.promptCredentials })
       : null;
     const startedCrewRow = args.params.startedCrewRow;
+    const { workflowRolePrompt } = args.params;
+    const workflowRoleBlocks = workflowRolePrompt
+      ? (await resolveCliPromptStackSystemAppendBlocks({
+        surface: 'coding',
+        profileId: args.params.launchProfileId,
+        accountEntries: [],
+        profileEntries: workflowRolePrompt.references,
+        credentials: workflowRolePrompt.credentials,
+        signal: args.params.signal,
+        requireRequesterCredentialScope: true,
+        omitUnavailableOptionalProfileEntries: true,
+      })).blocks
+      : [];
     if (args.params.launchProfileId || role || startedCrewRow || inheritedMemory?.promptStack.length) {
       const agentId = resolveExecutionRunRuntimeBackendId(args.params.runnerAgentTarget ?? args.params.backendTarget);
       const agentCatalog = args.contributions?.agentDefinitionsById
@@ -650,11 +665,16 @@ async function startAdmittedExecutionRunInWorkspace(
         ...args,
         params: {
           ...args.params,
-          instructions: [plan.text, args.params.instructions ?? ''].filter(Boolean).join('\n\n'),
+          instructions: [plan.text, ...workflowRoleBlocks, args.params.instructions ?? ''].filter(Boolean).join('\n\n'),
           ...(role ? { workspaceWrites: args.params.workspaceWrites === 'deny' || role.workspaceWrites === 'deny' && !mayChangeFiles ? 'deny' : 'allow' } : {}),
           ...(secondOpinionInput ? { intentInput: secondOpinionInput } : {}),
         },
       };
+    } else if (workflowRoleBlocks.length) {
+      args = { ...args, params: {
+        ...args.params,
+        instructions: [...workflowRoleBlocks, args.params.instructions ?? ''].filter(Boolean).join('\n\n'),
+      } };
     }
   } catch (error) {
     throw markExecutionRunStartFailure(error, 'noRunCreated');

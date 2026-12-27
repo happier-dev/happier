@@ -1183,6 +1183,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-owned: the start an admitted Workflow step makes from its frozen selection. A step's own Action call never has it. */
   admittedWorkflowStepStart?: 'session.spawn_new' | 'execution.run.start';
+  /** In-process only. References from the admitted Role for a fresh detached Workflow step. */
+  workflowRoleReferences?: readonly import('../../prompts/library/promptStacksV1.js').PromptStackEntryV1[];
   /**
    * Host-owned: this one plugin Action is a step whose Saved Secrets the Workflow itself names. `savedByAccountId` is
    * who saved that Workflow; a Project file has none, because its content needed the owner's approval to start.

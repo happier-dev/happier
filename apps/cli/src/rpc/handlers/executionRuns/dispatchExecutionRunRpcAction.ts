@@ -40,6 +40,7 @@ import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/r
 import { ExecutionRunTurnStreamReadRequestSchema, startsRunOnAgentDefaultAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { isExecutionRunWaitingForReopen, normalizeExecutionRunWaitTimeoutMs, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ProviderErrorCodeV1Schema, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/promptStackArtifactHeaderV1';
 import { projectAccountRoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
@@ -836,6 +837,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       } = parsed.data;
       const requester = sessionId === null
         ? readDetachedRunRequester(actionOptions?.externalActionExecutionAuthorization, projectLaunchContext) : undefined;
+      const workflowRoleReferences = sessionId === null && admittedWorkflowRun ? caller?.workflowRoleReferences : undefined;
       // Work with captured requester custody reads through that Account.
       let promptCredentials = attachedRequesterAuthorization
         ? openedRequester?.credentials
@@ -910,6 +912,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         resolvedRole: parsed.data.roleId
           ? actionOptions?.startedCrewRole ?? actionOptions?.agentStartContext?.roles[parsed.data.roleId]
           : undefined,
+        workflowRolePrompt: workflowRoleReferences ? {
+          references: workflowRoleReferences,
+          // A Workflow's Role documents require the Run requester's own custody.
+          credentials: requester?.credentials ? promptCredentials : undefined,
+        } : undefined,
         promptCredentials,
         admittedRunPromptBehaviorOverrides: admittedWorkflowRun || hasNormalizedReviewIntentInput
           ? codingPromptBehaviorOverrides : undefined,
@@ -962,6 +969,13 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const rawDetails = withExecutionRunStartFailureDetails(errorDetails,
         readExecutionRunStartRunCreation(errorDetails), readUnexpectedActionErrorDiagnosticV1(error).errorClass);
       const runCreation = readExecutionRunStartRunCreation(rawDetails);
+      if (error instanceof PromptStackPreparationError) {
+        return classifyFailure({ ok: false, errorCode: error.code,
+          error: error.code === 'preparation_pending'
+            ? 'The prompt library is temporarily unavailable.'
+            : 'A required prompt document is missing or cannot be read with your sign-in.',
+          details: { ...rawDetails, reason: error.reason } }, runCreation, error);
+      }
       const roleRefusal = projectAccountRoleActionRefusalV1(error);
       if (roleRefusal) return classifyFailure({ ...roleRefusal, details: rawDetails }, runCreation, error);
       if (actionRefusal?.errorCode === 'requester_account_material_unavailable') {

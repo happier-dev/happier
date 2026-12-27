@@ -699,6 +699,7 @@ export type AdmittedWorkflowApprovalRequester = Readonly<{
   requestId: string;
   /** A host-principal Run is a host Workflow requester; other principals keep their own source. */
   principal: 'host' | 'requester';
+  workflowRoleReferences?: ActionExecutorContext['workflowRoleReferences'];
 }>;
 
 /** Both replay consumers use the requester from the same accepted Run. */
@@ -722,7 +723,7 @@ export function readAdmittedWorkflowApprovalRequester(
 export async function acquireWorkflowApprovalRequester(input: Readonly<{
   requester: AdmittedWorkflowApprovalRequester; happyHomeDir: string; installationId: string; signal?: AbortSignal;
 }> & WorkflowRequesterCredentialBoundary): Promise<Readonly<{ context: Pick<ActionExecutorContext, 'admittedHostWorkflowRequester' | 'verifyMachineAdmissionCurrent'
-  | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1'>
+  | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1' | 'workflowRoleReferences'>
   & Readonly<{ requesterSessionBootstrap: AdmittedRequesterSessionBootstrap }>; credentials: StoredCredentials;
   release(): Promise<void> }> | null> {
   const { serverId, machineId, runId, accountId, homeServerIdentityId, requestId, principal } = input.requester;
@@ -746,6 +747,7 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
   const lent = lendRequesterSessionBootstrap(bootstrap, () => retained.release());
   return { credentials: retained.credentials, context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
     requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: lent.bootstrap,
+    ...(input.requester.workflowRoleReferences ? { workflowRoleReferences: input.requester.workflowRoleReferences } : {}),
     ...(principal === 'host' ? { admittedHostWorkflowRequester: machineAdmission } : {}),
     verifyMachineAdmissionCurrent }, release: lent.release };
 }

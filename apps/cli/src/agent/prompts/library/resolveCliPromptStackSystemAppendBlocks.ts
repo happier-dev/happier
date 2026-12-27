@@ -47,6 +47,7 @@ export type CliPromptLibraryArtifactReader = Required<
 }>;
 export type CliPromptLibraryArtifactReaderOptions = Readonly<{
   credentials?: StoredCredentials | null;
+  requireRequesterCredentialScope?: boolean;
   serverId?: string | null;
   signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
@@ -116,6 +117,7 @@ export async function withCliPromptLibraryArtifactReader<T>(
             accountId: readAccountIdFromToken(options.credentials!.token),
             store: createCredentialedAccountArtifactStore(options.credentials!) };
         }
+        if (options?.requireRequesterCredentialScope) throw new PromptStackPreparationError('unavailable');
         const target = await resolveTarget(serverId);
         if (!target.profileId && serverId !== activeServerId)
           throw new Error('prompt_library_home_unavailable');

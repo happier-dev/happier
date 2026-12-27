@@ -41,6 +41,8 @@ export type PromptStackSystemAppendInputV1 = Readonly<{
   profileId?: string | null;
   accountEntries?: readonly PromptStackEntryV1[];
   profileEntries?: readonly PromptStackEntryV1[];
+  /** A Workflow step's optional Role references do not prevent an otherwise runnable step. */
+  omitUnavailableOptionalProfileEntries?: boolean;
   projectEntries?: readonly PromptStackEntryV1[];
   /** Text rendered by the Session's admitted Project prompt reader. */
   admittedProjectBlocks?: readonly string[];
@@ -95,6 +97,8 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
   const out: string[] = [];
   const sessionBlocks: string[] = [];
   const admittedEntries: PromptStackAdmittedEntryV1[] = [];
+  const mayOmitUnavailable = ({ entry, layer }: typeof entries[number]) =>
+    args.omitUnavailableOptionalProfileEntries && layer === 'profile' && !entry.required;
   if (entries.length === 0) return { blocks: [...(args.admittedProjectBlocks ?? [])], admittedEntries };
   args.signal?.throwIfAborted();
   let resolvedScope = args.scope;
@@ -102,6 +106,7 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
     try { resolvedScope = await args.readScope(); }
     catch (error) {
       args.signal?.throwIfAborted();
+      if (entries.every(mayOmitUnavailable)) return { blocks: [...(args.admittedProjectBlocks ?? [])], admittedEntries };
       if (!(error instanceof PromptStackPreparationError) || error.reason === 'unavailable') {
         throw new PromptStackPreparationError('unavailable', undefined, entries.map(({ entry, layer }) => ({
           entryId: entry.id, layer, scope: null, ref: { ...entry.ref },
@@ -243,9 +248,7 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
       args.signal?.throwIfAborted();
       if (!(error instanceof PromptStackPreparationError)) throw error;
       admittedEntries.push({ ...preparing, outcome: 'unavailable', reason: error.reason, revision: observedRevision });
-      // Only definitive absence permits optional omission. Other failures use
-      // the same typed refusal/retry as required entries; the host retains input.
-      if (!entry.required && error.reason === 'not_found') continue;
+      if (!entry.required && (error.reason === 'not_found' || mayOmitUnavailable({ entry, layer }))) continue;
       throw Object.assign(new PromptStackPreparationError(error.reason, error.ref, admittedEntries),
         error.cause === undefined ? {} : { cause: error.cause });
     }

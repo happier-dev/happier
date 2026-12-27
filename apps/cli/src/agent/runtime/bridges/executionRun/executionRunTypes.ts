@@ -104,6 +104,11 @@ export type ExecutionRunManagerStartParams = Readonly<{
   startedCrewRow?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').StartedCrewRowV1;
   /** Host-resolved admission snapshot, never a caller-authored RPC field. */
   resolvedRole?: import('@happier-dev/protocol').ResolvedRoleV1;
+  /** The admitted Workflow Role's references and requester-only credentials. Held in process. */
+  workflowRolePrompt?: Readonly<{
+    references: NonNullable<import('@happier-dev/protocol').ActionExecutorContext['workflowRoleReferences']>;
+    credentials?: import('@/persistence').StoredCredentials;
+  }>;
   roleSessionMetadata?: unknown;
   promptCredentials?: import('@/persistence').StoredCredentials;
   /** Host-private native catalog reader bound to the admitted executable snapshot. */

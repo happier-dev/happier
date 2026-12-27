@@ -559,6 +559,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             ...(opts?.workflowObservationSink === undefined ? {} : { executionRunWorkflowObservationSink: opts.workflowObservationSink }),
             ...(opts?.runtimeAccountContext?.admittedWorkflowStepStart
               ? { admittedWorkflowStepStart: opts.runtimeAccountContext.admittedWorkflowStepStart } : {}),
+            ...(opts?.runtimeAccountContext?.workflowRoleReferences
+              ? { workflowRoleReferences: opts.runtimeAccountContext.workflowRoleReferences } : {}),
             ...(workflowOriginSessionId ? { executionRunWorkflowOriginSessionId: workflowOriginSessionId } : {}),
           },
           ...(opts?.permissionRequestStore === undefined
