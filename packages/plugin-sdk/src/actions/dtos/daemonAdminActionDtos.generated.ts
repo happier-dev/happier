@@ -13,6 +13,7 @@ export type DaemonAdminActionInputById = {
             provider?: boolean | undefined;
         };
         scope?: 'doctor' | undefined;
+        maxArtifactBytes?: number | undefined;
     };
     readonly "bugreport.getLogTail": {
         [x: string]: unknown;
