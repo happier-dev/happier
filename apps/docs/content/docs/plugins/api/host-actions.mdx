@@ -27866,7 +27866,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Delete a Team provider computer** — Delete the computer from the provider, including its local files.
 
 - Safety: `danger`; side effect: `danger`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `agent`, `cli`, `api`.
@@ -27898,7 +27898,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Stop a Team provider computer** — Stop the computer and keep its files.
 
 - Safety: `danger`; side effect: `write`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `agent`, `cli`, `api`.
@@ -27950,7 +27950,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Remove a Team compute provider** — Remove a Team provider after all its computers are gone.
 
 - Safety: `danger`; side effect: `write`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `agent`, `cli`, `api`.
@@ -27966,7 +27966,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Save Team compute providers** — Save the start order, state and limits for the Team.
 
 - Safety: `danger`; side effect: `write`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `agent`, `cli`, `api`.
@@ -28097,6 +28097,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `limit` (json): Limit
 - `teamIds` (json): Team ids
 - `resourceIds` (json): Resource ids
+- `plannedSession` (json): Planned session
 - `applications` (json): Applications
 - `brokerModel` (json): Broker model
 

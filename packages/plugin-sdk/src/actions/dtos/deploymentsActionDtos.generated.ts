@@ -156,14 +156,14 @@ export type DeploymentsActionInputById = {
         repository?: ActionDtoShape_49531d7a13e3a6bb;
         createRepository?: undefined | {
             owner: string;
+            remoteName: unknown;
             providerKind: 'azure-devops' | 'bitbucket' | 'custom' | 'github' | 'gitlab' | 'unknown';
             repositoryName: string;
             visibility: 'internal' | 'private' | 'public';
-            remoteName: unknown;
             description?: string | undefined;
-            providerId?: string | undefined;
             gitIdentity?: ActionDtoShape_af55101c431f3f28;
             gitIdentityOfTurn?: ActionDtoShape_191c2f0f15b6a34c;
+            providerId?: string | undefined;
             providerBaseUrl?: string | undefined;
             ownerKind?: 'org' | 'user' | undefined;
             remoteUrlKind?: 'https' | 'ssh' | undefined;
@@ -219,6 +219,8 @@ export type DeploymentsActionInputById = {
             identity?: ActionDtoShape_74faeb0eb8dcfca5;
             title?: string | undefined;
             terminal?: ActionDtoShape_f5d883072f32068b;
+            configuration?: unknown;
+            manager?: ActionDtoShape_36477bf1b95d55d4;
             allowedTools?: string[] | undefined;
             modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
             connectedServices?: ActionDtoShape_e29cc244f1469c58;
@@ -226,8 +228,6 @@ export type DeploymentsActionInputById = {
             approvalProfileId?: null | string | undefined;
             primaryTeamId?: null | string | undefined;
             memoryEnabled?: boolean | undefined;
-            configuration?: unknown;
-            manager?: ActionDtoShape_36477bf1b95d55d4;
             roleId?: string | undefined;
             placementOrigin?: ActionDtoShape_7422862546408acd;
             organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
@@ -695,8 +695,8 @@ export type DeploymentsActionInputById = {
     readonly "deployments.targets.unlink": {
         expectedRevision: number;
         serverId: string;
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
         requestKey: string;
         expectedTargetLinkRevision: number;
         detachKeepRunning?: boolean | undefined;
@@ -755,8 +755,8 @@ export type DeploymentsActionInputById = {
         restoreBackupId?: string | undefined;
     } | {
         serverId: string;
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
         hostedCredential: ActionDtoShape_1ac1823ca036193d;
         deploymentId: string;
         requestKey?: string | undefined;
@@ -932,9 +932,19 @@ export type DeploymentsActionInputById = {
     readonly "deployments.teardown": {
         expectedRevision: number;
         serverId: string;
-        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
+        requestKey: string;
+        expectedTargetLinkRevision: number;
+        detachKeepRunning: true;
+        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
+        teardownDeploymentId?: string | undefined;
+    } | {
+        expectedRevision: number;
+        serverId: string;
+        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
+        environmentId: string;
+        targetLinkId: string;
         requestKey: string;
         expectedTargetLinkRevision: number;
         dataCreation: ActionDtoShape_fba563d7bcad809b;
@@ -945,23 +955,13 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         serverId: string;
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
         requestKey: string;
         expectedTargetLinkRevision: number;
         machines?: string[] | undefined;
         volumes?: ActionDtoShape_eb7a6bb435c07ab6;
         removeEnvironment?: true | undefined;
-    } | {
-        expectedRevision: number;
-        serverId: string;
-        targetLinkId: string;
-        environmentId: string;
-        requestKey: string;
-        expectedTargetLinkRevision: number;
-        detachKeepRunning: true;
-        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        teardownDeploymentId?: string | undefined;
     } | {
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
         contentArtifactId: string;
@@ -982,8 +982,8 @@ export type DeploymentsActionInputById = {
         removeEnvironment: true;
         expectedRevision: number;
         serverId: string;
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
         requestKey: string;
         expectedTargetLinkRevision: number;
         volumes?: ActionDtoShape_eb7a6bb435c07ab6;
@@ -1352,12 +1352,12 @@ export type DeploymentsActionResultById = {
                 repositoryName: string;
                 visibility: 'internal' | 'private' | 'public';
                 description?: string | undefined;
-                providerId?: string | undefined;
+                remoteName?: string | undefined;
                 gitIdentity?: ActionDtoShape_af55101c431f3f28;
                 gitIdentityOfTurn?: ActionDtoShape_191c2f0f15b6a34c;
+                providerId?: string | undefined;
                 providerBaseUrl?: string | undefined;
                 ownerKind?: 'org' | 'user' | undefined;
-                remoteName?: string | undefined;
                 remoteUrlKind?: 'https' | 'ssh' | undefined;
                 remoteConflictStrategy?: 'fail' | 'set-url' | undefined;
                 requireNewRepository?: boolean | undefined;
