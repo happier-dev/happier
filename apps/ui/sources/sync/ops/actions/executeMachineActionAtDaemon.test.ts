@@ -167,7 +167,7 @@ it.each([
     const volumes = [{ name: 'preview-postgres', machineId: 'controller' }];
     const input = { serverId: 'home', environmentId: 'environment', targetLinkId: target, reason: 'manual' as const,
         ...(preview ? { mode: 'preview' as const } : target === 'own-server'
-            ? { volumes: volumes.map(({ name }) => ({ name, disposition: 'keep' as const })), removeEnvironment: true as const }
+            ? { volumes: volumes.map(volume => ({ ...volume, disposition: 'keep' as const })), removeEnvironment: true as const }
             : {}) };
     expect(isUiMachineOwnedAdmissionAction(actionId, input)).toBe(true);
     expect(isUiMachineOwnedAdmissionAction(actionId, { ...input, detachKeepRunning: true })).toBe(false);
