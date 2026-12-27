@@ -85,7 +85,7 @@ export function readWorkflowBlockShape(definition: Pick<WorkflowDefinitionV1, 'b
   const steps = invoked.filter((block) => block.kind === 'step');
   const defaultSet = workflowDefaultsChooseAgent(definition.defaults);
   const inherits = steps.some((step) => !workflowSelectionChoosesEngineV1(step.execution));
-  return { blockIds: blocks.map((block) => block.id), showsWorkflowAgent: steps.length > 0 && (defaultSet || inherits),
+  return { blockIds: invoked.map((block) => block.id), showsWorkflowAgent: steps.length > 0 && (defaultSet || inherits),
     hasSteps: blocks.some((block) => block.kind === 'step'), usesApprovalProfile: definition.defaults.approvalProfileId !== undefined || invoked.some(takesWorkflowApprovalProfile) };
 }
 

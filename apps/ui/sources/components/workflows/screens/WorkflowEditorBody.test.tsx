@@ -3962,6 +3962,69 @@ describe('workflow editor body', () => {
         expect(renderDraft).toBeTypeOf('function');
     });
 
+    it.each(['onRunFailure', 'alwaysAtEnd'] as const)('retains a staged file in %s after adding a main step', async (list) => {
+        const harness = await loadHarness();
+        const stagedAttachment = {
+            v: 1 as const,
+            instanceId: 'staged-log',
+            attachment: { pluginId: 'acme.logs', localId: 'log' },
+            key: 'build-log',
+            value: {},
+            presentation: { label: 'Build log', typeLabel: 'Log' },
+            content: {
+                kind: 'stagedMedia' as const,
+                handle: {
+                    v: 1 as const,
+                    id: 'stage-log',
+                    executionTarget: { serverId: 'server-a', machineId: 'machine-1' },
+                    owner: { pluginId: 'acme.logs', localId: 'log' },
+                    mediaKind: 'image' as const,
+                    mimeType: 'image/png',
+                    name: 'build-log.png',
+                    sizeBytes: 12,
+                    sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+                },
+            },
+        };
+        const base = buildDraft(harness);
+        let draft: WorkflowEditorDraft = { ...base, [list]: [{
+            kind: 'step', id: 'collect-log', input: [], result: { kind: 'text' },
+            document: { text: 'Collect the log', references: [], attachments: [stagedAttachment] },
+        }] };
+        function Body() {
+            const [current, setDraft] = React.useState(draft);
+            const [selectedBlockId, onSelectBlock] = React.useState<string | null>('collect-log');
+            return <harness.WorkflowEditorBody draft={current} onChange={(next) => {
+                draft = next;
+                setDraft(next);
+            }} machineName="Mac Studio" composerScope={MACHINE_COMPOSER_SCOPE}
+                selectedBlockId={selectedBlockId} onSelectBlock={onSelectBlock} onCustomizeBlock={() => {}}
+                view="steps" onChangeView={() => {}} />;
+        }
+        const screen = await renderScreen(<Body />);
+        await activatePromptPreview(screen, 'workflow-editor-step-collect-log-prompt');
+        const ref = stepComposerRef(screen, 'collect-log');
+        const initial = readComposerPresentationSnapshot(ref);
+        expect(initial?.attachments).toMatchObject([{ instanceId: 'staged-log', content: stagedAttachment.content }]);
+        await act(async () => {
+            expect(applyComposerPresentationTransaction({
+                ref,
+                transaction: { expectedRevision: initial!.revision, operations: [{
+                    kind: 'text.insert', position: { offset: initial!.text.length }, text: ' for this run',
+                }] },
+            }).status).toBe('applied');
+        });
+        expect(draft[list]?.[0]).toMatchObject({ document: { text: 'Collect the log for this run' } });
+        expect(draft[list]?.[0]?.kind === 'step' && draft[list][0].document.attachments[0]).not.toHaveProperty('content');
+
+        await screen.pressByTestIdAsync('workflow-editor-add-root');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:workflow-editor-add-root-step');
+        expect(draft.blocks).toHaveLength(2);
+        await activatePromptPreview(screen, 'workflow-editor-step-collect-log-prompt');
+        expect(readComposerPresentationSnapshot(stepComposerRef(screen, 'collect-log'))?.attachments)
+            .toMatchObject([{ instanceId: 'staged-log', content: stagedAttachment.content }]);
+    });
+
     /**
      * A prompt composed in another composer — New Session, through the
      * Automation chip — arrives as a portable draft plus the exact live
