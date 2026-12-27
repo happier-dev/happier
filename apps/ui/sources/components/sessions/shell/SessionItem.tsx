@@ -1,3 +1,4 @@
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readSessionRowLines } from '@/components/ui/lists/collection/collectionDisplaySettings';
@@ -230,7 +231,7 @@ export type SessionItemBaseProps = Readonly<{
     onTogglePinned?: (() => void) | null;
     tags?: string[];
     allKnownTags?: string[];
-    onSetTags?: ((newTags: string[]) => void) | null;
+    onSetTags?: ((tags: readonly string[], mode: SessionTagLabelMode) => void) | null;
     tagsEnabled?: boolean;
     /** The list's canonical session-colour writer; absent hides the row's colour action. */
     onSetSessionAppearance?: SetSessionAppearance | null;

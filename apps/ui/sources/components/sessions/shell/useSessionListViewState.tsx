@@ -1,3 +1,4 @@
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import { usePresentationWindowWidthAtLeast } from '@/utils/platform/useWindowWidth';
 import { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from '@/utils/platform/viewportClass';
 import { resolveHappierCollectionTreeChildIndentPx, resolveHappierListMultiSelectionKeyboardIntent } from '@happier-dev/plugin-ui/presentation';
@@ -1314,7 +1315,7 @@ export function useSessionListViewStateFromPaneState(
             if (!result.ok) throw new HappyError(result.error, false, { code: result.errorCode });
         });
     }, [resolveOrganizationTargetForSessionKey, runOrganizationMutation]);
-    const setSessionTagsForSessionKey = React.useCallback((sessionKey: string, tags: readonly string[]) => {
+    const setSessionTagsForSessionKey = React.useCallback((sessionKey: string, tags: readonly string[], mode: SessionTagLabelMode) => {
         runOrganizationMutation(async () => {
             const target = resolveOrganizationTargetForSessionKey(sessionKey);
             if (!target) throw new HappyError(t('errors.unknownError'), false, { code: 'session_organization_target_unavailable' });
@@ -1323,6 +1324,7 @@ export function useSessionListViewStateFromPaneState(
                 scope,
                 sessionIds: [target.sessionId],
                 tags,
+                mode,
             }));
         });
     }, [getAvailableOrganizationMutationScope, resolveOrganizationTargetForSessionKey, runOrganizationMutation]);
@@ -1505,7 +1507,6 @@ export function useSessionListViewStateFromPaneState(
         setSessionListGroupOrderV1,
         setSessionWorkspaceOrderV1,
         pinnedKeySet: orderingPersistenceState.pinnedKeySet,
-        sessionTags: normalizedShellState.sessionTags,
         setSessionPinForKey: setSessionPinForSessionKey,
         setSessionTagsForKey: setSessionTagsForSessionKey,
         scrollToOffset: scrollToTreeOffset,

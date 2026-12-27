@@ -1,3 +1,4 @@
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
@@ -100,26 +101,19 @@ function showActionError(error: unknown): void {
 async function executeLocalSessionAction(params: Readonly<{
     target: SessionActionTarget;
     actionId:
-        | typeof SESSION_ACTION_EDIT_TAGS_ID
         | typeof SESSION_ACTION_MOVE_TO_FOLDER_ID
         | typeof SESSION_ACTION_PIN_ID
         | typeof SESSION_ACTION_UNPIN_ID;
-    tags?: readonly string[];
-    onSetTags?: ((newTags: string[]) => void) | null;
     onTogglePinned?: (() => void) | null;
     onMoveToFolder?: (() => void) | null;
 }>): Promise<void> {
     await executeSessionAction({
         actionId: params.actionId,
         target: params.target,
-        input: params.tags ? { tags: params.tags } : undefined,
         context: {
             operations: {
                 setPinned: () => {
                     params.onTogglePinned?.();
-                },
-                setTags: (_sessionId, tags) => {
-                    params.onSetTags?.([...tags]);
                 },
                 moveToFolder: () => {
                     params.onMoveToFolder?.();
@@ -138,7 +132,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     activeTags: readonly string[];
     knownTags: readonly string[];
     tagsEnabled: boolean;
-    onSetTags?: ((newTags: string[]) => void) | null;
+    onSetTags?: ((tags: readonly string[], mode: SessionTagLabelMode) => void) | null;
     onTogglePinned?: (() => void) | null;
     leadingMenuItems?: readonly DropdownMenuItem[];
     trailingMenuItems?: readonly DropdownMenuItem[];
@@ -197,29 +191,12 @@ export function useSessionRowActionMenu(params: Readonly<{
     const archivePending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
     const { presets: reminderPresets, select: selectReminder } = useSessionReminderMenu();
     const applyTagToggle = React.useCallback((tagId: string) => {
-        if (!params.onSetTags) return;
-        const next = params.activeTags.includes(tagId)
-            ? params.activeTags.filter((tag) => tag !== tagId)
-            : [...params.activeTags, tagId];
-        void executeLocalSessionAction({
-            target,
-            actionId: SESSION_ACTION_EDIT_TAGS_ID,
-            tags: next,
-            onSetTags: params.onSetTags,
-        }).catch(showActionError);
-    }, [params.activeTags, params.onSetTags, target]);
+        params.onSetTags?.([tagId], params.activeTags.includes(tagId) ? 'remove' : 'add');
+    }, [params.activeTags, params.onSetTags]);
 
     const applyTagCreate = React.useCallback((query: string) => {
-        if (!params.onSetTags) return;
-        const newTag = query.trim();
-        if (!newTag || params.activeTags.includes(newTag)) return;
-        void executeLocalSessionAction({
-            target,
-            actionId: SESSION_ACTION_EDIT_TAGS_ID,
-            tags: [...params.activeTags, newTag],
-            onSetTags: params.onSetTags,
-        }).catch(showActionError);
-    }, [params.activeTags, params.onSetTags, target]);
+        if (!params.activeTags.includes(query)) params.onSetTags?.([query], 'add');
+    }, [params.activeTags, params.onSetTags]);
     const tagMenuContent = React.useMemo(() => buildSessionTagsMenuContent({
         tags: params.knownTags.map((tag) => ({ id: tag, label: tag })),
         selectedTagIds: params.activeTags,

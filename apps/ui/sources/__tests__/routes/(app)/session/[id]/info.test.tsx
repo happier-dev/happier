@@ -2016,7 +2016,7 @@ describe('/session/[id]/info', () => {
         })]);
     });
 
-    it('surfaces pin and tag actions from the session view quick actions', async () => {
+    it('pins from Info and keeps an assignment the Home received while the tag picker was open', async () => {
         mockServerId = 'server-b';
         organizationPinnedSessionKeys = [];
         organizationTagsBySessionKey = { 'server-b:session-1': ['existing'] };
@@ -2046,11 +2046,17 @@ describe('/session/[id]/info', () => {
         await act(async () => {
             await new Promise((resolve) => setTimeout(resolve, 0));
         });
+        organizationTagsBySessionKey = { 'server-b:session-1': ['existing', 'from-other-device'] };
         await screen.pressByTestIdAsync('session-tags-menu-item:fixture-tag-1');
         await waitForHeaderMenuOutcome(() => expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
             serverUrl: 'https://server-b.example', method: 'POST',
             body: { sessionIds: ['session-1'], op: { kind: 'tags', request: { addTagIds: [], removeTagIds: ['fixture-tag-1'] } } },
         })]));
+        const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const sessionKey = buildSessionOrganizationSessionKey('server-b', 'session-1');
+        await waitForHeaderMenuOutcome(() => expect(getStorage().getState().sessionOrganizationTagAssignmentsBySessionKey[sessionKey])
+            .toEqual({ sessionId: 'session-1', tagIds: ['fixture-tag-2'] }));
     });
 
     it('surfaces the existing info-screen error when organization mutation scope is unavailable', async () => {

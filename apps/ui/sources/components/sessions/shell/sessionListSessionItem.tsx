@@ -1,3 +1,4 @@
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import * as React from 'react';
 import { useLeavingSessionRowLabel } from '@/components/sessions/keepOrLetGo/leavingSessionsView';
 import { Platform } from 'react-native';
@@ -37,7 +38,7 @@ type SessionListSessionItemProps = Readonly<{
     onDragUpdate?: (event: UseSessionInlineDragDropResultEvent) => void;
     onDragCancel?: (event: UseSessionInlineDragCancelEvent) => void;
     onTogglePinnedSessionKey: ((sessionKey: string) => void) | null;
-    onSetTagsSessionKey: ((sessionKey: string, newTags: string[]) => void) | null;
+    onSetTagsSessionKey: ((sessionKey: string, tags: readonly string[], mode: SessionTagLabelMode) => void) | null;
     onNativeContextMenuOpenChangeSessionKey: ((sessionKey: string, next: boolean) => void) | null;
     isBeingDragged: boolean;
     isDragActive: boolean;

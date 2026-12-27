@@ -204,6 +204,8 @@ vi.mock('@/components/account/RecoveryKeyReminderBanner', () => ({
 
 
 vi.mock('@/utils/sessions/sessionUtils', () => ({
+    // The drawn status below never expires.
+    readSessionStatusNextRefreshAtMs: () => null,
     getSessionName: () => 'Session',
     // Rows ask whether the title is the untitled fallback; these fixtures are all named.
     isUntitledSessionName: () => false,
@@ -349,7 +351,8 @@ vi.mock('./sessionListRow', () => ({
     SessionListRow: (props: any) => React.createElement('SessionListRow', {
         ...props,
         testID: `session-list-session:${String(props.session?.id ?? 'unknown')}`,
-        onSetTags: (tags: string[]) => props.onSetTagsSessionKey?.(props.sessionKey, tags),
+        onSetTags: (tags: readonly string[], mode: import('@/sync/ops/sessionOrganization/setSessionTagLabels').SessionTagLabelMode) =>
+            props.onSetTagsSessionKey?.(props.sessionKey, tags, mode),
         onTogglePinned: () => props.onTogglePinnedSessionKey?.(props.sessionKey),
     }),
 }));
@@ -645,9 +648,10 @@ describe('SessionsList pinning + per-group ordering', () => {
         expect(legendListState.current?.props?.extraData).toBe(firstExtraData);
     });
 
-    it('writes updated session tags through organization assignments', async () => {
+    it('adds a tag to the existing session organization assignments', async () => {
         sessionTagsV1 = { 'srv_server_a:sess_a': ['important'], 'srv_server_a:sess_b': ['urgent'] };
-        // Replacing the labels first reads the Home's complete tag catalog.
+        home.answer(homeA, organizationBatchPath, { body: { results: [{ sessionId: 'sess_a', ok: true,
+            result: { sessionId: 'sess_a', tagIds: ['fixture-tag-1', 'fixture-tag-2'] } }] } });
         homeOrganization = buildSessionOrganizationSnapshotFromLegacyTestSettings({ serverId: 'srv_server_a', sessionTagsV1 });
         const screen = await renderSessionsList();
 
@@ -657,35 +661,36 @@ describe('SessionsList pinning + per-group ordering', () => {
         );
 
         await act(async () => {
-            invokeTestInstanceHandler(row, 'onSetTags', ['urgent'], 'expected sess_a session row');
+            row.props.onSetTags(['urgent'], 'add');
             await Promise.resolve();
         });
 
         await waitForHomeGovernance(() => expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: ['fixture-tag-1'] } } },
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: [] } } },
             token: connection!.credentials.token,
         })]));
         const { storage } = await import('@/sync/domains/state/storageStore');
         await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')]).toEqual({
-            sessionId: 'sess_a', tagIds: ['fixture-tag-2'],
+            sessionId: 'sess_a', tagIds: ['fixture-tag-1', 'fixture-tag-2'],
         }));
     });
 
-    it('does not write session tags when the requested tags already match the projected value', async () => {
-        sessionTagsV1 = { 'srv_server_a:sess_a': ['important'] };
+    it('removes only the requested tag from the existing session organization assignments', async () => {
+        sessionTagsV1 = { 'srv_server_a:sess_a': ['important', 'urgent'] };
+        homeOrganization = buildSessionOrganizationSnapshotFromLegacyTestSettings({ serverId: 'srv_server_a', sessionTagsV1 });
         const screen = await renderSessionsList();
+        const row = expectPresent(findSessionItem(screen, 'sess_a'), 'expected sess_a session row');
 
-        const row = expectPresent(
-            findSessionItem(screen, 'sess_a'),
-            'expected sess_a session row',
-        );
+        await act(async () => { row.props.onSetTags(['important'], 'remove'); });
+        await waitForHomeGovernance(() => expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'],
+                op: { kind: 'tags', request: { addTagIds: [], removeTagIds: ['fixture-tag-1'] } } },
+        })]));
 
-        await act(async () => {
-            invokeTestInstanceHandler(row, 'onSetTags', ['important'], 'expected sess_a session row');
-            await Promise.resolve();
-        });
-
-        expect(organizationRequestsFor('tags')).toEqual([]);
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[
+            buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')
+        ]).toEqual({ sessionId: 'sess_a', tagIds: ['fixture-tag-2'] }));
     });
 
     it('shows pinned server badges only when multiple servers are selected', async () => {
@@ -835,7 +840,7 @@ describe('SessionsList pinning + per-group ordering', () => {
             );
 
             await act(async () => {
-                invokeTestInstanceHandler(row, 'onSetTags', ['urgent'], 'expected sess_a session row');
+                row.props.onSetTags(['urgent'], 'add');
                 await Promise.resolve();
             });
 

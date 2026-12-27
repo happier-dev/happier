@@ -3344,23 +3344,25 @@ describe('SessionsList (native virtualization)', () => {
 
     it('writes session tags through session organization assignments', async () => {
         sessionTagsV1 = { 'srv_server_a:sess_a': ['important'], 'srv_server_a:sess_b': ['urgent'] };
+        home.answer(homeA, organizationBatchPath, { body: { results: [{ sessionId: 'sess_a', ok: true,
+            result: { sessionId: 'sess_a', tagIds: ['fixture-tag-1', 'fixture-tag-2'] } }] } });
 
         const screen = await renderSessionsList();
         const first = expectPresent(findSessionItem(screen, 'sess_a'), 'expected first session item');
         expect(typeof first.props.onSetTags).toBe('function');
         await act(async () => {
-            first.props.onSetTags(['urgent']);
+            first.props.onSetTags(['urgent'], 'add');
         });
         await flushHookEffects();
         await waitForHomeGovernance(() => expect(organizationRequestsFor('tags')).toHaveLength(1));
 
         expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: ['fixture-tag-1'] } } }, token: connection!.credentials.token,
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: [] } } }, token: connection!.credentials.token,
         })]);
         const { storage } = await import('@/sync/domains/state/storageStore');
-        expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')]).toEqual({
-            sessionId: 'sess_a', tagIds: ['fixture-tag-2'],
-        });
+        await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[
+            buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')
+        ]).toEqual({ sessionId: 'sess_a', tagIds: ['fixture-tag-1', 'fixture-tag-2'] }));
     });
 
     it('shows pinned server badges only when multiple servers are selected', async () => {

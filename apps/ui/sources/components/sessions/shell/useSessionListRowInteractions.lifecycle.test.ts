@@ -43,7 +43,7 @@ function input(): UseSessionListRowInteractionsInput {
         listItems: items, currentGroupOrderMap: {}, currentWorkspaceOrderMap: {},
         sessionSections: [], sessionListLayoutV1: 'projects', manualSessionOrderingEnabled: true,
         setSessionListGroupOrderV1: vi.fn(async () => {}), setSessionWorkspaceOrderV1: vi.fn(async () => {}),
-        pinnedKeySet: new Set(), sessionTags: {}, setSessionPinForKey: vi.fn(), setSessionTagsForKey: vi.fn() };
+        pinnedKeySet: new Set(), setSessionPinForKey: vi.fn(), setSessionTagsForKey: vi.fn() };
 }
 
 async function renderInteractions(

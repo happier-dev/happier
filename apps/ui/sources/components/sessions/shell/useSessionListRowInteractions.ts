@@ -49,7 +49,7 @@ import {
     buildSessionListKeyboardMoveResult,
     type SessionListKeyboardMoveDirection,
 } from './move-sheet/buildSessionListKeyboardMoveResult';
-import { setTagsForSession } from './sessionTagUtils';
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import { useSessionListStagedMove, type SessionListStagedDrop } from './keyboardMove/useSessionListStagedMove';
 import type { SessionListSessionItem } from './drag/resolveSessionListEntityDrop';
 import { useSessionListEntityDragDrop, type SessionListBaseCommitContext, type SessionListCarry, type UseSessionListEntityDragDropInput } from './useSessionListEntityDragDrop';
@@ -106,9 +106,8 @@ export type UseSessionListRowInteractionsInput = Readonly<{
     setSessionListGroupOrderV1: (value: Record<string, string[]>, scope: SessionOrganizationMutationScope) => Promise<void>;
     setSessionWorkspaceOrderV1: (value: Record<string, string[]>, scope: SessionOrganizationMutationScope) => Promise<void>;
     pinnedKeySet: ReadonlySet<string>;
-    sessionTags: Readonly<Record<string, string[]>>;
     setSessionPinForKey: (sessionKey: string, pinned: boolean) => void;
-    setSessionTagsForKey: (sessionKey: string, tags: readonly string[]) => void;
+    setSessionTagsForKey: (sessionKey: string, tags: readonly string[], mode: SessionTagLabelMode) => void;
     scrollToOffset?: (offsetY: number) => void;
     scrollToIndex?: (index: number) => void;
 }>;
@@ -222,8 +221,6 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     pinnedKeySetRef.current = input.pinnedKeySet;
     const selectedSessionsRef = React.useRef(input.selectedSessions);
     selectedSessionsRef.current = input.selectedSessions;
-    const sessionTagsRef = React.useRef(input.sessionTags);
-    sessionTagsRef.current = input.sessionTags;
     const setSessionPinForKeyRef = React.useRef(input.setSessionPinForKey);
     setSessionPinForKeyRef.current = input.setSessionPinForKey;
     const setSessionTagsForKeyRef = React.useRef(input.setSessionTagsForKey);
@@ -596,11 +593,8 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         }
     }, []);
 
-    const handleSetTagsSessionKey = React.useCallback((sessionKey: string, newTags: string[]) => {
-        const sessionTags = sessionTagsRef.current;
-        const nextTags = setTagsForSession(sessionTags, sessionKey, newTags);
-        if (nextTags === sessionTags) return;
-        setSessionTagsForKeyRef.current(sessionKey, nextTags[sessionKey] ?? []);
+    const handleSetTagsSessionKey = React.useCallback((sessionKey: string, tags: readonly string[], mode: SessionTagLabelMode) => {
+        setSessionTagsForKeyRef.current(sessionKey, tags, mode);
     }, []);
 
     const handleNativeListScrollInteractionStart = React.useCallback(() => {

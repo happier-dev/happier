@@ -1,3 +1,4 @@
+import type { SessionTagLabelMode } from '@/sync/ops/sessionOrganization/setSessionTagLabels';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type { SessionListRowViewport } from './sessionListRowViewport';
@@ -89,7 +90,7 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     onMoveUp?: () => void;
     onNativeContextMenuOpenChangeSessionKey: ((sessionKey: string, next: boolean) => void) | null;
     onRegisterTreeRowBounds: RegisterSessionListTreeRowBounds;
-    onSetTagsSessionKey: ((sessionKey: string, newTags: string[]) => void) | null;
+    onSetTagsSessionKey: ((sessionKey: string, tags: readonly string[], mode: SessionTagLabelMode) => void) | null;
     onTogglePinnedSessionKey: ((sessionKey: string) => void) | null;
     onUnregisterTreeRowBounds: UnregisterSessionListTreeRowBounds;
     overlayShared: TreeDropOverlaySharedValues;

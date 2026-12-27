@@ -175,7 +175,6 @@ describe('useSessionListRowInteractions', () => {
             setSessionWorkspaceOrderV1: vi.fn(async () => {}),
             pinnedKeySet: new Set(),
             setSessionPinForKey: vi.fn(),
-            sessionTags: {},
             setSessionTagsForKey: vi.fn(),
             ...overrides,
         };
@@ -1423,15 +1422,14 @@ describe('useSessionListRowInteractions', () => {
         const hook = await renderInteractions({
             pinnedKeySet: new Set([SESSION_ONE_KEY]),
             setSessionPinForKey,
-            sessionTags: { [SESSION_ONE_KEY]: ['old'] },
             setSessionTagsForKey,
         });
 
         hook.getCurrent().handleTogglePinnedSessionKey(SESSION_ONE_KEY);
-        hook.getCurrent().handleSetTagsSessionKey(SESSION_ONE_KEY, ['new']);
+        hook.getCurrent().handleSetTagsSessionKey(SESSION_ONE_KEY, ['new'], 'add');
 
         expect(setSessionPinForKey).toHaveBeenCalledWith(SESSION_ONE_KEY, false);
-        expect(setSessionTagsForKey).toHaveBeenCalledWith(SESSION_ONE_KEY, ['new']);
+        expect(setSessionTagsForKey).toHaveBeenCalledWith(SESSION_ONE_KEY, ['new'], 'add');
 
         await hook.unmount();
     });
@@ -1490,7 +1488,6 @@ describe('useSessionListRowInteractions', () => {
             {
                 initialProps: buildInteractionsInput({
                     setSessionPinForKey,
-                    sessionTags: { [SESSION_ONE_KEY]: ['old'] },
                     setSessionTagsForKey,
                 }),
             },
@@ -1502,7 +1499,6 @@ describe('useSessionListRowInteractions', () => {
         await hook.rerender(buildInteractionsInput({
             pinnedKeySet: new Set([SESSION_ONE_KEY]),
             setSessionPinForKey,
-            sessionTags: { [SESSION_ONE_KEY]: ['old', 'new'] },
             setSessionTagsForKey,
         }));
 
@@ -1510,10 +1506,10 @@ describe('useSessionListRowInteractions', () => {
         expect(hook.getCurrent().handleSetTagsSessionKey).toBe(initialSetTags);
 
         hook.getCurrent().handleTogglePinnedSessionKey(SESSION_ONE_KEY);
-        hook.getCurrent().handleSetTagsSessionKey(SESSION_ONE_KEY, ['latest']);
+        hook.getCurrent().handleSetTagsSessionKey(SESSION_ONE_KEY, ['latest'], 'remove');
 
         expect(setSessionPinForKey).toHaveBeenLastCalledWith(SESSION_ONE_KEY, false);
-        expect(setSessionTagsForKey).toHaveBeenLastCalledWith(SESSION_ONE_KEY, ['latest']);
+        expect(setSessionTagsForKey).toHaveBeenLastCalledWith(SESSION_ONE_KEY, ['latest'], 'remove');
 
         await hook.unmount();
     });
