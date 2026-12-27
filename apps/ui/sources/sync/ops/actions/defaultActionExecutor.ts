@@ -4028,13 +4028,13 @@ function deferActionPort<T>(create: () => T): () => T {
       runUsageLimitRecovery(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, sessionId, serverId, options => sessionUsageLimitCheckNow(sessionId, {
         provider: agentId, resumePromptMode, ...options,
       })),
-    sessionUsageLimitSwitchAccountNow: async ({ sessionId, serverId, agentId }) =>
+    sessionUsageLimitSwitchAccountNow: async ({ sessionId, serverId, agentId, resumePromptMode }) =>
       runUsageLimitRecovery(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, sessionId, serverId, options => sessionUsageLimitSwitchAccountNow(sessionId, {
-        provider: agentId, ...options,
+        provider: agentId, resumePromptMode, ...options,
       })),
-    sessionUsageLimitConsumeResetCredit: async ({ sessionId, serverId, agentId, issueFingerprint }) =>
+    sessionUsageLimitConsumeResetCredit: async ({ sessionId, serverId, agentId, issueFingerprint, resumePromptMode }) =>
       runUsageLimitRecovery(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit, sessionId, serverId, options => sessionUsageLimitConsumeResetCredit(sessionId, {
-        provider: agentId, issueFingerprint, ...options,
+        provider: agentId, issueFingerprint, resumePromptMode, ...options,
       })),
     sessionOpen: async ({ sessionId, serverId, presentation, intent, resumeRequest, approvedNewDirectoryCreation, actionRequestId, tabId, destination, signal }, context) => {
       if (presentation === 'overlay') {

@@ -136,14 +136,20 @@ it.each([false, true])('cancels a shared Session wait without a Machine grant (t
 
 const controls = [
     ['Check', 'session.usageLimit.checkNow', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, {}],
+    ['Switch account', 'session.usageLimit.checkNow', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, { operation: 'switch_account_now' }],
+    ['Switch account with prompts off', 'session.usageLimit.checkNow', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
+        { operation: 'switch_account_now', resumePromptMode: 'off' }],
     ['Wait', 'session.usageLimit.waitResume.enable', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, { issueFingerprint: 'usage-limit:one' }],
     ['Cancel', 'session.usageLimit.waitResume.cancel', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL,
         { issueFingerprint: 'usage-limit:one', armedAtMs: 123, runtimeAuthRecoveryAttemptId: 'attempt-1' }],
     ['Credit', 'session.usageLimit.consumeResetCredit', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
         { issueFingerprint: 'usage-limit:one' }],
+    ['Credit with prompts off', 'session.usageLimit.consumeResetCredit', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
+        { issueFingerprint: 'usage-limit:one', resumePromptMode: 'off' }],
 ] as const;
 
-it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decision => ({ control, decision }))))(
+it.each(controls.flatMap(control => ('resumePromptMode' in control[3] ? ['approve'] as const : ['approve', 'reject'] as const)
+    .map(decision => ({ control, decision }))))(
     'governs mounted $control.0 with Require approval ($decision)', async ({ control: [label, actionId, method, args], decision }) => {
         const bridge = await loadSyncSingletonForTests();
         const home = createHomeGovernanceHarness();
@@ -154,9 +160,13 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
         const serverUrl = 'https://session-recovery-admission.test';
         const serverId = await home.addHome({ name: 'Recovery', serverUrl, serverIdentityId: 'srv_recovery',
             accountId: 'recovery-account', currentAccount: true });
-        const session = createSessionFixture({ id: 'recovery-session', serverId, active: false, encryptionMode: 'plain',
+        const switchingAccount = 'operation' in args && args.operation === 'switch_account_now';
+        const session = createSessionFixture({ id: 'recovery-session', serverId, active: switchingAccount, encryptionMode: 'plain',
             metadata: { machineId: 'recovery-machine', path: '/repo', host: 'Recovery' } });
-        home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 } });
+        const usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', promptMode: 'standard', resumePromptMode: 'standard' } as const;
+        home.answer(serverId, '/v2/account/settings', {
+            body: { content: { t: 'plain', v: { actionsSettingsV1, usageLimitRecoverySettingsV1 } }, version: 1 },
+        });
         home.answer(serverId, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
         home.answer(serverId, '/v2/sessions/active', { body: { sessions: [], nextCursor: null, hasNext: false } });
         home.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
@@ -171,7 +181,7 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
                 return response.status === 404
                     ? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init) ?? response : response;
             }) });
-        storage.setState({ settings: { ...settingsDefaults, actionsSettingsV1 }, settingsVersion: 1, isDataReady: true });
+        storage.setState({ settings: { ...settingsDefaults, actionsSettingsV1, usageLimitRecoverySettingsV1 }, settingsVersion: 1, isDataReady: true });
         storage.getState().applySessions([session]);
         storage.getState().applyMachines([createMachineFixture({ id: machine.id, activeAt: Date.now() })], true, { sourceServerId: serverId });
         const effects: Array<{ method: string; payload: unknown }> = [];
@@ -186,8 +196,8 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
                 return { ok: true, result: { ok: true, sessionId: session.id, status: 'waiting' } };
             });
         });
-        // A declared control runs as the person at the Session's Machine, which carries its own review back to them.
-        const signed = hasDeclaredActionDaemonIngress(getActionSpec(actionId), 'ui');
+        // Inactive Sessions use the declared daemon ingress, which carries its own review back to the person.
+        const signed = !switchingAccount && hasDeclaredActionDaemonIngress(getActionSpec(actionId), 'ui');
         let daemonAgentInvocation: { surface: string; authority: string } | undefined;
         if (signed) {
             home.answer(serverId, `/v2/sessions/${session.id}?accessProjectionVersion=1`, { body: createPlainSessionByIdResponseFixture(session) });
@@ -240,6 +250,9 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
             } else {
                 expect(outcome).toMatchObject({ ok: true, result: { ok: true, sessionId: session.id, status: 'waiting' } });
                 expect(effects).toEqual([{ method, payload: expect.objectContaining({ sessionId: session.id, ...args }) }]);
+                if (!('resumePromptMode' in args)) {
+                    expect(effects[0]?.payload).not.toHaveProperty('resumePromptMode');
+                }
                 const agentResult = await createDefaultActionExecutor().execute(actionId, { sessionId: session.id, ...args }, {
                     surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId, defaultSessionId: session.id,
                 });

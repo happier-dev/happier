@@ -331,12 +331,15 @@ export async function sessionUsageLimitSwitchAccountNow(
     sessionId: string,
     opts?: Readonly<{
         provider?: string | null;
+        resumePromptMode?: UsageLimitRecoveryResumePromptMode;
     }> & UsageLimitRecoveryOperationOptions,
 ): Promise<SessionUsageLimitRecoveryOperationResult> {
     const provider = typeof opts?.provider === 'string' ? opts.provider.trim() : '';
+    const resumePromptMode = readResumePromptMode(opts?.resumePromptMode);
     const payload = {
         sessionId,
         ...(provider.length > 0 ? { provider } : {}),
+        ...(resumePromptMode ? { resumePromptMode } : {}),
         operation: 'switch_account_now' as const,
     };
     // The Session's machine moves the pool, whether or not its runner is live.
@@ -353,14 +356,17 @@ export async function sessionUsageLimitConsumeResetCredit(
     opts?: Readonly<{
         provider?: string | null;
         issueFingerprint?: string | null;
+        resumePromptMode?: UsageLimitRecoveryResumePromptMode;
     }> & UsageLimitRecoveryOperationOptions,
 ): Promise<SessionUsageLimitRecoveryOperationResult> {
     const provider = typeof opts?.provider === 'string' ? opts.provider.trim() : '';
     const issueFingerprint = readString(opts?.issueFingerprint);
+    const resumePromptMode = readResumePromptMode(opts?.resumePromptMode);
     const payload = {
         sessionId,
         ...(provider.length > 0 ? { provider } : {}),
         ...(issueFingerprint ? { issueFingerprint } : {}),
+        ...(resumePromptMode ? { resumePromptMode } : {}),
     };
     if (isInactiveSession(sessionId)) {
         const target = await resolveUsageLimitRecoveryMachineControlTarget(sessionId, opts);
