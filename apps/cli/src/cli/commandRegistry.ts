@@ -487,7 +487,9 @@ export async function resolveCommandCompletionCandidates(
   return Object.freeze([...candidates].sort());
 }
 
-export function resolvePluginCommandTmuxMode(args: readonly string[]): 'inherit' | 'required' | 'forbidden' | null {
+export function resolvePluginCommandTmux(args: readonly string[]): Readonly<
+  { mode: 'inherit' | 'required'; path: readonly string[] } | { mode: 'forbidden' }
+> | null {
   const path: string[] = [];
   for (const token of args) {
     // Plugin command declarations own a fixed path and expose Action input as
@@ -500,8 +502,9 @@ export function resolvePluginCommandTmuxMode(args: readonly string[]): 'inherit'
     && entry.path.every((segment, index) => path[index] === segment)
   ));
   if (exact.length === 0) return null;
-  if (exact.length !== 1 || !exact[0]!.available) return 'forbidden';
-  return exact[0]!.mode;
+  const entry = exact[0]!;
+  if (exact.length !== 1 || !entry.available || entry.mode === 'forbidden') return { mode: 'forbidden' };
+  return { mode: entry.mode, path: entry.path };
 }
 
 registerActionCliRoots();

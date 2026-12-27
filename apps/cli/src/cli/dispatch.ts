@@ -7,7 +7,7 @@ import {
   isAgentCliCommandRoot,
   loadAdmittedRunnerAgentCommandCatalog,
   resolveAdmittedActionCliCommand,
-  resolvePluginCommandTmuxMode,
+  resolvePluginCommandTmux,
   type CommandContext,
 } from '@/cli/commandRegistry';
 import {
@@ -273,11 +273,12 @@ async function refuseImplicitAgentLaunch(args: readonly string[], command: strin
 async function launchCommandInTmux(
   args: string[],
   command: string | undefined,
+  pluginCommandPath?: readonly string[],
 ): Promise<void> {
   const json = wantsJson(readCliInvocationOptionArgs(args));
   try {
     const { startHappyHeadlessInTmux } = await import('@/integrations/tmux/startHeadlessSession');
-    await startHappyHeadlessInTmux(args, json ? { output: 'silent' } : undefined);
+    await startHappyHeadlessInTmux(args, { ...(json ? { output: 'silent' } : {}), pluginCommandPath });
     if (json) {
       await printJsonEnvelope({
         ok: true,
@@ -455,7 +456,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
 
   if (commandDescriptor) applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: invocationEnv });
 
-  const pluginTmuxMode = resolvePluginCommandTmuxMode(globalOptionArgs);
+  const pluginTmux = resolvePluginCommandTmux(globalOptionArgs);
   const isHelpOrVersionRequest = globalOptionArgs.includes('-h') || globalOptionArgs.includes('--help') || globalOptionArgs.includes('-v') || globalOptionArgs.includes('--version');
   const isRunningInTmux = terminalRuntime?.mode === 'tmux' || Boolean(invocationEnv.TMUX?.trim());
 
@@ -466,7 +467,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
       const idx = globalOptionArgs.indexOf('--tmux');
       if (idx !== -1) args.splice(idx, 1);
     } else {
-      if (pluginTmuxMode === 'forbidden' || (subcommand && !isTmuxAllowedCommand(subcommand))) {
+      if (pluginTmux?.mode === 'forbidden' || (subcommand && !isTmuxAllowedCommand(subcommand))) {
         await rejectTmuxInvocation(args, '--tmux can only be used when starting a session.');
         return;
       }
@@ -474,12 +475,12 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
       return;
     }
   }
-  if (pluginTmuxMode === 'forbidden' && isRunningInTmux && !isHelpOrVersionRequest) {
+  if (pluginTmux?.mode === 'forbidden' && isRunningInTmux && !isHelpOrVersionRequest) {
     await rejectTmuxInvocation(args, 'This plugin command cannot run inside tmux.');
     return;
   }
-  if (pluginTmuxMode === 'required' && !isRunningInTmux && !isHelpOrVersionRequest) {
-    await launchCommandInTmux(args, subcommand);
+  if (pluginTmux?.mode === 'required' && !isRunningInTmux && !isHelpOrVersionRequest) {
+    await launchCommandInTmux(args, subcommand, pluginTmux.path);
     return;
   }
 
@@ -491,7 +492,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
   let disposeCommandSignal: (() => void) | undefined;
   const ownsInterruptSignal = actionCliCommand !== null
     || (subcommand === 'actions' && args[1] === 'invoke')
-    || pluginTmuxMode !== null
+    || pluginTmux !== null
     || (subcommand === 'plugins' && args[1] === 'dev')
     || (subcommand === 'daemon' && (args[1] === 'restart-session-runners'
       || (args[1] === 'restart' && args.includes('--restart-session-runners'))))

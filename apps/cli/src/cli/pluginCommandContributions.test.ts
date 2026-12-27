@@ -10,7 +10,7 @@ import { resolvePluginCommandProjection } from './pluginCommandProjection';
 import {
   findCommandDispatchDescriptor,
   resolveCommandCompletionCandidates,
-  resolvePluginCommandTmuxMode,
+  resolvePluginCommandTmux,
   synchronizePluginCommandContributions,
 } from './commandRegistry';
 import { listRootHelpCommands } from './commandSurfaceManifest';
@@ -348,15 +348,15 @@ describe('plugin command completion snapshot', () => {
       command({ pluginId: 'acme.notes', id: 'watch', path: ['notes', 'watch'], tmux: 'required' }),
       command({ pluginId: 'acme.notes', id: 'write', path: ['notes', 'write'], tmux: 'forbidden' }),
     ]));
-    expect(resolvePluginCommandTmuxMode(['notes', 'read'])).toBe('inherit');
-    expect(resolvePluginCommandTmuxMode(['notes', 'watch', '--input', '{"value":"C:\\\\tmp"}'])).toBe('required');
-    expect(resolvePluginCommandTmuxMode(['notes', 'write', '--json'])).toBe('forbidden');
+    expect(resolvePluginCommandTmux(['notes', 'read'])).toEqual({ mode: 'inherit', path: ['notes', 'read'] });
+    expect(resolvePluginCommandTmux(['notes', 'watch', '--input', '{"value":"C:\\\\tmp"}'])).toEqual({ mode: 'required', path: ['notes', 'watch'] });
+    expect(resolvePluginCommandTmux(['notes', 'write', '--json'])).toEqual({ mode: 'forbidden' });
 
     synchronizePluginCommandContributions(registry([
       command({ pluginId: 'acme.alpha', id: 'dupe', path: ['shared', 'run'], tmux: 'inherit' }),
       command({ pluginId: 'acme.beta', id: 'dupe', path: ['shared', 'run'], tmux: 'required' }),
     ]));
-    expect(resolvePluginCommandTmuxMode(['shared', 'run'])).toBe('forbidden');
+    expect(resolvePluginCommandTmux(['shared', 'run'])).toEqual({ mode: 'forbidden' });
     expect(await resolveCommandCompletionCandidates(['shared', 'r'])).toEqual([]);
   });
 
@@ -372,7 +372,7 @@ describe('plugin command completion snapshot', () => {
       },
     })]));
 
-    expect(resolvePluginCommandTmuxMode(['notes', 'watch', '--value', 'hello'])).toBe('required');
+    expect(resolvePluginCommandTmux(['notes', 'watch', '--value', 'hello'])).toEqual({ mode: 'required', path: ['notes', 'watch'] });
   });
 
 
