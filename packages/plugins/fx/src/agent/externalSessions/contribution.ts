@@ -1,7 +1,7 @@
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createExternalSessionFileObservation, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsResult,
   AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
@@ -9,7 +9,7 @@ import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation
 import { listFxCandidates } from './candidates.js';
 import { FX_JOURNAL_INDEX, FX_LEGACY_METADATA } from './layout.js';
 import { FX_IO_CONCURRENCY, fxFailureCode, fxFile, fxSidecarDirectories, fxSidecarFiles, resolveFxTranscriptLocation, FxSourceError,
-  isFxRecord as isRecord, listFxSessionIds, readFxMetadata, resolveFxSessionStore } from './source.js';
+  isFxRecord as isRecord, isMissingFxLog, listFxSessionIds, readFxJournalIndex, readFxMetadata, resolveFxSessionStore, statFxLog, type FxSessionMetadata } from './source.js';
 import { fxPrefix, readFxTranscript, readFxTranscriptIncremental } from './transcript.js';
 
 type Cursor = Readonly<{
@@ -123,6 +123,37 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
     listCandidates: request => guarded(request, async () => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new FxSourceError('invalid_request');
       return listFxCandidates(resolveFxTranscriptLocation(request.source, env()).root, request);
+    }),
+    localHistory: {
+      storage: 'files',
+      describeLogs: request => guarded(request, async () => {
+        const { root } = resolveFxTranscriptLocation(request.source, env(), request.recordedNativeSource);
+        const logs = await mapWithConcurrency(request.candidates, FX_IO_CONCURRENCY, async ({ remoteSessionId }) => {
+          const log = await statFxLog(root, remoteSessionId);
+          return { remoteSessionId, exists: log !== null, paths: log ? [log.path] : null,
+            sizeBytes: log?.info.size ?? null, subagentTranscripts: null,
+            mtimeMs: log ? Math.max(0, Math.trunc(log.info.mtimeMs)) : null };
+        }, { signal: request.signal });
+        return { logs };
+      }),
+    },
+    hydrateCandidates: request => guarded(request, async () => {
+      if (!request.candidates.some(candidate => candidate.logFacts)) return { candidates: request.candidates };
+      const { root } = resolveFxTranscriptLocation(request.source, env(), request.recordedNativeSource);
+      let journalIndex: Promise<Map<string, FxSessionMetadata>> | undefined;
+      const candidates = await mapWithConcurrency(request.candidates, FX_IO_CONCURRENCY, async candidate => {
+        if (!candidate.logFacts) return candidate;
+        try {
+          const store = await resolveFxSessionStore(root, candidate.remoteSessionId);
+          const index = store.kind === 'journal' ? await (journalIndex ??= readFxJournalIndex(dirname(store.dir), request.signal)) : undefined;
+          const metadata = await readFxMetadata(store, candidate.remoteSessionId, request.signal, index?.get(candidate.remoteSessionId));
+          return { ...candidate, ...(metadata.title === undefined ? {} : { title: metadata.title }), cwd: metadata.cwd };
+        } catch (error) {
+          if (isMissingFxLog(error) || (error instanceof FxSourceError && error.code === 'unsupported')) return candidate;
+          throw error;
+        }
+      }, { signal: request.signal });
+      return { candidates };
     }),
     resolveLinkIdentity: request => identity(request, false),
     resolveLinkedIdentity: request => identity(request, true),

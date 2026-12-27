@@ -17,7 +17,7 @@ import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { KIRO_LOCAL_ACP_HISTORY } from './acpHistory.js';
 import {
   confinedKiroFile, confinedKiroFileWithStat, digest, KIRO_CHAT_UUID, KIRO_IO_CONCURRENCY, KiroSourceError,
-  listKiroMetadata, readKiroMetadata, resolveKiroChatSource,
+  listKiroMetadata, readKiroLogFacts, readKiroMetadata, resolveKiroChatSource,
   type KiroMetadata,
 } from './source.js';
 import { KIRO_LEGACY_CHAT_SOURCE_KIND } from './sourceKinds.js';
@@ -161,7 +161,19 @@ function sampleCursorV2(snapshot: KiroFileSnapshot, sourceDigest: string, id: st
 
 type ReadAfterTranscriptValue = Awaited<ReturnType<AgentExternalSessionsContribution['readAfterTranscript']>> extends AgentExternalSessionsResult<infer V> ? V : never;
 
+function describeKiroCandidate(id: string, metadata: KiroMetadata): AgentExternalSessionCandidate {
+  const parent = metadata.record.parent_session_id;
+  return {
+    remoteSessionId: id,
+    ...(typeof metadata.record.title === 'string' ? { title: metadata.record.title } : {}),
+    ...(typeof metadata.record.cwd === 'string' ? { cwd: metadata.record.cwd } : {}),
+    updatedAtMs: parseTimestampMs(metadata.record.updated_at) ?? parseTimestampMs(metadata.record.created_at) ?? 0,
+    ...(typeof parent === 'string' && parent ? { thread: { kind: 'subagent', parentRemoteSessionId: parent } } : {}),
+  };
+}
+
 type PrefetchedCandidateEntry =
+  | Readonly<{ ok: true; id: string; facts: Awaited<ReturnType<typeof readKiroLogFacts>> }>
   | Readonly<{ ok: true; id: string; metadata: KiroMetadata; transcriptPath?: string; transcriptMissingOrInvalid?: boolean }>
   | Readonly<{ ok: false; id: string; error: unknown }>;
 
@@ -190,6 +202,39 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
   });
   return {
     acpHistory: KIRO_LOCAL_ACP_HISTORY,
+    localHistory: {
+      storage: 'files',
+      storageForSource: source => source.kind === KIRO_LEGACY_CHAT_SOURCE_KIND ? 'files' : null,
+      describeLogs: request => guarded(request, async () => {
+        const { root } = await resolve(request.source);
+        const logs = await mapWithConcurrency(request.candidates, KIRO_IO_CONCURRENCY, async ({ remoteSessionId }) => {
+          const row = await readKiroLogFacts(root, remoteSessionId, request.signal, request.includeCompanions);
+          return {
+            remoteSessionId, exists: row !== null, sizeBytes: row?.logFacts.sizeBytes ?? null,
+            subagentTranscripts: null, mtimeMs: row?.updatedAtMs ?? null,
+            paths: row ? [row.logFacts.primaryPath, ...(row.logFacts.relatedPaths ?? [])] : null,
+          };
+        }, { signal: request.signal });
+        return ok({ logs });
+      }),
+    },
+    hydrateCandidates: request => guarded(request, async () => {
+      if (!request.candidates.some(candidate => candidate.logFacts)) return ok({ candidates: request.candidates });
+      const { root } = await resolve(request.source);
+      const candidates = await mapWithConcurrency(request.candidates, KIRO_IO_CONCURRENCY, async candidate => {
+        if (!candidate.logFacts) return candidate;
+        try {
+          const metadata = await readKiroMetadata(root, candidate.remoteSessionId, request.signal);
+          const { title, cwd } = describeKiroCandidate(candidate.remoteSessionId, metadata);
+          return { ...candidate, ...(title !== undefined ? { title } : {}), ...(cwd !== undefined ? { cwd } : {}) };
+        } catch (error) {
+          request.signal.throwIfAborted();
+          if (error instanceof KiroSourceError || (isRecord(error) && error.code === 'ENOENT')) return candidate;
+          throw error;
+        }
+      }, { signal: request.signal });
+      return ok({ candidates });
+    }),
     resolveSource: request => guarded(request, async () => {
       const source = await resolve(request.source);
       if (request.includeAccountingSource === false) return ok({ source: source.source });
@@ -209,8 +254,8 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
     listCandidates: request => guarded(request, async () => {
       if (!positiveInteger(request.maxItems)) return fail('invalid_request', 'Kiro candidate count must be positive.');
       const source = await resolve(request.source);
-      const ids = await listKiroMetadata(source.root, request.signal);
-      const binding = digest(JSON.stringify([source.root, request.searchTarget ?? 'metadata', request.searchTerm ?? '', request.includeThreads === true]));
+      const ids = await listKiroMetadata(source.root, request.signal, request.logFacts ? true : undefined);
+      const binding = digest(JSON.stringify([source.root, request.searchTarget ?? 'metadata', request.searchTerm ?? '', request.includeThreads === true, ...(request.logFacts ? ['localHistory'] : [])]));
       const previous = request.cursor ? decode(request.cursor) : null;
       if (request.cursor && (!previous || previous.v !== 1 || previous.binding !== binding || typeof previous.after !== 'string')) return fail('invalid_request', 'Kiro candidate cursor does not match this source and query.');
       let position = previous ? ids.findIndex(id => id > String(previous.after)) : 0;
@@ -223,7 +268,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
       const nextCursor = () => position < ids.length ? encode({ v: 1, binding, after }) : null;
 
       let prefilteredPaths: ReadonlySet<string> | null = null;
-      if (request.searchTarget === 'content' && request.searchTerm && request.ripgrep && position < ids.length) {
+      if (!request.logFacts && request.searchTarget === 'content' && request.searchTerm && request.ripgrep && position < ids.length) {
         try {
           prefilteredPaths = await prefilterExternalSessionContentPaths({
             query: request.searchTerm,
@@ -250,6 +295,9 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
           batchStart = idx;
           batchEntries = await mapWithConcurrency(slice, KIRO_IO_CONCURRENCY, async (id): Promise<PrefetchedCandidateEntry> => {
             try {
+              if (request.logFacts) {
+                return { ok: true, id, facts: await readKiroLogFacts(source.root, id, request.signal) };
+              }
               const metadata = await readKiroMetadata(source.root, id, request.signal);
               if (prefilteredPaths !== null) {
                 try {
@@ -279,25 +327,19 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
           const id = entry.id;
           try {
             if (!entry.ok) throw entry.error;
-            const metadata = entry.metadata;
-            const parent = metadata.record.parent_session_id;
-            if (!parent || request.includeThreads) {
-              const candidate: AgentExternalSessionCandidate = {
-                remoteSessionId: id,
-                ...(typeof metadata.record.title === 'string' ? { title: metadata.record.title } : {}),
-                ...(typeof metadata.record.cwd === 'string' ? { cwd: metadata.record.cwd } : {}),
-                updatedAtMs: parseTimestampMs(metadata.record.updated_at) ?? parseTimestampMs(metadata.record.created_at) ?? 0,
-                ...(typeof parent === 'string' && parent ? { thread: { kind: 'subagent', parentRemoteSessionId: parent } } : {}),
-              };
+            const candidate: AgentExternalSessionCandidate | null = 'facts' in entry
+              ? entry.facts && { remoteSessionId: id, ...entry.facts }
+              : describeKiroCandidate(id, entry.metadata);
+            if (candidate && (request.includeThreads || !('metadata' in entry && entry.metadata.record.parent_session_id))) {
               let matched: AgentExternalSessionCandidate | null = candidate;
-              if (request.searchTarget === 'content') {
+              if ('metadata' in entry && request.searchTarget === 'content') {
                 if (entry.transcriptMissingOrInvalid) {
                   partial = true;
                   matched = null;
                 } else if (prefilteredPaths !== null && entry.transcriptPath !== undefined && !prefilteredPaths.has(entry.transcriptPath)) {
                   matched = null;
                 } else {
-                  const projection = await readKiroTranscript(source.root, id, request.signal, metadata);
+                  const projection = await readKiroTranscript(source.root, id, request.signal, entry.metadata);
                   const result = await searchExternalSessionContent({
                     query: request.searchTerm ?? '', control, isScanComplete: () => true,
                     decode: async matchText => ({ partial: projection.partial, records: projection.rows.map((row, messageIndex) => {

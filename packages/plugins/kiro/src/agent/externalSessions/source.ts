@@ -27,14 +27,44 @@ export async function resolveKiroChatSource(source: AgentExternalSessionSource, 
   return { root, home, source: { kind: KIRO_LEGACY_CHAT_SOURCE_KIND, kiroHome: home } satisfies AgentExternalSessionSource };
 }
 
-export async function listKiroMetadata(root: string, signal: AbortSignal) {
+export async function listKiroMetadata(root: string, signal: AbortSignal, allowMissing?: true) {
   signal.throwIfAborted();
   try {
     const entries = await readdir(root, { withFileTypes: true });
     signal.throwIfAborted();
     return entries.filter(entry => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.json') && KIRO_CHAT_UUID.test(entry.name.slice(0, -5)))
       .map(entry => entry.name.slice(0, -5)).sort();
-  } catch { signal.throwIfAborted(); throw new KiroSourceError('unavailable', 'Kiro native history is unavailable.'); }
+  } catch (error) {
+    signal.throwIfAborted();
+    if (allowMissing && isRecord(error) && error.code === 'ENOENT') return [];
+    throw new KiroSourceError('unavailable', 'Kiro native history is unavailable.');
+  }
+}
+
+export async function readKiroLogFacts(root: string, id: string, signal: AbortSignal, includeCompanions = true) {
+  if (!KIRO_CHAT_UUID.test(id)) return null;
+  try {
+    const primaryPath = join(root, `${id}.jsonl`);
+    const metadataPath = join(root, `${id}.json`);
+    const [transcript, metadata] = await Promise.all([
+      confinedKiroFileWithStat(root, primaryPath, signal),
+      includeCompanions ? confinedKiroFileWithStat(root, metadataPath, signal) : null,
+    ]);
+    if (transcript.physical !== primaryPath || (metadata && metadata.physical !== metadataPath)) return null;
+    return {
+      updatedAtMs: Number(transcript.info.mtimeNs / 1_000_000n),
+      logFacts: {
+        primaryPath,
+        sizeBytes: Number(transcript.info.size + (metadata?.info.size ?? 0n)),
+        ...(metadata ? { relatedPaths: [metadataPath] } : {}),
+      },
+    };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof KiroSourceError && error.code !== 'unavailable') return null;
+    if (isRecord(error) && error.code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 export async function readKiroMetadata(root: string, id: string, signal: AbortSignal): Promise<KiroMetadata> {

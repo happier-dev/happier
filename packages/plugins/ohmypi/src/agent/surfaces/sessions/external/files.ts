@@ -87,6 +87,36 @@ async function readOhMyPiSessionHeaderId(filePath: string): Promise<string | nul
   return sessionId;
 }
 
+export async function authorizeOhMyPiSessionFile(sessionsRoot: string, sessionFilePath: string) {
+  const canonicalSessionsRoot = await realpath(sessionsRoot).catch(() => null);
+  if (!canonicalSessionsRoot) return null;
+  const requestedMetadata = await lstat(sessionFilePath).catch(() => null);
+  if (!requestedMetadata?.isFile() || requestedMetadata.isSymbolicLink()) {
+    return null;
+  }
+  const requestedPath = await realpath(sessionFilePath).catch(() => null);
+  if (!requestedPath) return null;
+  if (!isCanonicalAbsolutePathInsideRoot(canonicalSessionsRoot, requestedPath)) {
+    return null;
+  }
+  // Verify the file sits inside a direct non-symlink workspace directory under sessionsRoot.
+  const rel = relative(canonicalSessionsRoot, requestedPath);
+  const segments = rel.split(sep);
+  if (segments.length < 2 || !segments[0] || segments[0] === '.' || segments[0] === '..') {
+    return null;
+  }
+  const workspaceDir = join(canonicalSessionsRoot, segments[0]);
+  const workspaceMeta = await lstat(workspaceDir).catch(() => null);
+  if (
+    !workspaceMeta?.isDirectory()
+    || workspaceMeta.isSymbolicLink()
+    || !isCanonicalAbsolutePathInsideRoot(workspaceDir, requestedPath)
+  ) {
+    return null;
+  }
+  return { path: requestedPath, metadata: requestedMetadata };
+}
+
 export async function resolveOhMyPiSessionFile(params: Readonly<{
   source: OhMyPiExternalSessionSource;
   remoteSessionId: string;
@@ -98,32 +128,9 @@ export async function resolveOhMyPiSessionFile(params: Readonly<{
       source: params.source,
       env: params.env,
     });
-    const canonicalSessionsRoot = await realpath(sessionsRoot).catch(() => null);
-    if (!canonicalSessionsRoot) return { ok: false, reason: 'source_unavailable' };
-    const requestedMetadata = await lstat(params.sessionFilePath).catch(() => null);
-    if (!requestedMetadata?.isFile() || requestedMetadata.isSymbolicLink()) {
-      return { ok: false, reason: 'source_unavailable' };
-    }
-    const requestedPath = await realpath(params.sessionFilePath).catch(() => null);
-    if (!requestedPath) return { ok: false, reason: 'source_unavailable' };
-    if (!isCanonicalAbsolutePathInsideRoot(canonicalSessionsRoot, requestedPath)) {
-      return { ok: false, reason: 'source_unavailable' };
-    }
-    // Verify the file sits inside a direct non-symlink workspace directory under sessionsRoot.
-    const rel = relative(canonicalSessionsRoot, requestedPath);
-    const segments = rel.split(sep);
-    if (segments.length < 2 || !segments[0] || segments[0] === '.' || segments[0] === '..') {
-      return { ok: false, reason: 'source_unavailable' };
-    }
-    const workspaceDir = join(canonicalSessionsRoot, segments[0]);
-    const workspaceMeta = await lstat(workspaceDir).catch(() => null);
-    if (
-      !workspaceMeta?.isDirectory()
-      || workspaceMeta.isSymbolicLink()
-      || !isCanonicalAbsolutePathInsideRoot(workspaceDir, requestedPath)
-    ) {
-      return { ok: false, reason: 'source_unavailable' };
-    }
+    const admitted = await authorizeOhMyPiSessionFile(sessionsRoot, params.sessionFilePath);
+    if (!admitted) return { ok: false, reason: 'source_unavailable' };
+    const requestedPath = admitted.path;
     const headerSessionId = await readOhMyPiSessionHeaderId(requestedPath);
     if (!headerSessionId) return { ok: false, reason: 'source_unavailable' };
     return headerSessionId === params.remoteSessionId

@@ -43,7 +43,9 @@ describe('Antigravity plugin activation', () => {
       expect(fixture.registration('hooks', 'resolve-prerequisites')).toBeUndefined();
 
       expect(Object.keys(registration?.externalSessions ?? {}).sort()).toEqual([
+        'hydrateCandidates',
         'listCandidates',
+        'localHistory',
         'pageTranscript',
         'readAfterTranscript',
         'resolveLinkIdentity',

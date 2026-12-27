@@ -9,7 +9,7 @@ import { createExternalSessionContentSearchControl, ExternalSessionContentSearch
 import { computeKiloPrefixStatDigest, messageIds, readMessage, resolveKiloSessionDirs, searchText, type KiloConfinedDirs } from './messages.js';
 import {
   confinedChildDir, confinedPath, decode, encode, fingerprint, isId, KILO_IO_CONCURRENCY,
-  KiloStoreError, readSession, record, sessionPaths, statConfinedLeaf, supportsKiloTranscript,
+  KiloStoreError, listKiloDatabaseSessions, readSession, record, sessionPaths, statConfinedLeaf, supportsKiloTranscript,
   type KiloSession, type KiloStore,
 } from './source.js';
 
@@ -94,9 +94,12 @@ function parseScan(raw: string, base: Omit<Scan, 'after' | 'incomplete'>): Scan 
 export async function listKiloCandidates(store: KiloStore, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
   const query = request.searchTerm ?? '';
   const target = request.searchTarget ?? 'metadata';
-  const base = { v: 1 as const, source: fingerprint(store.databasePath ?? store.root), query, target, threads: request.includeThreads === true };
+  const base = { v: 1 as const, source: fingerprint(request.logFacts
+    ? ['localHistory', store.databasePath ?? store.root] : store.databasePath ?? store.root), query, target, threads: request.includeThreads === true };
   const scan: Scan = request.cursor ? parseScan(request.cursor, base) : { ...base, after: '', incomplete: false };
-  const paths = await sessionPaths(store, request.signal);
+  const metadataByPath = request.logFacts
+    ? new Map(listKiloDatabaseSessions(store).map(session => [session.path, session])) : null;
+  const paths = metadataByPath ? [...metadataByPath.keys()].sort() : await sessionPaths(store, request.signal);
   const candidates: AgentExternalSessionCandidate[] = [];
   let candidatesBytes = 0;
   let partial = scan.incomplete;
@@ -156,13 +159,14 @@ export async function listKiloCandidates(store: KiloStore, request: AgentExterna
     const path = remainingPaths[idx]!;
     const key = relative(store.root, path);
     request.signal.throwIfAborted();
-    const session = await getSessionAt(idx);
+    const session = metadataByPath ? metadataByPath.get(path)! : await getSessionAt(idx);
     if (session.parentID && !request.includeThreads) { scan.after = key; continue; }
     let candidate: AgentExternalSessionCandidate = { remoteSessionId: session.id, updatedAtMs: session.updatedAtMs,
       createdAtMs: session.createdAtMs, archived: session.archived,
       ...(session.title ? { title: session.title } : {}), ...(session.cwd ? { cwd: session.cwd } : {}),
-      ...(session.parentID ? { thread: { kind: 'subagent', parentRemoteSessionId: session.parentID } } : {}) };
-    if (target === 'content') {
+      ...(session.parentID ? { thread: { kind: 'subagent', parentRemoteSessionId: session.parentID } } : {}),
+      ...(request.logFacts ? { logFacts: { sizeBytes: null } } : {}) };
+    if (!request.logFacts && target === 'content') {
       if (!supportsKiloTranscript(store, session)) { partial = true; scan.incomplete = true; scan.after = key; delete scan.pending; continue; }
       const dirs = await resolveKiloSessionDirs(store, session);
       const ids = await messageIds(store, session, dirs);
@@ -222,5 +226,5 @@ export async function listKiloCandidates(store: KiloStore, request: AgentExterna
     }
   }
   return { candidates, nextCursor, ...(target === 'content' ? { contentCoverage: partial || nextCursor ? 'partial' : 'complete' } : {}),
-    ...(partial || nextCursor ? { searchIncomplete: true } : {}) };
+    ...(!request.logFacts && (partial || nextCursor) ? { searchIncomplete: true } : {}) };
 }

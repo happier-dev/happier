@@ -1,7 +1,7 @@
 import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
   AgentExternalSessionCandidate, AgentExternalSessionsContribution, AgentExternalSessionsFailureCode,
-  AgentExternalSessionsInvocation, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage,
+  AgentExternalSessionsInvocation, AgentExternalSessionsListCandidatesResult, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -59,6 +59,20 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
     });
   });
   return {
+    localHistory: {
+      storage: 'database',
+      storageForSource: source => source.kind === 'devinHome' ? 'database' : null,
+      describeLogs: request => guarded(request, async () => {
+        const source = await resolve(request.source);
+        const sessions = await withDevinDatabase(source.path, request.signal, listDevinSessions, () => []);
+        const byId = new Map(sessions.map(session => [session.id, session]));
+        return ok({ logs: request.candidates.map(({ remoteSessionId }) => ({
+          remoteSessionId, exists: byId.has(remoteSessionId), sizeBytes: null,
+          subagentTranscripts: null, paths: null, mtimeMs: byId.get(remoteSessionId)?.updatedAtMs ?? null,
+        })) });
+      }),
+    },
+    hydrateCandidates: request => ok({ candidates: request.candidates }),
     resolveSource: request => guarded(request, async () => {
       if (request.source.kind === DEVIN_CLOUD_SOURCE_KIND) return ok({ source: request.source });
       const source = await resolve(request.source);
@@ -67,14 +81,16 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
         watchFileChanges: { files: [source.path, source.path + '-wal'], topologyDirectories: [source.root] },
       } }) });
     }),
-    listCandidates: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND ? listDevinCloudCandidates(request) : guarded(request, async () => {
+    listCandidates: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND
+      ? request.logFacts ? ok({ candidates: [], nextCursor: null }) : listDevinCloudCandidates(request)
+      : guarded(request, async () => {
       if (!validCount(request.maxItems)) return fail('invalid_request', 'Devin candidate count must be positive.');
       const source = await resolve(request.source);
-      const binding = digest(JSON.stringify([source.path, request.searchTarget ?? 'metadata', request.searchTerm ?? '', request.includeThreads === true]));
+      const binding = digest(JSON.stringify([source.path, request.searchTarget ?? 'metadata', request.searchTerm ?? '', request.includeThreads === true, ...(request.logFacts ? ['localHistory'] : [])]));
       const previous = request.cursor ? decode(request.cursor) : null;
       if (request.cursor && (!previous || previous.v !== 1 || previous.binding !== binding || typeof previous.after !== 'string')) return fail('invalid_request', 'Devin candidate cursor does not match the source and query.');
       const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs });
-      return withDevinDatabase(source.path, request.signal, async (db, walPresent) => {
+      return withDevinDatabase<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>>(source.path, request.signal, async (db, walPresent) => {
         const sessions = listDevinSessions(db);
         let position = previous ? sessions.findIndex(session => session.id > String(previous.after)) : 0;
         if (position < 0) position = sessions.length;
@@ -91,8 +107,9 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
             let candidate: AgentExternalSessionCandidate | null = {
               remoteSessionId: session.id, cwd: session.cwd, ...(session.title ? { title: session.title } : {}),
               createdAtMs: session.createdAtMs, updatedAtMs: session.updatedAtMs,
+              ...(request.logFacts ? { logFacts: { sizeBytes: null } } : {}),
             };
-            if (request.searchTarget === 'content') {
+            if (!request.logFacts && request.searchTarget === 'content') {
               try {
                 const snapshot = readDevinTranscript(db, session, request.signal);
                 const result = await searchExternalSessionContent({
@@ -129,7 +146,7 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
         return ok({ candidates, nextCursor,
           ...(request.searchTarget === 'content' ? { contentCoverage: partial || nextCursor ? 'partial' as const : 'complete' as const } : {}),
           ...(partial ? { searchIncomplete: true } : {}) });
-      });
+      }, request.logFacts ? () => ok({ candidates: [], nextCursor: null }) : undefined);
     }),
     resolveLinkIdentity: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND
       ? resolveDevinCloudLinkIdentity(request) : identity(request),

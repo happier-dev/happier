@@ -64,7 +64,7 @@ export function describeOpenedKiloTranscriptSource(env: NodeJS.ProcessEnv): Agen
 }
 
 export async function resolveKiloStore(
-  source: AgentExternalSessionSource, env: NodeJS.ProcessEnv, recordedNativeSource?: true,
+  source: AgentExternalSessionSource, env: NodeJS.ProcessEnv, recordedNativeSource?: true, localHistory?: true,
 ): Promise<KiloStoreLocation> {
   if (source.kind !== 'kiloStorage') throw new KiloStoreError('source_invalid');
   if (recordedNativeSource) {
@@ -80,7 +80,11 @@ export async function resolveKiloStore(
   const { data, override } = kiloDatabaseConfig(env);
   const configured = source.storageRoot ?? (override ? dirname(override) : data);
   if (typeof configured !== 'string' || !isAbsolute(configured)) throw new KiloStoreError('source_invalid');
-  const physical = await realpath(configured).catch(() => { throw new KiloStoreError('unavailable'); });
+  const physical = await realpath(configured).catch((error: unknown) => {
+    if (localHistory && record(error) && error.code === 'ENOENT') return null;
+    throw new KiloStoreError('unavailable');
+  });
+  if (!physical) return { root: configured, source: { kind: 'kiloStorage', storageRoot: configured } };
   if (!(await stat(physical)).isDirectory()) throw new KiloStoreError('unsupported');
   // The stable CLI defaults to kilo.db. A previously resolved legacy storage
   // root still identifies the JSON store and keeps its released cursor binding.
@@ -89,6 +93,7 @@ export async function resolveKiloStore(
   if ((source.storageRoot != null || env.KILO_DB !== ':memory:') && await regularFileExists(databasePath)) {
     return { root: physical, databasePath, source: { kind: 'kiloStorage', storageRoot: physical } };
   }
+  if (localHistory) return { root: physical, source: { kind: 'kiloStorage', storageRoot: physical } };
   const root = source.storageRoot == null
     ? await realpath(join(data, 'storage')).catch(() => { throw new KiloStoreError('unavailable'); })
     : physical;
@@ -215,6 +220,11 @@ function parseSqliteSession(root: string, row: unknown): KiloSession {
     time: { created: row.time_created, updated: row.time_updated, archived: row.time_archived },
     revert: row.revert == null ? undefined : parseKiloSqliteJson(row.revert),
   }, sqliteSessionPath(root, row));
+}
+
+export function listKiloDatabaseSessions(store: KiloStore): KiloSession[] {
+  return store.database?.prepare(`SELECT ${SQLITE_SESSION_COLUMNS} FROM session`).all()
+    .map(row => parseSqliteSession(store.root, row)) ?? [];
 }
 
 function findSqliteSession(database: SqliteDatabaseSync, root: string, id: string): KiloSession {

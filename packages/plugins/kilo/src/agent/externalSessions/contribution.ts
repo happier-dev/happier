@@ -11,7 +11,7 @@ import {
 } from './messages.js';
 import {
   decode, encode, findSession, fingerprint, isId, KILO_IO_CONCURRENCY, KiloStoreError,
-  observationFiles, readSession, record, regularFileExists, resolveKiloStore, supportsKiloTranscript, withKiloStore,
+  listKiloDatabaseSessions, observationFiles, readSession, record, regularFileExists, resolveKiloStore, supportsKiloTranscript, withKiloStore,
   type KiloSession, type KiloStore,
 } from './source.js';
 
@@ -177,16 +177,32 @@ function sampleCursorV2(binding: string, session: KiloSession, projectId: string
 }
 
 export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = process.env): AgentExternalSessionsContribution {
-  const withStore = <T>(request: AgentExternalSessionsInvocationBounds & { source: KiloStore['source']; recordedNativeSource?: true }, read: (store: KiloStore) => Promise<T>) =>
-    guarded(request, async () => withKiloStore(await resolveKiloStore(request.source, env, request.recordedNativeSource), request.signal, read));
+  const withStore = <T>(
+    request: AgentExternalSessionsInvocationBounds & { source: KiloStore['source']; recordedNativeSource?: true },
+    read: (store: KiloStore) => Promise<T>,
+    localHistory?: true,
+  ) => guarded(request, async () => withKiloStore(
+    await resolveKiloStore(request.source, env, request.recordedNativeSource, localHistory), request.signal, read,
+  ));
   const resolveIdentity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => withStore(request, async store => {
     const session = await findSession(store, request.remoteSessionId, request.signal);
     return { source: store.source, remoteSessionId: session.id, linkData: {} } satisfies AgentExternalSessionsResolvedIdentity;
   });
   return {
+    localHistory: {
+      storage: 'database',
+      describeLogs: request => withStore(request, async store => {
+        const byId = new Map(listKiloDatabaseSessions(store).map(session => [session.id, session]));
+        return { logs: request.candidates.map(({ remoteSessionId }) => ({
+          remoteSessionId, exists: byId.has(remoteSessionId), sizeBytes: null,
+          subagentTranscripts: null, paths: null, mtimeMs: byId.get(remoteSessionId)?.updatedAtMs ?? null,
+        })) };
+      }, true),
+    },
+    hydrateCandidates: request => ok({ candidates: request.candidates }),
     nativeImport: { importSession: request => importKiloNativeSession(request, env) },
     resolveSource: request => guarded(request, async () => {
-      const store = await resolveKiloStore(request.source, env, request.recordedNativeSource);
+      const store = await resolveKiloStore(request.source, env, request.recordedNativeSource, request.localHistory);
       if (request.includeAccountingSource === false) return { source: store.source };
       const files = await observationFiles(store, request.signal);
       return { source: store.source, accountingSource: { rootPath: store.root, rootField: 'storageRoot',
@@ -197,7 +213,7 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
     listCandidates: request => withStore(request, async store => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new KiloStoreError('invalid_request');
       return listKiloCandidates(store, request);
-    }),
+    }, request.logFacts ? true : undefined),
     resolveLinkIdentity: resolveIdentity,
     resolveLinkedIdentity: resolveIdentity,
     pageTranscript: request => withStore(request, async store => {

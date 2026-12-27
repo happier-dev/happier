@@ -173,28 +173,38 @@ async function resolveAntigravityCandidateSourceGeneration(brainDir: string): Pr
 
 const ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY = 16;
 
+export async function readAntigravityConversationFacts(params: Readonly<{
+  brainDir: string;
+  conversationId: string;
+  canonicalBrainDir?: string;
+}>) {
+  const authorization = await authorizeAntigravityConversationTranscriptFileInternal(params);
+  if (authorization.status !== 'authorized') return null;
+  const snapshot = snapshotAntigravityTranscriptSourceFromStats(authorization.stats);
+  if (!snapshot) return null;
+  return {
+    conversationId: params.conversationId,
+    transcriptPath: authorization.transcriptPath,
+    sourceRevision: snapshot.sourceRevision,
+    updatedAtMs: snapshot.mtimeMs,
+    sizeBytes: snapshot.sizeBytes,
+  };
+}
+
 export async function resolveAntigravityConversationCandidate(params: Readonly<{
   brainDir: string;
   conversationId: string;
   canonicalBrainDir?: string;
   fileSystem?: JsonlScannerFileSystem;
 }>): Promise<AntigravityConversationCandidate | null> {
-  const authorization = await authorizeAntigravityConversationTranscriptFileInternal(params);
-  if (authorization.status !== 'authorized') return null;
-  const transcriptPath = authorization.transcriptPath;
-  const snapshot = snapshotAntigravityTranscriptSourceFromStats(authorization.stats);
-  if (!snapshot) return null;
+  const facts = await readAntigravityConversationFacts(params);
+  if (!facts) return null;
+  const { sizeBytes: _sizeBytes, ...candidate } = facts;
   const title = await readAntigravityConversationTitle({
-    transcriptPath,
+    transcriptPath: candidate.transcriptPath,
     ...(params.fileSystem ? { fileSystem: params.fileSystem } : {}),
   });
-  return {
-    conversationId: params.conversationId,
-    transcriptPath,
-    sourceRevision: snapshot.sourceRevision,
-    updatedAtMs: snapshot.mtimeMs,
-    ...(title ? { title } : {}),
-  };
+  return { ...candidate, ...(title ? { title } : {}) };
 }
 
 /**
@@ -205,7 +215,12 @@ export async function resolveAntigravityConversationCandidate(params: Readonly<{
 export async function listAntigravityConversationActivity(params: Readonly<{
   brainDir: string;
   signal?: AbortSignal;
-}>): Promise<readonly Readonly<{ remoteSessionId: string; updatedAtMs: number }>[]> {
+  logFacts?: boolean;
+}>): Promise<readonly Readonly<{
+  remoteSessionId: string;
+  updatedAtMs: number;
+  facts?: NonNullable<Awaited<ReturnType<typeof readAntigravityConversationFacts>>>;
+}>[]> {
   let entries;
   try {
     entries = await readdir(params.brainDir, { withFileTypes: true });
@@ -216,6 +231,12 @@ export async function listAntigravityConversationActivity(params: Readonly<{
   params.signal?.throwIfAborted();
   const rows = await Promise.all(entries.map(async (entry) => {
     if (!entry.isDirectory() || !isSafeAntigravityConversationId(entry.name)) return null;
+    if (params.logFacts) {
+      const facts = await readAntigravityConversationFacts({
+        brainDir: params.brainDir, canonicalBrainDir: params.brainDir, conversationId: entry.name,
+      });
+      return facts ? { remoteSessionId: entry.name, updatedAtMs: facts.updatedAtMs, facts } : null;
+    }
     const snapshot = await snapshotAntigravityTranscriptSource(resolveAntigravityTranscriptFullPath(params.brainDir, entry.name));
     return snapshot ? { remoteSessionId: entry.name, updatedAtMs: snapshot.mtimeMs } : null;
   }));

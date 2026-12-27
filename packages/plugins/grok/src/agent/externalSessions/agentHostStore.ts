@@ -125,7 +125,20 @@ export async function resolveGrokHostDatabase(session: GrokHostSession) {
   const path = grokHostDatabasePath(session.dir);
   const info = await lstat(path, { bigint: true });
   if (!info.isFile() || info.isSymbolicLink()) throw new GrokSourceError('source_invalid');
-  return { path, identity: `${info.dev}:${info.ino}` };
+  return { path, info, identity: `${info.dev}:${info.ino}` };
+}
+
+export async function statGrokHostLog(session: GrokHostSession) {
+  const { path, info } = await resolveGrokHostDatabase(session);
+  const walPath = path + '-wal';
+  const wal = await lstat(walPath, { bigint: true }).catch((error: unknown) => {
+    if (isMissingGrokStore(error)) return null;
+    throw error;
+  });
+  const segments = [{ path, sizeBytes: Number(info.size) }];
+  if (wal?.isFile()) segments.push({ path: walPath, sizeBytes: Number(wal.size) });
+  return { primaryPath: path, segments, sizeBytes: segments.reduce((sum, segment) => sum + segment.sizeBytes, 0),
+    mtimeMs: Math.max(0, Math.trunc(Number(info.mtimeMs)), wal?.isFile() ? Math.trunc(Number(wal.mtimeMs)) : 0) };
 }
 
 function readGrokHostMessage(value: unknown, itemId: string, createdAtMs: number): OrderedChatBlobMessage {

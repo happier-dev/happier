@@ -103,6 +103,22 @@ export async function fxFile(dir: string, ...parts: string[]): Promise<string> {
   return physical;
 }
 
+export function isMissingFxLog(error: unknown): boolean {
+  return isFxRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR');
+}
+
+export async function statFxLog(root: string, id: string, canonicalRoot?: string) {
+  try {
+    const store = await resolveFxSessionStore(root, id, canonicalRoot);
+    const path = await fxFile(store.dir, store.transcript);
+    const info = await stat(path);
+    return { path, info };
+  } catch (error) {
+    if (isMissingFxLog(error)) return null;
+    throw error;
+  }
+}
+
 export async function readFxSessionBlob(dir: string, digest: string, signal: AbortSignal): Promise<Buffer> {
   if (!/^[a-f0-9]{64}$/u.test(digest)) throw new FxSourceError('unsupported');
   const blobRoot = await fxDirectory(dir, FX_JOURNAL_BLOBS);

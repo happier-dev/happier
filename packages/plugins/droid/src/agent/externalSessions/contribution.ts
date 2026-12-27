@@ -1,6 +1,7 @@
 import { createExternalSessionCandidateMetadataMatcher, createExternalSessionFileObservation } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { stat } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
   prefilterExternalSessionContentPaths, searchExternalSessionContent,
   type ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -148,6 +149,16 @@ function candidateFromTranscript(snapshot: DroidTranscript, file: string): Agent
   };
 }
 
+function isMissingDroidLog(error: unknown): boolean {
+  return (record(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))
+    || (error instanceof DroidReadError && error.code === 'source_unreachable');
+}
+
+async function statDroidLog(file: string) {
+  const info = await stat(file);
+  return info.isFile() ? { file, info } : null;
+}
+
 function candidateFromHeader(header: DroidSessionHeader, file: string): AgentExternalSessionCandidate {
   return {
     remoteSessionId: header.sessionId, updatedAtMs: header.updatedAtMs,
@@ -264,10 +275,10 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       return guard(request, async () => {
       const source = await sourceFor(request.source);
       const query = request.searchTerm ?? '';
-      const target = request.searchTarget ?? 'metadata';
+      const target = request.logFacts ? 'localHistory' : request.searchTarget ?? 'metadata';
       const cursor = readSearchCursor(request.cursor, source.factoryDir, query, target);
       const inventory = await droidInventory(source, request.signal);
-      if (!inventory.available) throw new DroidReadError('source_unreachable', 'Droid native session roots are unavailable.');
+      if (!inventory.available && !request.logFacts) throw new DroidReadError('source_unreachable', 'Droid native session roots are unavailable.');
       if (cursor.pending && !inventory.files.includes(cursor.pending.file)) throw new DroidReadError('unavailable', 'Droid content source disappeared.');
 
       const roots = await resolveCanonicalDroidRoots(source);
@@ -286,6 +297,27 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       for (let batchStart = 0; batchStart < files.length; batchStart += CONCURRENCY_LIMIT) {
         request.signal.throwIfAborted();
         const batchPaths = files.slice(batchStart, batchStart + CONCURRENCY_LIMIT);
+        if (request.logFacts) {
+          const entries = await mapWithConcurrency(batchPaths, CONCURRENCY_LIMIT, async path => {
+            try { return await statDroidLog(await authorizeDroidFile(source, path, roots)); }
+            catch (error) { if (isMissingDroidLog(error)) return null; throw error; }
+          }, { signal: request.signal });
+          for (let i = 0; i < entries.length; i += 1) {
+            cursor.after = batchPaths[i]!;
+            const entry = entries[i];
+            if (!entry) continue;
+            const remoteSessionId = basename(cursor.after, '.jsonl');
+            candidates.push({ remoteSessionId, updatedAtMs: Math.max(0, Math.trunc(entry.info.mtimeMs)),
+              linkData: { sessionFilePath: cursor.after },
+              logFacts: { primaryPath: entry.file, sizeBytes: entry.info.size } });
+            if (candidates.length >= request.maxItems) {
+              hasMore = batchStart + i < files.length - 1;
+              break;
+            }
+          }
+          if (candidates.length >= request.maxItems) break;
+          continue;
+        }
         const authorized = await mapWithConcurrency(batchPaths, CONCURRENCY_LIMIT, path => authorizeDroidFile(source, path, roots), { signal: request.signal });
 
         if (!isContentSearch) {
@@ -405,10 +437,62 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       const coverage = cursor.supported === 0 && cursor.unsupported > 0 && !hasMore ? 'unsupported'
         : cursor.partial || hasMore ? 'partial' : 'complete';
       const value: AgentExternalSessionsListCandidatesResult = { candidates, nextCursor: hasMore ? encode(cursor) : null,
-        searchIncomplete: cursor.partial || hasMore, ...(target === 'content' ? { contentCoverage: coverage } : {}) };
+        searchIncomplete: !request.logFacts && (cursor.partial || hasMore), ...(target === 'content' ? { contentCoverage: coverage } : {}) };
       return byteLength({ ok: true, value }) <= request.maxSerializedBytes ? ok(value) : createAgentExternalSessionsProducerOverflowFailure('Droid candidate result exceeds its caller byte budget.');
     }); },
 
+    localHistory: {
+      storage: 'files',
+      storageForSource: source => source.kind === 'droidFactoryDir' ? 'files' : null,
+      describeLogs: request => guard(request, async () => {
+        const source = await sourceFor(request.source);
+        const roots = await resolveCanonicalDroidRoots(source);
+        const hintFor = (candidate: typeof request.candidates[number]) => candidate.linkData?.sessionFilePath ?? candidate.paths?.[0];
+        const filesById = request.candidates.some(candidate => typeof hintFor(candidate) !== 'string')
+          ? new Map((await droidInventory(source, request.signal)).files.map(file => [basename(file, '.jsonl'), file]))
+          : undefined;
+        const logs = await mapWithConcurrency(request.candidates, CONCURRENCY_LIMIT, async candidate => {
+          const { remoteSessionId } = candidate;
+          const hint = hintFor(candidate);
+          const path = typeof hint === 'string' ? hint : filesById?.get(remoteSessionId);
+          const missing = { remoteSessionId, exists: false, paths: null, sizeBytes: null, subagentTranscripts: null, mtimeMs: null };
+          if (path === undefined) return missing;
+          if (basename(path, '.jsonl') !== remoteSessionId) {
+            throw new DroidReadError('source_invalid', 'Droid history path does not match the session identity.');
+          }
+          try {
+            const entry = await statDroidLog(await authorizeDroidFile(source, path, roots));
+            return entry ? { remoteSessionId, exists: true, paths: [entry.file], sizeBytes: entry.info.size,
+              subagentTranscripts: null, mtimeMs: Math.max(0, Math.trunc(entry.info.mtimeMs)) } : missing;
+          } catch (error) {
+            if (isMissingDroidLog(error)) return missing;
+            throw error;
+          }
+        }, { signal: request.signal });
+        return ok({ logs });
+      }),
+    },
+    hydrateCandidates: request => guard(request, async () => {
+      if (!request.candidates.some(candidate => candidate.logFacts)) return ok({ candidates: request.candidates });
+      const source = await sourceFor(request.source);
+      const roots = await resolveCanonicalDroidRoots(source);
+      const candidates = await mapWithConcurrency(request.candidates, CONCURRENCY_LIMIT, async candidate => {
+        if (!candidate.logFacts) return candidate;
+        const hint = candidate.linkData?.sessionFilePath ?? candidate.logFacts.primaryPath;
+        if (typeof hint !== 'string' || basename(hint, '.jsonl') !== candidate.remoteSessionId) return candidate;
+        try {
+          const file = await authorizeDroidFile(source, hint, roots);
+          const header = await readDroidSessionHeader(file, request.signal);
+          if (header.sessionId !== candidate.remoteSessionId) return candidate;
+          return { ...candidate, ...(header.title === undefined ? {} : { title: header.title }),
+            ...(header.cwd === undefined ? {} : { cwd: header.cwd }) };
+        } catch (error) {
+          if (isMissingDroidLog(error) || (error instanceof DroidReadError && error.code === 'unsupported')) return candidate;
+          throw error;
+        }
+      }, { signal: request.signal });
+      return ok({ candidates });
+    }),
     resolveLinkIdentity: resolveIdentity,
     resolveLinkedIdentity: resolveIdentity,
 

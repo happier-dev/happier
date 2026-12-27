@@ -8,11 +8,11 @@ import {
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   decode, encode, GROK_IO_CONCURRENCY, grokFile, grokFileWithStat, GrokSourceError,
-  listGrokSessions, readGrokSummary, record, resolvePhysicalGrokRoot,
+  listGrokSessions, readGrokSummary, record, resolvePhysicalGrokRoot, statGrokLegacyLog,
   type GrokSession,
 } from './source.js';
 import {
-  isMissingGrokStore, listGrokHostSessions, readGrokHostSummary, withGrokHostIndex, type GrokHostSession,
+  isMissingGrokStore, listGrokHostSessions, readGrokHostSummary, statGrokHostLog, withGrokHostIndex, type GrokHostSession,
 } from './agentHostStore.js';
 import { decodeGrokRecord, grokFileSnapshot } from './transcript.js';
 
@@ -136,10 +136,12 @@ type BrowseSession = ({ kind: 'legacy' } & GrokSession) | ({ kind: 'host' } & Gr
 type PrefetchedSummary =
   | Readonly<{ ok: true; kind: 'legacy'; summary: Awaited<ReturnType<typeof readGrokSummary>>; historyPath?: string; historyMissing?: boolean }>
   | Readonly<{ ok: true; kind: 'host'; summary: Awaited<ReturnType<typeof readGrokHostSummary>> }>
+  | Readonly<{ ok: true; kind: 'log'; summary: { cwd: undefined; title: undefined; createdAtMs: null; updatedAtMs: number };
+    logFacts: NonNullable<AgentExternalSessionCandidate['logFacts']> }>
   | Readonly<{ ok: false; error: unknown }>;
 
 export async function listGrokCandidates(root: string, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
-  const query = request.searchTerm ?? ''; const target = request.searchTarget ?? 'metadata';
+  const query = request.searchTerm ?? ''; const target = request.logFacts ? 'localHistory' : request.searchTarget ?? 'metadata';
   let after = ''; let pending: string | undefined; let state: Progress | undefined;
   if (request.cursor) {
     const cursor = decode(request.cursor);
@@ -155,7 +157,7 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
     }),
     listGrokHostSessions(root, request.signal),
   ]);
-  if (!physicalRoot && !host) throw new GrokSourceError('source_unreachable');
+  if (!physicalRoot && !host && !request.logFacts) throw new GrokSourceError('source_unreachable');
   const native = new Map<string, BrowseSession>();
   if (physicalRoot) {
     for (const session of await listGrokSessions(root, request.signal, physicalRoot)) {
@@ -172,7 +174,7 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
   let partial = false;
   let nextCursor: string | null = null;
   const page = (cursor: string | null): AgentExternalSessionsListCandidatesResult => ({
-    candidates, nextCursor: cursor, searchIncomplete: partial || cursor !== null,
+    candidates, nextCursor: cursor, searchIncomplete: partial || (!request.logFacts && cursor !== null),
     ...(target === 'content' ? { contentCoverage: partial || cursor !== null ? 'partial' : 'complete' } : {}),
   });
   const envelopeBaseBytes = (cursor: string | null) => Buffer.byteLength(JSON.stringify({
@@ -180,7 +182,7 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
     value: {
       candidates: [],
       nextCursor: cursor,
-      searchIncomplete: partial || cursor !== null,
+      searchIncomplete: partial || (!request.logFacts && cursor !== null),
       ...(target === 'content' ? { contentCoverage: partial || cursor !== null ? 'partial' : 'complete' } : {}),
     },
   }));
@@ -219,6 +221,11 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
         GROK_IO_CONCURRENCY,
         async (session): Promise<PrefetchedSummary> => {
           try {
+            if (request.logFacts) {
+              const { mtimeMs, ...logFacts } = session.kind === 'host' ? await statGrokHostLog(session)
+                : await statGrokLegacyLog(root, session, physicalRoot!);
+              return { ok: true, kind: 'log', summary: { cwd: undefined, title: undefined, createdAtMs: null, updatedAtMs: mtimeMs }, logFacts };
+            }
             if (session.kind === 'host') return { ok: true, kind: 'host', summary: await readGrokHostSummary(session) };
             const summary = await readGrokSummary(root, session, physicalRoot!);
             if (prefilteredPaths !== null) {
@@ -251,6 +258,8 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
       if (!prefetched.ok) throw prefetched.error;
       const summary = prefetched.summary;
       const candidate: AgentExternalSessionCandidate = { remoteSessionId: session.id, cwd: summary.cwd, updatedAtMs: summary.updatedAtMs,
+        ...(prefetched.kind === 'log' ? { logFacts: prefetched.logFacts,
+          ...(session.kind === 'legacy' ? { linkData: { grokSessionRelDir: session.relDir } } : {}) } : {}),
         ...(summary.title ? { title: summary.title } : {}),
         ...(summary.createdAtMs === null ? {} : { createdAtMs: summary.createdAtMs }) };
       if (target === 'content') {
@@ -274,7 +283,7 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
       request.signal.throwIfAborted();
       if (error instanceof ExternalSessionContentSearchYield) { nextCursor = continuation(); break; }
       if (error instanceof GrokSourceError && error.code === 'source_invalid') throw error;
-      partial = true;
+      if (!request.logFacts || !isMissingGrokStore(error)) partial = true;
     }
     const addedBytes = addedCandidate
       ? (candidates.length > 0 ? 1 : 0) + Buffer.byteLength(JSON.stringify(addedCandidate))

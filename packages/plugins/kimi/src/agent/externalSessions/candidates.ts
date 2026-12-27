@@ -3,14 +3,15 @@ import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidates
   AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
   prefilterExternalSessionContentPaths, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { decode, encode, fingerprint, KimiStoreError, listKimiSessions, record, type KimiStore } from './source.js';
+import { decode, encode, fingerprint, KimiStoreError, listKimiLogSessions, listKimiSessions, record, type KimiStore } from './source.js';
 import { readKimiTranscript } from './wireTranscript.js';
 
 export async function listKimiCandidates(store: KimiStore, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
-  const content = request.searchTarget === 'content';
+  const content = !request.logFacts && request.searchTarget === 'content';
   const query = request.searchTerm ?? '';
-  const identity = fingerprint([store.root, content, query, request.searchMode ?? 'fast', request.includeThreads ?? false]);
-  const inventory = await listKimiSessions(store, request.signal);
+  const identity = fingerprint([store.root, content, query, request.searchMode ?? 'fast', request.includeThreads ?? false,
+    ...(request.logFacts ? ['localHistory'] : [])]);
+  const inventory = await (request.logFacts ? listKimiLogSessions : listKimiSessions)(store, request.signal);
   const generation = fingerprint(inventory.sessions.map(session => [session.id, session.directory]));
   const previous = request.cursor ? decode(request.cursor) : null;
   if (request.cursor && (!previous || previous.v !== 1 || previous.identity !== identity
@@ -65,6 +66,7 @@ export async function listKimiCandidates(store: KimiStore, request: AgentExterna
       ...(session.title === undefined ? {} : { title: session.title }),
       ...(session.cwd === undefined ? {} : { cwd: session.cwd }),
       ...(session.createdAtMs === undefined ? {} : { createdAtMs: session.createdAtMs }),
+      ...(session.logFacts ? { logFacts: session.logFacts } : {}),
       updatedAtMs: session.updatedAtMs, ...(session.archived === undefined ? {} : { archived: session.archived }),
     };
     if (content) {

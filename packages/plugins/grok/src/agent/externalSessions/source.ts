@@ -245,6 +245,11 @@ export async function grokFile(
   return (await grokFileWithStat(root, session, name, preResolvedRoot)).path;
 }
 
+export async function statGrokLegacyLog(root: string, session: GrokSession, physicalRoot: string) {
+  const { path, info } = await grokFileWithStat(root, session, 'chat_history.jsonl', physicalRoot);
+  return { primaryPath: path, sizeBytes: Number(info.size), mtimeMs: Math.max(0, Math.trunc(Number(info.mtimeMs))) };
+}
+
 const UTF8_FATAL_DECODER = new TextDecoder('utf8', { fatal: true });
 const GROK_SUMMARY_KNOWN_FIELDS = new Set(['info', 'generated_title', 'session_summary', 'current_model_id', 'head_branch',
   'num_chat_messages', 'num_messages', 'created_at', 'updated_at', 'last_active_at']);

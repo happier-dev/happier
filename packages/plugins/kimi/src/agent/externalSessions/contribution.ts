@@ -1,9 +1,11 @@
 import { join } from 'node:path';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult,
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionFileObservation, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listKimiCandidates } from './candidates.js';
-import { decode, encode, findKimiSession, fingerprint, KimiStoreError, listKimiSessions, record, resolveKimiStore } from './source.js';
+import { decode, describeKimiLog, encode, findKimiSession, fingerprint, inspectSessionDirectory, KIMI_IO_CONCURRENCY,
+  kimiHistoryDirectory, KimiStoreError, listKimiLogSessions, listKimiSessions, readSessionIndex, record, resolveKimiStore } from './source.js';
 import { readKimiTranscript, tryReadKimiTranscriptDelta, type KimiDeltaCursorMeta, type KimiWireSnapshot } from './wireTranscript.js';
 
 function ok<T>(value: T): AgentExternalSessionsResult<T> { return { ok: true, value }; }
@@ -166,6 +168,38 @@ export const kimiExternalSessionsContribution: AgentExternalSessionsContribution
   listCandidates: request => guarded(request, async () => {
     requireLimit(request.maxItems);
     return listKimiCandidates(await resolveKimiStore(request.source, request.recordedNativeSource), request);
+  }),
+  localHistory: {
+    storage: 'files',
+    describeLogs: request => guarded(request, async () => {
+      const store = await resolveKimiStore(request.source, request.recordedNativeSource);
+      const pathsById = request.candidates.some(candidate => !candidate.paths?.length)
+        ? new Map((await listKimiLogSessions(store, request.signal)).sessions.map(session => [session.id, session.wirePath]))
+        : null;
+      const logs = await mapWithConcurrency(request.candidates, KIMI_IO_CONCURRENCY, async ({ remoteSessionId, paths }) => {
+        const path = paths?.[0] ?? pathsById?.get(remoteSessionId);
+        const log = path ? await describeKimiLog(store, remoteSessionId, path) : null;
+        return { remoteSessionId, exists: log !== null, paths: log ? [log.wirePath] : null,
+          sizeBytes: log?.info.size ?? null, subagentTranscripts: null,
+          mtimeMs: log ? Math.max(0, Math.trunc(log.info.mtimeMs)) : null };
+      }, { signal: request.signal });
+      return { logs };
+    }),
+  },
+  hydrateCandidates: request => guarded(request, async () => {
+    if (!request.candidates.some(candidate => candidate.logFacts)) return { candidates: request.candidates };
+    const store = await resolveKimiStore(request.source, request.recordedNativeSource);
+    const { index } = await readSessionIndex(store, request.signal);
+    const candidates = await mapWithConcurrency(request.candidates, KIMI_IO_CONCURRENCY, async candidate => {
+      const path = candidate.logFacts?.primaryPath;
+      if (!path) return candidate;
+      const directory = kimiHistoryDirectory(store, candidate.remoteSessionId, path);
+      const { session } = await inspectSessionDirectory(store, directory, index, request.signal);
+      if (session?.wirePath !== path) return candidate;
+      return { ...candidate, ...(session.title === undefined ? {} : { title: session.title }),
+        ...(session.cwd === undefined ? {} : { cwd: session.cwd }) };
+    }, { signal: request.signal });
+    return { candidates };
   }),
   resolveLinkIdentity: resolveIdentity,
   resolveLinkedIdentity: resolveIdentity,

@@ -290,7 +290,9 @@ describe('Oh My Pi public External Sessions contribution', () => {
     const canonicalTranscriptPath = await realpath(transcriptPath);
 
     expect(Object.keys(contribution).sort()).toEqual([
+      'hydrateCandidates',
       'listCandidates',
+      'localHistory',
       'nativeImport',
       'pageTranscript',
       'readAfterTranscript',

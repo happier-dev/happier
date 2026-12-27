@@ -1,12 +1,13 @@
 import { createExternalSessionCandidateMetadataMatcher, createExternalSessionFileObservation } from '@happier-dev/plugin-sdk/sessions/external';
 import { createHash } from 'node:crypto';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 
 import { isPluginError, isRecord } from '@happier-dev/plugin-sdk';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent, type ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createAgentExternalSessionsProducerOverflowFailure, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsFailureCode, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 
-import { discoverCopilotSessions, resolveCopilotSessionFile, resolveCopilotSource } from './source.js';
+import { discoverCopilotSessions, resolveCopilotSessionFile, resolveCopilotSource, statCopilotSessionFile } from './source.js';
 import { copilotItemText, isCopilotUnsupported, pageCopilotTranscript, readAfterCopilotTranscript, readCopilotHeader } from './transcript.js';
 
 type CandidateCursor = { v: 1; root: string; inventory: string; query: string; target: string; index: number; transcript?: string; ordinal: number; partial: boolean };
@@ -39,6 +40,11 @@ function failure(error: unknown, request: AgentExternalSessionsInvocation, missi
     : { ok: false, code: 'unavailable', retryable: true };
   if (isRecord(error) && (error.code === 'EACCES' || error.code === 'EPERM')) return { ok: false, code: 'not_authorized' };
   return { ok: false, code: 'agent_error', message: 'Copilot native history could not be read.' };
+}
+
+function isMissingCopilotLog(error: unknown): boolean {
+  return (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))
+    || (error instanceof Error && error.message === 'unavailable');
 }
 
 async function searchPage(params: { file: string; remoteSessionId: string; request: AgentExternalSessionsListCandidatesRequest; cursor: CandidateCursor; control: ExternalSessionContentSearchControl }) {
@@ -101,15 +107,32 @@ export function createCopilotExternalSessionsContribution(options: { env?: NodeJ
       try {
         const resolved = await resolveCopilotSource(request.source, readEnv());
         const inventory = await discoverCopilotSessions(resolved.root, request.signal);
-        if (!inventory.available) return { ok: false, code: 'unavailable', retryable: true };
+        if (!inventory.available && !request.logFacts) return { ok: false, code: 'unavailable', retryable: true };
         const inventoryKey = createHash('sha256').update(JSON.stringify(inventory.files)).digest('base64url');
         const query = request.searchTerm ?? '';
-        const target = request.searchTarget ?? 'metadata';
+        const target = request.logFacts ? 'localHistory' : request.searchTarget ?? 'metadata';
         const cursor: CandidateCursor = request.cursor ? decode(request.cursor)
           : { v: 1 as const, root: resolved.root, inventory: inventoryKey, query, target, index: 0, ordinal: 0, partial: false };
         if (cursor.root !== resolved.root || cursor.query !== query || cursor.target !== target || cursor.inventory !== inventoryKey) throw new Error('source_invalid');
         const candidates: AgentExternalSessionCandidate[] = [];
         const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
+        if (request.logFacts) {
+          await control.prepare(async () => {
+            while (cursor.index < inventory.entries.length && candidates.length < request.maxItems) {
+              control.checkWork();
+              const entry = inventory.entries[cursor.index++]!;
+              candidates.push({
+                remoteSessionId: entry.remoteSessionId,
+                updatedAtMs: Math.max(0, Math.trunc(entry.mtimeMs)),
+                createdAtMs: Math.max(0, Math.trunc(entry.birthtimeMs)),
+                linkData: { copilotSessionId: entry.remoteSessionId },
+                logFacts: { primaryPath: entry.file, sizeBytes: entry.size },
+              });
+            }
+            return true;
+          });
+          return bounded({ candidates, nextCursor: cursor.index < inventory.entries.length ? encode(cursor) : null }, request);
+        }
         try {
           const entries = inventory.entries;
           const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
@@ -154,6 +177,49 @@ export function createCopilotExternalSessionsContribution(options: { env?: NodeJ
         return bounded({ candidates, nextCursor,
           ...(target === 'content' ? { contentCoverage: nextCursor || cursor.partial ? 'partial' as const : 'complete' as const } : {}),
           ...(cursor.partial || nextCursor ? { searchIncomplete: true } : {}) }, request);
+      } catch (error) { return failure(error, request); }
+    },
+    localHistory: {
+      storage: 'files',
+      async describeLogs(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        try {
+          const { root } = await resolveCopilotSource(request.source, readEnv());
+          const logs = await mapWithConcurrency(request.candidates, 16, async ({ remoteSessionId }) => {
+            try {
+              const { file, info } = await statCopilotSessionFile(root, remoteSessionId);
+              return { remoteSessionId, exists: true, paths: [file], sizeBytes: info.size,
+                subagentTranscripts: null, mtimeMs: Math.max(0, Math.trunc(info.mtimeMs)) };
+            } catch (error) {
+              if (!isMissingCopilotLog(error)) throw error;
+              return { remoteSessionId, exists: false, paths: null, sizeBytes: null, subagentTranscripts: null, mtimeMs: null };
+            }
+          }, { signal: request.signal });
+          return bounded({ logs }, request);
+        } catch (error) { return failure(error, request); }
+      },
+    },
+    async hydrateCandidates(request) {
+      const stopped = getAgentExternalSessionsInvocationFailure(request);
+      if (stopped) return stopped;
+      if (!request.candidates.some(candidate => candidate.logFacts)) return bounded({ candidates: request.candidates }, request);
+      try {
+        const { root } = await resolveCopilotSource(request.source, readEnv());
+        const candidates = await mapWithConcurrency(request.candidates, 16, async candidate => {
+          if (!candidate.logFacts) return candidate;
+          const { remoteSessionId } = candidate;
+          try {
+            const { file, info } = await statCopilotSessionFile(root, remoteSessionId);
+            const header = await readCopilotHeader(file, remoteSessionId, request.signal, info.size, undefined, true);
+            if (!header.supported) return candidate;
+            return { ...candidate, ...(header.title ? { title: header.title } : {}), ...(header.cwd ? { cwd: header.cwd } : {}) };
+          } catch (error) {
+            if (isMissingCopilotLog(error)) return candidate;
+            throw error;
+          }
+        }, { signal: request.signal });
+        return bounded({ candidates }, request);
       } catch (error) { return failure(error, request); }
     },
     resolveLinkIdentity: resolveIdentity,

@@ -1,10 +1,13 @@
-import { buildQualifiedPluginContributionKey, isPluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isPluginError, isRecord } from '@happier-dev/plugin-sdk';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 import {
   createExternalSessionContentSearchControl,
   discoverAgentAccountingJsonlSource,
+  parseSessionIdFromFileName,
   searchExternalSessionContent,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import {
@@ -14,6 +17,7 @@ import {
   createExternalSessionNonTranscriptDiagnostic,
   NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE,
   getAgentExternalSessionsInvocationFailure as invocationFailure,
+  isAgentExternalSessionsResultWithinByteBudget,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
   AgentExternalSessionCandidate,
@@ -30,13 +34,15 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
+  inspectCandidateFile,
   listOhMyPiSessionCandidates,
+  OH_MY_PI_IO_CONCURRENCY,
   OhMyPiCandidateInvalidCursorError,
   OhMyPiCandidateResultBudgetTooSmallError,
   OhMyPiCandidateSourceChangedError,
   type OhMyPiExternalSessionCandidate,
 } from './candidates.js';
-import { resolveOhMyPiSessionFile, resolveOhMyPiSessionsRoot } from './files.js';
+import { authorizeOhMyPiSessionFile, resolveOhMyPiSessionFile, resolveOhMyPiSessionsRoot } from './files.js';
 import { importClaudeSessionIntoOhMyPi, ohMyPiNativeImportFormat } from './importClaudeSession.js';
 import {
   OhMyPiExternalSessionIncompleteBranchError,
@@ -359,6 +365,7 @@ function mapCandidate(candidate: Readonly<{
   archived?: boolean;
   details?: unknown;
   match?: AgentExternalSessionCandidate['match'];
+  logFacts?: AgentExternalSessionCandidate['logFacts'];
 }>): AgentExternalSessionCandidate {
   const details = isPlainObject(candidate.details) ? candidate.details : null;
   const sessionFilePath = typeof details?.sessionFilePath === 'string'
@@ -374,6 +381,7 @@ function mapCandidate(candidate: Readonly<{
     ...(candidate.archived !== undefined ? { archived: candidate.archived } : {}),
     ...(sessionFilePath ? { linkData: { sessionFilePath } } : {}),
     ...(candidate.match ? { match: candidate.match } : {}),
+    ...(candidate.logFacts ? { logFacts: candidate.logFacts } : {}),
   };
 }
 
@@ -514,6 +522,61 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
   const readEnv = () => params.env ?? process.env;
 
   const contribution: AgentExternalSessionsContribution = {
+    localHistory: {
+      storage: 'files',
+      async describeLogs(request) {
+        const stopped = invocationFailure(request);
+        if (stopped) return stopped;
+        const env = readEnv();
+        const validation = validateSource({ source: request.source, env });
+        if (!validation.ok) return validation;
+        const sessionsRoot = await resolveOhMyPiSessionsRoot({ source: validation.value.legacySource, env });
+        const logs = await mapWithConcurrency(request.candidates, OH_MY_PI_IO_CONCURRENCY, async candidate => {
+          const { remoteSessionId, paths, linkData } = candidate;
+          const path = typeof linkData?.sessionFilePath === 'string' ? linkData.sessionFilePath
+            : paths?.find(path => parseSessionIdFromFileName(path) === remoteSessionId);
+          const file = path && parseSessionIdFromFileName(path) === remoteSessionId
+            ? await authorizeOhMyPiSessionFile(sessionsRoot, path) : null;
+          return {
+            remoteSessionId, exists: Boolean(file), sizeBytes: file ? file.metadata.size : null,
+            subagentTranscripts: null, paths: file ? [file.path] : null, mtimeMs: file ? Math.trunc(file.metadata.mtimeMs) : null,
+          };
+        }, { signal: request.signal });
+        const result = ok({ logs });
+        return invocationFailure(request) ?? (isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
+          ? result : failed('agent_error', 'Oh My Pi log facts exceed the caller byte allowance.'));
+      },
+    },
+    async hydrateCandidates(request) {
+      const stopped = invocationFailure(request);
+      if (stopped) return stopped;
+      if (!request.candidates.some(candidate => candidate.logFacts)) return ok({ candidates: request.candidates });
+      const env = readEnv();
+      const validation = validateSource({ source: request.source, env });
+      if (!validation.ok) return validation;
+      const source = validation.value.legacySource;
+      const sessionsRoot = await resolveOhMyPiSessionsRoot({ source, env });
+      const agentDir = resolveOhMyPiAgentDir({ source, env });
+      const candidates = await mapWithConcurrency(request.candidates, OH_MY_PI_IO_CONCURRENCY, async candidate => {
+        const path = candidate.logFacts?.primaryPath;
+        if (!path) return candidate;
+        const file = await authorizeOhMyPiSessionFile(sessionsRoot, path);
+        if (!file) return candidate;
+        try {
+          const inspected = await inspectCandidateFile({ filePath: file.path, sessionRoot: dirname(file.path), agentDir, env });
+          if (!inspected || inspected.remoteSessionId !== candidate.remoteSessionId) return candidate;
+          const { title, cwd } = mapCandidate(inspected);
+          return { ...candidate, ...(title ? { title } : {}), ...(cwd ? { cwd } : {}) };
+        } catch (error) {
+          request.signal.throwIfAborted();
+          if (error instanceof OhMyPiCandidateSourceChangedError || (isRecord(error) && error.code === 'ENOENT')) return candidate;
+          throw error;
+        }
+      }, { signal: request.signal });
+      const result = ok({ candidates });
+      return invocationFailure(request) ?? (isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
+        ? result : failed('agent_error', 'Oh My Pi candidate result exceeds the caller byte allowance.'));
+    },
     nativeImport: {
       async importSession(request) {
         if (buildQualifiedPluginContributionKey(request.sourceAgent) !== buildQualifiedPluginContributionKey(ohMyPiNativeImportFormat.agent)) {
@@ -558,7 +621,7 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
       const env = readEnv();
       const validation = validateSource({ source: request.source, env });
       if (!validation.ok) return validation;
-      const contentSearch = request.searchTarget === 'content';
+      const contentSearch = !request.logFacts && request.searchTarget === 'content';
       const query = request.searchTerm ?? '';
       const sourceKey = JSON.stringify(validation.value.publicSource);
       let contentProgress: OhMyPiContentSearchProgress | null = null;
@@ -591,6 +654,7 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
           env,
           cursor,
           limit: request.maxItems,
+          logFacts: request.logFacts,
           searchTerm: request.searchTerm,
           ...(request.updatedAfterMs === undefined ? {} : { updatedAfterMs: request.updatedAfterMs }),
           signal: request.signal,

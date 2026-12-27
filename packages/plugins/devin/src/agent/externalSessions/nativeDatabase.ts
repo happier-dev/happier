@@ -79,15 +79,25 @@ export async function readDevinStoreStamp(path: string): Promise<string | null> 
 /** Vendor paths are byte sources only. SQLite, including its SHM/read marks,
  * sees exclusively this operation's private disposable copy (X6 18:10).
  * No immutable URI or existence-selected vendor open is permitted. */
-export async function withDevinDatabase<T>(path: string, signal: AbortSignal, read: (db: SqliteDatabaseSync, walPresent: boolean) => T | Promise<T>): Promise<T> {
+export async function withDevinDatabase<T>(
+  path: string,
+  signal: AbortSignal,
+  read: (db: SqliteDatabaseSync, walPresent: boolean) => T | Promise<T>,
+  whenMissing?: () => T,
+): Promise<T> {
   signal.throwIfAborted();
   const directory = await createHappierTempDir({ purpose: 'happier-devin-read' });
   let db: SqliteDatabaseSync | undefined;
   try {
-    const info = await lstat(path);
-    if (!info.isFile() || info.isSymbolicLink()) throw new DevinSourceError('source_invalid', 'Devin database must be a regular admitted file.');
     const copy = join(directory, 'sessions.db');
-    await copyFile(path, copy);
+    try {
+      const info = await lstat(path);
+      if (!info.isFile() || info.isSymbolicLink()) throw new DevinSourceError('source_invalid', 'Devin database must be a regular admitted file.');
+      await copyFile(path, copy);
+    } catch (error) {
+      if (whenMissing && isRecord(error) && error.code === 'ENOENT') return whenMissing();
+      throw error;
+    }
     signal.throwIfAborted();
     let walPresent = false;
     try {

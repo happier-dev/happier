@@ -2,8 +2,8 @@ import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative } from 'node:path';
-import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import type { AgentExternalSessionCandidate, AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 import { resolveKimiConfiguredHome } from '../connectedAccount.js';
 import { resolveKimiSessionDirectory } from '../sessionDirectory.js';
 
@@ -54,6 +54,7 @@ export async function resolveKimiStore(source: AgentExternalSessionSource, recor
 export type KimiSession = Readonly<{
   id: string; directory: string; statePath: string; wirePath: string;
   title?: string; cwd?: string; createdAtMs?: number; updatedAtMs: number; archived?: boolean;
+  logFacts?: AgentExternalSessionCandidate['logFacts'];
 }>;
 async function directories(path: string, signal: AbortSignal): Promise<string[]> {
   signal.throwIfAborted();
@@ -63,7 +64,7 @@ async function directories(path: string, signal: AbortSignal): Promise<string[]>
 
 type IndexEntry = Readonly<{ directory: string; cwd: string }>;
 
-async function readSessionIndex(store: KimiStore, signal: AbortSignal): Promise<Readonly<{
+export async function readSessionIndex(store: KimiStore, signal: AbortSignal): Promise<Readonly<{
   index: Map<string, IndexEntry>; file?: string; partial: boolean;
 }>> {
   const index = new Map<string, IndexEntry>();
@@ -87,7 +88,7 @@ async function readSessionIndex(store: KimiStore, signal: AbortSignal): Promise<
   return { index, ...(file ? { file } : {}), partial };
 }
 
-async function inspectSessionDirectory(
+export async function inspectSessionDirectory(
   store: KimiStore,
   directory: string,
   index: ReadonlyMap<string, IndexEntry>,
@@ -106,7 +107,7 @@ async function inspectSessionDirectory(
     if (mains.length !== 1) return { session: null, files, partial: true };
     const agentId = mains[0]![0];
     if (!agentId || /[\\/]/.test(agentId) || agentId === '.' || agentId === '..') return { session: null, files, partial: true };
-    const wirePath = await admittedPath(sessionDir, join(sessionDir, 'agents', agentId, 'wire.jsonl'));
+    const wirePath = await admittedPath(sessionDir, kimiWirePath(sessionDir, agentId));
     files.push(wirePath);
     const info = await stat(wirePath);
     if (!info.isFile()) return { session: null, files, partial: true };
@@ -131,6 +132,55 @@ async function inspectSessionDirectory(
   }
 }
 
+function kimiWirePath(directory: string, agentId = 'main'): string {
+  return join(directory, 'agents', agentId, 'wire.jsonl');
+}
+
+async function listKimiSessionDirectories(store: KimiStore, signal: AbortSignal): Promise<string[]> {
+  const workDirs = await directories(join(store.root, 'sessions'), signal);
+  const perWorkDir = await mapWithConcurrency(workDirs, KIMI_IO_CONCURRENCY, workDir => directories(workDir, signal), { signal });
+  return perWorkDir.flat();
+}
+
+async function statKimiMainWire(store: KimiStore, directory: string) {
+  const wirePath = kimiWirePath(directory);
+  try {
+    if (await admittedPath(store.root, wirePath) !== wirePath) throw new KimiStoreError('source_invalid');
+    const info = await stat(wirePath);
+    return info.isFile() ? { wirePath, info } : null;
+  } catch (error) {
+    if (record(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+    throw error;
+  }
+}
+
+export function kimiHistoryDirectory(store: KimiStore, id: string, wirePath: string): string {
+  const directory = dirname(dirname(dirname(wirePath)));
+  if (!id || id === '.' || id === '..' || /[\\/]/u.test(id) || !isAbsolute(wirePath)
+    || kimiWirePath(directory) !== wirePath || resolveKimiSessionDirectory(store.root, directory, id) !== directory) {
+    throw new KimiStoreError('source_invalid');
+  }
+  return directory;
+}
+
+export async function listKimiLogSessions(store: KimiStore, signal: AbortSignal): Promise<Readonly<{ sessions: KimiSession[]; partial: false }>> {
+  const sessionDirs = await listKimiSessionDirectories(store, signal);
+  const sessions = await mapWithConcurrency(sessionDirs, KIMI_IO_CONCURRENCY, async directory => {
+    const log = await statKimiMainWire(store, directory);
+    if (!log) return null;
+    return {
+      id: basename(directory), directory, statePath: join(directory, 'state.json'), wirePath: log.wirePath,
+      updatedAtMs: Math.max(0, Math.trunc(log.info.mtimeMs)),
+      logFacts: { primaryPath: log.wirePath, sizeBytes: log.info.size },
+    } satisfies KimiSession;
+  }, { signal });
+  return { sessions: sessions.filter(session => session !== null).sort((a, b) => a.id.localeCompare(b.id)), partial: false };
+}
+
+export async function describeKimiLog(store: KimiStore, id: string, wirePath: string) {
+  return statKimiMainWire(store, kimiHistoryDirectory(store, id, wirePath));
+}
+
 /** State/index joins are invocation-local. Neither embedded homedir nor index paths grant reads. */
 export async function listKimiSessions(store: KimiStore, signal: AbortSignal): Promise<Readonly<{
   sessions: KimiSession[]; files: string[]; partial: boolean;
@@ -139,9 +189,7 @@ export async function listKimiSessions(store: KimiStore, signal: AbortSignal): P
   const { index, file: indexFile, partial: indexPartial } = await readSessionIndex(store, signal);
   if (indexFile) files.add(indexFile);
   let partial = indexPartial;
-  const workDirs = await directories(join(store.root, 'sessions'), signal);
-  const perWorkDir = await mapWithConcurrency(workDirs, KIMI_IO_CONCURRENCY, workDir => directories(workDir, signal), { signal: signal });
-  const sessionDirs = perWorkDir.flat();
+  const sessionDirs = await listKimiSessionDirectories(store, signal);
   const inspected = await mapWithConcurrency(sessionDirs, KIMI_IO_CONCURRENCY, directory =>
     inspectSessionDirectory(store, directory, index, signal), { signal: signal });
   const sessions: KimiSession[] = [];
@@ -161,7 +209,7 @@ export async function findKimiSession(store: KimiStore, id: string, signal: Abor
     if (!inside(store.root, recorded) || resolveKimiSessionDirectory(store.root, recorded, id) !== recorded) {
       throw new KimiStoreError('source_invalid');
     }
-    const expectedWire = join(recorded, 'agents', 'main', 'wire.jsonl');
+    const expectedWire = kimiWirePath(recorded);
     try {
       if (await admittedPath(store.root, recorded) !== recorded || await admittedPath(recorded, expectedWire) !== expectedWire) {
         throw new KimiStoreError('source_invalid');

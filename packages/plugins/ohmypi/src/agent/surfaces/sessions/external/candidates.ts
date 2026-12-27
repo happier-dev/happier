@@ -8,6 +8,7 @@ import { basename, join } from 'node:path';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import {
   parseDefaultSessionHeader,
+  parseSessionIdFromFileName,
   scanJsonlSessionFile,
   ExternalSessionContentSearchYield,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -33,6 +34,7 @@ export type OhMyPiExternalSessionCandidate = Readonly<{
   createdAtMs?: number;
   activity?: ReturnType<typeof deriveExternalSessionActivity>;
   match?: AgentExternalSessionCandidate['match'];
+  logFacts?: AgentExternalSessionCandidate['logFacts'];
   details: Readonly<{
     workingDirectory: string | null;
     agentDir: string;
@@ -54,7 +56,7 @@ export type OhMyPiCandidateResultBudget = Readonly<{
   ): boolean;
 }>;
 
-const OH_MY_PI_IO_CONCURRENCY = 16;
+export const OH_MY_PI_IO_CONCURRENCY = 16;
 const OH_MY_PI_ACTIVITY_FAST_TAIL_BYTES = 8 * 1024;
 const OH_MY_PI_ACTIVITY_FALLBACK_TAIL_BYTES = 256 * 1024;
 const OH_MY_PI_ACTIVITY_HEAD_BYTES = 64 * 1024;
@@ -362,7 +364,7 @@ function sameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
     && left.size === right.size;
 }
 
-async function inspectCandidateFile(params: Readonly<{
+export async function inspectCandidateFile(params: Readonly<{
   filePath: string;
   sessionRoot: string;
   agentDir: string;
@@ -428,7 +430,11 @@ function searchIncomplete(searchTerm: string, hasMore: boolean): true | undefine
 async function listOhMyPiSessionActivity(params: Readonly<{
   sessionsRoot: string;
   signal?: AbortSignal;
-}>): Promise<readonly Readonly<{ remoteSessionId: string; updatedAtMs: number; filePath: string; sessionRoot: string }>[]> {
+  logFacts?: boolean;
+}>): Promise<readonly Readonly<{
+  remoteSessionId: string; updatedAtMs: number; filePath: string; sessionRoot: string;
+  logFacts?: AgentExternalSessionCandidate['logFacts'];
+}>[]> {
   const roots = await readdir(params.sessionsRoot, { withFileTypes: true });
   const workspaceDirs = roots.filter((root) => root.isDirectory() && !root.isSymbolicLink());
   const fileLists = await mapWithConcurrency(workspaceDirs, OH_MY_PI_IO_CONCURRENCY, async (root) => {
@@ -445,12 +451,25 @@ async function listOhMyPiSessionActivity(params: Readonly<{
   const pendingFiles = fileLists.flat();
   const resolved = await mapWithConcurrency(pendingFiles, OH_MY_PI_IO_CONCURRENCY, async (item) => {
     params.signal?.throwIfAborted();
+    if (params.logFacts) {
+      const remoteSessionId = parseSessionIdFromFileName(item.filePath);
+      if (!remoteSessionId) return null;
+      const metadata = await lstat(item.filePath).catch((error: unknown) => {
+        if (isRecord(error) && error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!metadata?.isFile()) return null;
+      return {
+        ...item, remoteSessionId, updatedAtMs: Math.trunc(metadata.mtimeMs),
+        logFacts: { primaryPath: item.filePath, sizeBytes: metadata.size },
+      };
+    }
     const updatedAtMs = await readOhMyPiSessionLastActivityMs(item.filePath);
     if (updatedAtMs === null) return null;
     return { remoteSessionId: item.remoteSessionId, updatedAtMs, filePath: item.filePath, sessionRoot: item.sessionRoot };
   });
   params.signal?.throwIfAborted();
-  return resolved.filter((row): row is Readonly<{ remoteSessionId: string; updatedAtMs: number; filePath: string; sessionRoot: string }> => row !== null);
+  return resolved.filter((row): row is NonNullable<typeof row> => row !== null);
 }
 
 function withoutTitle(candidate: OhMyPiExternalSessionCandidate): OhMyPiExternalSessionCandidate {
@@ -466,6 +485,7 @@ async function listOhMyPiSessionCandidatesByActivity(params: Readonly<{
   limit: number;
   updatedAfterMs?: number;
   signal?: AbortSignal;
+  logFacts?: boolean;
   resultBudget?: OhMyPiCandidateResultBudget;
 }>): Promise<Readonly<{ candidates: OhMyPiExternalSessionCandidate[]; nextCursor: string | null }>> {
   const decoded = params.cursor ? decodeActivityCursor(params.cursor) : null;
@@ -479,7 +499,7 @@ async function listOhMyPiSessionCandidatesByActivity(params: Readonly<{
     return { candidates: [], nextCursor: null };
   }
   const updatedAfterMs = params.updatedAfterMs;
-  const entries = (await listOhMyPiSessionActivity({ sessionsRoot: params.sessionsRoot, signal: params.signal }))
+  const entries = (await listOhMyPiSessionActivity({ sessionsRoot: params.sessionsRoot, signal: params.signal, logFacts: params.logFacts }))
     .filter((entry) => updatedAfterMs === undefined || entry.updatedAtMs >= updatedAfterMs);
   try {
     const page = await pageExternalSessionCandidatesByActivity({
@@ -488,6 +508,10 @@ async function listOhMyPiSessionCandidatesByActivity(params: Readonly<{
       limit: params.limit,
       ...(params.signal ? { signal: params.signal } : {}),
       readRows: async (rows) => await mapWithConcurrency(rows, OH_MY_PI_IO_CONCURRENCY, async (row) => {
+        if (row.logFacts) return {
+          remoteSessionId: row.remoteSessionId, updatedAtMs: row.updatedAtMs, logFacts: row.logFacts,
+          details: { workingDirectory: null, agentDir: params.agentDir, sessionFilePath: row.filePath },
+        };
         const candidate = await inspectCandidateFile({
           filePath: row.filePath,
           sessionRoot: row.sessionRoot,
@@ -548,6 +572,7 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
   signal?: AbortSignal;
   resultBudget?: OhMyPiCandidateResultBudget;
   searchCandidate?: (candidate: OhMyPiExternalSessionCandidate) => Promise<OhMyPiExternalSessionCandidate | null>;
+  logFacts?: boolean;
 }>): Promise<Readonly<{
   candidates: OhMyPiExternalSessionCandidate[];
   nextCursor: string | null;
@@ -561,13 +586,14 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
     ? params.searchCandidate ? params.searchTerm : params.searchTerm.trim().toLowerCase()
     : '';
   const limit = Math.max(1, Math.trunc(params.limit));
-  if (!searchTerm && !params.searchCandidate) {
+  if (params.logFacts || (!searchTerm && !params.searchCandidate)) {
     return await listOhMyPiSessionCandidatesByActivity({
       sessionsRoot,
       agentDir,
       env,
       ...(params.cursor ? { cursor: params.cursor } : {}),
       limit,
+      logFacts: params.logFacts,
       ...(params.updatedAfterMs === undefined ? {} : { updatedAfterMs: params.updatedAfterMs }),
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.resultBudget ? { resultBudget: params.resultBudget } : {}),

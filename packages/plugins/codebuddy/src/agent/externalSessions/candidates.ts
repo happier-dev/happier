@@ -45,9 +45,13 @@ function visibleText(item: Awaited<ReturnType<typeof pageCodeBuddyTranscript>>['
   return null;
 }
 export async function listCodeBuddyCandidates(request: AgentExternalSessionsListCandidatesRequest, env: NodeJS.ProcessEnv): Promise<AgentExternalSessionsListCandidatesResult> {
-  const resolved = await resolveCodeBuddySource(request.source, env);
+  const resolved = await resolveCodeBuddySource(request.source, env).catch((error: unknown) => {
+    if (request.logFacts && error instanceof CodeBuddySourceError && error.code === 'source_unavailable') return null;
+    throw error;
+  });
+  if (!resolved) return { candidates: [], nextCursor: null };
   const query = request.searchTerm ?? '';
-  const target = request.searchTarget ?? 'metadata';
+  const target = request.logFacts ? 'localHistory' : request.searchTarget ?? 'metadata';
   const prior = request.cursor ? decode(request.cursor) : null;
   if (prior && (prior.root !== resolved.root || prior.query !== query || prior.target !== target)) throw new CodeBuddySourceError('invalid_request', 'CodeBuddy cursor does not match this source and query.');
   const files = (await discoverCodeBuddyFiles(resolved.root, request.signal)).files;
@@ -71,19 +75,28 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
       }
       const batch = remaining.slice(batchStart, batchStart + METADATA_BATCH_SIZE);
       const batchData = await Promise.all(batch.map(async file => {
-        const info = await stat(file);
-        const meta = await readCodeBuddyMetadata(file, request.signal, info.size);
+        const info = await stat(file).catch((error: unknown) => {
+          if (request.logFacts && isRecord(error) && error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (!info) return { file, info, meta: null };
+        const meta = request.logFacts ? null : await readCodeBuddyMetadata(file, request.signal, info.size);
         return { file, info, meta };
       }));
       let reachedLimit = false;
       for (let i = 0; i < batchData.length; i += 1) {
         const { file, info, meta } = batchData[i]!;
+        if (!info) {
+          after = file;
+          continue;
+        }
         const candidate: AgentExternalSessionCandidate = {
           remoteSessionId: basename(file, '.jsonl'),
           updatedAtMs: Math.max(0, Math.trunc(info.mtimeMs)),
           linkData: { sessionFile: file },
-          ...(meta.title ? { title: meta.title } : {}),
-          ...(meta.cwd ? { cwd: meta.cwd } : {}),
+          ...(request.logFacts ? { logFacts: { primaryPath: file, sizeBytes: info.size } } : {}),
+          ...(meta?.title ? { title: meta.title } : {}),
+          ...(meta?.cwd ? { cwd: meta.cwd } : {}),
         };
         if (!matchesMetadata(candidate.title ?? '', candidate.remoteSessionId)) {
           after = file;

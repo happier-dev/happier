@@ -69,7 +69,9 @@ describe('OhMyPi plugin activation', () => {
       },
     }));
     expect(Object.keys(agent?.externalSessions ?? {}).sort()).toEqual([
+      'hydrateCandidates',
       'listCandidates',
+      'localHistory',
       'nativeImport',
       'pageTranscript',
       'readAfterTranscript',

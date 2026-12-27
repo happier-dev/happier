@@ -1,6 +1,7 @@
 import { open, stat, type FileHandle } from 'node:fs/promises';
 
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
 import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsInvocation, AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
@@ -70,16 +71,29 @@ function scannerFs(lazy: LazyFileHandle, signal: AbortSignal, size: number) {
   };
 }
 
-export async function readCopilotHeader(file: string, session: string, signal: AbortSignal, size?: number, sharedHandle?: LazyFileHandle) {
+export async function readCopilotHeader(file: string, session: string, signal: AbortSignal, size?: number, sharedHandle?: LazyFileHandle, includeTitle = false) {
   const fileSize = size ?? Number((await stat(file)).size);
   const lazy = sharedHandle ?? createLazyFileHandle(file, signal);
   try {
-    const page = await readJsonlFileForward({ filePath: file, offsetBytes: 0, maxItems: 1,
-      maxBytes: Math.max(1, Math.min(fileSize, 64 * 1024)), maxOversizeLineBytes: Math.max(1, fileSize),
+    const headerBytes = Math.max(1, Math.min(fileSize, 64 * 1024));
+    const page = await readJsonlFileForward({ filePath: file, offsetBytes: 0, maxItems: includeTitle ? headerBytes : 1,
+      maxBytes: headerBytes, maxOversizeLineBytes: Math.max(1, fileSize),
       fileSystem: scannerFs(lazy, signal, fileSize), includeMalformedRecords: true });
     const header = page.items[0]?.value;
     const data = isRecord(header) && isRecord(header.data) ? header.data : null;
-    return { supported: isRecord(header) && header.type === 'session.start' && data?.version === 1 && data.sessionId === session,
+    const supported = isRecord(header) && header.type === 'session.start' && data?.version === 1 && data.sessionId === session;
+    let title: string | undefined;
+    if (includeTitle && supported) {
+      // Only use prompts in the same header window. Selected-page display does not scan the rest of the log.
+      for (const line of page.items) {
+        if (!isRecord(line.value) || line.value.type !== 'user.message') continue;
+        const item = projectCopilotEvent(line.value, line.startOffsetBytes, supported);
+        const prompt = item?.messageRole === 'user' ? copilotItemText(item) : null;
+        if (prompt) title = projectExternalSessionCandidateTitle(prompt, { source: 'prompt' }).trim();
+        if (title) break;
+      }
+    }
+    return { supported, ...(title ? { title } : {}),
       ...(isRecord(data?.context) && typeof data.context.cwd === 'string' ? { cwd: data.context.cwd } : {}) };
   } finally {
     if (!sharedHandle) await lazy.close();

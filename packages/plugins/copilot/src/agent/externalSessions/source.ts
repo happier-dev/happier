@@ -80,11 +80,20 @@ export async function discoverCopilotSessions(root: string, signal: AbortSignal)
 }
 
 export async function resolveCopilotSessionFile(root: string, remoteSessionId: string) {
+  return (await statCopilotSessionFile(root, remoteSessionId)).file;
+}
+
+export async function statCopilotSessionFile(root: string, remoteSessionId: string) {
   if (!remoteSessionId || remoteSessionId === '.' || remoteSessionId === '..' || /[\\/\0]/u.test(remoteSessionId)) {
     throw new Error('source_invalid');
   }
-  const physicalRoot = await realpath(root).catch(() => { throw new Error('unavailable'); });
+  const physicalRoot = await realpath(root).catch((error: unknown) => {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') throw new Error('unavailable');
+    throw error;
+  });
   const file = await realpath(join(physicalRoot, remoteSessionId, 'events.jsonl'));
-  if (!isCanonicalAbsolutePathInsideRoot(physicalRoot, file) || !(await stat(file)).isFile()) throw new Error('source_invalid');
-  return file;
+  if (!isCanonicalAbsolutePathInsideRoot(physicalRoot, file)) throw new Error('source_invalid');
+  const info = await stat(file);
+  if (!info.isFile()) throw new Error('source_invalid');
+  return { file, info };
 }

@@ -45,6 +45,7 @@ import {
   authorizeAntigravityConversationTranscriptFile,
   isSafeAntigravityConversationId,
   listAntigravityConversationActivity,
+  readAntigravityConversationFacts,
   pageAntigravityConversationCandidates,
   resolveAntigravityBrainDir,
   resolveAntigravityConversationCandidate,
@@ -427,7 +428,7 @@ async function listAntigravityCandidatesByActivity(params: Readonly<{
     return failed('invalid_request', 'Invalid Antigravity candidate cursor.');
   }
   const updatedAfterMs = request.updatedAfterMs;
-  const entries = (await listAntigravityConversationActivity({ brainDir: params.brainDir, signal: request.signal }))
+  const entries = (await listAntigravityConversationActivity({ brainDir: params.brainDir, signal: request.signal, logFacts: request.logFacts }))
     .filter((entry) => updatedAfterMs === undefined || entry.updatedAtMs >= updatedAfterMs);
   let page;
   try {
@@ -437,6 +438,10 @@ async function listAntigravityCandidatesByActivity(params: Readonly<{
       limit: request.maxItems,
       signal: request.signal,
       readRows: async (rows) => await Promise.all(rows.map(async (row) => {
+        if (row.facts) return {
+          ...toCandidate(row.facts),
+          logFacts: { primaryPath: row.facts.transcriptPath, sizeBytes: row.facts.sizeBytes },
+        };
         const candidate = await resolveAntigravityConversationCandidate({
           brainDir: params.brainDir,
           conversationId: row.remoteSessionId,
@@ -1037,6 +1042,40 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
   const readEnv = () => params.env ?? process.env;
 
   return Object.freeze({
+    localHistory: {
+      storage: 'files',
+      async describeLogs(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const validation = await validateSource({ source: request.source, env: readEnv() });
+        if (!validation.ok) return boundedResult(request, validation);
+        const { brainDir } = validation.value;
+        const logs = await Promise.all(request.candidates.map(async ({ remoteSessionId }) => {
+          const facts = await readAntigravityConversationFacts({ brainDir, canonicalBrainDir: brainDir, conversationId: remoteSessionId });
+          return {
+            remoteSessionId, exists: facts !== null, sizeBytes: facts?.sizeBytes ?? null, subagentTranscripts: null,
+            paths: facts ? [facts.transcriptPath] : null, mtimeMs: facts?.updatedAtMs ?? null,
+          };
+        }));
+        return getAgentExternalSessionsInvocationFailure(request) ?? boundedResult(request, ok({ logs }));
+      },
+    },
+    async hydrateCandidates(request) {
+      const stopped = getAgentExternalSessionsInvocationFailure(request);
+      if (stopped) return stopped;
+      if (!request.candidates.some(candidate => candidate.logFacts)) return boundedResult(request, ok({ candidates: request.candidates }));
+      const validation = await validateSource({ source: request.source, env: readEnv() });
+      if (!validation.ok) return boundedResult(request, validation);
+      const { brainDir } = validation.value;
+      const candidates = await Promise.all(request.candidates.map(async candidate => {
+        if (!candidate.logFacts) return candidate;
+        const enriched = await resolveAntigravityConversationCandidate({
+          brainDir, canonicalBrainDir: brainDir, conversationId: candidate.remoteSessionId,
+        });
+        return enriched?.title ? { ...candidate, title: enriched.title } : candidate;
+      }));
+      return getAgentExternalSessionsInvocationFailure(request) ?? boundedResult(request, ok({ candidates }));
+    },
     async resolveSource(request) {
       const stopped = getAgentExternalSessionsInvocationFailure(request);
       if (stopped) return stopped;
@@ -1059,8 +1098,8 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       if (!Number.isFinite(request.maxItems) || request.maxItems < 1) return failed('invalid_request');
       const validation = await validateSource({ source: request.source, env: readEnv() });
       if (!validation.ok) return boundedResult(request, validation);
-      const contentSearch = request.searchTarget === 'content';
-      const searchTerm = contentSearch ? request.searchTerm ?? '' : request.searchTerm?.trim().toLowerCase() ?? '';
+      const contentSearch = !request.logFacts && request.searchTarget === 'content';
+      const searchTerm = request.logFacts ? '' : contentSearch ? request.searchTerm ?? '' : request.searchTerm?.trim().toLowerCase() ?? '';
       if (contentSearch && !searchTerm) return failed('invalid_request', 'Content search requires a query.');
       const fullSearch = searchTerm.length > 0 && (request.searchMode === 'full' || contentSearch);
       const fullSearchCursor = fullSearch && request.cursor

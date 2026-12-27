@@ -1,4 +1,5 @@
 import type { BigIntStats } from 'node:fs';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { lstat, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createExternalSessionFileObservation, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
@@ -6,13 +7,13 @@ import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation
 import { computeFileAppendWitness, verifyFileAppendWitness } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import {
   findGrokHostSession, grokHostWatchFiles, isMissingGrokStore, listGrokHostSessions, pageGrokHostTranscript,
-  readAfterGrokHostTranscript, readGrokHostCursor, readGrokHostSummary, resolveGrokHostDatabase,
+  readAfterGrokHostTranscript, readGrokHostCursor, readGrokHostSummary, resolveGrokHostDatabase, statGrokHostLog,
 } from './agentHostStore.js';
 import { listGrokCandidates } from './candidates.js';
 import {
   decode, discoverGrokAccountingSource, encode, fingerprint, findGrokSession,
   grokFailureCode, GrokSourceError, readGrokSummary, resolveGrokTranscriptLocation,
-  resolveGrokSessionByRelDir, resolvePhysicalGrokRoot,
+  resolveGrokSessionByRelDir, resolvePhysicalGrokRoot, GROK_IO_CONCURRENCY, statGrokLegacyLog,
 } from './source.js';
 import {
   grokFileIdentity, grokFileSnapshot, grokPrefix,
@@ -97,6 +98,21 @@ async function guarded<T>(request: AgentExternalSessionsInvocation, operation: (
     return getAgentExternalSessionsInvocationFailure(request) ?? { ok: false, code: grokFailureCode(error), message: 'Grok native history is unavailable or unsupported.' };
   }
 }
+function isMissingGrokLog(error: unknown): boolean {
+  return isMissingGrokStore(error) || (error instanceof GrokSourceError && error.code === 'candidate_not_found');
+}
+
+async function locateGrokHistory(root: string, hostOnly: boolean, id: string, signal: AbortSignal, relDir: unknown) {
+  const host = await findGrokHostSession(root, id, signal);
+  if (host) return { kind: 'host' as const, session: host };
+  if (hostOnly) throw new GrokSourceError('candidate_not_found');
+  const physicalRoot = await resolvePhysicalGrokRoot(root);
+  const session = typeof relDir === 'string'
+    ? await resolveGrokSessionByRelDir(root, physicalRoot, id, relDir, signal)
+    : await findGrokSession(root, id, signal, physicalRoot);
+  return { kind: 'legacy' as const, session, physicalRoot };
+}
+
 function validateMaxItems(value: number): void { if (!Number.isSafeInteger(value) || value < 1) throw new GrokSourceError('invalid_request'); }
 
 function sampleCursorV2(root: string, id: string, sessionRelDir: string, identity: string, size: number, mtimeNs: string, ctimeNs: string): string {
@@ -143,6 +159,43 @@ export function createGrokExternalSessionsContribution(env: () => NodeJS.Process
       } };
     }),
     listCandidates: request => guarded(request, async () => { validateMaxItems(request.maxItems); return listGrokCandidates(resolveGrokTranscriptLocation(request.source, env()).root, request); }),
+    localHistory: {
+      storage: 'files',
+      describeLogs: request => guarded(request, async () => {
+        const { root, hostOnly } = resolveGrokTranscriptLocation(request.source, env(), request.recordedNativeSource);
+        const logs = await mapWithConcurrency(request.candidates, GROK_IO_CONCURRENCY, async ({ remoteSessionId, linkData }) => {
+          try {
+            const located = await locateGrokHistory(root, hostOnly, remoteSessionId, request.signal, linkData?.grokSessionRelDir);
+            const facts: { primaryPath: string; sizeBytes: number; mtimeMs: number; segments?: readonly { path: string }[] } =
+              located.kind === 'host' ? await statGrokHostLog(located.session)
+                : await statGrokLegacyLog(root, located.session, located.physicalRoot);
+            return { remoteSessionId, exists: true, paths: facts.segments?.map(segment => segment.path) ?? [facts.primaryPath],
+              sizeBytes: facts.sizeBytes, subagentTranscripts: null, mtimeMs: facts.mtimeMs };
+          } catch (error) {
+            if (!isMissingGrokLog(error)) throw error;
+            return { remoteSessionId, exists: false, paths: null, sizeBytes: null, subagentTranscripts: null, mtimeMs: null };
+          }
+        }, { signal: request.signal });
+        return { logs };
+      }),
+    },
+    hydrateCandidates: request => guarded(request, async () => {
+      if (!request.candidates.some(candidate => candidate.logFacts)) return { candidates: request.candidates };
+      const { root, hostOnly } = resolveGrokTranscriptLocation(request.source, env(), request.recordedNativeSource);
+      const candidates = await mapWithConcurrency(request.candidates, GROK_IO_CONCURRENCY, async candidate => {
+        if (!candidate.logFacts) return candidate;
+        try {
+          const located = await locateGrokHistory(root, hostOnly, candidate.remoteSessionId, request.signal, candidate.linkData?.grokSessionRelDir);
+          const summary = located.kind === 'host' ? await readGrokHostSummary(located.session)
+            : await readGrokSummary(root, located.session, located.physicalRoot);
+          return { ...candidate, ...(summary.title ? { title: summary.title } : {}), cwd: summary.cwd };
+        } catch (error) {
+          if (isMissingGrokLog(error) || (error instanceof GrokSourceError && (error.code === 'unsupported' || error.code === 'format_unsupported'))) return candidate;
+          throw error;
+        }
+      }, { signal: request.signal });
+      return { candidates };
+    }),
     resolveLinkIdentity: resolveIdentity(false),
     resolveLinkedIdentity: resolveIdentity(true),
     pageTranscript: request => guarded(request, async () => {
