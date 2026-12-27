@@ -10,10 +10,11 @@ import { ProjectSourcesListInputV1Schema, ProjectSourcesReadInputV1Schema } from
 import { WorkspaceRefV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
     WidgetInstanceActionInputSchemasV1,
-    createWidgetAreaActionPortV1, createWidgetAreaLayoutArtifactPortV1, createWidgetSurfaceArtifactPortV1,
+    createWidgetAreaActionPortV1, createWidgetAreaLayoutArtifactPortV1, createWidgetSurfaceArtifactPortV1, resolveHostWidgetAreaPresetsV1,
     type WidgetAreaLayoutArtifactTransportV1, type WidgetSurfaceRefV1,
 } from '@happier-dev/protocol/widgets';
 import { storage } from '@/sync/domains/state/storage';
+import type { DefaultActionExecutorOptions } from '@/sync/ops/actions/defaultActionExecutor';
 import { listProjectsForActions } from '@/sync/ops/actions/listProjects';
 import { demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
 import type { DemoBackend } from './demoBackend';
@@ -90,29 +91,51 @@ export function registerDemoBrowse(backend: DemoBackend, story: DemoStory) {
         }
     });
 
-    // The story has no saved dashboard Artifacts. Let the usual widget port draw its stock Overview.
-    const refuseDashboardWrite = async () => { throw demoUnavailableError('Project dashboard edit'); };
+    // The HTTP reader and the demo Action port share the story's empty saved-view inventory.
+    const savedWidgetLayouts = { items: [], hasUnclassified: false };
+    backend.registerHttp('/v1/artifacts', (url, init, input) => {
+        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+        const kinds = url.searchParams.getAll('kind');
+        if (method.toUpperCase() !== 'GET' || kinds.length !== 1 || kinds[0] !== 'widget_area_layout'
+            || Array.from(url.searchParams.keys()).some(key => key !== 'kind' && key !== 'limit' && key !== 'cursor')) {
+            return Response.json(demoUnavailableResult(), { status: 403 });
+        }
+        return Response.json(savedWidgetLayouts);
+    });
+
+    const refuseLayoutWrite = async () => { throw demoUnavailableError('Widget layout edit'); };
     const transport: WidgetAreaLayoutArtifactTransportV1 = {
         read: async () => null,
-        list: async () => ({ items: [] }),
-        create: refuseDashboardWrite, update: refuseDashboardWrite, delete: refuseDashboardWrite,
+        list: async () => savedWidgetLayouts,
+        create: refuseLayoutWrite, update: refuseLayoutWrite, delete: refuseLayoutWrite,
     };
-    const isStoryProjectSurface = ({ serverId, accountId, artifactId, owner }: WidgetSurfaceRefV1) =>
-        serverId === scope.serverId && accountId === scope.accountId && !artifactId && owner.kind === 'project'
-        && workspaceRefs.some(ref => (ref.projectKey ?? ref.id) === owner.projectId);
-    const dashboard = createWidgetAreaActionPortV1(surface => createWidgetSurfaceArtifactPortV1(transport, {
-        surface, isCurrent: () => true,
-    }));
-    backend.registerAction('widgets.item.list', async (input, context) => {
+    const presetsFor = (surface: WidgetSurfaceRefV1, options?: DefaultActionExecutorOptions) => {
+        const { serverId, accountId, artifactId, owner } = surface;
+        if (serverId !== scope.serverId || accountId !== scope.accountId || artifactId) return undefined;
+        if (owner.kind === 'project' && workspaceRefs.some(ref => (ref.projectKey ?? ref.id) === owner.projectId)) {
+            return resolveHostWidgetAreaPresetsV1(surface);
+        }
+        if (owner.kind === 'corePage') {
+            return options?.resolveWidgetAreaPresets?.(surface) ?? resolveHostWidgetAreaPresetsV1(surface);
+        }
+        return undefined;
+    };
+    backend.registerAction('widgets.item.list', async (input, context, options) => {
         const { surface } = WidgetInstanceActionInputSchemasV1['widgets.item.list'].parse(input);
-        if (!isStoryProjectSurface(surface)) return demoUnavailableResult();
-        const result = await dashboard.read(surface, context ?? {}, context?.signal);
-        return 'ok' in result && result.ok === false ? result : { ok: true, result: { ...result, canEdit: false } };
+        const presets = presetsFor(surface, options);
+        if (!presets) return demoUnavailableResult();
+        const area = createWidgetAreaActionPortV1(target => createWidgetSurfaceArtifactPortV1(transport, {
+            surface: target, presets, isCurrent: () => true,
+        }));
+        const result = await area.read(surface, context ?? {}, context?.signal);
+        if ('ok' in result && result.ok === false) return result;
+        return { ok: true, result: surface.owner.kind === 'project' ? { ...result, canEdit: false } : result };
     });
-    backend.registerAction('widgets.area.layout.list', async (input, context) => {
+    backend.registerAction('widgets.area.layout.list', async (input, context, options) => {
         const { surface } = WidgetInstanceActionInputSchemasV1['widgets.area.layout.list'].parse(input);
-        if (!isStoryProjectSurface(surface)) return demoUnavailableResult();
-        const port = createWidgetAreaLayoutArtifactPortV1(transport, { surface, isCurrent: () => true });
+        const presets = presetsFor(surface, options);
+        if (!presets) return demoUnavailableResult();
+        const port = createWidgetAreaLayoutArtifactPortV1(transport, { surface, presets, isCurrent: () => true });
         return { ok: true, result: { surface, layouts: await port.list(context?.signal) } };
     });
 }

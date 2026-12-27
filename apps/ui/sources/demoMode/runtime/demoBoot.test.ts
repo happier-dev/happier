@@ -541,6 +541,74 @@ it('serves F7 Action reads with their protocol results through the credential-fr
     await expect(request('/v1/account/profile', { method: 'PATCH' })).rejects.toMatchObject({ code: 'demo_unavailable' });
 });
 
+it('serves the Demo saved widget Artifact page through the released reader', async () => {
+    const { scope } = await bootDemoRuntime(new URL('/?capture', location.origin));
+    const { fetchArtifactListPage } = await import('@/sync/api/artifacts/apiArtifacts');
+    const request = createServerRequestWithServerScope({ serverId: scope.serverId,
+        activeRequest: async () => { throw new Error('Demo saved views reached the live transport'); },
+    });
+    await expect(fetchArtifactListPage({ token: '' }, {
+        coarseKind: 'widget_area_layout', limit: 500, request, retry: 'none',
+    })).resolves.toEqual({ items: [], hasUnclassified: false });
+
+    const list = '/v1/artifacts?kind=widget_area_layout';
+    for (const [url, options] of [
+        ['/v1/artifacts', undefined],
+        ['/v1/artifacts?kind=widget_definition', undefined],
+        [list + '&kind=widget_definition', undefined],
+        [list, { method: 'POST' }],
+    ] satisfies [string, RequestInit | undefined][]) {
+        const response = await runtimeFetch(url, options);
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ errorCode: 'demo_unavailable' });
+    }
+});
+
+it('lists stock views and presents the Demo saved widget refusal through the mounted layout binding', async () => {
+    const { scope } = await bootDemoRuntime(new URL('/?capture', location.origin));
+    const { createUsageWidgetPresets, USAGE_WIDGET_PRESET_IDS } = await import('@happier-dev/protocol/widgets');
+    const { act, renderHook } = await import('@/dev/testkit/hooks/renderHook');
+    const { useCorePageWidgetAreaBinding } = await import('@/components/widgets/area/useCorePageWidgetAreaBinding');
+    const { useWidgetAreaLayouts } = await import('@/components/projects/overview/useProjectDashboards');
+    const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    const { t } = await import('@/text');
+    const surface = { ...scope, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } } satisfies import('@happier-dev/protocol/widgets').WidgetSurfaceRefV1;
+    const context = {};
+    const presets = createUsageWidgetPresets();
+    const hook = await renderHook(() => {
+        const binding = useCorePageWidgetAreaBinding({
+            serverId: scope.serverId, pageId: 'usage', area: 'main', presets, context,
+        });
+        return { binding, layouts: useWidgetAreaLayouts({ surface, execute: binding.executeLayoutAction }) };
+    });
+    try {
+        const { binding, layouts } = hook.getCurrent();
+        const layout = await binding.port?.execute({ actionId: 'widgets.item.list' });
+        expect.soft(layout).toMatchObject({ ok: true, result: { canEdit: true } });
+        await act(async () => { await layouts.reload(); });
+        const { state, readFailure } = hook.getCurrent().layouts;
+        expect.soft(state.status).toBe('ready');
+        expect.soft(readFailure).toBeUndefined();
+        expect.soft(state.dashboards).toEqual(USAGE_WIDGET_PRESET_IDS.map(layoutId => expect.objectContaining({
+            surface: expect.objectContaining({ owner: { ...surface.owner, layoutId } }),
+            isPreset: true, revision: null,
+        })));
+
+        await act(async () => {
+            await expect(hook.getCurrent().layouts.create('My Demo view', binding.surface ?? undefined))
+                .resolves.toMatchObject({ ok: false, errorCode: 'demo_unavailable' });
+        });
+        expect(readPresentationNotice()).toMatchObject({
+            message: t('common.demo.notInDemo'), severity: 'info', action: { label: t('common.demo.getHappier') },
+        });
+        expect(hook.getCurrent().layouts.state.dashboards).toEqual(state.dashboards);
+    } finally {
+        retirePresentationNotice('demo_unavailable');
+        retirePresentationNotice('widget-area-layout:outcome');
+        await hook.unmount();
+    }
+});
+
 it('provides complete Workflow membership facts for the default My work filter', async () => {
     const { scope } = await bootDemoRuntime(new URL('/?capture', location.origin));
     const executor = defaultActions.createDefaultActionExecutor();

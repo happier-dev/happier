@@ -19,6 +19,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { widgetAreaLayoutSurfaceKey } from '@/sync/domains/widgets/widgetAreaLayoutSurface';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -27,6 +28,7 @@ import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isAbortError } from '@/sync/http/abortError';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 
 export type ProjectDashboardsState = Readonly<{
   status: 'loading' | 'ready' | 'offline';
@@ -232,7 +234,12 @@ export function useWidgetAreaLayouts(
   }, [load, scope]);
 
   const reportFailure = React.useCallback((result: ActionExecuteFailure, retry?: () => void): ActionExecuteFailure => {
-    if (isCurrent()) publishPresentationNotice({ key: 'widget-area-layout:outcome', severity: 'error',
+    if (!isCurrent()) return result;
+    if (isDemoUnavailable(result)) {
+      presentDemoUnavailableNotice();
+      return result;
+    }
+    publishPresentationNotice({ key: 'widget-area-layout:outcome', severity: 'error',
       message: resolveActionExecutionFailureMessage(result, t('errors.operationFailed')) ?? t('errors.operationFailed'),
       ...(retry && !isWidgetAreaLayoutOutcomeUnknown(result.errorCode)
         ? { undo: { label: t('common.retry'), run: () => { if (isCurrent()) retry(); } } } : {}) });
