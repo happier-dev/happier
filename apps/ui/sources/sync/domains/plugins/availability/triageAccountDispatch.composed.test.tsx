@@ -154,6 +154,7 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
             ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
     });
     packaged.githubBytes = githubCompiled.bytes;
+    packaged.nativeTaskSurfaceHostModules.push(...githubCompiled.externalSpecifiers);
     const githubPath = 'react-native/github-detail-native/entry.cjs.bundle';
     const githubArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'github-detail-native', tier: 'reactNative',
         entry: githubPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: githubPath, bytes: githubCompiled.bytes }]),
@@ -270,10 +271,15 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) => {
     const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
     return createInlinePopoverModuleMock(() => importOriginal<typeof import('@/components/ui/popover/Popover')>());
 });
+vi.mock('react-native', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('react-native')>();
+    const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return { ...actual, ...createCapturingFlatListMock().module };
+});
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     // The user-presentation boundary approves the real present-user gate.
-    return createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module;
+    return createModalModuleMock({ confirmResult: true, renderCustomModals: true, settleTransientConfirmations: false }).module;
 });
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
@@ -327,7 +333,7 @@ const { encodeGithubTriageConfiguration, GITHUB_TRIAGE_ACCOUNT_SCOPE_V1 } = awai
 const { GITHUB_TEST_ACCOUNT } = await import('../../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support');
 const { githubNativeReadActionId } = await import('../../../../../../../packages/plugins/scm-github/src/triage/readActions');
 const { GITHUB_PLUGIN_ID } = await import('../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
-const { Modal } = await import('@/modal');
+const { Modal, ModalProvider: TestModalProvider } = await import('@/modal');
 const kvMutationsSchema = z.strictObject({ mutations: z.array(z.strictObject({
     key: z.string(), value: z.nullable(z.string()), version: z.number(),
 })) });
@@ -1173,20 +1179,21 @@ it.each([false, true])('renders the Project Home’s My tasks with another Home 
 
 const TRIAGE_ACCOUNT_DISPATCH_SCENARIOS = ['client mounted E2EE', 'Account GitHub detail plain', 'Account GitHub detail E2EE', 'Account GitHub Session plain', 'Account GitHub Session E2EE', 'mixed sources', 'personal CRUD', 'personal detail', 'personal search', 'Home search', 'unavailable optional Machine', 'available Machine sources', 'available Machine linked Resource'] as const;
 
-async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCOUNT_DISPATCH_SCENARIOS[number] | 'personal send picker' | 'personal host controls' | 'Home widget inputs') {
+async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCOUNT_DISPATCH_SCENARIOS[number] | 'personal send picker' | 'personal host controls' | 'Home widget inputs' | 'browser GitHub comment') {
+    const browserComment = scenario === 'browser GitHub comment';
     const homeWidgets = scenario === 'Home widget inputs';
     if (homeWidgets) await bridgePackagedHostModules([
         ...new Set([...packaged.investigationHostModules, ...packaged.latestWidgetHostModules]),
     ]);
     const hostControls = scenario === 'personal host controls';
     const personalDetail = scenario === 'personal detail' || scenario === 'personal send picker' || hostControls;
-    if (personalDetail || scenario === 'client mounted E2EE') {
+    if (personalDetail || browserComment || scenario === 'client mounted E2EE') {
         await bridgePackagedHostModules(packaged.nativeTaskSurfaceHostModules);
     }
     const availableMachine = scenario === 'available Machine sources' || scenario === 'available Machine linked Resource' || scenario === 'Home search';
     const sessionGithub = scenario === 'Account GitHub Session plain' || scenario === 'Account GitHub Session E2EE';
     const withMachine = scenario === 'unavailable optional Machine' || availableMachine || sessionGithub;
-    const accountGithub = scenario === 'Account GitHub detail plain' || scenario === 'Account GitHub detail E2EE' || sessionGithub;
+    const accountGithub = browserComment || scenario === 'Account GitHub detail plain' || scenario === 'Account GitHub detail E2EE' || sessionGithub;
     const withChannels = accountGithub || scenario === 'available Machine linked Resource';
     const e2eeSecret = scenario === 'client mounted E2EE' || scenario === 'Account GitHub detail E2EE' || scenario === 'Account GitHub Session E2EE' ? new Uint8Array(32).fill(9) : undefined;
     const withGithub = scenario === 'mixed sources' || availableMachine || accountGithub;
@@ -1230,6 +1237,18 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
         });
     }
     const githubHttpRequests: string[] = [];
+    const githubWrites: string[] = [];
+    const postedComments: string[] = [];
+    const { GITHUB_FIXTURE_REPOSITORY_ID } = await import('../../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses');
+    if (browserComment) {
+        const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/invocation');
+        const { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } = await import('../../../../../../../packages/plugins/scm-github/src/triage/contribution');
+        const commentAction = formatQualifiedPluginActionId({ pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate });
+        storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+            actions: { [commentAction]: { approvalRequiredSurfaces: ['ui'] } },
+        }) } }));
+    }
     if (accountGithub) {
         const { QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
         const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
@@ -1256,7 +1275,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             metadata: { displayName: connected.displayName, scopes: [] },
         }) });
         const { GITHUB_SEARCH_PULL_REQUEST_ITEM, GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE,
-            GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSITORY_ID,
+            GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY,
             githubSearchResponse } = await import('../../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses');
         const { githubChecksBatchResponse } = await import('../../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support');
         const { createDesktopHostInternals } = await import('@/dev/testkit/harness/desktopHttpHost');
@@ -1272,21 +1291,51 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
         ]);
         // Desktop can execute credentialed Account reads locally. Keep placement,
         // credential acquisition and decoding real, and substitute the HTTP leaves.
-        const desktop = createDesktopHostInternals(call => { throw new Error(`Unexpected desktop IPC: ${call.command}`); });
-        vi.stubGlobal('__TAURI_INTERNALS__', desktop.internals);
-        onTestFinished(() => vi.unstubAllGlobals());
-        expect(await readRuntimeFetchHost('https://api.github.com')).toBe('native');
+        if (!browserComment) {
+            const desktop = createDesktopHostInternals(call => { throw new Error(`Unexpected desktop IPC: ${call.command}`); });
+            vi.stubGlobal('__TAURI_INTERNALS__', desktop.internals);
+            onTestFinished(() => vi.unstubAllGlobals());
+        }
+        expect(await readRuntimeFetchHost('https://api.github.com')).toBe(browserComment ? 'browser' : 'native');
         setRuntimeFetch(async (input, init) => {
             const url = input instanceof Request ? input.url : String(input);
             if (new URL(url).origin !== 'https://api.github.com') return account.home.request(input, init);
             const path = new URL(url).pathname;
             githubHttpRequests.push(path);
             expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer synthetic-github-account-credential');
-            const body = path === '/graphql' ? githubChecksBatchResponse({ url, method: 'POST',
-                headers: {}, redirect: 'error', body: new TextEncoder().encode(typeof init?.body === 'string' ? init.body : '') }).body
+            const body = init?.body;
+            const graphqlBody = typeof body === 'string' ? body
+                : ArrayBuffer.isView(body) ? new TextDecoder().decode(body) : '';
+            if (browserComment && path === '/graphql') {
+                const { query, variables } = z.object({ query: z.string(), variables: z.record(z.string(), z.unknown()) })
+                    .parse(JSON.parse(graphqlBody));
+                const operation = query.trim().split(/\s+/).slice(0, 2).join(' ');
+                githubHttpRequests.push(operation);
+                if (operation.startsWith('mutation ')) githubWrites.push(operation);
+                if (operation.startsWith('query GithubCommentSubject(')) {
+                    return Response.json({ data: { repository: { databaseId: GITHUB_FIXTURE_REPOSITORY_ID,
+                        name: GITHUB_FIXTURE_REPOSITORY, owner: { login: GITHUB_FIXTURE_OWNER },
+                        issueOrPullRequest: { __typename: 'PullRequest', id: 'PR_fixture', number: 1284 } } } });
+                }
+                if (operation.startsWith('mutation GithubAddComment(')) {
+                    const comment = z.object({ subjectId: z.literal('PR_fixture'), body: z.string() }).parse(variables);
+                    postedComments.push(comment.body);
+                    return Response.json({ data: { addComment: { commentEdge: { node: {
+                        id: 'IC_fixture', body: comment.body, createdAt: '2026-10-31T12:00:00Z',
+                        url: `https://github.com/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/pull/1284#issuecomment-1`,
+                        author: { login: GITHUB_FIXTURE_OWNER },
+                    } } } } });
+                }
+            }
+            if (browserComment && path !== '/graphql' && !['GET', 'HEAD'].includes(init?.method ?? 'GET')) {
+                githubWrites.push(`${init?.method} ${path}`);
+            }
+            if (browserComment && /\/(comments|reviews|files|timeline)$/.test(path)) return Response.json([]);
+            const responseBody = path === '/graphql' ? githubChecksBatchResponse({ url, method: 'POST',
+                headers: {}, redirect: 'error', body: new TextEncoder().encode(graphqlBody) }).body
                 : responses.get(path);
-            if (body === undefined) throw new Error(`Unexpected GitHub HTTP fixture path ${path}`);
-            return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            if (responseBody === undefined) throw new Error(`Unexpected GitHub HTTP fixture path ${path}`);
+            return new Response(JSON.stringify(responseBody), { status: 200, headers: { 'Content-Type': 'application/json' } });
         });
     }
     const machineOperations: { qualifiedActionId: string; input: unknown }[] = [];
@@ -1613,11 +1662,13 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
     function PhysicalPageScene() {
         const [focused, setFocused] = React.useState(true);
         setPageInputFocus = setFocused;
-        const page = <PluginAppPageScreen pluginId={declaration.pluginId} localId="tasks"
+        const page = <PluginAppPageScreen pluginId={declaration.pluginId} localId={browserComment ? 'triage' : 'tasks'}
             subPath={buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
-                selection: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('personal-task') } })} />;
+                selection: browserComment ? { source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 },
+                    kindId: 'pull-request', collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId: '1284' }
+                    : { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('personal-task') } })} />;
         return <PluginSurfaceFocusEligibilityProvider active={focused} presentationActive currentUiContextActive>
-            {hostControls ? page : <AppShellPluginUiProjectionProvider>{page}</AppShellPluginUiProjectionProvider>}
+            {hostControls || browserComment ? page : <AppShellPluginUiProjectionProvider>{page}</AppShellPluginUiProjectionProvider>}
         </PluginSurfaceFocusEligibilityProvider>;
     }
     if (homeWidgets) {
@@ -1762,8 +1813,9 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             } finally { secondClient.dispose(); }
         } };
     }
-    const screen = personalDetail || scenario === 'client mounted E2EE'
-        ? await renderMountedCurrentUiContext(<PhysicalPageScene />, { withAppShellActions: hostControls })
+    const screen = personalDetail || browserComment || scenario === 'client mounted E2EE'
+        ? await renderMountedCurrentUiContext(browserComment ? <TestModalProvider><PhysicalPageScene /></TestModalProvider> : <PhysicalPageScene />,
+            { withAppShellActions: hostControls || browserComment })
         : await renderWithAppProviders(<AppShellPluginUiProjectionProvider><></></AppShellPluginUiProjectionProvider>);
     try {
         if (personalDetail && !hostControls) {
@@ -1781,6 +1833,45 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const action = readCurrentAppShellPluginUiProjection()?.actionsById['happier.triage/sources/read-configured-v1'];
             expect(action && resolvePluginUiClientActionRegistration({ action, platform: 'web' })).not.toBeNull();
         });
+        if (browserComment) return {
+            dispose: () => screen.unmount(),
+            run: async () => {
+                const { changeTextTestInstance, pressTestInstanceAsync, findTestInstanceByTypeContainingText } = await import('@/dev/testkit');
+                const activity = () => findTestInstanceByTypeContainingText(screen.tree, 'Pressable', 'Activity');
+                const post = () => findTestInstanceByTypeContainingText(screen.tree, 'Pressable', 'Post to GitHub');
+                const confirmation = 'app-shell-confirmation-confirm';
+                const comment = 'Browser comment after approval';
+                await waitForHomeGovernance(() => expect(activity(), screen.getTextContent()).toBeDefined());
+                await pressTestInstanceAsync(activity(), 'Activity');
+                await waitForHomeGovernance(() => expect(post(), screen.getTextContent()).toBeDefined());
+                const input = screen.tree.root.findAll(node => typeof node.props.placeholder === 'string'
+                    && node.props.placeholder.startsWith('Reply on GitHub')
+                    && (typeof node.props.onChangeText === 'function' || typeof node.props.onComposerChange === 'function')).at(-1);
+                expect(input, screen.getTextContent()).toBeDefined();
+                await act(async () => { changeTextTestInstance(input!, comment); });
+                await pressTestInstanceAsync(post(), 'Post to GitHub');
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(confirmation),
+                    `${screen.getTextContent()} ${githubHttpRequests.join(' ')}`).not.toBeNull());
+                expect(githubWrites).toEqual([]);
+                await screen.pressByTestIdAsync('app-shell-confirmation-decline');
+                await waitForHomeGovernance(() => {
+                    expect(screen.findHostByTestId(confirmation)).toBeNull();
+                    expect(post()).toBeDefined();
+                    expect(post()!.props.disabled).not.toBe(true);
+                });
+                expect(githubWrites).toEqual([]);
+                await pressTestInstanceAsync(post(), 'Post to GitHub');
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(confirmation), screen.getTextContent()).not.toBeNull());
+                expect(githubWrites).toEqual([]);
+                await screen.pressByTestIdAsync(confirmation);
+                await waitForHomeGovernance(() => {
+                    expect(postedComments, `${screen.getTextContent()} ${githubHttpRequests.join(' ')}`).toEqual([comment]);
+                    expect(screen.getTextContent()).toContain(comment);
+                });
+                expect(githubWrites).toHaveLength(1);
+                expect(packaged.machineRpc).not.toHaveBeenCalled();
+            },
+        };
         if (hostControls) return {
             dispose: () => screen.unmount(),
             run: async () => {
@@ -2333,5 +2424,10 @@ it('carries a bundled Triage header choice through Home persistence into one mou
 
 it('completes a Triage task through the mounted browser inline host control without a Machine', async () => {
     const fixture = await prepareTriageAccountDispatchScenario('personal host controls');
+    try { await fixture.run(); } finally { await fixture.dispose(); }
+});
+
+it('denies and approves a mounted browser GitHub comment without a Machine', async () => {
+    const fixture = await prepareTriageAccountDispatchScenario('browser GitHub comment');
     try { await fixture.run(); } finally { await fixture.dispose(); }
 });
