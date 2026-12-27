@@ -82,13 +82,6 @@ export type PromptLibraryActionInputById = {
         machineId: string;
         sourceId: string;
         itemId: string;
-        installTarget?: undefined | {
-            assetTypeId: string;
-            scope: 'project' | 'user';
-            targetName: string;
-            directory?: string | undefined;
-            installMode?: 'copy' | 'symlink' | undefined;
-        };
     };
 };
 export type PromptLibraryActionResultById = {
