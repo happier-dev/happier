@@ -982,6 +982,40 @@ it.each(['home', 'usage', 'gallery'] as const)('places an installed outside-auth
     }
 });
 
+it('asks a ready shared Machine what it has installed when a plugin page opens without a chosen Machine', async () => {
+    const { pluginId, machines, home, requestsByMachineId, manifestReadsByMachineId } = await serveSourceFleet({ machineOnly: true });
+    let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        const serverId = home.homes.home!.id;
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshPluginAccountAvailability();
+        const access = (accessState: 'ready' | 'pending') => ({ role: 'use' as const, resourceMode: 'plain' as const, accessState,
+            custodian: { accountId: 'custodian', displayName: 'Owner' } });
+        const [ready, waiting, ...own] = machines;
+        const share = (state: 'ready' | 'pending') => storage.getState().applyMachines([{ ...ready!, isShared: true, access: access(state) },
+            { ...waiting!, isShared: true, access: access('pending') }, ...own], true, { sourceServerId: serverId });
+        share('pending');
+        const readShared = () => readCachedDaemonMergedProjectionCacheEntry({ machineId: ready!.id, serverId, sections: [] });
+        tree = await renderWithAppProviders(<AppShellPluginUiProjectionProvider>
+            <PluginSurfaceProjectionDemand pluginId={pluginId} accountScope={captureActiveServerAccountScopeLifetime()!.scope} />
+        </AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 3 });
+        expect(readShared()).toBeNull();
+        await act(async () => share('ready'));
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(readShared()).toMatchObject({ kind: 'ready', inputs: { pluginUiProjection: {
+                installedPackagesById: { [pluginId]: { enabled: true } } } } });
+        });
+        expect([...requestsByMachineId.keys()]).toEqual([ready!.id]);
+        expect(manifestReadsByMachineId.get(ready!.id)).toBe(1);
+    } finally {
+        if (tree) await act(async () => tree.unmount());
+        await home.dispose();
+    }
+});
+
 it('discovers a Machine-only source from the presented Connect target with no Account installation census', async () => {
     const { accountId, pluginId, machines, home, requestsByMachineId, manifestReadsByMachineId } = await serveSourceFleet({ machineOnly: true });
     let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
