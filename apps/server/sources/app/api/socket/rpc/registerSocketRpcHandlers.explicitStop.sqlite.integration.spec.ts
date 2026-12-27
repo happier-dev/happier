@@ -11,6 +11,7 @@ import { SessionForkRpcResultSchema } from "@happier-dev/protocol/sessions/fork"
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
 import { evaluateAccountStoredContentSocketCompatibility } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import { eventRouter } from "@/app/events/eventRouter";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { db } from "@/storage/db";
@@ -72,7 +73,7 @@ describe("explicit machine stop RPC on SQLite", () => {
         },
     );
 
-    it("marks the exact session inactive only after the daemon proves it stopped", async () => {
+    it.each(["available", "unavailable"] as const)("acknowledges Stop after durable close when realtime publication is %s", async publication => {
         const owner = await db.account.create({
             data: { publicKey: `pk-${randomUUID()}` },
             select: { id: true },
@@ -134,14 +135,23 @@ describe("explicit machine stop RPC on SQLite", () => {
             io,
             sessionPublisherPresence: presence,
         });
-        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
-            method,
-            params: "opaque-encrypted-stop-request",
-            authorization: {
-                kind: "session.write",
-                sessionId: session.id,
-            },
-        }, callback);
+        const emitActivity = vi.spyOn(eventRouter, "emitEphemeral");
+        if (publication === "unavailable") emitActivity.mockImplementationOnce(() => {
+            throw new Error("Realtime transport disconnected");
+        });
+        try {
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method,
+                params: "opaque-encrypted-stop-request",
+                authorization: {
+                    kind: "session.write",
+                    sessionId: session.id,
+                },
+            }, callback);
+            expect(emitActivity).toHaveBeenCalled();
+        } finally {
+            emitActivity.mockRestore();
+        }
 
         expect(targetEmitWithAck).toHaveBeenCalledOnce();
         expect(targetEmitWithAck).toHaveBeenCalledWith(

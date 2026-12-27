@@ -28,11 +28,8 @@ export async function settleExplicitMachineStop(input: Readonly<{
     if (closed.status === 'closed') {
         const publish = () => publishSessionPublisherClose({ sessionId: input.sessionId,
             publisherAccountId: captured.target.binding.accountId, closed });
-        if (delivery === 'not_delivered') {
-            void publishSessionAfterCommit(input.sessionId, 'Runtime closed', publish);
-        } else {
-            await publish();
-        }
+        const publication = publishSessionAfterCommit(input.sessionId, 'Runtime closed', publish);
+        if (delivery !== 'not_delivered') await publication;
     }
     if (delivery === 'not_delivered') {
         return closed.status === 'closed' || closed.status === 'already_inactive' ? 'runner_access_revoked' : 'unchanged';
