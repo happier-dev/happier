@@ -19872,7 +19872,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
                 const client = new ApiMachineClient('token-daemon', {
                     id: 'machine-claude-hand-move', encryptionMode: 'plain',
-                    encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const,
                     metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
                 });
                 onTestFinished(() => client.shutdown());
