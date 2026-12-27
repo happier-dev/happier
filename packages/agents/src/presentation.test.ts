@@ -67,10 +67,11 @@ describe('bundled Agent presentation', () => {
     });
 
     it('hands the long tail to the host ramp once every fallback hue is taken', () => {
-        const ids = ['acme-1', 'acme-2', 'acme-3', 'acme-4', 'acme-5', 'acme-6'];
-        const color = createAgentDisplayColors({ dark: false, population: ids.map((agentId, index) => ({ agentId, weight: 10 - index })),
+        const ids = ['acme-1', 'acme-2', 'acme-3', 'acme-4', 'acme-5', 'acme-6', 'acme-7'];
+        const population = ['codex', ...ids].map((agentId, index) => ({ agentId, weight: 10 - index }));
+        const color = createAgentDisplayColors({ dark: false, population,
             overflow: rank => `ramp-${rank}` });
         expect(new Set(ids.slice(0, 5).map(color)).size).toBe(5);
-        expect(color('acme-6')).toBe('ramp-6');
+        expect(ids.slice(5).map(color)).toEqual(['ramp-0', 'ramp-1']);
     });
 });

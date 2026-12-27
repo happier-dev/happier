@@ -69,5 +69,12 @@ describe('createPublicProfileAgentColor', () => {
       expect(ids.map(preview)).toEqual(ids.map(visitor));
       expect(new Set([...ids.map(preview), getNeutralAgentIdentityColor(theme)]).size).toBe(4);
     });
+
+    it(`keeps both overflow Agents distinguishable in the preview (${theme.dark ? 'dark' : 'light'})`, () => {
+      const ids = ['codex', ...Array.from({ length: 7 }, (_, index) => `company-assistant-${index}`)];
+      const agentMix = ids.map((agentId, index) => ({ agentId, share: (ids.length - index) / 36, coverage }));
+      const color = createPublicProfileAgentColor(theme, { agentMix });
+      expect(color(ids[6]!)).not.toBe(color(ids[7]!));
+    });
   }
 });
