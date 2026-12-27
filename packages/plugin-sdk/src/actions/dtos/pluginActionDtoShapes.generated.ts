@@ -12675,6 +12675,21 @@ export type ActionDtoShape_32d631af69377b7e = [
         current: number;
     }
 ][0];
+export type ActionDtoShape_32dd39da3a00df8f = [
+    {
+        kind: 'opened';
+        workspace: ActionDtoShape_c561bd412a4a6873;
+        directory: string;
+        setup: 'approvalRequired' | 'failed' | 'notRequired' | 'prepared';
+        facts?: ActionDtoShape_59b59e62026f6905;
+        cloneSource?: ActionDtoShape_52497b8749771394;
+        noRepository?: true | undefined;
+        copyOnceBaseline?: ActionDtoShape_4efca47fa0e3c0e2;
+        copyOnceExcludedPaths?: readonly string[] | undefined;
+        copyCleanupFailure?: ActionFailureCauseV1 | undefined;
+        accountRows?: ActionDtoShape_13a9b03ff3e2caa2;
+    }
+][0];
 export type ActionDtoShape_32e46d089e6f6511 = [
     {
         kind: 'automation';
@@ -52917,20 +52932,6 @@ export type ActionDtoShape_da872101393cd06a = [
 ][0];
 export type ActionDtoShape_da87e382a1e1c912 = [
     undefined | ActionDtoShape_766cf365c2567692
-][0];
-export type ActionDtoShape_da8c378fe688cc82 = [
-    {
-        kind: 'opened';
-        workspace: ActionDtoShape_c561bd412a4a6873;
-        directory: string;
-        setup: 'approvalRequired' | 'failed' | 'notRequired' | 'prepared';
-        facts?: ActionDtoShape_59b59e62026f6905;
-        cloneSource?: ActionDtoShape_52497b8749771394;
-        noRepository?: true | undefined;
-        copyOnceBaseline?: ActionDtoShape_4efca47fa0e3c0e2;
-        copyOnceExcludedPaths?: readonly string[] | undefined;
-        accountRows?: ActionDtoShape_13a9b03ff3e2caa2;
-    }
 ][0];
 export type ActionDtoShape_da90bb7bb10ddfa1 = [
     {
