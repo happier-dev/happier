@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/machines/machineStoredContent";
 
+import { buildConfiguredAcpAgentSelectionV1 } from "@happier-dev/protocol/agents/executionTargetV1";
+import { buildAcpConfiguredBackendV1 } from "@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1";
+
 import { validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
 
 /**
@@ -385,6 +388,34 @@ describe("validateExistingSessionAutomationTargetTx", () => {
         })).resolves.toBeUndefined();
 
         expect(accessKeyFindFirst).not.toHaveBeenCalled();
+    });
+
+    it.each(["own-definition", "other-definition"])("validates a layout-zero configured ACP target with runtime definition %s", async (runtimeDefinition) => {
+        const backendId = "own-definition";
+        const { flavor, runtimeDescriptorV1 } = buildConfiguredAcpAgentSelectionV1(runtimeDefinition);
+        const validation = validateExistingSessionAutomationTargetTx({
+            tx: {
+                session: { findFirst: vi.fn(async () => ({
+                    id: "session-1",
+                    encryptionMode: "plain",
+                    metadata: JSON.stringify({ flavor, runtimeDescriptorV1,
+                        acpConfiguredBackendV1: buildAcpConfiguredBackendV1({ backendId, title: "Own Agent", updatedAt: 1 }),
+                    }),
+                    metadataLayoutVersion: 0,
+                    ownerMetadata: null,
+                })) },
+                account: { findUnique: vi.fn(async () => ({ settings: null })) },
+            } as any,
+            accountId: "owner",
+            targetType: "existing_session",
+            accountMode: "plain",
+            templateCiphertext: JSON.stringify({
+                kind: "happier_automation_template_plain_v1",
+                payload: { existingSessionId: "session-1" },
+            }),
+        });
+        if (runtimeDefinition === backendId) await expect(validation).resolves.toBeUndefined();
+        else await expect(validation).rejects.toThrow("existing session target is not resumable");
     });
 
     it("keeps the layout-zero non-resumable rejection", async () => {

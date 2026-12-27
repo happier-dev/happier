@@ -3,6 +3,8 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildCausalSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
+import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { resolveSessionMessageModel } from '@/session/services/resolveSessionMessageModel';
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
@@ -22,6 +24,7 @@ const {
   buildRawSession,
   buildTransitionRequest,
   createTransitionDepsHarness,
+  overrideOrdinaryTransitionTransport,
   TEST_CREDENTIALS,
   TEST_LOCAL_ID,
   TEST_SESSION_ID,
@@ -684,6 +687,40 @@ describe('runSessionAgentTransition — target model intent', () => {
     // The legacy carrier gets the same fact through its own reset sentinel, so a
     // reader still on `modelOverrideV1` sees the clear rather than an absent key.
     expect((sealed.modelOverrideV1 as { modelId: string }).modelId).toBe('default');
+  });
+
+  it.each([1_000, 1_001])('uses the target default for resume and inactive send after a Team selection stamped %i', async (updatedAt) => {
+    const cutover = createCutoverCapture();
+    const harness = createTransitionDepsHarness({
+      applySessionAgentTransitionCutover: cutover.applySessionAgentTransitionCutover,
+    });
+    const sourceMetadata = {
+      ...CLAUDE_SOURCE_METADATA,
+      modelSelectionIntentV2: { v: 2, updatedAt, ref: {
+        source: 'team_resource', agentTargetKey: 'agent:happier.agent.claude/claude',
+        modelId: 'claude-haiku-4-5', teamId: 'team', resourceId: 'resource',
+        expectedResourceRevision: 3, deliveryMode: 'brokered',
+      } },
+    };
+    harness.setMetadata(sourceMetadata);
+    overrideOrdinaryTransitionTransport(harness, async (resolve, request) => {
+      const source = await resolve(request);
+      if (!source.ok) return source;
+      return { ...source, rawSession: { ...source.rawSession, metadata: JSON.stringify(sourceMetadata) } };
+    });
+    expect(readPersistedProviderResumeState(sourceMetadata).selection).toEqual(sourceMetadata.modelSelectionIntentV2);
+    const result = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest({ input: undefined, selection: { v: 1, agentId: 'codex' } }),
+      actionRequestId: 'settings-switch-default-model',
+      deps: harness.deps,
+    });
+    expect(result).toEqual({ type: 'accepted', localId: 'settings-switch-default-model' });
+    const sealed = readSealedMetadata(cutover.captured.currentView);
+    expect.soft(sealed.modelSelectionIntentV1).toEqual({ v: 1, updatedAt: updatedAt + 1, selection: null });
+    expect.soft(readPersistedProviderResumeState(sealed).selection).toBeNull();
+    await expect.soft(Promise.resolve().then(() => resolveSessionMessageModel({ metadata: sealed, sessionActive: false })))
+      .resolves.toEqual({ modelId: '', selection: null });
   });
 
   it('commits the chosen target model when the armed switch named one', async () => {

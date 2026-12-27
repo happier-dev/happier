@@ -146,10 +146,22 @@ export function readModelIntentFromMetadata(metadata: SessionMetadata): SessionM
   return source.status === 'canonical' || source.status === 'legacy' ? source.intent : null;
 }
 
-/** One ordering frontier for model intent across the V1/legacy and V2 carriers. */
-export function readModelIntentUpdatedAtFromMetadata(metadata: SessionMetadata): number {
+/** Return the timestamp and value from the same model intent carrier. */
+function readModelIntentFrontier(metadata: SessionMetadata) {
+  const current = readModelIntentFromMetadata(metadata);
   const v2 = SessionModelSelectionV2Schema.safeParse((metadata as MetadataRecord).modelSelectionIntentV2);
-  return Math.max(readModelIntentFromMetadata(metadata)?.updatedAt ?? 0, v2.success ? v2.data.updatedAt : 0);
+  if (v2.success && (!current || v2.data.updatedAt >= current.updatedAt)) {
+    return { value: v2.data.ref, updatedAt: v2.data.updatedAt };
+  }
+  if (!current) return null;
+  const value = 'selection' in current
+    ? current.selection
+    : current.modelId === null ? null : { legacyModelId: current.modelId };
+  return { value, updatedAt: current.updatedAt };
+}
+
+export function readModelIntentUpdatedAtFromMetadata(metadata: SessionMetadata): number {
+  return readModelIntentFrontier(metadata)?.updatedAt ?? 0;
 }
 
 export function writeModelIntentToMetadata(
@@ -157,19 +169,9 @@ export function writeModelIntentToMetadata(
   update: SessionModelSelectionIntentV1,
 ): SessionMetadata {
   const candidate = SessionModelSelectionIntentV1Schema.parse(update);
-  const current = readModelIntentFromMetadata(metadata);
-  const currentUpdatedAt = readModelIntentUpdatedAtFromMetadata(metadata);
-  const currentComparable = current && 'selection' in current
-    ? current.selection
-    : current && current.modelId !== null
-      ? { legacyModelId: current.modelId }
-      : null;
-  const candidateComparable = candidate.selection;
   const result = resolveTimestampedFieldUpdate({
-    current: current || currentUpdatedAt > 0
-      ? { value: currentComparable, updatedAt: currentUpdatedAt }
-      : null,
-    candidate: { value: candidateComparable, updatedAt: candidate.updatedAt },
+    current: readModelIntentFrontier(metadata),
+    candidate: { value: candidate.selection, updatedAt: candidate.updatedAt },
     staleBehavior: 'bump-if-value-changed',
     isEqual: (left, right) => JSON.stringify(left) === JSON.stringify(right),
   });

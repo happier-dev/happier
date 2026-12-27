@@ -16,6 +16,8 @@ import axios from 'axios';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol/v1';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -4548,7 +4550,9 @@ describe('composed Automation workflow claim and optional receipt', () => {
     { mode: 'plain', causeKind: 'manual', extraStoredFields: true },
     { mode: 'e2ee', causeKind: 'manual', extraStoredFields: false },
     { mode: 'e2ee', causeKind: 'schedule', extraStoredFields: false },
-  ] as const)('runs exact frozen predecessor input from the worker wake without changing its V1 Definition ($mode; $causeKind; retained extras $extraStoredFields)', async ({ mode, causeKind, extraStoredFields }) => {
+    { mode: 'plain', causeKind: 'manual', extraStoredFields: false, configuredAcp: 'review-agent' },
+  ] as const)('delivers frozen input to the current Session from the worker wake ($mode; $causeKind; retained extras $extraStoredFields; configured ACP $configuredAcp)', async (scenario) => {
+    const { mode, causeKind, extraStoredFields } = scenario;
     const directory = await projectDirectory();
     const runId = '29292929-2929-4929-8929-292929292929';
     const retainedSessionId = 'session-old';
@@ -4558,9 +4562,14 @@ describe('composed Automation workflow claim and optional receipt', () => {
       : { token: 'token', encryption: null };
     // The authenticated Session has moved since the pinned template's /repo
     // and Claude selection. Exercise the production Session reader and codec.
-    const actualAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
-    const metadata = { machineId, path: directory, codexSessionId: 'retained-native-session',
-      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} }, ...(retainedProfileId ? { profileId: retainedProfileId } : {}) };
+    const configuredAcp = 'configuredAcp' in scenario ? buildConfiguredAcpAgentSelectionV1(scenario.configuredAcp) : null;
+    const actualAgentTarget = configuredAcp?.agentTarget
+      ?? { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const identityMetadata = configuredAcp
+      ? { flavor: configuredAcp.flavor, runtimeDescriptorV1: configuredAcp.runtimeDescriptorV1,
+        ...buildConfiguredAcpBackendSessionMetadata({ backendId: configuredAcp.agentTarget.definitionId, title: 'Review Agent' }) }
+      : { codexSessionId: 'retained-native-session', runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} } };
+    const metadata = { machineId, path: directory, ...identityMetadata, ...(retainedProfileId ? { profileId: retainedProfileId } : {}) };
     freshSessionRecords.set(retainedSessionId, createSessionRecordFixture({ id: retainedSessionId, active: true,
       encryptionMode: mode, machineId, metadata: mode === 'plain' ? JSON.stringify(metadata)
         : encodeBase64(encryptLegacy(metadata, accountSecret)) }));

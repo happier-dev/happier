@@ -32,6 +32,7 @@ import type { ResolveEngineRegistryParams } from './types';
 import { resolveBackendEngineAdapterResolution, resolveCliEngineRegistry } from './registry';
 import { resolveAccountConfiguredAcpLaunch, resolveAccountConfiguredAcpLaunchForAgent, resolveAdmittedConfiguredAcpLaunchForAgent } from './accountConfiguredAcp';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { evaluateExistingSessionAutomationEligibility } from '@happier-dev/agents';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createNativeAgentLaunchPreparationFixture } from './nativeAgentSession.composed.testkit';
 import { waitForCondition } from '@/testkit/async/waitFor';
@@ -582,6 +583,25 @@ describe('Account-configured ACP composed Session journey', () => {
     expect(launch?.sessionProjection.augmentSessionMetadata({ path: process.cwd(), host: 'fixture', flavor: 'other' }))
       .toMatchObject({ flavor: agentId });
     expect(launch).toMatchObject({ agentTarget, runtimeDescriptorV1, runtimeAuthorityAgentId: agentId });
+  });
+
+  it('selects a configured ACP Session for automation using the launched definition', async () => {
+    setConfiguredAcpAccountSettings('/tmp/custom-acp.mjs');
+    const { agentTarget, runtimeDescriptorV1 } = buildConfiguredAcpAgentSelectionV1(BACKEND_ID);
+    const launch = await resolveAccountConfiguredAcpLaunchForAgent({
+      identity: agentTarget.identity, agentTarget, startupRuntimeDescriptorV1: runtimeDescriptorV1,
+    });
+    if (!launch) throw new Error('Expected the configured ACP launch');
+    const metadata = launch.sessionProjection.augmentSessionMetadata({
+      path: process.cwd(), host: 'fixture', runtimeDescriptorV1: launch.runtimeDescriptorV1,
+    });
+    expect.soft(evaluateExistingSessionAutomationEligibility({ metadata })).toEqual({
+      eligible: true, strategy: 'happy_attach', compatBackendId: BACKEND_ID,
+    });
+    expect(evaluateExistingSessionAutomationEligibility({ metadata: {
+      ...metadata,
+      runtimeDescriptorV1: { ...runtimeDescriptorV1, agent: { definitionId: 'other-definition' } },
+    } })).toEqual({ eligible: false, reasonCode: 'agent_unknown' });
   });
 
   it('flushes and reopens two definitions before launching each through the same contributed Agent with its own command and environment', async () => {
