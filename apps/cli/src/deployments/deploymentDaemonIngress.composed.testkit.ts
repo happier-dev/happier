@@ -130,6 +130,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     /** A guest with an unavailable optional roles receiver exercises enrollment recovery. */
     installRolesReceiver?: boolean;
     publishInstallationPublicKey?: boolean;
+    /** A Restricted computer has its own sign-in and no Account key. */
+    restrictedSignIn?: boolean;
     /** Support published only by compositions that install the corresponding handlers. */
     operationProtocolCapabilities?: import('@happier-dev/protocol/machines/operationProtocolCapabilitiesV1').MachineOperationProtocolCapabilitiesV1;
     configureRpc?(rpc: RpcHandlerManager, context: Readonly<{
@@ -151,7 +153,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         throw new Error('The E2EE daemon requires its owning fixture encryption material');
     }
     const daemonToken = home.daemonToken ?? home.token;
-    const credentials = readS0ControllerCredentials({ ...home, token: daemonToken });
+    const credentials = readS0ControllerCredentials({ ...home, token: daemonToken, ...(input.restrictedSignIn ? { encryption: null } : {}) });
     const workflowAcceptedAuthorizationCurrentness = createCredentialedWorkflowAcceptedAuthorizationCurrentness({
         credentials, accountId: home.accountId, serverId: home.serverId, serverHttpBaseUrl: home.baseUrl });
     const daemonLifetime = new AbortController();
@@ -273,7 +275,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         return installed ? { ...executor, ...installed } : executor;
     };
     const resolveEncryption: NonNullable<ExternalActionRpcRegistrationOptions['resolveEncryption']> = async () => {
-        if (home.encryptionMode !== 'e2ee' || !home.encryption) return null;
+        if (home.encryptionMode !== 'e2ee' || !home.encryption || input.restrictedSignIn) return null;
         if (home.encryption.type !== 'dataKey') throw new Error('Expected the current Account key material');
         return { serverIdentityId: home.serverId, material: home.encryption };
     };

@@ -7,6 +7,7 @@ import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happie
 import { isJsonObject, sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -766,14 +767,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         }
       }
       if (managedCreation) {
-        // The retained resource is a private preset fact. A public read may
-        // establish placement but cannot prove this Session may use it.
+        // A sealed preset keeps its native resource sealed, and a Restricted computer has no key for it.
+        // Home answers only a requester who may read this record, and admits the Session itself.
         if (!params.credentials) {
           return { type: 'error', code: 'target_unavailable', retryable: false };
         }
         try {
-          const { readManagedMachineFull } = await import("@/machines/managed/readManagedMachine");
-          const retained = await readManagedMachineFull({ credentials: params.credentials,
+          const { readManagedMachine } = await import("@/machines/managed/readManagedMachine");
+          const retained = await readManagedMachine({ credentials: params.credentials,
             serverHttpBaseUrl: machineReferenceServerUrl, homeId: managedCreation.homeId,
             managedId: managedCreation.managedId, signal,
             ...(context?.externalActionExecutionAuthorization
@@ -782,7 +783,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           if (retained.homeId !== managedCreation.homeId || retained.id !== managedCreation.managedId
             || !sameStrictJsonValue(retained.controller, managedCreation.controller)
             || retained.creationState !== 'active' || retained.archivedAt !== undefined
-            || retained.allocation !== 'bound' || !retained.resource
+            || retained.allocation !== 'bound' || !retained.resource && !isManagedOpaquePresetMachineV1(retained)
             || (retained.enrolledMachineId !== executionTarget.machineId
               && !(retained.acquisitionMode === 'resource-bound'
                 && retained.controller?.machineId === executionTarget.machineId

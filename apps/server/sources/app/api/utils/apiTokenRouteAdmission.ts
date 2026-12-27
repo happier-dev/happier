@@ -14,6 +14,7 @@ import { canCredentialDecideV1 } from "@happier-dev/protocol/actions/decisionAut
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, isSessionSpawnHomeDefaultsReadEffectV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_MAINTENANCE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import type { VerifiedApiTokenPrincipal, VerifiedAuthToken } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -131,6 +132,10 @@ export async function admitRestrictedMachineActionRoute(
         && action.target.kind === "machine" && action.target.machineId === binding.machineId;
     // The executing daemon's exact root verification returns status only.
     if (!installation && action.currentnessResponse && exactMachineEffect) return true;
+    // A start on a computer the Home made first reads that computer's own record, signed by the computer alone. The verifier
+    // took one record of this Home; the route answers only the record enrolled as this Machine, to a requester who may read it.
+    if (!installation && exactMachineEffect && request.method === "POST"
+        && request.url === managedMachineActionEndpointPathV1("machines.managed.get")) return true;
     const { machineId, installationId } = binding;
     if (action.restrictedMachineSpawnPhysical) {
         const scope = installation?.restrictedMachine;
