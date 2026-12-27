@@ -2,7 +2,9 @@ import path from 'node:path';
 
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import type { WorkspaceSpawnRequest } from './workspaceSource';
+import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
+
+import { workspacePathApi, type WorkspaceSpawnRequest } from './workspaceSource';
 
 /** Workspace command overlays, never host credentials or native launch configuration. */
 const TARGET_COMMAND_ENV = /^(?:GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|GIT_(?:INDEX_FILE|TERMINAL_PROMPT|OPTIONAL_LOCKS|NO_REPLACE_OBJECTS|NO_LAZY_FETCH|LITERAL_PATHSPECS|CONFIG_NOSYSTEM|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_COUNT|CONFIG_(?:KEY|VALUE)_\d+)|LANG|LANGUAGE|LC_[A-Z]+|TERM|NO_COLOR|COLUMNS)$/u;
@@ -20,16 +22,19 @@ const GIT_PROCESS_CUSTODY_ENV: Readonly<Record<string, string>> = {
 };
 
 export function holderWorkspaceRelativePath(rootPath: string, target: string): string {
-  const root = path.posix.resolve(rootPath);
-  const inside = path.posix.relative(root, path.posix.resolve(root, target));
-  if (inside === '..' || inside.startsWith('../') || path.posix.isAbsolute(inside)) {
+  const api = workspacePathApi(rootPath);
+  const root = api.resolve(rootPath);
+  const resolved = api.resolve(root, target);
+  // POSIX filenames may have literal backslashes. Windows remainders use the holder's separators.
+  const inside = api === path.win32 ? getPathRemainderWithinBase(resolved, root) : path.posix.relative(root, resolved);
+  if (inside === null || inside === '..' || inside.startsWith('../') || path.posix.isAbsolute(inside)) {
     throw new PluginError({ code: 'workspace_root_unsafe', message: 'Path is outside the Session workspace', retryable: false });
   }
   return inside;
 }
 
 export function mapHolderWorkspacePath(fromRoot: string, toRoot: string, absolutePath: string): string {
-  return path.posix.join(toRoot, holderWorkspaceRelativePath(fromRoot, absolutePath));
+  return workspacePathApi(toRoot).join(toRoot, holderWorkspaceRelativePath(fromRoot, absolutePath));
 }
 
 /** The holder command boundary shared by workspace processes and workspace terminals. */
@@ -47,7 +52,7 @@ export function resolveHolderWorkspaceCommand(
   // Git's non-editing commit hooks receive the no-op editor in the target too.
   if (env && request.env?.GIT_EDITOR === ':') env.GIT_EDITOR = ':';
   if (env?.GIT_INDEX_FILE !== undefined) {
-    const indexPath = path.posix.resolve(rootPath, cwd, env.GIT_INDEX_FILE);
+    const indexPath = workspacePathApi(rootPath).resolve(rootPath, cwd, env.GIT_INDEX_FILE);
     env.GIT_INDEX_FILE = mapHolderWorkspacePath(rootPath, guestRootPath, indexPath);
   }
   return { argv: [request.command, ...request.args], ...(cwd ? { cwd } : {}),

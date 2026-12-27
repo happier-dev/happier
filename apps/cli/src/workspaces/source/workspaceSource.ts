@@ -3,10 +3,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Dirent, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import { posix, win32 } from 'node:path';
 
 import type { WorkspaceSyncEntryExpectationV1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ManagedWorkspaceAddressV2Schema, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
 import type { DirectoryTopologyWatchTarget, StartDirectoryTopologyWatcherOptions } from '@/integrations/watcher/startDirectoryTopologyWatcher';
 import type { StartFileWatcherOptions } from '@/integrations/watcher/startFileWatcher';
@@ -14,6 +16,11 @@ import { localWorkspaceSource } from './localWorkspaceSource';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { GuardedFileReplaceInput, GuardedFileReplaceResult, GuardedFileAbsenceResult } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+
+/** Target-backed sources may address paths in a different vocabulary from the local disk. */
+export function workspacePathApi(rootPath: string): typeof posix {
+  return isWindowsAbsoluteWorkspacePathV1(rootPath) ? win32 : posix;
+}
 
 /** Facts a consumer reads from an entry; node `Stats` satisfies it for the local disk. */
 export type WorkspaceEntryStats = Pick<Stats, 'isFile' | 'isDirectory' | 'isSymbolicLink' | 'size' | 'mtimeMs' | 'ctimeMs' | 'mtime' | 'dev' | 'ino' | 'mode'>;

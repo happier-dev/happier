@@ -5,7 +5,7 @@ import type { ScmBackendRegistry } from '@/scm/registry'
 
 import type { DirectoryListingEntry, DirectoryListingEntryType, DirectoryListingResult } from './directoryListingTypes'
 import { sortDirectoryEntries } from './sortDirectoryEntries'
-import { currentWorkspaceSource, type WorkspaceDirent } from '@/workspaces/source/workspaceSource'
+import { currentWorkspaceSource, workspacePathApi, type WorkspaceDirent } from '@/workspaces/source/workspaceSource'
 
 type ListDirectoryEntriesInput = Readonly<{
   directoryPath: string
@@ -46,6 +46,7 @@ async function resolveGitIgnoredNames(input: Readonly<{
 
 export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Promise<DirectoryListingResult> {
   const source = currentWorkspaceSource()
+  const joinEntry = source.kind === 'target' ? workspacePathApi(input.directoryPath).join : join
   const dirents = await source.readdir(input.directoryPath)
 
   const listedEntries = dirents
@@ -53,7 +54,7 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
       const type = resolveEntryType(dirent)
       return {
         name: dirent.name,
-        absolutePath: join(input.directoryPath, dirent.name),
+        absolutePath: joinEntry(input.directoryPath, dirent.name),
         type,
         stats: dirent.stats,
       }

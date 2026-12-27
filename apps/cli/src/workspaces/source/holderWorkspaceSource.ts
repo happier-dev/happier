@@ -29,7 +29,7 @@ import type {
   WorkspaceReadHandle,
   WorkspaceSource,
 } from './workspaceSource';
-import { runWithWorkspaceSource } from './workspaceSource';
+import { runWithWorkspaceSource, workspacePathApi } from './workspaceSource';
 import { holderWorkspaceRelativePath, mapHolderWorkspacePath, resolveHolderWorkspaceCommand } from './holderWorkspaceCommand';
 import {
   closeHolderConfinedWorkers,
@@ -157,7 +157,8 @@ export function createHolderWorkspaceSource(input: Readonly<{
   /** The digest-checked process-custody helper inside the target. */
   helperPath: string;
 }>): WorkspaceSource {
-  const root = path.posix.resolve(input.rootPath);
+  const addressedPath = workspacePathApi(input.rootPath);
+  const root = addressedPath.resolve(input.rootPath);
   const guestRoot = path.posix.resolve(input.guestRootPath ?? input.rootPath);
   const relative = (target: string) => holderWorkspaceRelativePath(root, target);
   const holder = (): SessionHolderChild => typeof input.holder === 'function' ? input.holder() : input.holder;
@@ -498,7 +499,7 @@ export function createHolderWorkspaceSource(input: Readonly<{
         const line = rest.slice(0, end);
         rest = rest.slice(end + 1);
         const parsed = JSON.parse(line) as { path: string; kind: 'directory' | 'file' | 'unknown'; event: string };
-        onEvent({ ...parsed, path: path.posix.join(root, parsed.path) });
+        onEvent({ ...parsed, path: addressedPath.join(root, parsed.path) });
       }
     });
     const disconnected = () => {
@@ -550,12 +551,12 @@ export function createHolderWorkspaceSource(input: Readonly<{
         stats: entry.stats === null ? null : { size: entry.stats.size, mtime: new Date(entry.stats.mtimeMs) },
       }),
     })),
-    realpath: async target => path.posix.join(root, (await meta(target, 'realpath')).path ?? ''),
+    realpath: async target => addressedPath.join(root, (await meta(target, 'realpath')).path ?? ''),
     readlink: async target => {
       // A link's raw text; an absolute target inside the guest root is reported at the addressed root.
       const linkTarget = (await meta(target, 'readlink')).target!;
       const inside = path.posix.isAbsolute(linkTarget) ? path.posix.relative(guestRoot, linkTarget) : null;
-      return inside !== null && inside !== '..' && !inside.startsWith('../') ? path.posix.join(root, inside) : linkTarget;
+      return inside !== null && inside !== '..' && !inside.startsWith('../') ? addressedPath.join(root, inside) : linkTarget;
     },
     readFile,
     observeSyncEntry,
@@ -686,7 +687,7 @@ export function createHolderWorkspaceSource(input: Readonly<{
       return () => { for (const dispose of disposers) dispose(); };
     },
     watchFile: (target, onChange, options) => {
-      const directory = path.posix.dirname(target);
+      const directory = addressedPath.dirname(target);
       const dispose = watch(directory, false, (event) => {
         if (event.path === target) void onChange(target);
       }, () => { void options?.onWatcherAttached?.(); if (options?.emitInitial) void onChange(target); }, options?.onWatcherUnavailable);

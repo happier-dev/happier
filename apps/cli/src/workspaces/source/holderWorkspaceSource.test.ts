@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, win32 } from 'node:path';
 import { Duplex } from 'node:stream';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -211,13 +211,16 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         expect(result).toMatchObject({ ok: false, errorCode: 'code_step_process_exited', exitCode: 7 });
     }, 60_000);
 
-    it('addresses the target workspace by the Session\'s own path when the guest keeps it elsewhere', async () => {
+    it.each([
+        { sessionPath: '/host/sessions/ws', joinPath: join },
+        { sessionPath: 'C:\\work', joinPath: win32.join },
+    ])('addresses a guest workspace by the Session path $sessionPath', async ({ sessionPath, joinPath }) => {
         // The Session's path on this Machine (what the app addresses) vs the same workspace inside the target.
-        const sessionPath = '/host/sessions/ws';
         const source = createHolderWorkspaceSource({ id: 'target:mapped', rootPath: sessionPath, guestRootPath: root, holder, helperPath: helperExecutable! });
-        await expect(source.readFile(`${sessionPath}/a.txt`)).resolves.toEqual(Buffer.from('changed needle\n'));
+        const addressedFile = joinPath(sessionPath, 'a.txt');
+        await expect(source.readFile(addressedFile)).resolves.toEqual(Buffer.from('changed needle\n'));
         expect((await source.readdir(sessionPath)).map(entry => entry.name)).toContain('a.txt');
-        await expect(source.realpath(`${sessionPath}/a.txt`)).resolves.toBe(`${sessionPath}/a.txt`);
+        await expect(source.realpath(addressedFile)).resolves.toBe(addressedFile);
         await expect(source.readFile(`${root}/a.txt`)).rejects.toMatchObject({ code: 'workspace_root_unsafe' });
     }, 60_000);
 
