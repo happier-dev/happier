@@ -10,7 +10,7 @@ import Fastify from "fastify";
 import type { Socket } from 'socket.io';
 import type { ClientConnection, UpdatePayload } from '@/app/events/eventRouter';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
+import { buildAutomationRunSummaryChangeEntityIdV1, readSessionWorkflowOriginChangedV1 } from "@happier-dev/protocol/changes";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import {
     EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
@@ -23,6 +23,9 @@ import {
     prepareExternalActionResponseEnvelopeV1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     signAccountContentKeyBindingV1,
+    admitAccountWritePolicy,
+    createAccountScopedCryptoMaterialSnapshotV1,
+    sealEncryptedDataKeyEnvelopeV1,
     openAutomationTemplateStoredV1,
     convertLegacyAutomationRecipeToInlineWorkflowV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
@@ -91,8 +94,9 @@ import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessi
 import { workflowDiscussionRoundPersistenceContracts } from './workflowDiscussionRound.testkit';
 import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
-import { enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { sealEnrolledRecipientKey } from "@/app/deployments/deploymentAccountRecipient.testkit";
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationRunFailureDetailStoredContent";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
@@ -1282,6 +1286,108 @@ describe("workflowRunService (integration)", () => {
         const next = await workflowRunService.pullWorkflowRunOriginDelivery({ ...request, cursor: first.nextCursor! });
         expect(next.runs.map(({ run }) => run.id)).toEqual(ids.slice(1));
         expect(next.nextCursor).toBeNull();
+    });
+
+    it.each(["requester custody", "private startup"] as const)("wakes an already connected Workflow origin after a %s refusal", async (refusal) => {
+        const privateAccount = refusal === "private startup" ? await createEnrolledE2eeFixtureAccount() : null;
+        const seeded = await seed();
+        const accountId = privateAccount?.id ?? seeded.accountId;
+        const { sessionId, machineId } = seeded;
+        if (privateAccount) {
+            await db.machine.update({ where: { id: machineId }, data: {
+                accountId, metadata: 'encrypted-machine-metadata', dataEncryptionKey: null,
+            } });
+            await db.session.update({ where: { id: sessionId }, data: { accountId, encryptionMode: "e2ee" } });
+        }
+        const runId = randomUUID();
+        const installationId = await readMachineInstallationId(machineId);
+        const witness = await accountCurrentness(accountId);
+        const recipient = privateAccount
+            ? (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)?.recipient
+            : null;
+        if (privateAccount && !recipient) throw new Error("expected enrolled Workflow owner recipient");
+        await admitWorkflowRun({ accountId, machineId, runId, origin: { kind: "direct", originSessionId: sessionId },
+            acceptedEnvelope: await acceptedEnvelope({ accountId, machineId, runId, originSessionId: sessionId, mode: witness.mode, deliver: true }),
+            resultDelivery: { kind: "originating_session" },
+            ...(privateAccount && recipient ? { recipientKeyEnvelopes: [{
+                recipientAccountId: accountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
+                encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    suite: 'self', purpose: 'workflow-run', contentRoot: privateAccount.cliEncryption.contentRoot,
+                    dataKey: e2eeWorkflowContent.runDataKey, randomBytes: tweetnacl.randomBytes,
+                })),
+            }] } : {}) });
+        const claim = privateAccount ? await claimAutomationRun({ accountId, machineId, scope: "workflow", leaseDurationMs: 30_000,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+            claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } }) : null;
+        if (privateAccount) expect(claim?.run).toMatchObject({ id: runId, state: "claimed" });
+
+        const { app, headers } = await createReviewStorageApp(accountId);
+        const { createSessionFollowWakeSignal, publishSessionWorkflowOriginInvalidation } = await import(
+            "../../../../cli/src/agent/runtime/session/follow/sessionFollowWakeSignal"
+        );
+        const followWake = createSessionFollowWakeSignal(() => sessionId);
+        const signal = new AbortController().signal;
+        const originOptions = {
+            accountId, machineId, originSessionId: sessionId, deliveryWake: followWake.workflowOrigin,
+            resolveEncryption: async (): Promise<ValidatedAutomationAccountEncryptionV1> => {
+                if (witness.mode === "plain") return { kind: "available", witness };
+                if (!privateAccount) throw new Error("expected E2EE fixture Account");
+                return { kind: "available", witness,
+                    writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: Date.now() }),
+                    material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+                        material: privateAccount.cliEncryption, dataKeyPublicKey: privateAccount.content.publicKey }) };
+            },
+            readDispatchFact: async () => "not_dispatched", onDispatchedInput: () => undefined,
+            storage: { execute: async (operation: Readonly<Record<string, unknown>>) => {
+                const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload: operation });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            } }, onError: (error: unknown) => { throw error; },
+        };
+        const { createWorkflowOriginContextInputPort } = await vi.importActual<{
+            createWorkflowOriginContextInputPort: (options: typeof originOptions) => {
+                prepareWorkerUpdates: (input: Readonly<{ signal: AbortSignal; maxUtf8Bytes: number }>) => Promise<
+                    readonly Readonly<{ update: WorkerUpdateV1; acknowledgeAccepted: () => void }>[]>;
+            };
+        }>("../../../../cli/src/agent/runtime/session/contextOnly/workflowOriginInput");
+        const wakes: UpdatePayload[] = [];
+        const socket = createFakeSocket();
+        qualifyCurrentAccountStoredContentSocket(socket);
+        socket.emit.mockImplementation((event, payload: UpdatePayload) => {
+            if (event === 'update' && payload.body.t === 'account-change' && payload.body.changeKinds?.includes('session')) wakes.push(payload);
+        });
+        const connection: ClientConnection = { connectionType: 'user-scoped', userId: accountId, socket: socket as unknown as Socket };
+        eventRouter.addConnection(accountId, connection);
+        const sessionChange = () => db.accountChange.findFirst({ where: { accountId, kind: "session", entityId: sessionId } });
+        const origin = createWorkflowOriginContextInputPort(originOptions);
+        const read = () => origin.prepareWorkerUpdates({ signal, maxUtf8Bytes: 65536 });
+        try {
+            const before = (await sessionChange())?.cursor ?? 0;
+            expect(await read()).toEqual([]);
+            if (claim?.run) {
+                await expect(workflowRunService.failUninitializedWorkflowRunForPrivateRefusal({ accountId, runId, machineId, installationId,
+                    attempt: claim.run.attempt, accountCurrentness: witness, errorCode: "waiting_for_keys" })).resolves.toBe(true);
+            } else {
+                await workflowRunService.recordWorkflowRequesterCustodyUnavailable({ runId, machineId, installationId });
+            }
+            expect((await getWorkflowRun({ accountId, runId })).run.state).toBe("failed");
+            // Cross the live Account feed boundary with the committed Session row and
+            // the same hint reader used by the daemon's connected Account observer.
+            const change = await sessionChange();
+            if (wakes.length && change && change.cursor > before && readSessionWorkflowOriginChangedV1(change, before) === true) {
+                publishSessionWorkflowOriginInvalidation(change.entityId);
+            }
+            const updates = await read();
+            expect(updates).toHaveLength(1);
+            expect(wakes).toHaveLength(1);
+            expect(updates[0]!.update).toMatchObject({ ownerState: "failed", transcriptPointer: { kind: "workflow_run", runId } });
+            updates[0]!.acknowledgeAccepted();
+            expect(await read()).toEqual([]);
+        } finally {
+            eventRouter.removeConnection(accountId, connection);
+            followWake.dispose();
+            await app.close();
+        }
     });
 
     it.each([false, true])("delivers the first attention hold from revision zero and re-entry after ack (origin offline: %s)", async (offline) => {

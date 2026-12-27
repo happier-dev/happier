@@ -847,6 +847,7 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
             if (selected.count !== 1) return;
             previousState = 'claimed';
         } else if (current.claimedByMachineId !== input.machineId) return;
+        const deliveryBefore = await readOriginDeliverySignalTx(tx, current.accountId, input.runId);
         const accessReduced = current.startedAt !== null && await resolveEffectiveMachineAccessClassInTx(tx, {
             machineId: input.machineId, actorAccountId: current.accountId,
         }) === 'restricted';
@@ -858,7 +859,7 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
                 machineId: input.machineId, admittedMachineInstallationId: input.installationId,
             } } }, errorCode, settleWorkflowCustody: unsettled === null, now });
         if (!result.changed) return;
-        await markWorkflowRunChangedTx(tx, current.accountId, input.runId, undefined, false, undefined,
+        await markWorkflowRunChangedTx(tx, current.accountId, input.runId, deliveryBefore, false, undefined,
             { lifecyclePoolSelections: input.lifecyclePoolSelections });
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-requester-custody-refusal' });
 }
@@ -875,6 +876,7 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
         return await inTx(async tx => {
             const mode = await loadCurrentWorkflowAccountModeTx(tx, input.accountId, input.accountCurrentness, input.runId);
             if (mode !== "e2ee") return false;
+            const deliveryBefore = await readOriginDeliverySignalTx(tx, input.accountId, input.runId);
             const now = new Date();
             const restricted = 'restrictedMachine' in input;
             const result = await failAutomationRunWithoutContentInTx({ tx, accountId: input.accountId, runId: input.runId,
@@ -885,7 +887,7 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
                     attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
                         machineId: input.machineId, admittedMachineInstallationId: input.installationId,
                     } } } });
-            if (result.changed) await markWorkflowRunChangedTx(tx, input.accountId, input.runId, undefined, false, undefined,
+            if (result.changed) await markWorkflowRunChangedTx(tx, input.accountId, input.runId, deliveryBefore, false, undefined,
                 { lifecyclePoolSelections: input.lifecyclePoolSelections });
             return result.changed;
         }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-missing-key-refusal' });
