@@ -7878,7 +7878,7 @@ it.each([
     await screen.unmount();
 });
 
-it('offers a Run Stop before the Home answers a start on a sleeping computer', async () => {
+it('offers to cancel the request before the Home answers a start on a sleeping computer', async () => {
     const serverIdentityId = 'srv_workflow-editor-sleeping';
     const machine = createMachineFixture({
         id: 'machine-a', active: false, activeAt: Date.now() - 3_600_000,
@@ -7903,7 +7903,7 @@ it('offers a Run Stop before the Home answers a start on a sleeping computer', a
         if (!screen.findByTestId('workflow-run-inputs-starting')) await pressRunStart(screen);
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-starting')).not.toBeNull());
         expect(runStartSpy).not.toHaveBeenCalled();
-        await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLabel: t('workflows.run.stop') }).some(node =>
+        await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLabel: t('approvals.cancelRequest') }).some(node =>
             typeof node.props.onPress === 'function' && !node.props.disabled)).toBe(true));
     } finally {
         admission.resolve();
