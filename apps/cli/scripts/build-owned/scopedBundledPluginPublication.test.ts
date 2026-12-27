@@ -1,14 +1,13 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { fileURLToPath } from 'node:url';
 import { createSourceFile, isIdentifier, isObjectLiteralExpression, isPropertyAssignment, isVariableStatement, ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { defineAccountCollection, projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
 import { readBundledPluginPublicationFailures } from '../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
 import { resolveWorkspaceBundleLockPath, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
-import { importPluginAuthorRuntimeModules, main, publishBundledPluginEntries, publishBundledPluginSemanticProjection } from './generateBundledPluginEntries.ts';
+import { importPluginAuthorRuntimeModules, main, publishBundledPluginEntries, publishBundledPluginSemanticProjection, runBundledPluginGeneratorCli } from './generateBundledPluginEntries.ts';
 import { parseGeneratorCliArgs } from './bundledPlugins/options.ts';
 import { createPackageLayoutSandbox, writeBundledPluginSourceInputs, writeCliBundledHostPackage, writeWorkspacePackageFixture } from '../__tests__/testkit/packageLayoutSandbox.ts';
 import { writeRetainedCatalogAgent } from '../__tests__/testkit/bundledPluginProjectionSandbox.ts';
@@ -523,19 +522,15 @@ describe('scoped bundled publication', () => {
       if (packageArtifacts) {
         result = await main([...args, '--package-artifacts']);
       } else {
-        const cli = await new Promise<{ code: number; stdout: string }>((resolve, reject) => {
-          execFile(process.execPath, ['--conditions=happier-source', '--experimental-strip-types',
-            '--import', fileURLToPath(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
-            fileURLToPath(new URL('./generateBundledPluginEntries.ts', import.meta.url)),
-            ...args],
-          { cwd: fixture.repoRoot, env: { ...process.env, HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact' } },
-          (error, stdout) => {
-            if (error && typeof error.code !== 'number') { reject(error); return; }
-            resolve({ code: error?.code ?? 0, stdout });
-          });
-        });
-        expect(cli.code).toBe(1);
-        result = JSON.parse(cli.stdout.trim().split('\n').at(-1) ?? '');
+        const output: string[] = [];
+        vi.stubEnv('HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE', 'artifact');
+        try {
+          await expect(runBundledPluginGeneratorCli(args, line => output.push(line))).resolves.toBe(1);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        expect(output).toHaveLength(1);
+        result = JSON.parse(output[0]!);
       }
       expect(result).toEqual({ publishedPackageNames: [], failures: [expect.objectContaining({
         packageName: '@happier-dev/plugins-inspector', diagnostic: expect.objectContaining({

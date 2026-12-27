@@ -5073,17 +5073,22 @@ async function publishGeneratorEntries(
   });
 }
 
+export async function runBundledPluginGeneratorCli(
+  argv: readonly string[],
+  writeResult: (line: string) => void,
+): Promise<0 | 1> {
+  const result = await main(argv);
+  if (!result) return 0;
+  writeResult(JSON.stringify(result));
+  // Release callers refuse an incomplete closure after healthy packages
+  // have published and the typed mixed result has been reported.
+  return process.env.HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE === 'artifact' && result.failures.length > 0 ? 1 : 0;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
-    const result = await main();
-    if (result) {
-      console.log(JSON.stringify(result));
-      // Release callers still refuse an incomplete closure, after healthy
-      // packages have published and the typed mixed result has been reported.
-      if (process.env.HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE === 'artifact' && result.failures.length > 0) {
-        process.exitCode = 1;
-      }
-    }
+    const status = await runBundledPluginGeneratorCli(process.argv.slice(2), console.log);
+    if (status !== 0) process.exitCode = status;
   } finally {
     await (await generatorSourceLoader)?.unregister();
   }
