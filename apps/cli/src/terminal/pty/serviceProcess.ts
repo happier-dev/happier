@@ -16,8 +16,8 @@ export function createTerminalServiceProcess(port: Readonly<{
   requestStop(): Promise<TerminalProcessStopObservation>;
   retainedOutput(): Readonly<{ bytes: Uint8Array; truncated: boolean }>;
   onOutput(listener: (chunk: PluginProcessOutput) => void): Readonly<{ dispose(): void }>;
-  readLog(cursor: number, maxBytes: number): Readonly<{ text: string; nextCursor: number; truncated: boolean }>;
-  observeLog(listener: () => void, maxBytes: number): () => void;
+  readLog(cursor: number, maxBytes: number): Readonly<{ text: string; nextCursor: number; availableByteOffset: number; truncated: boolean }>;
+  observeLog(listener: () => void): () => void;
 }>) {
   let requestedBy: PluginProcessResult['termination']['requestedBy'] = { kind: 'none' };
   const terminal = port.waitForExit().then(observation => {
@@ -50,11 +50,10 @@ export function createTerminalServiceProcess(port: Readonly<{
     },
   };
   associateSupervisedPluginProcessHandleForHost(handle, { pid: port.pid });
-  const read = (request: ManagedServiceNativeLogReadV1 | ManagedServiceNativeLogWatchV1, cursor: number): ManagedServiceNativeLogResultV1 => {
-    const page = port.readLog(cursor, request.maxBytes);
-    return { kind: 'page', page: { sourceRevision: port.terminalId, text: page.text, truncated: page.truncated,
-      nextCursor: { sourceRevision: port.terminalId, token: String(page.nextCursor) } } };
-  };
+  const logResult = (page: ReturnType<typeof port.readLog>): ManagedServiceNativeLogResultV1 => ({
+    kind: 'page', page: { sourceRevision: port.terminalId, text: page.text, truncated: page.truncated,
+      nextCursor: { sourceRevision: port.terminalId, token: String(page.nextCursor) } },
+  });
   return {
     process: handle,
     async logs(request: ManagedServiceNativeLogReadV1 | ManagedServiceNativeLogWatchV1) {
@@ -65,14 +64,20 @@ export function createTerminalServiceProcess(port: Readonly<{
         request.emit(changed);
         return { dispose() {} };
       }
-      if (request.kind === 'read') return read(request, cursor);
+      if (request.kind === 'read') return logResult(port.readLog(cursor, request.maxBytes));
       const unsubscribe = port.observeLog(() => {
         if (request.signal?.aborted) return;
-        const result = read(request, cursor);
-        if (result.kind !== 'page') return;
-        cursor = Number(result.page.nextCursor?.token ?? cursor);
-        if (result.page.text) request.emit(result);
-      }, request.maxBytes);
+        let page = port.readLog(cursor, request.maxBytes);
+        // Each notification covers the bytes already retained when it starts.
+        const availableByteOffset = page.availableByteOffset;
+        while (true) {
+          const previousCursor = cursor;
+          cursor = page.nextCursor;
+          if (page.text) request.emit(logResult(page));
+          if (cursor <= previousCursor || cursor >= availableByteOffset || request.signal?.aborted) break;
+          page = port.readLog(cursor, request.maxBytes);
+        }
+      });
       return { dispose: unsubscribe };
     },
   };

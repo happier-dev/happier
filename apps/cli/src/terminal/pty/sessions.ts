@@ -1780,6 +1780,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
           return {
             text,
             nextCursor: result.nextByteOffset - trimmed,
+            availableByteOffset: result.availableByteOffset,
             truncated: !!result.gap,
           };
         },

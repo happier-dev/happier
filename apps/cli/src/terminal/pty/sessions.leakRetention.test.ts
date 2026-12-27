@@ -249,6 +249,27 @@ describe('TerminalPtySessionManager leak and single-buffer contracts', () => {
       expect(page2.page.text).not.toContain('\uFFFD');
       expect(page1.page.text + page2.page.text).toBe('line-1\nhello 世界🚀\n');
 
+      const backlog = 'x'.repeat(2 * 8192) + 'ready 世界🚀\n';
+      emit(backlog);
+      const initial = await service.logs({ kind: 'read', maxBytes: 8192, cursor: page2.page.nextCursor ?? undefined });
+      if (!('kind' in initial) || initial.kind !== 'page') throw new Error('expected initial page');
+      const followed: string[] = [];
+      const controller = new AbortController();
+      const watcher = await service.logs({ kind: 'watch', maxBytes: 8192, cursor: initial.page.nextCursor ?? undefined,
+        signal: controller.signal, emit: result => { if (result.kind === 'page') followed.push(result.page.text); } });
+      if (!('dispose' in watcher)) throw new Error('expected watch subscription');
+      try {
+        expect(followed).toEqual(['x'.repeat(8192), 'ready 世界🚀\n']);
+        followed.length = 0;
+        emit(backlog);
+        expect(followed).toEqual(['x'.repeat(8192), 'x'.repeat(8192), 'ready 世界🚀\n']);
+        controller.abort();
+        emit('after cancellation\n');
+        expect(followed.at(-1)).toBe('ready 世界🚀\n');
+      } finally {
+        watcher.dispose();
+      }
+
       pty.emitExit({ exitCode: 0 });
 
       // A settled interactive terminal can exhaust its own retention budget while the
@@ -264,7 +285,7 @@ describe('TerminalPtySessionManager leak and single-buffer contracts', () => {
         .toMatchObject({ ok: true, done: true });
 
       const result = await service.process.wait();
-      expect(Buffer.from(result.stdout).toString('utf8')).toBe('line-1\nhello 世界🚀\n');
+      expect(Buffer.from(result.stdout).toString('utf8')).toBe('line-1\nhello 世界🚀\n' + backlog.repeat(2) + 'after cancellation\n');
       expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
       stopObserving();
     } finally {
