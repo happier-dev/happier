@@ -4802,6 +4802,7 @@ type NormalizedAutomationTriggerWrite = Readonly<{
     data: Omit<Prisma.AutomationTriggerUncheckedCreateInput,
         "automationId" | "id" | "revision" | "createdAt" | "updatedAt">;
     isEvent: boolean;
+    watchDeadline?: AutomationTriggerItem["watchDeadline"];
 }>;
 
 const AUTOMATION_TRIGGER_PRIVATE_FIELDS_CLEARED = {
@@ -4930,15 +4931,16 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     }
     const isPullRequest = params.input.kind === "prComment" || params.input.kind === "ciFailed";
     const deadline = isPullRequest ? params.input.deadline : undefined;
-    if (deadline) parseAutomationScheduleInput(deadline);
-    if (deadline || params.existing?.watchDeadline) {
-        await writeAutomationPullRequestWatchDeadlineTx({
+    const deadlineSchedule = deadline ? resolveTriggerDefinitionScheduleDbFields(deadline) : null;
+    const watchDeadline = deadlineSchedule || params.existing?.watchDeadline
+        ? await writeAutomationPullRequestWatchDeadlineTx({
             tx: params.tx, automationId: params.automation.id, triggerId: params.triggerId,
             revision: params.triggerRevision, enabled: params.input.enabled,
-            scheduledAt: deadline ? new Date(deadline.scheduledAt) : null,
+            scheduledAt: deadlineSchedule?.scheduledAt ?? null,
             existing: params.existing ?? undefined,
-        });
-    }
+            initialNextRunAt: deadlineSchedule && params.initializeScheduleCursor && params.input.enabled
+                ? resolveScheduledRunDueAt({ now: params.now, ...deadlineSchedule, nextRunAt: null }) : null,
+        }) : undefined;
     const common = {
         enabled: params.input.enabled,
         deletedAt: null,
@@ -4979,7 +4981,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
             const definition = projectAutomationPullRequestTriggerDefinitionV1(params.input);
             envelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "plain", binding, definition }));
         }
-        return { isEvent: false, data: { ...common, kind: params.input.kind,
+        return { isEvent: false, watchDeadline, data: { ...common, kind: params.input.kind,
             sourceSessionId: params.automation.scopeSessionId, definitionEnvelope: envelope } };
     }
 
@@ -5917,7 +5919,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             serverIdentityId: params.serverIdentityId ?? null,
             accountFence,
             ...(currentDefinition ? { accountCurrentness: currentDefinition.accountCurrentness } : {}),
-            initializeScheduleCursor: params.input.enabled && input.kind === "schedule" && input.enabled,
+            initializeScheduleCursor: params.input.enabled && input.enabled,
             newbornSession: params.newbornSession,
             now,
         });
@@ -5932,7 +5934,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             select: automationTriggerSelect,
         });
         if (intervalStartsAt !== undefined) afterTx(tx, emitAutomationScheduleWake);
-        createdTriggers.push(createdTrigger as AutomationTriggerItem);
+        createdTriggers.push({ ...createdTrigger, ...(normalized.watchDeadline ? { watchDeadline: normalized.watchDeadline } : {}) } as AutomationTriggerItem);
         hasEnabledEventTrigger ||= normalized.isEvent && input.enabled;
         hasEnabledScheduleTrigger ||= input.kind === "schedule" && input.enabled;
         hasEnabledRunLifecycleTrigger ||= params.input.enabled && input.kind === "runLifecycle" && input.enabled;

@@ -28,6 +28,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { removeArtifactAccessGrantInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
 
 function createActionTriggerRow(input: Readonly<{ automationId: string; triggerId: string;
     subject?: { kind: 'machine'; serverId: string; machineId: string } }>) {
@@ -488,6 +489,29 @@ describe('Team workflow schedule summaries', () => {
         expect(selected.index.rows.map(row => row.automationId).sort()).toEqual([consentId, ownId, sharedId].sort());
         expect(selected.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany').length).toBeLessThanOrEqual(1);
         expect(selected.selectedWorkflows).toEqual(new Set([visibleWorkflowId]));
+    });
+
+    it('arms a PR watch deadline on the initial scoped Automation write', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted' } });
+        const machine = await db.machine.create({ data: { accountId: owner.id, id: randomUUID(), metadata: '{}' } });
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const deadline = new Date(Date.now() + 60_000);
+        const saved = await createAutomation({ accountId: owner.id, input: { automationId, scopeSessionId: session.id,
+            name: 'Watch a pull request', enabled: true,
+            executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo',
+                prompt: 'Review the pull request', conversation: { kind: 'origin_session' } }),
+            assignments: [{ machineId: machine.id, enabled: true }],
+            triggers: [{ triggerId, trigger: { kind: 'ciFailed', enabled: true, pullRequest: { repository: 'acme/widgets', number: 42 },
+                deadline: { kind: 'once', scheduledAt: deadline.getTime() } } }],
+        } });
+        expect(saved.triggers).toMatchObject([{ id: triggerId,
+            watchDeadline: { scheduledAt: deadline, nextRunAt: deadline, remainingOccurrences: 1 } }]);
+        await runAutomationScheduleWorkerPass({ now: deadline });
+        await runAutomationScheduleWorkerPass({ now: deadline });
+        expect(await db.automationRun.count({ where: { automationId, causeTriggerKind: 'schedule', causeScheduledFor: deadline } })).toBe(1);
     });
 
     it('lists own and Team-owned Workflows together, and the Team-owned one only for its Team', async () => {
