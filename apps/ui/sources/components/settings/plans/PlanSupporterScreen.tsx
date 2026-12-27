@@ -434,7 +434,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [awaitingGitHub, checkAgain, checkCheckout, checking, focused, pendingPlan, publishedPlan]);
 
     // GitHub's way back lands on this page; once the plan is known, finish the claim with this Account's proof and check once.
-    const checkedGitHubReturn = React.useRef<string>();
+    const checkedGitHubReturn = React.useRef<string | null>(null);
     const planKnown = Boolean(data);
     const githubCompletion = props.githubCompletion;
     React.useEffect(() => {
