@@ -1,17 +1,9 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
-import * as privacyKit from 'privacy-kit';
 
+import { createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
 import {
-  buildConnectedServiceCredentialRecord,
-  sealAccountScopedBlobCiphertext,
-  type ConnectedServiceId,
-} from '@happier-dev/protocol';
-
-import { createTestAuth, redeemTestHomeKey } from '../../src/testkit/auth';
-import {
+  createConnectedServiceProfile,
   createQualifiedConnectedAccountGroup,
   fetchQualifiedConnectedAccountGroup,
   patchQualifiedConnectedAccountGroupMemberExhaustion,
@@ -36,76 +28,6 @@ function asRecord(value: unknown): UnknownRecord | null {
   return value as UnknownRecord;
 }
 
-function createReusableKeyChallengeAuth() {
-  const seed = Uint8Array.from(randomBytes(32));
-  const publicKeyBase64 = privacyKit.encodeBase64(Uint8Array.from(tweetnacl.sign.keyPair.fromSeed(seed).publicKey));
-
-  return async (baseUrl: string): Promise<{ token: string; publicKeyBase64: string }> => {
-    const response = await redeemTestHomeKey(baseUrl, seed);
-    if (response.status !== 200 || typeof response.data?.token !== 'string' || response.data.token.length === 0) {
-      throw new Error(`Failed to mint reusable key-challenge auth token (status=${response.status})`);
-    }
-    return { token: response.data.token, publicKeyBase64 };
-  };
-}
-
-async function createConnectedServiceProfile(params: Readonly<{
-  baseUrl: string;
-  token: string;
-  serviceId: ConnectedServiceId;
-  profileId: string;
-  providerEmail: string;
-}>): Promise<void> {
-  const now = Date.now();
-  const secret = Uint8Array.from(randomBytes(32));
-  const record = buildConnectedServiceCredentialRecord({
-    now,
-    serviceId: params.serviceId,
-    profileId: params.profileId,
-    kind: 'oauth',
-    expiresAt: now + 60 * 60_000,
-    oauth: {
-      accessToken: `access-${params.profileId}`,
-      refreshToken: `refresh-${params.profileId}`,
-      idToken: `id-${params.profileId}`,
-      scope: null,
-      tokenType: null,
-      providerAccountId: `acct-${params.profileId}`,
-      providerEmail: params.providerEmail,
-    },
-  });
-  const ciphertext = sealAccountScopedBlobCiphertext({
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-    kind: 'connected_service_credential',
-    material: { type: 'legacy', secret },
-    payload: record,
-    randomBytes: (length) => randomBytes(length),
-  });
-
-  const response = await fetchJson<{ success?: boolean }>(
-    `${params.baseUrl}/v2/connect/${params.serviceId}/profiles/${params.profileId}/credential`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        sealed: { format: 'account_scoped_v1', ciphertext },
-        metadata: {
-          kind: 'oauth',
-          providerEmail: params.providerEmail,
-          providerAccountId: `acct-${params.profileId}`,
-          expiresAt: record.expiresAt,
-        },
-      }),
-      timeoutMs: 20_000,
-    },
-  );
-  expect(response.status).toBe(200);
-  expect(response.data?.success).toBe(true);
-}
-
 describe('core e2e: connected-service quota switch and recovery contracts', () => {
   let server: StartedServer | null = null;
 
@@ -116,26 +38,29 @@ describe('core e2e: connected-service quota switch and recovery contracts', () =
 
   it('persists auth-group runtime exhaustion across restart and blocks selection until reset', async () => {
     const testDir = run.testDir(`connected-service-auth-group-runtime-state-${randomUUID()}`);
-    const reauth = createReusableKeyChallengeAuth();
     server = await startServerLight({
       testDir,
       dbProvider: 'sqlite',
       extraEnv: CONNECTED_SERVICE_RECOVERY_ENV,
     });
-    const auth = await reauth(server.baseUrl);
+    const auth = await createTestAuth(server.baseUrl);
+    const fixture = {
+      serverBaseUrl: server.baseUrl,
+      auth,
+      accountSecret: auth.accountSigningSeed,
+      machineKey: auth.accountMachineKey,
+    };
     const serviceId = 'openai-codex';
     const groupId = 'codex-main';
 
     await createConnectedServiceProfile({
-      baseUrl: server.baseUrl,
-      token: auth.token,
+      fixture,
       serviceId,
       profileId: 'primary',
       providerEmail: 'primary@example.test',
     });
     await createConnectedServiceProfile({
-      baseUrl: server.baseUrl,
-      token: auth.token,
+      fixture,
       serviceId,
       profileId: 'backup',
       providerEmail: 'backup@example.test',
@@ -167,7 +92,7 @@ describe('core e2e: connected-service quota switch and recovery contracts', () =
       extraEnv: CONNECTED_SERVICE_RECOVERY_ENV,
       preserveExistingDataDir: true,
     });
-    const restartedAuth = await reauth(server.baseUrl);
+    const restartedAuth = await createTestAccountRecoveryAuth(server.baseUrl, auth, undefined, undefined, { requireExistingAccount: true });
 
     const restarted = await fetchQualifiedConnectedAccountGroup({
       serverBaseUrl: server.baseUrl,
