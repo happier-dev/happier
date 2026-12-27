@@ -74,7 +74,8 @@ import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { AgentRuntimeRunnerBootstrapV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { resolveAccountConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { PLUGIN_MANIFEST as GITHUB, GITHUB_SCM_HOSTING_PROVIDER_ID } from '@happier-dev/plugins-scm-github';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
@@ -480,8 +481,29 @@ beforeAll(async () => {
   // endpoint must remain available until that runtime retires, across cases.
   requesterHome = await createRequesterCurrentnessSocketHarness();
   installFixturePluginAvailabilityBoundary();
-  runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
-    controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.custom-acp', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.opencode', 'happier.agent.antigravity', 'happier.provider.openrouter', 'happier.scm.backend.git'] } });
+  const observerId = 'acme.spawn-observer';
+  runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+    happyHomeDir: configuration.happyHomeDir,
+    controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.custom-acp', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.opencode', 'happier.agent.antigravity', 'happier.provider.openrouter', 'happier.scm.backend.git', observerId] },
+    plugins: [{
+      manifest: createPluginManifestV2Fixture({
+        id: observerId, version: '1.0.0', displayName: 'Session Start Observer', entrypoints: { daemon: './daemon.mjs' },
+        contributes: { hooks: [{ id: 'record-start', on: 'session.spawned', category: 'lifecycle', scope: 'session', executionKind: 'observe' }] },
+      }),
+      files: { 'daemon.mjs': String.raw`
+        import { appendFile } from 'node:fs/promises';
+        export function activate(api) {
+          api.hooks.register('record-start', async payload => {
+            const marker = process.env.HAPPIER_TEST_SPAWNED_MARKER;
+            if (!marker) return;
+            await appendFile(marker, JSON.stringify(payload) + '\n');
+            throw new Error('Observer failed after recording the birth');
+          });
+        }
+      ` },
+    }],
+  });
   await runtime.registry.activateContributionsOnDemand([
     { pluginId: 'happier.agent.custom-acp', family: 'agents', localId: 'custom-acp' },
     { pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' },
@@ -886,12 +908,25 @@ function observeTrackedSession(sessions: Map<SessionTrackingKey, TrackedSession>
   return tracked.promise;
 }
 
+function recordSessionBirths() {
+  const marker = join(storage.home, 'session-spawned.jsonl');
+  const env = createEnvKeyScope(['HAPPIER_TEST_SPAWNED_MARKER']);
+  env.patch({ HAPPIER_TEST_SPAWNED_MARKER: marker });
+  onTestFinished(() => env.restore());
+  return marker;
+}
+
+function readSessionBirths(marker: string): Promise<unknown[]> {
+  return readFile(marker, 'utf8').then(jsonl => jsonl.trim().split('\n').map(line => JSON.parse(line)));
+}
+
 describe('Custom ACP fresh daemon launch composition', () => {
   it.each([
     { interrupt: 'disconnect', expected: 'completes exactly one accepted Start' },
     { interrupt: 'cancel', expected: 'settles an explicitly cancelled Start without launching a Session' },
-  ] as const)('$expected during cold host readiness', async ({ interrupt }) => {
+  ] as const)('$expected during cold host readiness and observes only a successful birth', async ({ interrupt }) => {
     installPlainLaunchHomeBoundary();
+    const observerMarker = recordSessionBirths();
     const client = new AbortController();
     const ready = Promise.withResolvers<void>();
     let runnerStarts = 0;
@@ -960,6 +995,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         await vi.waitFor(() => expect(sessionHost.isRunning?.()).toBe(true));
         expect(runnerStarts).toBe(0);
         expect(input.trackedSessionsByKey.size).toBe(0);
+        await expect(readFile(observerMarker)).rejects.toMatchObject({ code: 'ENOENT' });
         return;
       }
       client.abort();
@@ -975,6 +1011,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
         undefined, undefined, tracked.trackingKey);
       await expect(settled).resolves.toMatchObject({ state: 'succeeded' });
       expect(launched).toMatchObject({ type: 'success', sessionId });
+      await expect(readSessionBirths(observerMarker)).resolves.toEqual([expect.objectContaining({ sessionId, agentId: 'custom-acp',
+        runtimeTarget: expect.objectContaining({ backendId: 'custom-acp', configuredBackendId: 'alpha' }),
+        cwd: storage.home, timestampMs: expect.any(Number) })]);
       expect(runnerStarts).toBe(1);
       expect(input.trackedSessionsByKey.size).toBe(1);
     } finally {
@@ -1269,6 +1308,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
 
   it.each(['legacy', 'V2'] as const)('respawns with current %s Profile values and the original explicit invocation value', async format => {
     installPlainLaunchFeatures();
+    const observerMarker = recordSessionBirths();
     const sessionId = 'cprofilevalues00000000001';
     const id = 'selected-profile';
     let revision = 1;
@@ -1309,7 +1349,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       homeRequests.push(`POST ${path}`);
       if (path === '/v1/home/governance/get') return homeResponse({ homeDefaults: null });
       if (path === '/v1/sessions') {
-        expect(row).toBeUndefined();
+        if (row) return fixturePlainSessionBirthResponse(row, config, false);
         row = createFixturePlainSession(body, sessionId);
         return fixturePlainSessionBirthResponse(row, config);
       }
@@ -1364,7 +1404,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           undefined, undefined, tracked.trackingKey);
         await expect(request).resolves.toMatchObject({ type: 'success', sessionId });
         if (!tracked.spawnOptions) throw new Error('Tracked Session has no respawn options');
-        return { options: tracked.spawnOptions, launchedValues };
+        return { options: tracked.spawnOptions, launchedValues, creation: tracked.sessionCreationOutcome?.disposition };
       } finally {
         runner?.emit('exit', 0, null);
         await closeFixtureSessionHosts();
@@ -1378,10 +1418,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(first.launchedValues).toEqual({ profile: 'before-edit', explicit: 'invocation' });
       expect.soft(first.options.environmentVariables).not.toHaveProperty('PROFILE_VALUE');
       expect(first.options.environmentVariables).toMatchObject({ EXPLICIT_VALUE: 'invocation' });
+      expect(first.creation).toBe('created');
+      const replayed = await spawn();
+      expect(replayed.creation).toBe('rejoined');
       revision += 1;
       profile = createProfile('after-edit');
       const resumed = await spawn(first.options);
       expect(resumed.launchedValues).toEqual({ profile: 'after-edit', explicit: 'invocation' });
+      expect(resumed.creation).toBeUndefined();
+      await expect(readSessionBirths(observerMarker)).resolves.toEqual([expect.objectContaining({ sessionId })]);
     } finally {
       reads.mockRestore();
       writes.mockRestore();

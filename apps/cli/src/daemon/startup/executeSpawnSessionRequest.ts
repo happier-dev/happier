@@ -2695,6 +2695,21 @@ export async function executeSpawnSessionRequest(
                     workspace: sessionTargetWorkspace, baseline: sessionTargetBaseline ?? undefined });
             }
             recordPreparationPhase('runner_webhook');
+            if (spawnResult.type === 'success' && spawnResult.sessionId && catalogAgentId
+                && committedLaunchSession?.sessionCreationOutcome?.disposition === 'created') {
+                const sessionId = spawnResult.sessionId;
+                await import('@/agent/runtime/bridges/session/SessionHostBridge')
+                    .then(({ getSessionHostBridge }) => getSessionHostBridge().emitLifecycleHookEvent({
+                        happyHomeDir: configuration.happyHomeDir,
+                        eventId: 'session.spawned',
+                        happySessionId: sessionId,
+                        agentId: catalogAgentId,
+                        backendTarget: buildBackendTargetKeyV2(effectiveBackendTargetV2),
+                        cwd: directory,
+                        payload: { sessionId, agentId: catalogAgentId, runtimeTarget: effectiveBackendTargetV2, cwd: directory },
+                    }))
+                    .catch(() => logger.warn('[DAEMON RUN] Session spawn observer could not be dispatched'));
+            }
             const workflowNotice = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.workflowStep?.startContentNotice;
             const runnerPid = readRunnerPid();
             if (workflowNotice && runnerPid !== undefined && spawnResult.type === 'success' && spawnResult.sessionId
