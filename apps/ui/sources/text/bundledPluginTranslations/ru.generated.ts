@@ -2776,6 +2776,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "Попросите управляющего окружением настроить доступ только для чтения.",
   "plugins.database.readSetup.nativeReader": "Учётная запись базы данных только для чтения",
   "plugins.database.readSetup.nativeUnavailable": "Настройка недоступна, поэтому проверьте доступность окружения и повторите попытку.",
+  "plugins.database.readSetup.omittedSchemas": "При настройке новой учётной записи только для чтения эти схемы были пропущены ({schemas}).",
   "plugins.database.readSetup.openProvider": "Открыть страницу провайдера",
   "plugins.database.readSetup.pending": "Ожидание подтверждения.",
   "plugins.database.readSetup.providerReadNext": "Для выполнения запросов переключитесь на доступ поставщика только для чтения. Сохранённая учётная запись будет отвязана от этой среды. Для структуры и строк нужна проверенная учётная запись.",

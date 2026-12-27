@@ -2776,6 +2776,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "Bitte einen Umgebungsmanager, den Lesezugriff einzurichten.",
   "plugins.database.readSetup.nativeReader": "Leseanmeldung der Datenbank",
   "plugins.database.readSetup.nativeUnavailable": "Die Einrichtung ist nicht verfügbar, also prüfe, ob die Umgebung erreichbar ist, und versuche es erneut.",
+  "plugins.database.readSetup.omittedSchemas": "Bei der Einrichtung des neuen Lesezugangs wurden diese Schemas übersprungen ({schemas}).",
   "plugins.database.readSetup.openProvider": "Seite des Anbieters öffnen",
   "plugins.database.readSetup.pending": "Warten auf Genehmigung.",
   "plugins.database.readSetup.providerReadNext": "Wechsle zum schreibgeschützten Anbieterzugriff, um Abfragen auszuführen. Dadurch wird der Anmeldezugang von dieser Umgebung getrennt. Struktur und Zeilen erfordern einen verifizierten Anmeldezugang.",

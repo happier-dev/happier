@@ -2776,6 +2776,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "Poproś zarządcę środowiska o skonfigurowanie dostępu tylko do odczytu.",
   "plugins.database.readSetup.nativeReader": "Konto bazy danych tylko do odczytu",
   "plugins.database.readSetup.nativeUnavailable": "Konfiguracja jest niedostępna, więc sprawdź, czy środowisko jest osiągalne, i spróbuj ponownie.",
+  "plugins.database.readSetup.omittedSchemas": "Podczas konfiguracji nowego konta tylko do odczytu pominięto te schematy ({schemas}).",
   "plugins.database.readSetup.openProvider": "Otwórz stronę dostawcy",
   "plugins.database.readSetup.pending": "Oczekiwanie na zatwierdzenie.",
   "plugins.database.readSetup.providerReadNext": "Aby uruchamiać zapytania, przełącz się na dostęp tylko do odczytu u dostawcy. Spowoduje to odłączenie danych logowania od tego środowiska. Struktura i Wiersze wymagają zweryfikowanych danych logowania.",

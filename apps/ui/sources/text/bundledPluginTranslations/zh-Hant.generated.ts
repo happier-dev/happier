@@ -2776,6 +2776,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "請讓環境管理員設定唯讀存取。",
   "plugins.database.readSetup.nativeReader": "資料庫唯讀登入",
   "plugins.database.readSetup.nativeUnavailable": "唯讀設定無法使用，請確認環境可以存取後再試。",
+  "plugins.database.readSetup.omittedSchemas": "設定新的唯讀帳號時略過了以下結構描述（{schemas}）。",
   "plugins.database.readSetup.openProvider": "開啟供應商頁面",
   "plugins.database.readSetup.pending": "正在等待核准。",
   "plugins.database.readSetup.providerReadNext": "切換為供應商的唯讀存取權以執行查詢。這會解除此環境與已儲存登入的繫結。檢視結構和資料列需要已驗證的登入。",

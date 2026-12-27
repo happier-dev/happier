@@ -2776,6 +2776,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "Demandez à un gestionnaire de l’environnement de configurer la lecture seule.",
   "plugins.database.readSetup.nativeReader": "Identifiant de base en lecture seule",
   "plugins.database.readSetup.nativeUnavailable": "La configuration est indisponible : vérifiez que l’environnement est accessible puis réessayez.",
+  "plugins.database.readSetup.omittedSchemas": "Ces schémas ont été ignorés lors de la configuration du nouveau compte en lecture seule ({schemas}).",
   "plugins.database.readSetup.openProvider": "Ouvrir la page du fournisseur",
   "plugins.database.readSetup.pending": "En attente d’approbation.",
   "plugins.database.readSetup.providerReadNext": "Passez à l’accès en lecture seule du fournisseur pour exécuter des requêtes. Le compte sera dissocié de cet environnement. Structure et Lignes nécessitent un compte vérifié.",

@@ -2776,6 +2776,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "Demana a un gestor de l’entorn que configuri l’accés de només lectura.",
   "plugins.database.readSetup.nativeReader": "Accés de només lectura a la base de dades",
   "plugins.database.readSetup.nativeUnavailable": "La configuració no està disponible, així que comprova que l’entorn sigui accessible i torna-ho a provar.",
+  "plugins.database.readSetup.omittedSchemas": "En configurar el nou usuari de només lectura, s’han omès aquests esquemes ({schemas}).",
   "plugins.database.readSetup.openProvider": "Obre la pàgina del proveïdor",
   "plugins.database.readSetup.pending": "S’està esperant l’aprovació.",
   "plugins.database.readSetup.providerReadNext": "Canvia a l’accés només de lectura del proveïdor per executar consultes. Això desvincula el compte d’aquest entorn. Estructura i Files requereixen un compte verificat.",

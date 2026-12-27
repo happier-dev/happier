@@ -2775,6 +2775,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.readSetup.nativeManager'
     | 'plugins.database.readSetup.nativeReader'
     | 'plugins.database.readSetup.nativeUnavailable'
+    | 'plugins.database.readSetup.omittedSchemas'
     | 'plugins.database.readSetup.openProvider'
     | 'plugins.database.readSetup.pending'
     | 'plugins.database.readSetup.providerReadNext'
@@ -14542,6 +14543,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.readSetup.nativeManager",
   "plugins.database.readSetup.nativeReader",
   "plugins.database.readSetup.nativeUnavailable",
+  "plugins.database.readSetup.omittedSchemas",
   "plugins.database.readSetup.openProvider",
   "plugins.database.readSetup.pending",
   "plugins.database.readSetup.providerReadNext",

@@ -2776,6 +2776,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "環境の管理者に読み取り専用アクセスの設定を依頼してください。",
   "plugins.database.readSetup.nativeReader": "データベースの読み取り専用ログイン",
   "plugins.database.readSetup.nativeUnavailable": "設定できないため、環境にアクセスできることを確認して再試行してください。",
+  "plugins.database.readSetup.omittedSchemas": "新しい読み取り専用ログインの設定では、次のスキーマが除外されました（{schemas}）。",
   "plugins.database.readSetup.openProvider": "プロバイダーのページを開く",
   "plugins.database.readSetup.pending": "承認を待っています。",
   "plugins.database.readSetup.providerReadNext": "クエリを実行するには、プロバイダーの読み取り専用アクセスに切り替えてください。この環境から保存済みログインの関連付けが解除されます。構造と行を表示するには、確認済みのログインが必要です。",
