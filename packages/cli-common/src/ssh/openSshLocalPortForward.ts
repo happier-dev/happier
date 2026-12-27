@@ -7,6 +7,8 @@ import { mkdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { getHappierTempRoot } from '../../tempDirOwnership.mjs';
+
 import {
   buildOpenSshCommand,
   redactSshText,
@@ -67,7 +69,7 @@ export type OpenSshLocalPortForwardDeps = Readonly<{
 function resolveDefaultControlDir(): string {
   return process.platform === 'win32'
     ? join(tmpdir(), 'happier-ssh-control')
-    : '/tmp/happier-ssh-control';
+    : join(getHappierTempRoot('/tmp'), 'ssh');
 }
 
 function insertArgsBeforeTarget(
