@@ -5,6 +5,7 @@ import type { WorkflowAcceptedSnapshotV1 } from '../../workflows/workflowDefinit
 import { workflowDefinitionInvocationBlocksV1 } from '../../workflows/workflowV1.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { WorkflowRunStartRequestV1Schema } from '../../workflows/actionsV1.js';
+import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 
 export type WorkflowStartReviewedProfile = Readonly<{
@@ -21,7 +22,8 @@ export function readWorkflowStartReviewedProfiles(
   if (operation?.parent.actionId !== 'workflow.run.start' || operation.approvedBy.tokenId !== undefined) return undefined;
   const start = WorkflowRunStartRequestV1Schema.safeParse(operation.parent.input);
   if (!start.success || start.data.source.kind !== 'inline') return undefined;
-  const definition = start.data.source.definition;
+  const definition = validateWorkflowDefinition(start.data.source.definition).normalizedDefinition;
+  if (!definition) return undefined;
   const profiles = new Map<string, WorkflowStartReviewedProfile>();
   for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
     if (block.kind !== 'action') continue;
