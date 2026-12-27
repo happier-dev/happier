@@ -4,7 +4,6 @@ import {
     PluginSettingsProjectionError,
     projectPluginSettingsContributionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { isBoundedPluginPerActiveServerValueV1 } from '@happier-dev/protocol/plugins/contributions/settings';
 
 import type { ResolvedSettingsContribution } from '@/plugins/projection/registry/types';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -87,9 +86,6 @@ export function resolveLocalSettingsDeclarations(params: Readonly<{
             });
         }
         const definition = parsed.data;
-        const perActiveServerMaps = new Set(definition.fields.flatMap(field => (
-            field.presentation?.binding?.kind === 'perActiveServer' ? [field.presentation.binding.byServerIdSettingId] : []
-        )));
         for (const field of definition.fields) {
             let validate: ReturnType<typeof compilePluginSettingFieldSchema>;
             try {
@@ -105,8 +101,7 @@ export function resolveLocalSettingsDeclarations(params: Readonly<{
                 });
             }
             if ((field.secret === undefined || field.secret === false) && field.default !== undefined
-                && (!isValidPluginJsonSchemaValue(validate, field.default)
-                    || (perActiveServerMaps.has(field.id) && !isBoundedPluginPerActiveServerValueV1(field.default)))) {
+                && !isValidPluginJsonSchemaValue(validate, field.default)) {
                 throw new PluginLocalSettingsDeclarationError({
                     code: 'PLUGIN_SETTINGS_DEFAULT_INVALID',
                     pluginId: contribution.pluginId,

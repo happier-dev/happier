@@ -1005,15 +1005,12 @@ function writePluginAccountSecretBinding(input: Readonly<{
   target: PluginAccountSecretBindingTarget;
   binding: PluginAccountSecretBinding | null;
 }>): Readonly<Record<string, unknown>> {
-  const targetState = readPluginAccountSecretBindingTarget(
-    input.settings,
-    input.target,
-  );
+  const key = qualifyPluginAccountSecretBindingKey(input.target);
   const bindings = { ...readPluginAccountSecretBindings(input.settings) };
   if (input.binding) {
-    bindings[targetState.key] = input.binding;
+    bindings[key] = input.binding;
   } else {
-    delete bindings[targetState.key];
+    delete bindings[key];
   }
   return withPluginAccountSecretBindings(input.settings, bindings);
 }
