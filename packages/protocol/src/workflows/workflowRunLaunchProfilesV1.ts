@@ -286,20 +286,18 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     const bindings = ConnectedServiceBindingsV2IngressSchema.safeParse(value);
     if (bindings.success) connectedServices.push(bindings.data);
   };
-  const addSignIns = (target: unknown, model: unknown, accounts: unknown, presetModel?: SessionModelSelection) => {
+  const addSignIns = (target: unknown, model: unknown, connectedServices: unknown, presetModel?: SessionModelSelection | null) => {
     const agentTarget = AgentExecutionTargetV1Schema.safeParse(target).data;
-    const ref = model === undefined ? presetModel?.ref
-      : SessionModelSelectionSchema.safeParse(model).data?.ref ?? PersonalSessionModelRefSchema.safeParse(model).data;
-    const providerConnectionId = ref && readSessionModelRefProviderConnectionId(ref);
-    if (providerConnectionId) providerConnectionIds.add(providerConnectionId);
-    if (agentTarget) {
-      const usesProvider = providerConnectionId && (model !== undefined
-        || presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey));
-      addAgent(agentTarget, !!readWorkflowStepDefaultAccountAgentV1({
-        agentTarget, connectedServices: accounts, providerConnectionId: usesProvider ? providerConnectionId : undefined,
-      }));
-    }
-    addAccounts(accounts);
+    const ref = SessionModelSelectionSchema.safeParse(model).data?.ref ?? PersonalSessionModelRefSchema.safeParse(model).data;
+    const provider = ref && readSessionModelRefProviderConnectionId(ref);
+    const presetProvider = presetModel && readSessionModelRefProviderConnectionId(presetModel.ref);
+    if (provider) providerConnectionIds.add(provider);
+    if (presetProvider) providerConnectionIds.add(presetProvider);
+    if (agentTarget) addAgent(agentTarget, !!readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices,
+      providerConnectionId: presetModel === undefined ? provider
+        : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetProvider : undefined,
+    }));
+    addAccounts(connectedServices);
   };
   const needs = { agentTargets, startAgentTargets, connectedServices, providerConnectionIds, roleIds };
 
@@ -325,9 +323,10 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     const targetKey = roleEngine?.agentTargetKey ?? preset?.preferredAgentTargetKey ?? start.presetFallback?.agentTargetKey;
     const target = !roleEngine && start.agentTarget ? start.agentTarget : targetKey && readTargetKey(targetKey);
     const model = roleEngine ? readRoleEngineSessionModelSelectionV1(roleEngine) : !role || role.ok ? start.modelSelection : undefined;
-    const presetModel = !roleEngine && (!role || role.ok)
-      ? preset?.preferredModelSelection ?? start.presetFallback?.modelSelection : undefined;
-    addSignIns(target, model, start.connectedServices, presetModel);
+    const { preferredModelSelection = start.presetFallback?.modelSelection } = preset ?? {};
+    // A Preset can replace or clear a Role's model. Keep the Role's Provider as a candidate.
+    addSignIns(target, model, start.connectedServices, typeof start.profileId === 'string' && roleId
+      ? preset?.preferredModelSelection ?? null : model === undefined ? preferredModelSelection : undefined);
     // The receiver resolves Preset accounts against the Agent's purposes.
     if (start.connectedServices === undefined) for (const { purpose, choice } of preset?.connectedAccounts ?? []) {
       if (choice.account !== 'personal') continue;

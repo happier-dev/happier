@@ -5,7 +5,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { readArmedWorkflowSignInNeedsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });
@@ -113,6 +113,80 @@ it.each([
     }
   }
 });
+
+const modelChoices = ['none', 'Provider', 'native', 'null'] as const;
+const presetChoices = ['none', 'null', 'Provider', 'other Agent', 'native'] as const;
+const signInCases = [];
+for (const model of modelChoices) {
+  for (const role of ['none', 'Provider', 'native'] as const) {
+    // The Workflow schema lets a step choose either a Role or a model.
+    if (role !== 'none' && model !== 'none') continue;
+    for (const accounts of ['named', 'null', 'absent'] as const) {
+      signInCases.push({ model, role, accounts, preset: 'unattached' as const, presetAccount: false });
+      for (const preset of presetChoices) {
+        for (const presetAccount of [false, true]) signInCases.push({ model, role, accounts, preset, presetAccount });
+      }
+    }
+  }
+}
+
+it.each(signInCases)(
+  'covers the admitted default for model=$model role=$role accounts=$accounts preset=$preset presetAccount=$presetAccount',
+  async ({ model, role, accounts, preset, presetAccount }) => {
+    const agentTarget = agent('claude');
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const codexKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
+    const selection = (agentTargetKey: string, providerConnectionId: string | null) => ({
+      v: 1, updatedAt: 1, ref: { agentTargetKey, modelId: 'matrix-model', providerConnectionId },
+    });
+    const models = {
+      none: undefined, null: null, Provider: selection(agentTargetKey, 'pc_model'),
+      native: selection(agentTargetKey, null), 'other Agent': selection(codexKey, 'pc_other'),
+    };
+    const purpose = { consumer: agentTarget.identity, purpose: 'model_upstream_api_key' };
+    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const profile = preset === 'unattached' ? undefined : LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION, id: 'matrix-preset', name: 'Matrix Preset', createdAt: 1, updatedAt: 1,
+      preferredAgentTargetKey: preset === 'other Agent' ? undefined : agentTargetKey, preferredModelSelection: models[preset],
+      connectedAccounts: presetAccount ? [{ purpose, choice: {
+        account: 'personal', target: { kind: 'account', account: { service, accountId: 'preset-sign-in' } },
+      } }] : undefined,
+    });
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: {},
+      roles: role === 'none' ? [] : [{
+        roleId: 'matrix-role', name: 'Matrix Role', instructions: [], runsAs: { kind: 'session' },
+        engine: { agentTargetKey, modelId: 'role-model', providerConnectionId: role === 'Provider' ? 'pc_role' : undefined },
+      }],
+      blocks: [{ kind: 'step', id: 'work', document: { text: 'Go' }, execution: {
+        ...(role === 'none' ? { agentTarget, modelSelection: models[model] } : { roleId: 'matrix-role' }),
+        profileId: profile?.id,
+        connectedServices: accounts === 'named' ? bindings(work.connected) : accounts === 'null' ? null : undefined,
+      } }],
+    });
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition, admission: { kind: 'user' },
+      effects: {
+        readLaunchProfile: async () => profile ?? null, resolveTargetAvailability: async () => true,
+        readSetupConnectedServiceFacts: async () => ({ purposes: [{ purpose, service, target: null, teamResource: null }] }),
+      },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const start = accepted.snapshot.materializedLeaves[0]?.selection;
+    if (!start?.agentTarget) throw new Error('Expected the receiver to admit a step with an Agent');
+    const admittedAgentKey = buildBackendTargetKeyV2(start.agentTarget);
+    const defaultBinding = ConnectedServiceBindingsV2Schema.parse(bindings({ ...work.connected, profileId: 'agent-default' }));
+    const receiverUsesDefault = readWorkflowStepAccountsV1(start, { defaultsByAgentTargetKey: { [admittedAgentKey]: defaultBinding } }) === defaultBinding;
+    const { agentTargets } = readWorkflowRunSignInNeedsV1({
+      request: { source: { kind: 'inline', definition } }, savedSources: [], launchProfiles: profile ? [profile] : [],
+    });
+    if (!profile) expect([...agentTargets.keys()]).toEqual(receiverUsesDefault ? [admittedAgentKey] : []);
+    else if (receiverUsesDefault) expect(agentTargets.has(admittedAgentKey)).toBe(true);
+  },
+);
 
 it('names only the Agents and accounts chosen by actual starts', () => {
   const step = (id: string, execution: Record<string, unknown>) => ({ kind: 'step', id, document: { text: 'Go' }, execution });
