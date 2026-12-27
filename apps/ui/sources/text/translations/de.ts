@@ -18353,6 +18353,7 @@ settingsSession: {
         certificateLinkSpentTitle: "Dieser Link ist abgelaufen oder wurde bereits verwendet",
         certificateOffTitle: "Die Anmeldung mit Zertifikat ist aus",
         certificateOffBody: "Dieses Home nimmt gerade keine Zertifikate an. Geh zurück und melde dich anders an.",
+        certificateDestinationMissingBody: "Für die Anmeldung per Zertifikat hat dieses Home keine zugelassene HTTPS-Adresse.",
         emailSignInDescription: 'Melde dich mit der E-Mail an, die du bisher verwendet hast.',
         emailCreateDescription: 'Erstelle ein Konto mit deiner E-Mail-Adresse.',
         emailConnectDescription: 'Füge sie dem Konto hinzu, das du bereits nutzt.',

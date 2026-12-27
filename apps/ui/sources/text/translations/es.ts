@@ -18269,6 +18269,7 @@ settingsSession: {
     certificateLinkSpentTitle: "Este enlace ha caducado o ya se usó",
     certificateOffTitle: "El inicio de sesión con certificado está desactivado",
     certificateOffBody: "Este Home no acepta certificados ahora mismo. Vuelve atrás e inicia sesión de otra forma.",
+    certificateDestinationMissingBody: "Este Home no tiene una dirección HTTPS aprobada para iniciar sesión con un certificado.",
     emailSignInDescription: "Inicia sesión con el correo que ya usaste.",
     emailCreateDescription: "Crea una cuenta con tu dirección de correo.",
     emailConnectDescription: "Añádelos a la cuenta que ya usas.",

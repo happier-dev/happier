@@ -18373,6 +18373,7 @@ settingsSession: {
     certificateLinkSpentTitle: "Este link expirou ou já foi usado",
     certificateOffTitle: "O login com certificado está desativado",
     certificateOffBody: "Este Home não aceita certificados no momento. Volte e entre de outra forma.",
+    certificateDestinationMissingBody: "Este Home não tem um endereço HTTPS aprovado para iniciar sessão com certificado.",
     emailSignInDescription: "Entre com o e-mail que já usou.",
     emailCreateDescription: "Crie uma conta com o seu endereço de e-mail.",
     emailConnectDescription: "Adicione-os à conta que já usa.",

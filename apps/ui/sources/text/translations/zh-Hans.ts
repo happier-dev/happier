@@ -17782,6 +17782,7 @@ settingsSession: {
     certificateLinkSpentTitle: "此链接已过期或已被使用",
     certificateOffTitle: "证书登录已关闭",
     certificateOffBody: "此 Home 目前不接受证书。请返回并用其他方式登录。",
+    certificateDestinationMissingBody: "此 Home 没有获准用于证书登录的 HTTPS 地址。",
     emailSignInDescription: "使用你之前用过的邮箱登录。",
     emailCreateDescription: "用你的邮箱地址创建账户。",
     emailConnectDescription: "添加到你已有的账户。",

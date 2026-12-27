@@ -245,6 +245,7 @@ function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; adm
  */
 export type CertificateAuthenticationFailure =
     | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'certificate_rejected' | 'method_off' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'no_https_address' }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'transport_failed'; code: HomeClientCertificateFailureCode }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'request_failed'; message?: string }>;
 
@@ -604,7 +605,7 @@ async function runExecutableHomeAuthentication(
     if (request.execution.kind !== 'mtls' || request.action.id === 'connect') return;
     try {
         const certificateTarget = resolvedTarget.certificateTarget;
-        if (certificateTarget.status !== 'ready') return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        if (certificateTarget.status !== 'ready') return { kind: 'certificate_failed', reason: 'no_https_address' };
         const desktopHomeCertificate = desktopHostKind() === 'tauri';
         const isWebBrowser = Platform.OS === 'web' && !desktopHomeCertificate;
         const webOrigin = isWebBrowser ? globalThis.location?.origin : undefined;

@@ -18094,6 +18094,7 @@ settingsSession: {
     certificateLinkSpentTitle: "Срок действия ссылки истёк, или она уже использована",
     certificateOffTitle: "Вход по сертификату выключен",
     certificateOffBody: "Сейчас этот Home не принимает сертификаты. Вернитесь и войдите другим способом.",
+    certificateDestinationMissingBody: "У этого Home нет одобренного HTTPS-адреса для входа с сертификатом.",
     emailSignInDescription: "Войдите с адресом почты, который вы уже использовали.",
     emailCreateDescription: "Создайте аккаунт по адресу электронной почты.",
     emailConnectDescription: "Добавьте их к аккаунту, который у вас уже есть.",

@@ -144,6 +144,23 @@ describe('executeHomeAuthentication native mTLS', () => {
         boundary.openUrl.mockResolvedValue(undefined);
     });
 
+    it('explains why certificate sign-in cannot use an Iroh-only Home', async () => {
+        const irohTarget = {
+            ...target,
+            descriptor: {
+                ...target.descriptor,
+                endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] }],
+            },
+        };
+        await expect(executeHomeAuthentication({
+            request: { ...request, authority: { purpose: 'home', target: irohTarget }, intendedHome: irohTarget },
+            returnTo: '/',
+            loginWithCredentials: vi.fn(),
+        })).resolves.toEqual({ kind: 'certificate_failed', reason: 'no_https_address' });
+        expect(boundary.request).not.toHaveBeenCalled();
+        expect(boundary.openUrl).not.toHaveBeenCalled();
+    });
+
     it('requires explicit consent before automatic native certificate entry opens a chooser or browser', async () => {
         const options = { request, returnTo: '/', loginWithCredentials: vi.fn(), automatic: true } as const;
         await expect(executeHomeAuthentication(options)).resolves.toEqual({ kind: 'certificate_failed', reason: 'consent_required' });

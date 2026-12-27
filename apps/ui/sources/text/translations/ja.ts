@@ -18554,6 +18554,7 @@ settingsSession: {
     certificateLinkSpentTitle: "このリンクは期限切れか、すでに使用されています",
     certificateOffTitle: "証明書でのサインインはオフです",
     certificateOffBody: "この Home は現在、証明書を受け付けていません。戻って別の方法でサインインしてください。",
+    certificateDestinationMissingBody: "この Home には、証明書でサインインするための承認済み HTTPS アドレスがありません。",
     emailSignInDescription: "以前に使ったメールアドレスでサインインします。",
     emailCreateDescription: "メールアドレスでアカウントを作成します。",
     emailConnectDescription: "すでに使っているアカウントに追加します。",

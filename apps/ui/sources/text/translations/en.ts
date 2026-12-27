@@ -20510,6 +20510,7 @@ const enWelcome = {
   certificateLinkSpentTitle: "This link has expired or was already used",
   certificateOffTitle: "Certificate sign-in is off",
   certificateOffBody: "This Home doesn’t accept certificates right now. Go back and sign in another way.",
+  certificateDestinationMissingBody: "This Home has no approved HTTPS address for certificate sign-in.",
   emailSignInDescription: 'Sign in with the email you used before.',
   emailCreateDescription: 'Create an account with your email address.',
   emailConnectDescription: 'Add them to the account you already use.',

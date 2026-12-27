@@ -18144,6 +18144,7 @@ settingsSession: {
     certificateLinkSpentTitle: "Ce lien a expiré ou a déjà été utilisé",
     certificateOffTitle: "La connexion par certificat est désactivée",
     certificateOffBody: "Ce Home n’accepte pas les certificats pour le moment. Reviens en arrière et connecte-toi autrement.",
+    certificateDestinationMissingBody: "Ce Home n’a pas d’adresse HTTPS approuvée pour la connexion par certificat.",
     emailSignInDescription: "Connecte-toi avec l’e-mail utilisé auparavant.",
     emailCreateDescription: "Crée un compte avec ton adresse e-mail.",
     emailConnectDescription: "Ajoute-les au compte que tu utilises déjà.",
