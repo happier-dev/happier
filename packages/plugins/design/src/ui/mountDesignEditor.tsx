@@ -452,7 +452,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type ResolutionCapabilities = Pick<ReturnType<typeof DiscussionDetailsResultV1Schema.parse>['discussion']['capabilities'], 'archive' | 'restore'>;
   type Discussion = {
     first: DiscussionOpenedMessageV1;
-    messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage>>;
+    messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage> & { order: number }>;
     throughSeq?: number;
     /** The newest message the Discussion list has reported. */
     listedSeq?: number;
@@ -464,6 +464,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     projection: ReturnType<typeof projectDesignDiscussionRead>;
   };
   const discussions = new Map<string, Discussion>();
+  // Reads take their order when they start; local mutations take theirs when confirmed.
+  let messageOrder = 0;
   /** Changes reported for the Discussions here. A reaction changes an older message without adding one. */
   let discussionChanges = 0;
   let selectedThread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | undefined;
@@ -565,19 +567,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       existing.resolved = resolved;
       existing.capabilities = capabilities;
       existing.encryptionMode = encryptionMode;
-      const previous = existing.messages.get(first.id)?.row.docEditProposalDispositionV1;
+      const previous = existing.messages.get(first.id);
       const incoming = first.docEditProposalDispositionV1;
       // A decision replaces the root in place, without changing the thread's sequence.
-      if (incoming && incoming.state !== 'open' && previous?.state !== incoming.state) {
-        storeReadMessage(existing, first);
+      if (incoming && incoming.state !== 'open' && previous?.row.docEditProposalDispositionV1?.state !== incoming.state) {
+        storeMessage(existing, { ...(previous?.row ?? first), docEditProposalDispositionV1: incoming }, previous?.order);
         projectDiscussion(existing);
       } else {
         projected = undefined;
       }
       return;
     }
-    const message = projectDesignDiscussionMessage(first, input.selfAccountId);
-    const discussion: Discussion = { first, resolved, capabilities, encryptionMode, messages: new Map([[first.id, message]]), projection: { proposals: [] } };
+    const discussion: Discussion = { first, resolved, capabilities, encryptionMode, messages: new Map(), projection: { proposals: [] } };
+    storeMessage(discussion, first);
     discussions.set(first.discussionId, discussion);
     projectDiscussion(discussion);
   }
@@ -735,6 +737,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             render();
           }
         }
+        const order = ++messageOrder;
         for (;;) {
           const page = DiscussionReadResultV1Schema.parse(await input.executeAction('discussion.read', selection, { signal }));
           if (!active() || page.serverId !== ref.serverId || page.discussionId !== discussionId) return;
@@ -748,10 +751,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             selection = { discussionId, afterSeq: newest, throughSeq };
           } else break;
         }
-        for (const message of messages) storeReadMessage(discussion, message);
+        let changed = false;
+        for (const message of messages) changed = storeMessage(discussion, message, order) || changed;
         discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, throughSeq ?? 0);
         if (readAll) { readAll = false; discussion.readAtChange = change; }
-        if (messages.length) { projectDiscussion(discussion); render(); }
+        if (changed) { projectDiscussion(discussion); render(); }
       } catch (error) {
         const message = await refusalText(error, say('plugins.design.ui.thisDiscussionCouldNotBe', 'This discussion could not be opened.'));
         if (active()) input.onStatus(message);
@@ -786,11 +790,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return () => { lifetime.abort(); void dispose?.(); };
   }
 
-  function storeReadMessage(discussion: Discussion, message: DiscussionOpenedMessageV1) {
-    const present = discussion.messages.get(message.id)?.row.docEditProposalDispositionV1;
+  function storeMessage(discussion: Discussion, message: DiscussionOpenedMessageV1, order = ++messageOrder) {
+    const present = discussion.messages.get(message.id);
+    if (present && present.order > order) return false;
+    const disposition = present?.row.docEditProposalDispositionV1;
     // A read begun before the local decision can return the earlier open state.
-    if (present && present.state !== 'open' && message.docEditProposalDispositionV1?.state === 'open') return;
-    discussion.messages.set(message.id, projectDesignDiscussionMessage(message, input.selfAccountId));
+    if (disposition && disposition.state !== 'open' && message.docEditProposalDispositionV1?.state === 'open') return false;
+    discussion.messages.set(message.id, { ...projectDesignDiscussionMessage(message, input.selfAccountId), order });
+    return true;
   }
 
   async function refreshEditedMessages(discussion: Discussion, sequences: readonly number[] | 'newest', signal: AbortSignal) {
@@ -800,15 +807,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       const selections: DiscussionReadInputV1[] = sequences === 'newest' ? [{ discussionId }]
         : [...new Set(sequences)].map(seq => ({ discussionId, afterSeq: seq - 1, throughSeq: seq }));
+      const order = ++messageOrder;
       const pages = await Promise.all(selections.map(async selection => DiscussionReadResultV1Schema.parse(
         await input.executeAction('discussion.read', selection, { signal }))));
       if (!active()) return;
+      let changed = false;
       for (const page of pages) {
         if (page.serverId !== ref.serverId || page.discussionId !== discussionId) continue;
-        for (const row of page.messages) storeReadMessage(discussion, row);
+        for (const row of page.messages) changed = storeMessage(discussion, row, order) || changed;
       }
-      projectDiscussion(discussion);
-      render();
+      if (changed) { projectDiscussion(discussion); render(); }
     } catch (error) {
       if (active()) input.onStatus(errorMessage(error, say('plugins.design.ui.thisDiscussionCouldNotBeRefreshed', 'This discussion could not be refreshed.')));
     }
@@ -835,8 +843,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
 
     let discussion = discussions.get(discussionId);
-    const message = discussion?.messages.get(messageId)?.row
-      ?? (await read({ discussionId, messageId })).find(row => row.id === messageId);
+    const retained = discussion?.messages.get(messageId)?.row;
+    const order = ++messageOrder;
+    const message = retained ?? (await read({ discussionId, messageId })).find(row => row.id === messageId);
     const content = message?.content;
     const target = content && 'kind' in content && content.kind === 'canvas_edit_proposal' ? content.proposal.target : undefined;
     if (!message?.docEditProposalDispositionV1 || target?.ref.serverId !== serverId || target.ref.artifactId !== ref.artifactId) throw unavailable();
@@ -854,7 +863,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       addDiscussion(first, archivedAt !== null, capabilities, encryptionMode);
       discussion = discussions.get(discussionId)!;
     }
-    storeReadMessage(discussion, message);
+    if (!retained) storeMessage(discussion, message, order);
     projectDiscussion(discussion);
     if (discussion.messages.get(messageId)?.row.docEditProposalDispositionV1?.state === 'open'
         && !discussion.projection.proposals.some(proposal => proposal.ref.messageId === messageId)) throw unavailable();
@@ -891,7 +900,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const currentDiscussion = discussions.get(discussionId);
       const row = currentDiscussion?.messages.get(messageId)?.row;
       if (currentDiscussion && row) {
-        currentDiscussion.messages.set(messageId, projectDesignDiscussionMessage({ ...row, reactions: result.reactions }, input.selfAccountId));
+        storeMessage(currentDiscussion, { ...row, reactions: result.reactions });
         projectDiscussion(currentDiscussion);
       }
       if (inLinkReview) {
@@ -1290,7 +1299,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (post.serverId !== input.serverId) return;
     const discussion = discussions.get(post.message.discussionId);
     if (!discussion) return post.message.messageRef;
-    discussion.messages.set(post.message.id, projectDesignDiscussionMessage(post.message, input.selfAccountId));
+    storeMessage(discussion, post.message);
     // Only extend a covered window when the acknowledgement is the next sequence.
     if (discussion.throughSeq !== undefined && post.message.seq === discussion.throughSeq + 1) discussion.throughSeq = post.message.seq;
     projectDiscussion(discussion);
@@ -1481,7 +1490,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const discussion = discussions.get(proposalRef.discussion.discussionId);
       const message = discussion?.messages.get(proposalRef.messageId);
       if (!discussion || !message) return docEditProposalDispositionV1;
-      discussion.messages.set(message.row.id, projectDesignDiscussionMessage({ ...message.row, docEditProposalDispositionV1 }, input.selfAccountId));
+      storeMessage(discussion, { ...message.row, docEditProposalDispositionV1 });
       projectDiscussion(discussion);
       return docEditProposalDispositionV1;
     }

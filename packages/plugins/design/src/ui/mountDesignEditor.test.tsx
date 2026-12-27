@@ -17,7 +17,7 @@ import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js'
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
-import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -2068,6 +2068,100 @@ describe('hosted Design editor mounted observation', () => {
         expect(signedRoster?.querySelector('img')?.getAttribute('src')).toBe('https://example.test/mika.png');
         expect(resolvePackAsset).toHaveBeenCalledWith(packReaction, false);
         expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
+    });
+
+    it.each(['a later read', 'a local toggle'])('keeps the reaction from %s when an older read finishes', async newer => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frame = work.frames['pricing-page']!;
+        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'design-thread';
+        const comment = (seq: number, text: string): DiscussionOpenedMessageV1 => ({
+            id: `comment-${seq}`, seq, discussionId, createdAt: seq, localId: null, authorAccountId: 'reviewer', accountActor: null,
+            producerV1: null, mentionedAccountIds: [],
+            messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `comment-${seq}` },
+            content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: layerIdByName(work, frame.frameId, 'Start a Team') },
+                content: { v: 1, parts: [{ t: 'text', text }] } },
+        });
+        const thumbs = { kind: 'unicode', emoji: '👍' } as const;
+        const peer = { actorId: 'reviewer', equalityToken: 'A'.repeat(43), reaction: thumbs };
+        const mine = { actorId: 'designer', equalityToken: 'B'.repeat(42) + 'A', reaction: thumbs };
+        const celebration = { ...peer, reaction: { kind: 'unicode', emoji: '🎉' } as const };
+        const rows: DiscussionOpenedMessageV1[] = [
+            { ...comment(1, 'Raise contrast here.'), reactions: [] },
+            { ...comment(2, 'And here.'), reactions: [peer] },
+            { ...comment(3, 'Thanks.'), reactions: [] },
+        ];
+        type MutateReaction = NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['mutateDiscussionReaction']>;
+        const mutateDiscussionReaction = vi.fn<MutateReaction>(async ({ change }) => {
+            const reactions = change.operation === 'add' ? [peer, mine] : [peer];
+            rows[1] = { ...rows[1]!, reactions };
+            return { ok: true, reactions };
+        });
+        const olderRead = Promise.withResolvers<void>();
+        let holdNextRead = false;
+        const executeAction = vi.fn(async (id: string, value: unknown) => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{
+                firstMessage: rows[0], id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                creationLocalId: null, messageSeq: 3, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                    restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                latestMessage: { id: 'comment-3', seq: 3, localId: null, authorAccountId: 'reviewer', accountActor: null, producerV1: null, createdAt: 3 },
+            }] };
+            if (id === 'discussion.read') {
+                const { afterSeq = 0, throughSeq = 3 } = value as { afterSeq?: number; throughSeq?: number };
+                const messages = rows.filter(row => row.seq > afterSeq && row.seq <= throughSeq);
+                if (holdNextRead) {
+                    holdNextRead = false;
+                    await olderRead.promise;
+                }
+                return { v: 1, serverId: 'home', discussionId, messages, hasMoreOlder: false, messageSeq: 3, incomplete: false };
+            }
+            throw new Error(id);
+        });
+        let changed!: (sequences: readonly number[]) => void;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio', selfAccountId: 'designer',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            expressionHost: { mutateDiscussionReaction },
+            watchDiscussion: async (_id, listener) => { changed = listener; return { dispose() {} }; },
+            onStatus: message => { host.dataset.status = message; },
+        }); });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const peerThumbs = () => host.querySelector<HTMLButtonElement>('[aria-label="Add reaction 👍, 1"]');
+        const bothThumbs = () => host.querySelector<HTMLButtonElement>('[aria-label="Remove reaction 👍, 2"]');
+        expect(peerThumbs(), host.dataset.status).not.toBeNull();
+
+        if (newer === 'a later read') rows[1] = { ...rows[1]!, reactions: [peer, mine] };
+        rows[2] = { ...rows[2]!, reactions: [celebration] };
+        holdNextRead = true;
+        await act(async () => changed([2, 3]));
+        if (newer === 'a later read') {
+            rows[1] = { ...rows[1]!, reactions: [peer] };
+            await act(async () => changed([2]));
+            expect(peerThumbs()).not.toBeNull();
+        } else {
+            await act(async () => peerThumbs()!.click());
+            expect(bothThumbs()).not.toBeNull();
+        }
+
+        await act(async () => olderRead.resolve());
+        expect(host.querySelector('[aria-label="Add reaction 🎉, 1"]')).not.toBeNull();
+        const current = newer === 'a later read' ? peerThumbs() : bothThumbs();
+        expect(current).not.toBeNull();
+        await act(async () => current!.click());
+        expect(mutateDiscussionReaction).toHaveBeenLastCalledWith({
+            discussionId, messageId: 'comment-2', change: newer === 'a later read'
+                ? { operation: 'add', reaction: thumbs } : { operation: 'remove', equalityToken: mine.equalityToken },
+        }, expect.anything());
     });
 
     it('shows a reaction that changed on an older comment while its thread was closed', async () => {

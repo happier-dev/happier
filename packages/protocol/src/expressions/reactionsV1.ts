@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { z } from '../zodRuntimePolicy.js';
-import { PackAssetExpressionRefV1Schema } from './expressionRefV1.js';
+import { PackAssetExpressionRefV1Schema, packAssetKey } from './expressionRefV1.js';
 
 export const DISCUSSION_MESSAGE_REACTIONS_PATH = '/v1/discussions/:discussionId/messages/:messageId/reactions';
 export const SESSION_MESSAGE_REACTIONS_PATH = '/v1/sessions/:sessionId/messages/:messageId/reactions';
@@ -26,6 +26,12 @@ export const MessageReactionV1Schema = lazyZodSchema(() => z.discriminatedUnion(
   PackAssetExpressionRefV1Schema,
 ]));
 export type MessageReactionV1 = Readonly<z.infer<typeof MessageReactionV1Schema>>;
+
+export function messageReactionKey(reaction: MessageReactionV1): string {
+  return reaction.kind === 'unicode'
+    ? `unicode:${reaction.emoji}`
+    : `pack_asset:${packAssetKey(reaction)}`;
+}
 
 export const MessageReactionEqualityTokenV1Schema = z.string().check(z.length(43), z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u));
 

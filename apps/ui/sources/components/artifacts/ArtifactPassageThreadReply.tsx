@@ -85,7 +85,8 @@ function Reply(props: Readonly<{
         if (binding.isCurrent() && isCurrent()) setMentionFailure(result.outcome);
         return null;
     }, [binding, discussionId, participants.inviteExecutable, repository]);
-    const value = React.useMemo(() => ({ text: draft.text, mentions: draft.mentions }), [draft.mentions, draft.text]);
+    const { text, mentions, attachments } = draft;
+    const value = React.useMemo(() => ({ text, mentions, attachments }), [text, mentions, attachments]);
     const contextItems = React.useMemo(() => {
         const items: ReturnType<typeof createDiscussionReplyBadge>[] = [];
         // The card itself is the comment being answered.

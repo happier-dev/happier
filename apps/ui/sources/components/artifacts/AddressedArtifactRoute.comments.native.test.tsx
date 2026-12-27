@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -157,5 +158,71 @@ it('sends a comment to the Home its document link names, where the next open rea
   expect(replyComposer()!.props.value.text).toBe(queued);
   expect(other.thread.messages).toHaveLength(1);
   await margin.unmount();
+  await reopened.unmount();
+});
+
+it.each([
+  { surface: 'new comment', text: '' },
+  { surface: 'new comment', text: 'Ready to deploy' },
+  { surface: 'reply', text: '' },
+  { surface: 'reply', text: 'Ready to deploy' },
+])('restores and sends a custom emoji in a $surface with draft text "$text"', async ({ surface, text }) => {
+  const home = await createHome('passage-home', 'alice-on-passage-home');
+  const scope = { serverId: home.scope.serverId, accountId: home.accountId };
+  const { createArtifactActionsClient } = await import('./artifactActionsClient');
+  const { ArtifactNewPassageThread } = await import('./ArtifactNewPassageThread');
+  const { ArtifactPassageThreadReply } = await import('./ArtifactPassageThreadReply');
+  const { DiscussionRouteScreen } = await import('@/components/discussions/DiscussionRouteScreen');
+  const { seedDiscussionDraft } = await import('@/components/discussions/useDiscussionDraft');
+  const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
+  const { AgentInput } = await import('@/components/sessions/agentInput');
+
+  const passage = captureDocPassageV1({
+    ref: { kind: 'doc', artifactId: ID, serverId: scope.serverId },
+    revision: { headerVersion: 1, bodyVersion: 1 },
+    source: home.body,
+    range: { start: 0, end: 7 },
+  });
+  const { draftId, href } = createArtifactActionsClient(scope).startPassageComment(passage, 'plain');
+  let composer: React.ReactElement;
+  if (surface === 'new comment') {
+    // The full page can name a new discussion before it has any message text.
+    seedDiscussionDraft({ scope, address: { kind: 'newDiscussion', draftId },
+      title: 'Release notes', text: '', mentions: [] });
+    composer = <ArtifactNewPassageThread scope={scope} comment={{ draftId, passage }}
+      onCreated={() => {}} onOpenDiscussion={() => {}} onClose={() => {}} />;
+  } else {
+    navigation.params = Object.fromEntries(new URL(href, 'https://app.test').searchParams);
+    const root = await home.render(<DiscussionRouteScreen kind="new" />);
+    await vi.waitFor(() => expect(root.findByTestId('new-session-composer-input')).not.toBeNull(), WAIT);
+    await act(async () => root.changeTextByTestId('new-session-composer-input', COMMENT));
+    await vi.waitFor(() => expect(root.findByTestId('new-session-composer-send')?.props.disabled).toBe(false), WAIT);
+    await root.pressByTestIdAsync('new-session-composer-send');
+    await vi.waitFor(() => expect(home.thread.messages).toHaveLength(1), WAIT);
+    await root.unmount();
+    composer = <ArtifactPassageThreadReply serverId={home.serverId} discussionId={home.thread.stored()!.discussion.id}
+      resolveAccountLabel={() => null} resolveSessionLabel={() => null} onOpen={() => {}} />;
+  }
+
+  const emoji = buildExpressionAttachment({ kind: 'pack_asset', packId: 'emoji-pack', assetId: 'ship', version: '2', label: 'ready' },
+    'Emoji', 'emoji');
+  const first = await home.render(composer);
+  const expressionControl = () => first.findAllByType(AgentInput)[0]?.props.onExpressionAttachment;
+  await vi.waitFor(() => expect(expressionControl()).toBeTypeOf('function'), WAIT);
+  if (text) await act(async () => first.changeTextByTestId('new-session-composer-input', text));
+  await act(async () => expressionControl()!(emoji, 'draft'));
+  const previousMessages = home.thread.messages.length;
+  await first.unmount();
+
+  const reopened = await home.render(composer);
+  const chip = `composer-attachment:${emoji.instanceId}`;
+  expect(reopened.findByTestId(chip)).not.toBeNull();
+  expect(reopened.findByTestId('new-session-composer-send')?.props.disabled).toBe(false);
+  await reopened.pressByTestIdAsync('new-session-composer-send');
+  await vi.waitFor(() => expect(home.thread.messages).toHaveLength(previousMessages + 1), WAIT);
+  const message = { v: 1, parts: [...(text ? [{ t: 'text', text: `${text} ` }] : []), { t: 'expression', attachment: emoji }] };
+  expect(home.thread.messages.at(-1)?.content).toEqual({ t: 'plain', v: surface === 'new comment'
+    ? { kind: 'doc_passage_comment', passage: expect.objectContaining({ quote: 'Passage' }), content: message }
+    : message });
   await reopened.unmount();
 });

@@ -6,7 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
 } from "@happier-dev/protocol/registries/registrySourcesV1";
-import { encodeBase64, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/sharing/public-viewer";
+import { deriveMessageReactionEqualityTokenV1, encodeBase64, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/sharing/public-viewer";
 import { sealPublicShareDataKeyV1 } from "@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0";
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
 import { createPublicShareReviewClient, type PublicShareGuestComment, type PublicShareReviewClient } from "./publicShareReviewClient";
@@ -143,13 +143,13 @@ it("shows new answers when the guest comes back to the page and after their own 
     id, author: "guest", mine: false, createdAt, content: { t: "plain", v: { v: 1, parts: [{ t: "text", text }], publicReview: { name: "Ada" } } },
   });
   // The newest page holds two; "Oldest" is only on the earlier page.
-  let newest = [comment("Second", 2), comment("Third", 3)];
+  let newest = [comment("Third", 3), comment("Second", 2)];
   const client = createPublicShareReviewClient({
     origin: "https://viewer.example.test", lookupId: "link", guestSecret: "unused-by-fixture", fragmentSecret: "",
     consent: false, encrypted: false, review, randomBytes: length => new Uint8Array(length),
     fetch: async (url, options) => {
       if (options?.method === "POST") {
-        newest = [{ ...comment("Mine", 6), mine: true }, comment("Seventh", 7)];
+        newest = [comment("Seventh", 7), { ...comment("Mine", 6), mine: true }];
         const { author: _author, ...posted } = comment("Mine", 6);
         return Response.json({ comment: { ...posted, mine: true } });
       }
@@ -169,7 +169,7 @@ it("shows new answers when the guest comes back to the page and after their own 
     await vi.waitFor(() => expect(texts()).toEqual(["Oldest", "Second", "Third"]));
 
     // "Second" was edited, "Third" deleted, and a fourth arrived. The earlier page stays.
-    newest = [comment("Second", 2, "Second, edited"), comment("Fourth", 4)];
+    newest = [comment("Fourth", 4), comment("Second", 2, "Second, edited")];
     comeBack();
     await vi.waitFor(() => expect(texts()).toEqual(["Oldest", "Second, edited", "Fourth"]));
 
@@ -182,6 +182,134 @@ it("shows new answers when the guest comes back to the page and after their own 
     expect(panel.querySelector("[data-comments-more]")).not.toBeNull();
   } finally {
     controller.abort();
+  }
+});
+
+it.each([0, 1])("retains a loaded earlier comment whose timestamp is %i ms below the join", async timestampGap => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const older = plainComment("older", "Earlier admitted comment", 2 - timestampGap);
+  const join = { ...plainComment("join", "Previously newest comment", 2), mine: false };
+  const replaced = plainComment("replaced", "Comment being replaced", 3);
+  const newest = plainComment("newest", "Newly admitted comment", 4);
+  let latest = [replaced, join];
+  const fetch = vi.fn<typeof globalThis.fetch>(async url => {
+    const earlier = new URL(String(url)).searchParams.has("beforeSeq");
+    return Response.json({ ...openReview, nextBeforeSeq: earlier ? null : 2, comments: earlier ? [older] : latest });
+  });
+  const row = (id: string) => panel.querySelector(`[data-comment-thread="${id}"]`);
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(row(replaced.id)).not.toBeNull());
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(row(older.id)).not.toBeNull());
+
+    latest = [newest, join];
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(row(newest.id)).not.toBeNull());
+    expect(row(older.id)).not.toBeNull();
+    expect(row(replaced.id)).toBeNull();
+  } finally {
+    controller.abort();
+  }
+});
+
+it.each([true, false])("removes a withdrawn earlier row without losing admitted rows with oldest page loaded: %s", async oldestLoaded => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const rows = [
+    { seq: 6, comment: plainComment("new", "New comment", 6) },
+    { seq: 5, comment: { ...plainComment("latest", "Latest comment", 5), mine: false } },
+    { seq: 4, comment: { ...plainComment("join", "Overlapping comment", 4), mine: false } },
+    { seq: 3, comment: plainComment("kept", "Admitted earlier comment", 3) },
+    { seq: 2, comment: plainComment("withdrawn", "Withdrawn earlier comment", 2) },
+    { seq: 1, comment: plainComment("oldest", "Oldest admitted comment", 1) },
+  ];
+  let admitted = rows.slice(1);
+  const fetch = vi.fn<typeof globalThis.fetch>(async url => {
+    const before = new URL(String(url)).searchParams.get("beforeSeq");
+    const available = before === null ? admitted : admitted.filter(({ seq }) => seq < Number(before));
+    const selected = available.slice(0, 2);
+    return Response.json({ ...openReview,
+      nextBeforeSeq: available.length > selected.length ? selected.at(-1)?.seq : null,
+      comments: selected.map(({ comment }) => comment) });
+  });
+  const visible = () => [...panel.querySelectorAll("[data-comment-thread]")].map(node => node.getAttribute("data-comment-thread"));
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(visible()).toEqual(["join", "latest"]));
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(visible()).toEqual(["withdrawn", "kept", "join", "latest"]));
+    if (oldestLoaded) {
+      clickButton(panel, "Load earlier comments");
+      await vi.waitFor(() => expect(visible()).toEqual(["oldest", "withdrawn", "kept", "join", "latest"]));
+    }
+
+    admitted = rows.filter(({ seq }) => seq !== 2);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(visible()).toEqual(["oldest", "kept", "join", "latest", "new"]));
+    expect(panel.querySelector("[data-comments-more]")).toBeNull();
+  } finally {
+    controller.abort();
+  }
+});
+
+it("does not restore the old text of an earlier comment edited during a held range read", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const newest = plainComment("latest", "Latest comment", 4);
+  const join = { ...plainComment("join", "Overlapping comment", 3), mine: false };
+  const editing = plainComment("editing", "Old text", 2);
+  const updated = plainComment(editing.id, "Edited earlier comment", 2);
+  const neighbor = plainComment("neighbor", "Unrelated earlier comment", 1);
+  const page = (comments: readonly unknown[], nextBeforeSeq: number | null) =>
+    Response.json({ ...openReview, nextBeforeSeq, comments });
+  const heldRange = createDeferred<Response>();
+  const replacement = createDeferred<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page([newest, join], 3))
+    .mockResolvedValueOnce(page([editing, neighbor], null))
+    .mockResolvedValueOnce(page([newest, join], 3))
+    .mockReturnValueOnce(heldRange.promise)
+    .mockResolvedValueOnce(Response.json({ success: true }))
+    .mockReturnValueOnce(replacement.promise)
+    .mockResolvedValueOnce(page([updated, plainComment(neighbor.id, "New text from Home", 1)], null));
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Latest comment"));
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(panel.textContent).toContain("Old text"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(new URL(String(fetch.mock.calls.at(3)?.[0]), "https://viewer.example.test").searchParams.get("beforeSeq")).toBe("3"));
+
+    const thread = () => panel.querySelector<HTMLElement>('[data-comment-thread="editing"]')!;
+    clickButton(thread(), "Edit");
+    const area = thread().querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit comment"]')!;
+    area.value = "Edited earlier comment";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    clickButton(thread(), "Save");
+    await vi.waitFor(() => expect(panel.textContent).toContain("Edited earlier comment"));
+
+    heldRange.resolve(page([editing, neighbor], null));
+    await vi.waitFor(() => expect(fetch.mock.calls.at(5)?.[1]?.method).toBe("GET"));
+    expect(panel.textContent).toContain("Edited earlier comment");
+    expect(panel.textContent).toContain("Unrelated earlier comment");
+    expect(panel.textContent).not.toContain("Old text");
+
+    replacement.resolve(page([newest, join], 3));
+    await vi.waitFor(() => expect(fetch.mock.calls.at(6)?.[1]?.method).toBe("GET"));
+    await vi.waitFor(() => {
+      expect(panel.textContent).toContain("Edited earlier comment");
+      expect(panel.textContent).toContain("New text from Home");
+      expect(panel.textContent).not.toContain("Old text");
+    });
+  } finally {
+    controller.abort();
+    heldRange.resolve(page([], null));
+    replacement.resolve(page([], null));
   }
 });
 
@@ -320,7 +448,8 @@ describe.each(["earlier first", "newest first"] as const)("guest review with %s"
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: 2, comments: [mine, theirs] }))
       .mockReturnValueOnce(earlier.promise)
-      .mockReturnValueOnce(newest.promise);
+      .mockReturnValueOnce(newest.promise)
+      .mockResolvedValueOnce(Response.json({ ...openReview, commentMode: "view_only", nextBeforeSeq: null, comments: [oldest] }));
     const response = {
       narrowed: () => Response.json({
         ...openReview, commentVisibility: "own_and_replies", nextBeforeSeq: null, comments: [mine],
@@ -624,6 +753,129 @@ function threadFor(panel: HTMLElement, text: string): HTMLElement {
   return thread!;
 }
 
+it("focuses an open reply and preserves its prepared post when returning to the same comment", async () => {
+  const panel = document.createElement("aside");
+  document.body.append(panel);
+  const controller = new AbortController();
+  const root = plainComment("root", "Earlier comment", 1);
+  const saved = { ...plainComment("reply", "Keep this reply", 2), replyTo: root.id };
+  const page = (comments: readonly unknown[]) => Response.json({ ...openReview, nextBeforeSeq: null, comments });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page([root]))
+    .mockRejectedValueOnce(new TypeError("Response lost"))
+    .mockResolvedValueOnce(Response.json({ comment: saved }))
+    .mockResolvedValueOnce(page([root, saved]));
+  const thread = () => panel.querySelector<HTMLElement>('[data-comment-thread="root"]')!;
+  const field = () => thread().querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
+  const send = () => thread().querySelector<HTMLButtonElement>("[data-primary]")!.click();
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(thread()).not.toBeNull());
+    const name = panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!;
+    name.value = "Guest";
+    clickButton(thread(), "Reply");
+    field().value = "Keep this reply";
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+    send();
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again"));
+
+    name.focus();
+    clickButton(thread(), "Reply");
+    expect(field().value).toBe("Keep this reply");
+    expect(document.activeElement).toBe(field());
+    send();
+    await vi.waitFor(() => expect(thread().querySelector("[data-comment-reply]")?.textContent).toContain("Keep this reply"));
+    const posts = fetch.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.[1]?.body).toBe(posts[0]?.[1]?.body);
+  } finally {
+    controller.abort();
+    panel.remove();
+  }
+});
+
+it.each([
+  { draft: "reply", change: "unchanged" },
+  { draft: "edit", change: "unchanged" },
+  { draft: "reply", change: "removed" },
+  { draft: "reply", change: "narrowed" },
+] as const)("reconciles an older $draft draft after an $change review read", async ({ draft, change }) => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const older = { ...plainComment("older", "Older topic", 1), mine: change !== "narrowed" };
+  const latest = Array.from({ length: 30 }, (_, index) => plainComment(`latest-${index}`, `Recent topic ${index}`, index + 2));
+  const observer = plainComment("later", "Later server comment", 32);
+  const reply = { ...plainComment("reply", "Keep this draft", 33), replyTo: older.id };
+  const initialReview = { ...openReview, commentVisibility: change === "narrowed" ? "everyone" as const : "own_and_replies" as const };
+  const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
+  let review = initialReview;
+  let earlier = [older];
+  let newest = latest;
+  let latestCursor: number | null = 2;
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    if (init?.method === "POST") {
+      newest = [...latest.slice(1), reply];
+      latestCursor = 3;
+      return Response.json({ comment: reply });
+    }
+    if (init?.method === "PATCH") return Response.json({ success: true });
+    const paging = new URL(String(url)).searchParams.has("beforeSeq");
+    return Response.json({ ...review, comments: paging ? earlier : newest, nextBeforeSeq: paging ? null : latestCursor });
+  });
+  const thread = () => panel.querySelector<HTMLElement>('[data-comment-thread="older"]');
+  const field = () => thread()?.querySelector<HTMLTextAreaElement>("textarea");
+  const open = () => clickButton(thread()!, draft === "reply" ? "Reply" : "Edit");
+  const returnToTab = () => document.dispatchEvent(new Event("visibilitychange"));
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: initialReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.querySelectorAll("[data-comment-thread]")).toHaveLength(latest.length));
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(thread()).not.toBeNull());
+    panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    open();
+    field()!.value = "Keep this draft";
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+
+    if (change === "narrowed") review = narrowed;
+    returnToTab();
+    await vi.waitFor(() => expect(thread()).toBeNull());
+    if (change !== "narrowed") {
+      if (change === "removed") earlier = [];
+      clickButton(panel, "Load earlier comments");
+    }
+
+    if (change === "unchanged") {
+      await vi.waitFor(() => expect(thread()).not.toBeNull());
+      expect(field()?.value).toBe("Keep this draft");
+      thread()!.querySelector<HTMLButtonElement>("[data-primary]")!.click();
+      if (draft === "reply") {
+        await vi.waitFor(() => expect(panel.textContent).toContain("Keep this draft"));
+        const post = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+        expect(JSON.parse(String(post?.[1]?.body)).replyTo).toBe(older.id);
+      } else {
+        await vi.waitFor(() => expect(thread()?.textContent).toContain("Keep this draft"));
+      }
+    } else {
+      if (change === "removed") await vi.waitFor(() => expect(panel.querySelector("[data-comments-more]")).toBeNull());
+      // Once new evidence admits the target again, its former draft must stay discarded.
+      review = initialReview;
+      newest = [older, observer];
+      latestCursor = null;
+      returnToTab();
+      await vi.waitFor(() => expect(thread()).not.toBeNull());
+      expect(field()).toBeNull();
+      open();
+      expect(field()?.value).toBe("");
+      clickButton(thread()!, "Cancel");
+      expect(field()).toBeNull();
+    }
+  } finally {
+    controller.abort();
+  }
+});
+
 it.each(["pin", "reply"] as const)("preserves the next %s draft when a guest post finishes", async kind => {
   const submitted = createDeferred<Response>();
   const first = { ...plainComment("first", "First topic", 1), author: "guest" };
@@ -925,6 +1177,171 @@ it.each(["read first", "post first"] as const)("keeps a confirmed post when the 
       expect(panel.querySelectorAll('[data-comment-thread="posted"]')).toHaveLength(1);
       expect(threadFor(panel, "Comment just posted").textContent).toContain("Owner answer");
     });
+  } finally {
+    controller.abort();
+  }
+});
+
+describe.each(["read first", "write first"] as const)("guest review settling the %s", order => {
+  it.each(["edit", "delete", "add reaction", "remove reaction"] as const)("keeps a confirmed %s over the older tab read", async change => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    const stale = createDeferred<Response>();
+    const write = createDeferred<Response>();
+    const fresh = createDeferred<Response>();
+    const target = plainComment("target", "Original comment", 1);
+    const updated = plainComment(target.id, "Edited comment", 1);
+    const untouched = plainComment("untouched", "Unrelated comment", 2);
+    const newer = plainComment("newer", "A later server change", 3);
+    const reaction = { kind: "unicode", emoji: "🚀" } as const;
+    const reactionTarget = { targetKind: "discussion_message", targetId: target.id, actorId: "visitor" } as const;
+    const fact = { ...reactionTarget, author: "guest", mine: true, encryptedPayload: { t: "plain", v: reaction },
+      equalityToken: deriveMessageReactionEqualityTokenV1(reactionTarget, reaction, null) };
+    const withReaction = { ...target, reactions: [fact] };
+    const before = change === "remove reaction" ? withReaction : target;
+    const after = change === "edit" ? [updated] : change === "delete" ? []
+      : change === "add reaction" ? [withReaction] : [target];
+    const page = (comments: readonly unknown[]) => Response.json({
+      ...openReview, nextBeforeSeq: null, guestActorId: "visitor", comments,
+    });
+    let reads = 0;
+    const operations: string[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      if (init?.method === "GET") {
+        reads += 1;
+        if (reads === 1) return page([untouched, before]);
+        if (reads === 2) return stale.promise;
+        return fresh.promise;
+      }
+      if (init?.method === "PUT") operations.push(JSON.parse(String(init.body)).operation);
+      if (operations.length > 1) return Response.json({ facts: change === "add reaction" ? [] : [fact] });
+      return write.promise;
+    });
+    const row = () => panel.querySelector<HTMLElement>('[data-comment-thread="target"]');
+    const pill = () => row()?.querySelector<HTMLButtonElement>("[data-reaction-pill]");
+    const chooseRocket = () => {
+      row()!.querySelector<HTMLButtonElement>("[data-comment-react]")!.click();
+      row()!.querySelector<HTMLButtonElement>('[data-reaction-add="🚀"]')!.click();
+    };
+    const assertWritten = () => {
+      if (change === "edit") expect(row()?.textContent).toContain("Edited comment");
+      else if (change === "delete") expect(row()).toBeNull();
+      else if (change === "add reaction") expect(pill()?.getAttribute("aria-pressed")).toBe("true");
+      else { expect(row()).not.toBeNull(); expect(pill()).toBeNull(); }
+      expect(panel.textContent).toContain("Unrelated comment");
+    };
+    const returnToTab = () => document.dispatchEvent(new Event("visibilitychange"));
+    try {
+      mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+        encrypted: false, storage: null, signal: controller.signal });
+      await vi.waitFor(() => expect(row()?.textContent).toContain("Original comment"));
+      returnToTab();
+      await vi.waitFor(() => expect(reads).toBe(2));
+
+      if (change === "edit") {
+        clickButton(row()!, "Edit");
+        const area = row()!.querySelector<HTMLTextAreaElement>("textarea")!;
+        area.value = "Edited comment";
+        area.dispatchEvent(new Event("input", { bubbles: true }));
+        clickButton(row()!, "Save");
+      } else if (change === "delete") {
+        clickButton(row()!, "Delete");
+        row()!.querySelector<HTMLButtonElement>("[data-danger]")!.click();
+      } else if (change === "add reaction") chooseRocket();
+      else pill()!.click();
+      await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method !== "GET")).toBe(true));
+
+      if (order === "read first") {
+        stale.resolve(page([untouched, before]));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      write.resolve(Response.json(change.endsWith("reaction")
+        ? { facts: change === "add reaction" ? [fact] : [] } : { success: true }));
+      await vi.waitFor(assertWritten);
+      if (order === "write first") {
+        stale.resolve(page([untouched, before]));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      assertWritten();
+
+      returnToTab();
+      fresh.resolve(page([untouched, ...after, newer]));
+      await vi.waitFor(() => expect(panel.textContent).toContain("A later server change"));
+      assertWritten();
+      if (change === "add reaction" || change === "remove reaction") {
+        if (change === "add reaction") pill()!.click();
+        else chooseRocket();
+        await vi.waitFor(() => expect(operations).toEqual(change === "add reaction" ? ["add", "remove"] : ["remove", "add"]));
+      }
+    } finally {
+      controller.abort();
+    }
+  });
+});
+
+it("does not restore a deleted comment from a duplicate earlier-page read", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const stale = createDeferred<Response>();
+  const newest = plainComment("newest", "Latest comment", 2);
+  const old = plainComment("old", "Earlier comment", 1);
+  const page = (comments: readonly unknown[], nextBeforeSeq: number | null) =>
+    Response.json({ ...openReview, nextBeforeSeq, comments });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page([newest], 2))
+    .mockResolvedValueOnce(page([old], null))
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(Response.json({ success: true }));
+  const oldRow = () => panel.querySelector<HTMLElement>('[data-comment-thread="old"]');
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Latest comment"));
+    clickButton(panel, "Load earlier comments");
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(oldRow()).not.toBeNull());
+    clickButton(oldRow()!, "Delete");
+    oldRow()!.querySelector<HTMLButtonElement>("[data-danger]")!.click();
+    await vi.waitFor(() => expect(oldRow()).toBeNull());
+    stale.resolve(page([old], null));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(oldRow()).toBeNull();
+    expect(panel.textContent).toContain("Latest comment");
+  } finally {
+    controller.abort();
+  }
+});
+
+it("keeps a confirmed edit when paging restarts the newest read under a changed audience", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const stale = createDeferred<Response>();
+  const root = plainComment("target", "Original comment", 2);
+  const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
+  const page = (comments: readonly unknown[], nextBeforeSeq: number | null, review: typeof openReview | typeof narrowed = openReview) =>
+    Response.json({ ...review, nextBeforeSeq, comments });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page([root], 2))
+    .mockResolvedValueOnce(page([], null, narrowed))
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(Response.json({ success: true }))
+    .mockResolvedValueOnce(page([plainComment(root.id, "Edited comment", 2)], null, narrowed));
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Original comment"));
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(fetch.mock.calls.map(([, request]) => request?.method)).toEqual(["GET", "GET", "GET"]));
+    clickButton(panel, "Edit");
+    const area = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit comment"]')!;
+    area.value = "Edited comment";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    clickButton(panel, "Save");
+    await vi.waitFor(() => expect(panel.textContent).toContain("Edited comment"));
+    stale.resolve(page([root], null, narrowed));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(panel.textContent).toContain("Edited comment");
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-mode-short]")?.textContent).toBe("Yours + replies"));
   } finally {
     controller.abort();
   }

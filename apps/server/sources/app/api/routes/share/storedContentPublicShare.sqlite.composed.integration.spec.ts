@@ -1127,10 +1127,34 @@ describe("stored-content public share owner (real SQLite)", () => {
             const guest = await open('Original headline');
             const draft = { name: 'Ada', text: 'Please update this headline', email: 'ada@example.test',
                 pin: { frameId: 'frame', nodeId: 'headline', x: 0.25, y: 0.5 } };
-            loseGuestPostResponse = true;
-            expect(await guest.post(draft)).toEqual({ ok: false, failure: 'network_error' });
-            const posted = await guest.post({ ...draft });
-            if (!posted.ok) throw new Error(`Could not post a review (${posted.failure})`);
+            const storedComments = () => db.discussionMessage.findMany({
+                where: { discussion: { publicReviewArtifactId: preview } }, select: { id: true },
+            });
+            const posted = await (async () => {
+                const windowMs = 60_000;
+                vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER', 'fixed_window');
+                vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS', '1');
+                vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS', String(windowMs));
+                const now = Date.now();
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+                try {
+                    loseGuestPostResponse = true;
+                    expect(await guest.post(draft)).toEqual({ ok: false, failure: 'network_error' });
+                    const accepted = await storedComments();
+                    expect(accepted).toHaveLength(1);
+                    expect(await guest.post(draft)).toEqual({ ok: false, failure: 'rate_limited' });
+
+                    clock.mockReturnValue(now + windowMs);
+                    const recovered = await guest.post({ ...draft });
+                    expect(await storedComments()).toEqual(accepted);
+                    if (!recovered.ok) throw new Error(`Could not post a review (${recovered.failure})`);
+                    expect(recovered.value.id).toBe(accepted[0]!.id);
+                    return recovered;
+                } finally {
+                    clock.mockRestore();
+                    vi.unstubAllEnvs();
+                }
+            })();
             const afterRetry = await guest.list();
             expect(afterRetry.ok && afterRetry.value.comments.map(comment => comment.id)).toEqual([posted.value.id]);
             const commentId = posted.value.id;

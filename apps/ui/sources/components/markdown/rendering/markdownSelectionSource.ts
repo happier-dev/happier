@@ -229,13 +229,18 @@ export function mapMarkdownSourceToRenderedRange(input: Readonly<{
     return first === null || last === null ? null : { start: first, end: last + 1 };
 }
 
-/** The visible characters of a text, each with its place in it; block breaks and spacing differ between renderers. */
-function readVisibleText(text: string): Readonly<{ text: string; indices: readonly number[] }> {
+function projectQuoteWhitespace(text: string, omitLineBreaks: boolean): Readonly<{ text: string; indices: readonly number[] }> {
     const chars: string[] = [];
     const indices: number[] = [];
     for (let index = 0; index < text.length; index += 1) {
-        if (isWhitespaceCode(text.charCodeAt(index))) continue;
-        chars.push(text[index]!);
+        const code = text.charCodeAt(index);
+        if (isWhitespaceCode(code)) {
+            if (omitLineBreaks && (code === 0x0a || code === 0x0d)) continue;
+            if (chars[chars.length - 1] === ' ') continue;
+            chars.push(' ');
+        } else {
+            chars.push(text[index]!);
+        }
         indices.push(index);
     }
     return { text: chars.join(''), indices };
@@ -249,9 +254,21 @@ export function locatePublicReviewPinInMarkdown(markdown: string, pin: MarkdownR
     const quote = decodeMarkdownTextQuoteAnchor(pin);
     if (!quote) return null;
     const display = readMarkdownFindProjection(markdown);
-    const visible = readVisibleText(display.text);
-    const located = locateQuoteRangeInText(visible.text, { kind: 'text_quote', exact: readVisibleText(quote.exact).text,
-        prefix: readVisibleText(quote.prefix ?? '').text, suffix: readVisibleText(quote.suffix ?? '').text }, pin.x);
-    return located && { start: display.sourceOffsets[visible.indices[located.start]!]!,
-        end: display.sourceEnds[visible.indices[located.end - 1]!]! };
+    const normalizedQuote = {
+        kind: quote.kind,
+        exact: quote.exact.trim().replace(/\s+/gu, ' '),
+        prefix: quote.prefix?.replace(/\s+/gu, ' '),
+        suffix: quote.suffix?.replace(/\s+/gu, ' '),
+    };
+    const locate = (projection: ReturnType<typeof projectQuoteWhitespace>) => {
+        const range = locateQuoteRangeInText(projection.text, normalizedQuote, pin.x);
+        return range && { start: display.sourceOffsets[projection.indices[range.start]!]!,
+            end: display.sourceEnds[projection.indices[range.end - 1]!]! };
+    };
+    const spaced = locate(projectQuoteWhitespace(display.text, false));
+    if (spaced || !display.text.includes('\n')) return spaced;
+
+    // Public markup can concatenate text across blocks, such as adjacent list items.
+    // Only the display's line breaks can disappear. The quote's word boundaries are required.
+    return locate(projectQuoteWhitespace(display.text, true));
 }

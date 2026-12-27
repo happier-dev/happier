@@ -20,4 +20,4 @@ export { decodePlainArtifactStoredContent, isPlainArtifactStoredContent } from '
 export { deriveMessageReactionEqualityTokenV1 } from '../expressions/reactionEqualityV1.js';
 export { formatExpressionFallbackV1 } from '../expressions/expressionRefV1.js';
 export { DISCUSSION_QUICK_REACTIONS } from '../expressions/quickReactionsV1.js';
-export { MessageReactionV1Schema, type MessageReactionV1 } from '../expressions/reactionsV1.js';
+export { MessageReactionV1Schema, messageReactionKey, type MessageReactionV1 } from '../expressions/reactionsV1.js';

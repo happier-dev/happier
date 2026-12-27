@@ -7,7 +7,7 @@ import {
     sealPublicShareReviewEmailV1, sealSessionDataKeyBundleV0,
     DiscussionTextMessageContentV1Schema, MessageReactionV1Schema, PublicShareReviewCommentResultV1Schema, PublicShareReviewGuestCommentsV1Schema,
     PublicShareReviewMutationResultV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
-    formatExpressionFallbackV1, readDiscussionMessageExpressionV1, readRegistryPublishedAssetMemberAddressV1,
+    formatExpressionFallbackV1, messageReactionKey, readDiscussionMessageExpressionV1, readRegistryPublishedAssetMemberAddressV1,
     RegistryAssetMediaTypeV1Schema, HAPPIER_COMMUNITY_SOURCE_ID,
     type MessageReactionV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
@@ -85,10 +85,6 @@ export type PublicShareReviewClient = Readonly<{
     react(commentId: string, change: PublicShareGuestReactionChange): Promise<PublicShareReviewResult<readonly PublicShareGuestCommentReaction[]>>;
 }>;
 
-function reactionKey(reaction: MessageReactionV1): string {
-    return reaction.kind === 'unicode' ? `u:${reaction.emoji}` : `p:${reaction.packId}:${reaction.version}:${reaction.assetId}`;
-}
-
 /** The guest's comment requests on one admitted link: the same credential-free fetch as the content read, plus the guest secret. */
 export function createPublicShareReviewClient(input: Readonly<{
     origin: string; homeCommunitySourceId?: string; lookupId: string; guestSecret: string; fragmentSecret: string; consent: boolean; encrypted: boolean;
@@ -125,7 +121,7 @@ export function createPublicShareReviewClient(input: Readonly<{
                 ? 'comments_disabled' as const
                 : response.status === 429 || code === 'rate_limited'
                     ? 'rate_limited' as const
-                    : response.status === 503
+                    : response.status === 503 || response.status === 504
                         ? 'network_error' as const
                         : response.status === 404 || response.status === 403
                             ? 'unavailable' as const
@@ -165,7 +161,7 @@ export function createPublicShareReviewClient(input: Readonly<{
             if (!opened) continue;
             const { row, reaction } = opened;
             const viewerToken = row.author === 'guest' && row.mine ? row.equalityToken : null;
-            const k = reactionKey(reaction);
+            const k = messageReactionKey(reaction);
             const person = { actorId: row.actorId, author: row.author, mine: row.mine };
             const existing = groups.get(k);
             if (existing) {
@@ -276,7 +272,7 @@ export function createPublicShareReviewClient(input: Readonly<{
         };
     }
 
-    // Each live composer keeps its own write until it settles or the draft changes. Home matches the ID and exact envelope.
+    // Each composer keeps the exact ID and envelope until Home confirms the write or the guest abandons it.
     type PreparedPost = Readonly<{ key: string; body: ReturnType<typeof preparePost> }>;
     const preparedPosts: Partial<Record<PostComposer, PreparedPost>> = {};
 
@@ -300,23 +296,20 @@ export function createPublicShareReviewClient(input: Readonly<{
             const previous = preparedPosts[composer];
             const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(draft) };
             preparedPosts[composer] = prepared;
-            let uncertain = false;
+            let releasePrepared = true;
             try {
                 const body = await prepared.body;
                 if (!body) return { ok: false, failure: 'invalid' };
+                // A refusal can describe this attempt while an earlier attempt may already have reached Home.
+                releasePrepared = false;
                 const response = await request('POST', base, {}, body);
-                if (!response.ok) {
-                    uncertain = response.failure === 'network_error';
-                    return response;
-                }
+                if (!response.ok) return response;
                 const parsed = PublicShareReviewCommentResultV1Schema.safeParse(response.raw);
-                if (!parsed.success) {
-                    uncertain = true;
-                    return { ok: false, failure: 'invalid' };
-                }
+                if (!parsed.success) return { ok: false, failure: 'invalid' };
+                releasePrepared = true;
                 return { ok: true, value: await open(parsed.data.comment) };
             } finally {
-                if (!uncertain && preparedPosts[composer] === prepared) delete preparedPosts[composer];
+                if (releasePrepared && preparedPosts[composer] === prepared) delete preparedPosts[composer];
             }
         },
         discardPostDraft(composer) { delete preparedPosts[composer]; },

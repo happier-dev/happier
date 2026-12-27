@@ -1,8 +1,11 @@
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { messageReactionKey } from '@happier-dev/protocol/expressions/reactionsV1';
+
+export { packAssetKey } from '@happier-dev/protocol/expressions/expressionRefV1';
+export { messageReactionKey };
 
 type OpenedMessageReactionV1 = NonNullable<DiscussionOpenedMessageV1['reactions']>[number];
 type MessageReactionV1 = OpenedMessageReactionV1['reaction'];
-type PackAsset = Extract<MessageReactionV1, { kind: 'pack_asset' }>;
 
 /** One pill for one expression, with the viewer's settled token for a removal. */
 export type MessageReactionPillModel = Readonly<{
@@ -18,17 +21,6 @@ export type MessageReactionPendingChange = Readonly<
   | { key: string; operation: 'add'; reaction: MessageReactionV1 }
   | { key: string; operation: 'remove' }
 >;
-
-/** A pack expression's identity excludes its display label. */
-export function packAssetKey({ packId, assetId, version }: Pick<PackAsset, 'packId' | 'assetId' | 'version'>): string {
-  return JSON.stringify([packId, assetId, version]);
-}
-
-export function messageReactionKey(reaction: MessageReactionV1): string {
-  return reaction.kind === 'unicode'
-    ? `unicode:${reaction.emoji}`
-    : `pack_asset:${packAssetKey(reaction)}`;
-}
 
 export function resolveMessageReactionToggle(pills: readonly MessageReactionPillModel[], reaction: MessageReactionV1) {
   const key = messageReactionKey(reaction);

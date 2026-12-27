@@ -50,12 +50,11 @@ export function DiscussionInlineCreateComposer(
     ...(props.anchor ? { anchor: props.anchor } : {}),
     onCreated: props.onCreated,
   });
-  const { text, mentions } = useDiscussionDraftComposerValue({
+  const value = useDiscussionDraftComposerValue({
     scope: binding.scope,
     address: create.draftAddress,
     accountLifetime: binding,
   });
-  const value = React.useMemo(() => ({ text, mentions }), [mentions, text]);
   const { mutation } = create;
   const failedCode =
     mutation?.status === 'failed' ? mutation.errorCode : undefined;

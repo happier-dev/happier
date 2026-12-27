@@ -17,7 +17,7 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
-import type { MessageReactionMutationV1, MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { messageReactionKey, type MessageReactionMutationV1, type MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -259,7 +259,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 const peopleOrder: string[] = added.json().facts.map((fact: { actorId: string }) => fact.actorId);
                 expect(added.json().facts).toEqual(expect.arrayContaining([expect.objectContaining({ actorId: guestActorId, mine: true, equalityToken: ownToken })]));
                 expect(await client.list()).toMatchObject({ ok: true, value: { comments: expect.arrayContaining([expect.objectContaining({ id: targetId,
-                    reactions: [{ key: 'u:👍', reaction, count: 3, mine: true, viewerToken: ownToken, people: [
+                    reactions: [{ key: messageReactionKey(reaction), reaction, count: 3, mine: true, viewerToken: ownToken, people: [
                         { actorId: 'owner', author: 'owner', mine: false }, { actorId: 'account', author: 'account', mine: false },
                         { actorId: guestActorId, author: 'guest', mine: true },
                     ].sort((left, right) => peopleOrder.indexOf(left.actorId) - peopleOrder.indexOf(right.actorId)) }],

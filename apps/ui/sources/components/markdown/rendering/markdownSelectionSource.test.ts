@@ -1,3 +1,4 @@
+import { encodeMarkdownTextQuoteAnchor, locateQuoteRangeInText } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
 import { describe, expect, it } from 'vitest';
 
 import { locatePublicReviewPinInMarkdown, mapMarkdownSourceToRenderedRange, mapRenderedSelectionToMarkdownSource } from './markdownSelectionSource';
@@ -129,7 +130,7 @@ describe('mapMarkdownSourceToRenderedRange', () => {
 
 describe('locatePublicReviewPinInMarkdown', () => {
     const pin = (exact: string, context: Readonly<{ prefix?: string; suffix?: string }>, x: number) =>
-        ({ frameId: 'text_quote', nodeId: JSON.stringify({ kind: 'text_quote', exact, ...context }), x, y: x });
+        encodeMarkdownTextQuoteAnchor({ kind: 'text_quote', exact, ...context }, { start: x, end: x, totalLength: 1 });
     const markdown = '# Plan\n\n- **Open** every day\n- Closed in May\n\nWe are *open every* day.';
 
     it('finds words marked across list items and emphasis, and the occurrence the guest meant', () => {
@@ -139,6 +140,22 @@ describe('locatePublicReviewPinInMarkdown', () => {
         expect(second.start).toBeGreaterThan(markdown.indexOf('We are'));
         // Told apart by nothing but where they stand.
         expect(locatePublicReviewPinInMarkdown('Same. Same.', pin('Same.', {}, 0.5))).toEqual({ start: 6, end: 11 });
+    });
+
+    it('detaches an edited quote when two words have become one', () => {
+        const quote = { kind: 'text_quote', exact: 'now here', prefix: 'We are ', suffix: '.' } as const;
+        const captured = encodeMarkdownTextQuoteAnchor(quote, { start: 7, end: 15, totalLength: 16 });
+        const edited = 'We are nowhere.';
+        expect(locateQuoteRangeInText(edited, quote, captured.x)).toBeNull();
+        expect(locatePublicReviewPinInMarkdown('We are **now** here.', captured)).toEqual({ start: 9, end: 19 });
+        expect(locatePublicReviewPinInMarkdown(edited, captured)).toBeNull();
+    });
+
+    it('maps a public quote whose adjacent list items contribute no separator to the selected text', () => {
+        const source = '- **Open** every day\n- Closed in May';
+        const captured = pin('every dayClosed', { prefix: 'Open ', suffix: ' in May' }, 0.2);
+        const range = locatePublicReviewPinInMarkdown(source, captured);
+        expect(range && source.slice(range.start, range.end)).toBe('every day\n- Closed');
     });
 
     it('has no place for words that left the text or a pin of another kind', () => {
