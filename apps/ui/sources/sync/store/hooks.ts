@@ -4032,8 +4032,9 @@ function useServerScopedMachineNameState(
     const label = nameOnly ? readDisplayedMachineName(machine, inventory) : getSettledMachineDisplayName(machine, inventory);
     settled.current = { scopeId, accountId, id, label };
     const reference = readManagedMachineNameReference(machine);
-    return [label, historicalDemand, reference && scopeId, reference && accountId, reference?.homeId, reference?.managedId,
-      reference && machine ? getMachineDisplayNameParts(machine, inventory).hint : null] as const;
+    if (!machine || !reference) return [label, historicalDemand] as const;
+    return [label, historicalDemand, scopeId, accountId, reference.homeId, reference.managedId,
+      getMachineDisplayNameParts(machine, inventory).hint] as const;
   }, true);
   useHistoricalMachineContent(serverId, historicalDemand);
   const enrollment = React.useMemo(() => scopeId && accountId && managedHomeId && managedId
