@@ -25,12 +25,13 @@ export function canStartSession(session: SessionStartAccessFacts): boolean {
 
 /**
  * Whether this person's next message starts the stopped Session, so a screen may say so. It doesn't under the
- * "manual" setting, in an archived Session, in one a person stopped, or while its computer sleeps and messages may not
- * wake it.
+ * "manual" setting, in an archived Session, or while its computer sleeps and messages may not wake it. A stopped
+ * Session that is held starts only for its owner's message.
  */
 export function nextMessageStartsSession(session: SessionStartAccessFacts & Parameters<typeof readSessionStopHoldAdmission>[0],
     policy: SessionInactiveResumePolicy, canStart = canStartSession(session), machine?: Pick<Machine, 'managedInputRuntime'> | null): boolean {
     const computer = machine?.managedInputRuntime;
-    return policy !== 'manual' && canStart && readSessionStopHoldAdmission(session) === 'eligible'
+    const personMessageAt = isSessionAccessOwner(session.access, session.accessLevel) ? Date.now() : undefined;
+    return policy !== 'manual' && canStart && readSessionStopHoldAdmission(session, personMessageAt) === 'eligible'
         && !(computer?.state === 'asleep' && computer.wakeState === null);
 }

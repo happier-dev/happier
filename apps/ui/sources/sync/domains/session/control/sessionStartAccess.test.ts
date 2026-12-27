@@ -34,6 +34,15 @@ describe('nextMessageStartsSession', () => {
         expect(nextMessageStartsSession({ ...session, access: createSessionAccessFixture('view') }, 'online_only')).toBe(false);
     });
 
+    it.each([undefined, 'lead'])('is true for the owner of an explicitly stopped Session and false for a guest (manager: %s)', managerSessionId => {
+        const stopped = { ...session, metadata: { ...session.metadata!, sessionExplicitStopV1: {
+            v: 1 as const, cause: 'explicit_stop' as const, requestId: 'stop', requestedAtMs: Date.now() - 1_000,
+            ...(managerSessionId ? { managerSessionId } : {}) } } };
+        expect(nextMessageStartsSession(stopped, 'online_only')).toBe(true);
+        expect(nextMessageStartsSession({ ...stopped, access: createSessionAccessFixture('edit'),
+            runtimePlacement: { kind: 'home' } }, 'online_only')).toBe(false);
+    });
+
     it('is false while its computer sleeps and messages may not wake it', () => {
         const starts = (wakeState: 'asleep' | null, state: 'asleep' | null) => nextMessageStartsSession(session, 'online_only', true,
             { managedInputRuntime: { nativeReady: state === null, wakeState, state } });

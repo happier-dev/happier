@@ -4,13 +4,14 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 
 type SessionStopHoldView = Parameters<typeof readSessionOwnerMetadataView>[0] & Readonly<{ archivedAt?: unknown }>;
 
-/** Reuse the automatic wake admission result for a loaded Session owner view. */
-export function readSessionStopHoldAdmission(session: SessionStopHoldView) {
+/** Reuse the automatic wake admission result for a loaded Session owner view, or the one for the owner's own message. */
+export function readSessionStopHoldAdmission(session: SessionStopHoldView, personMessageAt?: number) {
   return resolveSessionAutoResumeAdmissionV1({
     metadata: readSessionOwnerMetadataView(session),
     archivedAt: session.archivedAt,
     machineAvailable: true,
     authorityAvailable: true,
+    personMessageAt,
   });
 }
 
