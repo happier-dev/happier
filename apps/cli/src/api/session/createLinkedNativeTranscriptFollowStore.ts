@@ -31,13 +31,14 @@ export function createLinkedNativeTranscriptFollowStore(
                 const event = EphemeralUpdateSchema.safeParse(value);
                 if (event.success && event.data.type === 'machine-activity' && event.data.id === machineId
                     && event.data.active && event.data.reconnected === true) return { kind: 'reset' };
-                return;
+                return undefined;
             }
             const event = ExternalSessionTranscriptInvalidationV1Schema.safeParse(value);
-            if (!event.success) return;
+            if (!event.success) return undefined;
             const { binding } = event.data;
             if (binding.sessionId === sessionId && binding.machineId === machineId
                 && binding.link.remoteSessionId === remoteSessionId) return { kind: 'append' };
+            return undefined;
         },
     });
     let cursor: string | null = null;

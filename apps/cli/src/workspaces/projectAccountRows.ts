@@ -373,7 +373,7 @@ async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedPro
     // The strictly decoded 400 response is issued before the server enters the write transaction.
     if (response.status === 400) {
       const { typedCode, error } = projectRowsHttpRefusal(response, 'project_rows.write');
-      if (typedCode !== undefined) throw createActionExecuteFailureError({
+      if (typedCode) throw createActionExecuteFailureError({
         ok: false, errorCode: typedCode, error: error.message, failureCause: error.failureCause, effectAttempted: false,
       });
     }

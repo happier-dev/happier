@@ -116,7 +116,7 @@ function projectRefusal(code: string, error?: unknown): Extract<OpenProjectResul
   if (error && typeof error === 'object') {
     const failure = normalizeActionExecutorThrownError(error, 'projects.open');
     const details = failure.details;
-    const checkoutDetails = isPluginError(error) ? error.data.details : undefined;
+    const checkoutDetails = isPluginError(error) && 'details' in error.data ? error.data.details : undefined;
     const checkout = checkoutDetails && typeof checkoutDetails === 'object' && 'checkout' in checkoutDetails
       && checkoutDetails.checkout && typeof checkoutDetails.checkout === 'object' ? checkoutDetails.checkout : error;
     const result = OpenProjectResultV1Schema.safeParse({ kind: 'refused', code,
