@@ -75,6 +75,7 @@ export type AutomaticStartupEntry = Readonly<{
   serverId: string;
   /** Canonical name — never "Default background service". */
   name: string;
+  serviceOwnerLabels?: readonly string[];
   releaseChannel: PublicReleaseRingLabel;
   ringId: PublicReleaseRingId;
   mode: DaemonServiceMode;
@@ -109,6 +110,7 @@ export type RunningDaemonEntry = Readonly<{
   pid: number;
   httpPort: number | null;
   startedBy: 'automatic-startup' | 'manual' | 'unknown';
+  serviceLabel?: string | null;
   startedWithReleaseChannel: PublicReleaseRingLabel | null;
   startedWithCliVersion: string | null;
   matchesCurrentCli: boolean | null;

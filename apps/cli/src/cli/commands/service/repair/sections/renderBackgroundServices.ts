@@ -84,22 +84,20 @@ function buildRows(
   automatic: readonly AutomaticStartupEntry[],
   running: readonly RunningDaemonEntry[],
 ): Row[] {
-  // Fold running-daemon info into the managing-service row when they
-  // represent the same physical slot (service's `managedServerIds`
-  // includes the daemon's real serverId). Otherwise the user sees two
-  // rows for what is actually one daemon: the service entry AND the
-  // running daemon that the service is managing.
-  const consumed = new Set<number>(); // indexes of running daemons folded into a service row
-  const rows: Row[] = automatic.map((e) => {
-    const managed = e.managedServerIds ?? [e.serverId];
-    const matchIdx = running.findIndex((d) => managed.includes(d.serverId));
-    if (matchIdx >= 0) consumed.add(matchIdx);
-    return rowFromAutomaticStartup(e, matchIdx >= 0 ? running[matchIdx] : null);
-  });
-  for (let i = 0; i < running.length; i += 1) {
-    if (consumed.has(i)) continue;
-    rows.push(rowFromRunningDaemon(running[i]));
+  const owned = new Map<AutomaticStartupEntry, RunningDaemonEntry>();
+  const independent: Row[] = [];
+  for (const daemon of running) {
+    const label = daemon.serviceLabel?.trim();
+    const candidates = daemon.startedBy === 'automatic-startup' && label
+      ? automatic.filter((entry) => !entry.isForeignHome
+        && (entry.managedServerIds ?? [entry.serverId]).includes(daemon.serverId)
+        && entry.serviceOwnerLabels?.includes(label))
+      : [];
+    const owner = candidates.length === 1 ? candidates[0] : null;
+    if (owner && !owned.has(owner)) owned.set(owner, daemon);
+    else independent.push(rowFromRunningDaemon(daemon));
   }
+  const rows = [...automatic.map((entry) => rowFromAutomaticStartup(entry, owned.get(entry) ?? null)), ...independent];
   rows.sort((a, b) => a.sortKey - b.sortKey);
   return rows;
 }

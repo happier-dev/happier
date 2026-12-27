@@ -1326,21 +1326,11 @@ function mapDaemonServiceListEntriesToInventory(
     return resolveDaemonServiceLaunchdLabel(entry.serverId, entry.releaseChannel, entry.targetMode);
   };
 
-  const resolveOwnerComparableLabelsForEntry = (entry: DaemonServiceListEntry): readonly string[] => {
-    const labels = new Set<string>();
-    const explicitLabel = String(entry.label ?? '').trim();
-    if (explicitLabel) {
-      labels.add(explicitLabel);
-    }
-    labels.add(resolveDaemonServiceLaunchdLabel(entry.serverId, entry.releaseChannel, entry.targetMode));
-    return [...labels];
-  };
-
   const isEntryCurrentActiveOwner = (entry: DaemonServiceListEntry): boolean => {
     if (activeServiceLabel.length === 0) {
       return false;
     }
-    return resolveOwnerComparableLabelsForEntry(entry).includes(activeServiceLabel);
+    return resolveDaemonServiceOwnerLabels(entry).includes(activeServiceLabel);
   };
 
   const resolveConfiguredCliVersionForEntry = (entry: DaemonServiceListEntry): string | null => {
@@ -1521,6 +1511,14 @@ function mapDaemonServiceListEntriesToInventory(
       return null;
     })(),
   }));
+}
+
+export function resolveDaemonServiceOwnerLabels(entry: Pick<DaemonServiceListEntry, 'label' | 'serverId' | 'releaseChannel' | 'targetMode'>): readonly string[] {
+  const labels = new Set<string>();
+  const explicitLabel = String(entry.label ?? '').trim();
+  if (explicitLabel) labels.add(explicitLabel);
+  labels.add(resolveDaemonServiceLaunchdLabel(entry.serverId, entry.releaseChannel, entry.targetMode));
+  return [...labels];
 }
 
 export async function resolveDaemonServiceInventoryEntries(params: Readonly<{

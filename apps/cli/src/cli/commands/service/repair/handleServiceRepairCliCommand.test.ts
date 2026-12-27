@@ -176,7 +176,8 @@ const {
 	  resolveDaemonServiceListEntriesMock: vi.fn<(_runtime: unknown, _options?: unknown) => Promise<DaemonServiceListEntry[]>>(async (_runtime: unknown, _options?: unknown) => []),
 	}));
 
-vi.mock('@/daemon/service/cli', () => ({
+vi.mock('@/daemon/service/cli', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/daemon/service/cli')>(),
 	  resolveDaemonServiceCliRuntimeFromEnv: (params?: unknown) => resolveDaemonServiceCliRuntimeFromEnvMock(params),
 	  resolveDaemonServiceInventoryEntries: (params?: unknown) => resolveDaemonServiceInventoryEntriesMock(params),
 	  resolveDaemonServiceListEntries: (runtime: unknown, options?: unknown) => resolveDaemonServiceListEntriesMock(runtime, options),

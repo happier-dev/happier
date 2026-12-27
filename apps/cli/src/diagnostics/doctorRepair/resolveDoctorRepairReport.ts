@@ -15,7 +15,7 @@ import type { BackgroundServiceRepairPlan } from '@/diagnostics/backgroundServic
 import { resolveBackgroundServiceRepairPlanForCurrentRuntime } from '@/diagnostics/backgroundServiceRepair/resolveBackgroundServiceRepairPlanForCurrentRuntime';
 import type { DaemonServiceMode } from '@/daemon/service/plan';
 import type { DaemonServiceInventoryEntry } from '@/daemon/service/cli';
-import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceInventoryEntries } from '@/daemon/service/cli';
+import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceInventoryEntries, resolveDaemonServiceOwnerLabels } from '@/daemon/service/cli';
 import { readDoctorRuntimeInventory, type DoctorRuntimeInventory } from '@/doctor/inv/runtime';
 import {
   buildDoctorSnapshotFromInventory,
@@ -307,6 +307,7 @@ function buildAutomaticStartupEntries(params: Readonly<{
     return {
       serverId: e.serverId,
       name: e.name,
+      serviceOwnerLabels: resolveDaemonServiceOwnerLabels({ ...e, releaseChannel: ringId }),
       releaseChannel,
       ringId,
       mode: (e.mode ?? 'user'),
@@ -375,6 +376,7 @@ function buildCurrentlyRunningEntries(params: Readonly<{
     pid: daemon.pid ?? 0,
     httpPort: (daemon as { httpPort?: number }).httpPort ?? null,
     startedBy,
+    serviceLabel: daemon.serviceLabel,
     startedWithReleaseChannel: normalized,
     startedWithCliVersion: daemon.startedWithCliVersion ?? null,
     matchesCurrentCli: matches,

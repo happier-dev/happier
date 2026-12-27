@@ -6,7 +6,6 @@ import type {
   DoctorRepairReport,
   LocalRelayEntry,
   RepairFinding,
-  RunningDaemonEntry,
 } from '@/diagnostics/doctorRepair';
 
 import { renderDoctorRepairReport } from './renderDoctorRepairReport';
@@ -169,15 +168,22 @@ describe('renderDoctorRepairReport — mismatched state', () => {
     expect(out).toContain('restart to pick it up');
   });
 
-  it('lists manually-started daemons inside Background services', () => {
-    // Use a distinct serverId so the merge doesn't dedupe this row against
-    // the default automatic-startup entry in `makeReport()`.
-    const running: RunningDaemonEntry = {
-      serverId: 'company',
+  it.each(['manual', 'automatic-startup'] as const)('renders the %s daemon according to its recorded service ownership', (startedBy) => {
+    const ownerLabel = 'com.happier.cli.daemon.default';
+    const selected = {
+      ...entry,
+      running: false,
+      serviceOwnerLabels: [ownerLabel],
+      managedServerIds: ['cloud'],
+    };
+    const other = { ...selected, name: 'Another background service', serviceOwnerLabels: ['com.happier.cli.daemon.cloud'] };
+    const running = {
+      serverId: 'cloud',
       pid: 1234,
       httpPort: 41800,
-      startedBy: 'manual',
-      startedWithReleaseChannel: 'dev',
+      startedBy,
+      serviceLabel: ownerLabel,
+      startedWithReleaseChannel: 'dev' as const,
       startedWithCliVersion: '0.11.9',
       matchesCurrentCli: false,
       staleStateFile: false,
@@ -194,12 +200,15 @@ describe('renderDoctorRepairReport — mismatched state', () => {
       serviceManagerName: null,
     };
     const out = renderDoctorRepairReport(makeReport({
+      automaticStartup: [selected, other],
       currentlyRunning: [running],
       findings: [finding],
     })).join('\n');
     expect(out).toContain('Background services');
-    expect(out).toContain('pid 1234');
-    expect(out).toContain('started manually');
+    expect(out.match(/pid 1234/g)).toHaveLength(1);
+    expect(out).toMatch(/Another background service[^\n]*stopped/);
+    expect(out).toMatch(new RegExp(`Default automatic startup[^\n]*${startedBy === 'manual' ? 'stopped' : 'running'}`));
+    expect(out.includes('started manually')).toBe(startedBy === 'manual');
   });
 
   it('renders "is on the stable release channel" wording (no "is stable")', () => {
