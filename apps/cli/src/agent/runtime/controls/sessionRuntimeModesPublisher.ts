@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { Metadata } from '@/api/types';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
@@ -48,7 +49,7 @@ export function createSessionRuntimeModesPublisher(params: Readonly<{
   let lastDaemonObservation: string | undefined;
   let stopped = false;
   let pending = Promise.resolve();
-  let terminalError: unknown = null;
+  let saveError: unknown = null;
   let subscription: ReturnType<AgentSessionModesSource['subscribe']> | null = null;
   const stop = (): void => {
     if (stopped) return;
@@ -59,25 +60,25 @@ export function createSessionRuntimeModesPublisher(params: Readonly<{
   const publish = (snapshot: AgentSessionModesSnapshot): void => {
     if (stopped) return;
     pending = pending.then(async () => {
-      if (stopped || terminalError !== null) return;
+      if (stopped) return;
       if (params.publishToDaemon) {
         if (snapshot.modes === null && !snapshot.currentModeId) return;
         const observation = JSON.stringify(snapshot);
         if (lastDaemonObservation === observation) return;
         await params.publishToDaemon(snapshot);
         lastDaemonObservation = observation;
-        return;
+      } else {
+        const metadata = params.session.getMetadataSnapshot();
+        if (metadata
+          ? applySessionRuntimeModes(metadata, params.agentId, snapshot) === metadata
+          : !projectSessionRuntimeModes({ agentId: params.agentId, snapshot })) return;
+        await params.session.updateMetadataAsCurrentPublisher(current =>
+          applySessionRuntimeModes(current, params.agentId, snapshot));
       }
-      const metadata = params.session.getMetadataSnapshot();
-      if (metadata
-        ? applySessionRuntimeModes(metadata, params.agentId, snapshot) === metadata
-        : !projectSessionRuntimeModes({ agentId: params.agentId, snapshot })) return;
-      await params.session.updateMetadataAsCurrentPublisher(current =>
-        applySessionRuntimeModes(current, params.agentId, snapshot));
+      saveError = null;
     }).catch((error: unknown) => {
-      // The canonical metadata writer reports terminal transport failures by default.
-      terminalError ??= error;
-      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'session_publisher_authority_lost') stop();
+      saveError = error;
+      if (!classifyServerEndpointError(error).retryable) stop();
     });
   };
   publish(params.source.read());
@@ -85,7 +86,7 @@ export function createSessionRuntimeModesPublisher(params: Readonly<{
   if (stopped) void subscription.dispose();
   const flush = async (): Promise<void> => {
     await pending;
-    if (terminalError !== null) throw terminalError;
+    if (saveError !== null) throw saveError;
   };
   return Object.freeze({
     flush,

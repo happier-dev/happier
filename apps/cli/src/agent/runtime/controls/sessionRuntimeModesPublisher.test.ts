@@ -96,6 +96,59 @@ describe('native session modes publication', () => {
     }
   });
 
+  it('publishes the next observed mode after a temporary save failure and stops on authority loss', async () => {
+    const fixture = createTupleMetadataSession('happi-mode-recovery', createTestMetadata({ flavor: 'opencode' }));
+    const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: fixture.session,
+      signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });
+    const initial: AgentSessionModesSnapshot = {
+      modes: [{ id: 'build', name: 'Build' }, { id: 'explore', name: 'Explore' }, { id: 'plan', name: 'Plan' }],
+      currentModeId: 'build',
+      observedAt: 1,
+    };
+    let observe: (snapshot: AgentSessionModesSnapshot) => void = () => { throw new Error('Missing native mode subscription'); };
+    const binding = publications.services.modes.bind({
+      read: () => initial,
+      subscribe(listener) {
+        observe = listener;
+        return { dispose() {} };
+      },
+    });
+    let saved: AgentSessionModesSnapshot | null = null;
+    // The daemon call is the external boundary. Native observations still flow through the real publisher.
+    const publishToDaemon = vi.fn(async (snapshot: AgentSessionModesSnapshot) => { saved = snapshot; });
+    const publisher = createSessionRuntimeModesPublisher({
+      agentId: 'opencode', session: fixture.session, source: publications.modesSource, publishToDaemon,
+    });
+    const temporaryFailure = Object.assign(new Error('Daemon connection interrupted'), { code: 'ECONNRESET' });
+    const authorityLoss = Object.assign(new Error('Session publisher authority is no longer current'), {
+      code: 'session_publisher_authority_lost', retryable: false,
+    });
+    try {
+      await publisher.flush();
+      expect(saved).toMatchObject({ currentModeId: 'build', observedAt: 1 });
+
+      publishToDaemon.mockRejectedValueOnce(temporaryFailure);
+      observe({ ...initial, currentModeId: 'explore', observedAt: 2 });
+      await expect(publisher.flush()).rejects.toBe(temporaryFailure);
+      expect(saved).toMatchObject({ currentModeId: 'build', observedAt: 1 });
+
+      observe({ ...initial, currentModeId: 'plan', observedAt: 3 });
+      await publisher.flush();
+      expect(saved).toMatchObject({ currentModeId: 'plan', observedAt: 3 });
+
+      publishToDaemon.mockRejectedValueOnce(authorityLoss);
+      observe({ ...initial, observedAt: 4 });
+      await expect(publisher.flush()).rejects.toBe(authorityLoss);
+      observe({ ...initial, currentModeId: 'explore', observedAt: 5 });
+      await expect(publisher.flush()).rejects.toBe(authorityLoss);
+      expect(saved).toMatchObject({ currentModeId: 'plan', observedAt: 3 });
+    } finally {
+      publisher.dispose();
+      await binding.dispose();
+      publications.dispose();
+    }
+  });
+
   it.each(['create', 'resume', 'resume-legacy', 'resume-unknown'] as const)('preserves V1 zero-turn modes using only a fresh native default, not staged intent (%s)', async (kind) => {
     const fixture = createTupleMetadataSession('happi-v1-modes', createTestMetadata({ flavor: 'opencode', path: '/repo', host: 'localhost', homeDir: '/home/test', happyHomeDir: '/tmp/happier', happyLibDir: '/tmp/lib', happyToolsDir: '/tmp/tools',
       ...(kind === 'resume' ? { sessionModesV1: { v: 1 as const, agentId: 'opencode', updatedAt: 1, currentModeId: 'previous-accepted', availableModes: [] } } : {}),
