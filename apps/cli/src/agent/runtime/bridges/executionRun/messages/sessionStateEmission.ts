@@ -487,6 +487,13 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     }
     const output = assistantOutput.push(msg);
     if (!output) return;
+    // A structured contract applies to the final assistant message only.
+    args.ctrl.buffer = readTurnOutput();
+    if (output.revisedEarlierMessage) {
+      // A revision to a previous message cannot finalize the active transcript segment.
+      args.onModelOutput?.();
+      return;
+    }
     const { startsMessage, transcriptText, currentAssistantText, currentIsCommentary } = output;
     forwarder.forward(msg);
     if (startsMessage) {
@@ -494,8 +501,6 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
       messageGapUnstreamed = true;
     }
-    // A structured contract applies to the final assistant message only.
-    args.ctrl.buffer = readTurnOutput();
     const contract = args.ctrl.turnResultContract;
 
     // Streaming: emit best-effort sidechain transcript updates.
