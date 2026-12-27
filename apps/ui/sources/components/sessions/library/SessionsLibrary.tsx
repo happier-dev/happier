@@ -210,7 +210,7 @@ export function SessionsLibrary() {
         },
         columnTitles: { title: t('sessionsList.library.session') },
         byline: row => row.session?.metadata?.path ? formatSessionPath(row.session.metadata.path, row.session.metadata.homeDir ?? undefined)
-            : row.session ? t(row.session.active ? 'common.active' : 'common.inactive') : null,
+            : row.session ? <SessionsLibraryStatus session={row.session} labelOnly /> : null,
         titleSuffix: row => row.session ? <SessionsLibraryLeadStatus session={row.session} occurrenceId={row.key} /> : null,
         testID: row => `sessions-library-row:${row.key}`,
         treeLevel,

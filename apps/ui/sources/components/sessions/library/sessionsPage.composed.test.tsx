@@ -901,13 +901,20 @@ it.each(['main', 'peer'] as const)('continues the %s Home Run window and retries
 it.each([
     { width: 390, height: 844, showsDescription: false },
     { width: 1440, height: 900, showsDescription: true },
-])('shows the Sessions description only above phone width ($width px)', async ({ width, height, showsDescription }) => {
+])('shows the Sessions description at the appropriate width and the same offline status at every width ($width px)', async ({ width, height, showsDescription }) => {
+    const offline = {
+        ...createPlainSessionCurrentProjectionRecordFixture({
+            id: 'offline-with-no-path', active: false, activeAt: Date.now(),
+            metadata: { name: 'Session without a path', path: '', host: 'dev' },
+        }),
+        viewer: createSessionViewerFixture(),
+    };
     const homes = await serveSessionActionHome({
         homes: [{ key: 'head', serverUrl: 'https://sessions-head.test', accountId: 'head', currentAccount: true }],
         route(request) {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features());
-            if (request.path === '/v2/sessions/query') return Response.json(createSessionListSourceFixture({
-                sessions: [], hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+            if (['/v2/sessions', '/v2/sessions/active', '/v2/sessions/query'].includes(request.path)) return Response.json(createSessionListSourceFixture({
+                sessions: [offline], hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
             }));
             if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
                 return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
@@ -929,7 +936,14 @@ it.each([
             </DestinationInstanceHost>,
         );
         try {
+            await screen.pressByTestIdAsync('sessions-library:tab:all');
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen, { width, height });
+                expect(screen.getTextContent()).toContain('Session without a path');
+            });
             const text = screen.getTextContent();
+            expect(text).toContain(t('workStatus.buckets.offline'));
+            expect(text).not.toContain(t('common.inactive'));
             expect(text).toContain(t('tabs.sessions'));
             expect(text.includes(t('sessionsList.library.pageDescription')), text).toBe(showsDescription);
         } finally {
