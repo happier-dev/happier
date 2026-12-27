@@ -71,14 +71,18 @@ it('reads Preauthorized steps only when the person asks: opening Security runs n
     }
 });
 
-it('offers a withdrawal Retry on a fresh Security mount when the managed grant remains', async () => {
+it.each([
+    { grant: 'preauthorized', managedDropIn: 'valid', passwordlessSudoToRoot: 'allowed', canRetry: true },
+    { grant: 'ask', managedDropIn: 'unknown', passwordlessSudoToRoot: 'denied', reasonCode: 'needs_admin_to_check', canRetry: false },
+    { grant: 'unknown', managedDropIn: 'unknown', passwordlessSudoToRoot: 'denied', reasonCode: 'observationFailed', canRetry: false },
+] as const)('shows the right withdrawal recovery on a fresh Security mount ($grant)', async ({ grant, canRetry, ...facts }) => {
     const machineId = 'admin-access-withdrawal';
     const accountId = 'admin-access-withdrawal-owner';
     const serverUrl = 'https://admin-access-withdrawal.test';
     const policy = { version: 1, mode: 'none' } as const;
     const observation = { version: 1, observedAt: 1, daemonUid: 998, daemonUsername: 'happier',
         daemonPrimaryGroup: 'happier', daemonIdentity: 'nonRoot', rootEquivalentGroups: [], groupMembership: { state: 'current' },
-        passwordlessSudoToRoot: 'allowed', managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } } satisfies MachineAdminAccessObservationV1;
+        ...facts, tailscaledOperator: { authorization: 'unknown' } } satisfies MachineAdminAccessObservationV1;
     rpc.machine.mockReset().mockResolvedValue({ status: 'unchanged', policy, metadataVersion: 2,
         effect: { outcome: 'applied', observation: { ...observation, managedDropIn: 'absent', passwordlessSudoToRoot: 'denied' } } });
     const home = await homes.addHome({ name: 'Admin Access', serverUrl, accountId, currentAccount: true });
@@ -102,6 +106,18 @@ it('offers a withdrawal Retry on a fresh Security mount when the managed grant r
             shared={false} onOpenApproval={vi.fn()} /></ModalProvider>);
         const mounted = screen;
         const retry = 'machine-security-admin-withdrawal-retry';
+        if (!canRetry) {
+            expect(mounted.findByTestId(retry)).toBeNull();
+            const text = mounted.getTextContent();
+            if (grant === 'ask') {
+                expect(text).toContain('machineDetailPage.security.admin.withdrawalConsole');
+                expect(text).not.toContain('machineDetailPage.security.admin.withdrawalPending');
+            } else {
+                expect(text).not.toContain('machineDetailPage.security.admin.withdrawalConsole');
+            }
+            expect(rpc.machine).not.toHaveBeenCalled();
+            return;
+        }
         await vi.waitFor(() => expect(mounted.findByTestId(retry)).not.toBeNull());
         expect(rpc.machine).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync(retry);

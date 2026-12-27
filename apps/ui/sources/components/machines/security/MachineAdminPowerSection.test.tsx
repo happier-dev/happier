@@ -149,6 +149,22 @@ describe('Machine → Security → Administrator power', () => {
     }
   });
 
+  it('shows console recovery when cancellation leaves None saved', async () => {
+    const policy = { version: 1, mode: 'none' } as const;
+    const receipt = MachineAdminAccessMutationResultV1Schema.parse({
+      status: 'applied', policy, metadataVersion: 8,
+      effect: { outcome: 'not_applied', reasonCode: 'cancelled',
+        failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal' } },
+    });
+    const screen = await render(authority({ observation: observation({ managedDropIn: 'valid' }), desiredAdminAccess: policy }), {
+      control: controls({ save: settleAdminAccessSave({ ok: true, result: receipt }) }),
+    });
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-admin-result' });
+    expect(card?.props.kind).toBe('warning');
+    expect(card?.props.reason).toBe('machineDetailPage.security.admin.withdrawalConsole');
+    expect(card?.props.action).toBeUndefined();
+  });
+
   it('shows native recovery when the desired policy was saved and its native effect is uncertain', async () => {
     const remedy = 'Inspect the Machine’s administrator power before retrying Apply.';
     const result = MachineAdminAccessMutationResultV1Schema.parse({ status: 'applied',

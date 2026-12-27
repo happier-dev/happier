@@ -12283,6 +12283,8 @@ const machineDetailPageTranslations = { pt: translated({
                     headlinePreNotInEffect: ({ machine }) => `Pré-autorizado ainda não está em vigor em ${machine}.`,
                     preauthorizedStepsTitle: ({ machine }) => `Para ativar, execute isto em ${machine}`,
                     withdrawalPending: ({ machine }) => `O ficheiro sudoers para o acesso de administrador do Happier continua presente em ${machine}.`,
+                    withdrawalCheck: ({ machine }: { machine: string }) => `Verifique o arquivo sudoers do Happier em ${machine}.`,
+                    withdrawalConsole: `Na máquina, revise o arquivo do Happier em /etc/sudoers.d com visudo. Remova apenas a regra instalada pelo Happier, se ela ainda existir.`,
                     preauthorizedAllowTitle: ({ machine }) => `Para ativar, permita sudo sem senha em ${machine}`,
                     preauthorizedSudoAsks: `Lá o sudo ainda pede uma senha ao Happier.`,
                     preauthorizedStepsUnread: `O Happier ainda não conseguiu ler os passos exatos.`,

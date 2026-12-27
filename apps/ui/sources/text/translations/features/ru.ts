@@ -12333,6 +12333,8 @@ const machineDetailPageTranslations = { ru: translated({
                     headlinePreNotInEffect: ({ machine }) => `Предварительное разрешение ещё не действует на ${machine}.`,
                     preauthorizedStepsTitle: ({ machine }) => `Чтобы включить, выполните это на ${machine}`,
                     withdrawalPending: ({ machine }) => `Файл sudoers для доступа Happier с правами администратора всё ещё находится на ${machine}.`,
+                    withdrawalCheck: ({ machine }: { machine: string }) => `Проверьте файл sudoers Happier на ${machine}.`,
+                    withdrawalConsole: `На компьютере проверьте файл Happier в /etc/sudoers.d с помощью visudo. Если правило Happier осталось, удалите только его.`,
                     preauthorizedAllowTitle: ({ machine }) => `Чтобы включить, разрешите sudo без пароля на ${machine}`,
                     preauthorizedSudoAsks: `Там sudo всё ещё запрашивает у Happier пароль.`,
                     preauthorizedStepsUnread: `Happier пока не удалось прочитать точные шаги.`,

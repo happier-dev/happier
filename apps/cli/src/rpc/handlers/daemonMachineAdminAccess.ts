@@ -123,6 +123,11 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
           const observation = effect.outcome === 'applied' ? effect.observation : native.observation;
           if (result.policy.mode === 'none') {
             unsettledRevoke = effect.outcome !== 'applied' || observation?.managedDropIn !== 'absent';
+            if (previous.mode === 'ask' && effect.outcome === 'not_applied' && effect.reasonCode === 'cancelled'
+              && observation?.managedDropIn !== 'absent') {
+              effect = { ...effect, failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check',
+                requiredFact: 'managedSudoersWithdrawal' } };
+            }
           } else if (effect.outcome === 'applied') {
             unsettledRevoke = false;
           }

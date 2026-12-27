@@ -28,6 +28,7 @@ export type MachineAdminAccessSave =
   /** A saved Preauthorized the Machine's sudo still refuses carries the Machine's typed issue for the section. */
   | Readonly<{ kind: 'saved'; preauthorizationIssue?: MachinePreauthorizationIssueV1 }>
   | Readonly<{ kind: 'conflict' }>
+  | Readonly<{ kind: 'withdrawalNeedsConsole' }>
   | Readonly<{ kind: 'failed'; code: string; message?: string }>;
 
 const defaultExecute = createFrontDoorActionExecute();
@@ -117,6 +118,8 @@ export function settleAdminAccessSave(result: ActionExecuteResult): MachineAdmin
     ? answer.preauthorizationIssue : undefined;
   if (issue && (effect === undefined || (effect.outcome === 'not_applied' && effect.reasonCode === 'not_preauthorized')))
     return { kind: 'saved', preauthorizationIssue: issue };
+  if (effect?.outcome === 'not_applied' && effect.failure?.requiredFact === 'managedSudoersWithdrawal')
+    return { kind: 'withdrawalNeedsConsole' };
   if (effect?.outcome === 'not_applied' || effect?.outcome === 'outcome_unknown') {
     const code = effect.outcome === 'not_applied' ? effect.reasonCode : effect.failure?.kind ?? 'action_outcome_unknown';
     return code === 'cancelled' ? { kind: 'idle' }

@@ -59,6 +59,7 @@ export type MachineAdminPowerControls = Readonly<{
   onSave: () => void;
   onRetry?: () => void;
   withdrawalPending?: boolean;
+  withdrawalNeedsConsole?: boolean;
   onDiscard: () => void;
   save: MachineAdminAccessSave;
   onOpenApproval: (artifactId: string) => void;
@@ -116,7 +117,7 @@ export function MachineAdminPowerSection(
   }> | null>(null);
   // A saved or changed-elsewhere policy ends the draft; the pushed metadata is the truth from then on.
   React.useEffect(() => {
-    if (save.kind === 'saved' || save.kind === 'conflict') setDraft(null);
+    if (save.kind === 'saved' || save.kind === 'conflict' || save.kind === 'withdrawalNeedsConsole') setDraft(null);
   }, [save.kind]);
   // A save that kept the Machine's issue means Preauthorized is saved even before the pushed metadata says so.
   const savedIssue = save.kind === 'saved' ? save.preauthorizationIssue ?? null : null;
@@ -145,8 +146,13 @@ export function MachineAdminPowerSection(
     testID: 'machine-security-separate-users',
     onOpenApproval: props.onOpenApproval,
   });
-  const dropIn = authority.observation?.managedDropIn;
-  const withdrawalPending = !draft && saved?.mode === 'none' && (dropIn === 'valid' || dropIn === 'invalid');
+  const observation = authority.observation;
+  const dropIn = observation?.managedDropIn;
+  const withdrawing = !draft && saved?.mode === 'none';
+  const withdrawalPending = withdrawing && (dropIn === 'valid' || dropIn === 'invalid');
+  const withdrawalNeedsConsole = props.canManage && withdrawing && observation?.daemonUid !== 0
+    && observation?.passwordlessSudoToRoot === 'denied'
+    && (withdrawalPending || (dropIn === 'unknown' && observation.reasonCode === 'needs_admin_to_check'));
   const controls: MachineAdminPowerControls = {
     draftMode: draft?.mode ?? null,
     draftUsername:
@@ -170,12 +176,13 @@ export function MachineAdminPowerSection(
     },
     onRetry: (() => {
       if (!props.canManage || props.online !== true || !saved) return undefined;
-      const next = withdrawalPending && (save.kind === 'idle' || save.kind === 'failed') ? saved
+      const next = withdrawalPending && !withdrawalNeedsConsole && (save.kind === 'idle' || save.kind === 'failed') ? saved
         : save.kind === 'failed' && draft ? draftAdminAccess(draft.mode, draft.username) : null;
       if (!next) return undefined;
       return () => { void submit(saved, next, props.metadataVersion); };
     })(),
     withdrawalPending,
+    withdrawalNeedsConsole,
     onDiscard: () => {
       reset();
       setDraft(null);
@@ -520,9 +527,11 @@ function AdminAccessSaveFoot(
   const { save } = props.controls;
   const machine = props.machineName;
   const showPendingWithdrawal = save.kind === 'idle' && props.controls.withdrawalPending;
+  const showWithdrawalConsole = save.kind === 'withdrawalNeedsConsole' || (save.kind === 'idle' && props.controls.withdrawalNeedsConsole);
   if (save.kind === 'saved' && props.explained && save.preauthorizationIssue) return null;
   if (
     showPendingWithdrawal ||
+    showWithdrawalConsole ||
     save.kind === 'saved' ||
     save.kind === 'conflict' ||
     save.kind === 'failed'
@@ -536,13 +545,14 @@ function AdminAccessSaveFoot(
           kind={
             save.kind === 'saved'
               ? 'success'
-              : save.kind === 'conflict' || showPendingWithdrawal
+              : save.kind === 'conflict' || showPendingWithdrawal || showWithdrawalConsole
                 ? 'warning'
                 : 'error'
           }
           layout="inline"
           size="line"
           title={showPendingWithdrawal ? t(`${s}.withdrawalPending`, { machine })
+            : showWithdrawalConsole ? t(`${s}.withdrawalCheck`, { machine })
             : needsConsole ? t('machineDetailPage.security.reasons.adminAccessUnavailable') : t(
             save.kind === 'saved'
               ? `${s}.saved`
@@ -552,13 +562,13 @@ function AdminAccessSaveFoot(
             { machine },
           )}
           diagnosticCode={save.kind === 'failed' ? save.code : null}
-          reason={save.kind === 'failed' ? save.message : undefined}
-          action={(showPendingWithdrawal || save.kind === 'failed' && !needsConsole) && props.controls.onRetry ? {
+          reason={showWithdrawalConsole ? t(`${s}.withdrawalConsole`) : save.kind === 'failed' ? save.message : undefined}
+          action={!showWithdrawalConsole && (showPendingWithdrawal || save.kind === 'failed' && !needsConsole) && props.controls.onRetry ? {
             label: t('common.retry'),
             ...(props.controls.withdrawalPending ? { testID: 'machine-security-admin-withdrawal-retry' } : {}),
             onPress: props.controls.onRetry,
           } : undefined}
-          secondaryAction={showPendingWithdrawal ? undefined : {
+          secondaryAction={showPendingWithdrawal || save.kind === 'idle' ? undefined : {
             label: t('common.close'),
             onPress: props.controls.onDiscard,
           }}

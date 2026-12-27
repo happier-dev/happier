@@ -572,6 +572,8 @@ export const english = {
                 headlinePreNotInEffect: ({ machine }: { machine: string }) => `Preauthorized isn't in effect on ${machine} yet.`,
                 preauthorizedStepsTitle: ({ machine }: { machine: string }) => `To turn it on, run this on ${machine}`,
                 withdrawalPending: ({ machine }: { machine: string }) => `The sudoers file for Happier administrator access is still present on ${machine}.`,
+                withdrawalCheck: ({ machine }: { machine: string }) => `Check Happier’s sudoers file on ${machine}.`,
+                withdrawalConsole: `On the machine, review Happier’s file in /etc/sudoers.d with visudo. Remove only the rule Happier installed, if it is still there.`,
                 preauthorizedAllowTitle: ({ machine }: { machine: string }) => `To turn it on, allow passwordless sudo on ${machine}`,
                 preauthorizedSudoAsks: `Sudo there still asks Happier for a password.`,
                 preauthorizedStepsUnread: `Happier couldn't read the exact steps yet.`,

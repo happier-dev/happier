@@ -558,7 +558,7 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     } finally { await h.close(); }
   });
 
-  it.each(['answer', 'cancel', 'retire'] as const)('holds Ask admin reconciliation on the same admitted operation until its transient password is answered (%s)', async completion => {
+  it.each(['answer', 'cancel', 'cancel-withdrawal', 'retire'] as const)('holds Ask admin reconciliation on the same admitted operation until its transient password is answered (%s)', async completion => {
     const ask = { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } as const;
     const directory = await mkdtemp(join(tmpdir(), 'happier-admin-attendance-'));
     vi.stubEnv('HAPPIER_HOME_DIR', directory);
@@ -654,9 +654,14 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
         custodianAccountId: 'owner', actorAccountId, role: 'manage', encryptionMode: 'plain',
       },
     });
+    const desired = completion === 'cancel-withdrawal' ? none : preauthorized;
+    if (completion === 'cancel-withdrawal') {
+      h.denyRoot();
+      h.expectWithdrawn();
+    }
     invocation = receive(RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, {
       serverId: profile.id, machineId: 'machine', expectedMetadataVersion: 1, expectedAdminAccess: ask,
-      adminAccess: preauthorized, comparison: 'field',
+      adminAccess: desired, comparison: 'field',
     }).then(result => MachineAdminAccessMutationResultV1Schema.parse(result));
     const outcome = await Promise.race([
       prompt.promise.then(snapshot => ({ kind: 'prompt' as const, snapshot })),
@@ -665,7 +670,7 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     if (outcome.kind === 'settled') {
       // Only the winning early-result path asserts. An admission/CAS refusal
       // cannot masquerade as the intended missing-attendance RED.
-      expect(outcome.result).toMatchObject({ status: 'applied', policy: preauthorized,
+      expect(outcome.result).toMatchObject({ status: 'applied', policy: desired,
         effect: { outcome: 'needs_attendance' } });
       throw new Error('admin_access_returned_before_sudo_prompt');
     }
@@ -684,7 +689,7 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     if (pending.kind !== 'found') throw new Error('The actual operation owner must retain the unanswered prompt');
     expect(pending.operation).not.toHaveProperty('settledAt');
     expect(pending.operation).not.toHaveProperty('result');
-    expect(h.client.getMachineMetadataSnapshot()).toMatchObject({ metadata: { adminAccess: preauthorized } });
+    expect(h.client.getMachineMetadataSnapshot()).toMatchObject({ metadata: { adminAccess: desired } });
     expect(h.launches).toHaveLength(1);
     expect(h.records).toEqual([]);
     expect(snapshots.some(snapshot => ['succeeded', 'failed', 'cancelled'].includes(snapshot.state))).toBe(false);
@@ -704,9 +709,18 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       expect(h.passwords).toEqual([]);
       return;
     }
-    if (completion === 'cancel') {
+    if (completion === 'cancel' || completion === 'cancel-withdrawal') {
       expect(await receive(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: held.operationId })).toMatchObject({ kind: 'requested' });
-      expect(await invocation).toMatchObject({ status: 'applied', effect: { outcome: 'not_applied', reasonCode: 'cancelled' } });
+      expect(await invocation).toMatchObject({ status: 'applied', policy: desired,
+        effect: { outcome: 'not_applied', reasonCode: 'cancelled', ...(completion === 'cancel-withdrawal' ? {
+          failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check', requiredFact: 'managedSudoersWithdrawal' },
+        } : {}) },
+      });
+      if (completion === 'cancel-withdrawal') {
+        const [grant] = buildManagedSudoersSteps({ daemonUsername: 'happier', previousPolicy: none, policy: ask });
+        if (grant?.content?.kind !== 'literal') throw new Error('Expected the canonical Ask file');
+        expect(await readFile(MANAGED_SUDOERS_PATH, 'utf8')).toBe(grant.content.value);
+      }
       const cancelled = ActionOperationGetV1ResponseSchema.parse(await receive(ACTION_OPERATION_RPC_METHODS_V2.get,
         { operationId: held.operationId, waitForTerminal: true }));
       expect(cancelled).toMatchObject({ kind: 'found', operation: { operationId: held.operationId, state: 'cancelled' } });

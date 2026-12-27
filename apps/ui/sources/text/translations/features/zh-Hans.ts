@@ -12184,6 +12184,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     headlinePreNotInEffect: ({ machine }) => `预先授权尚未在 ${machine} 上生效。`,
                     preauthorizedStepsTitle: ({ machine }) => `要启用它，请在 ${machine} 上运行以下命令`,
                     withdrawalPending: ({ machine }) => `用于 Happier 管理员访问的 sudoers 文件仍存在于 ${machine} 上。`,
+                    withdrawalCheck: ({ machine }: { machine: string }) => `请在 ${machine} 上检查 Happier 的 sudoers 文件。`,
+                    withdrawalConsole: `请在机器上使用 visudo 检查 /etc/sudoers.d 中 Happier 的文件。如果 Happier 安装的规则仍在，只删除该规则。`,
                     preauthorizedAllowTitle: ({ machine }) => `要启用它，请在 ${machine} 上允许免密码 sudo`,
                     preauthorizedSudoAsks: `那里的 sudo 仍在向 Happier 索要密码。`,
                     preauthorizedStepsUnread: `Happier 还没能读取确切步骤。`,

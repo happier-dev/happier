@@ -12204,6 +12204,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     headlinePreNotInEffect: ({ machine }) => `預先授權尚未在 ${machine} 上生效。`,
                     preauthorizedStepsTitle: ({ machine }) => `要啟用它，請在 ${machine} 上執行以下指令`,
                     withdrawalPending: ({ machine }) => `用於 Happier 管理員存取的 sudoers 檔案仍存在於 ${machine} 上。`,
+                    withdrawalCheck: ({ machine }: { machine: string }) => `請在 ${machine} 上檢查 Happier 的 sudoers 檔案。`,
+                    withdrawalConsole: `請在機器上使用 visudo 檢查 /etc/sudoers.d 中 Happier 的檔案。如果 Happier 安裝的規則仍在，只刪除該規則。`,
                     preauthorizedAllowTitle: ({ machine }) => `要啟用它，請在 ${machine} 上允許免密碼 sudo`,
                     preauthorizedSudoAsks: `那裡的 sudo 仍在向 Happier 要求密碼。`,
                     preauthorizedStepsUnread: `Happier 還沒能讀取確切步驟。`,

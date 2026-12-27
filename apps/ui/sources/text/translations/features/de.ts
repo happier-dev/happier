@@ -12298,6 +12298,8 @@ const machineDetailPageTranslations = { de: translated({
                     headlinePreNotInEffect: ({ machine }) => `Vorab erlaubt ist auf ${machine} noch nicht wirksam.`,
                     preauthorizedStepsTitle: ({ machine }) => `Zum Einschalten führe das auf ${machine} aus`,
                     withdrawalPending: ({ machine }) => `Die sudoers-Datei für den Administratorzugriff von Happier ist auf ${machine} noch vorhanden.`,
+                    withdrawalCheck: ({ machine }: { machine: string }) => `Prüfe die sudoers-Datei von Happier auf ${machine}.`,
+                    withdrawalConsole: `Prüfe auf dem Computer mit visudo die Datei von Happier in /etc/sudoers.d. Entferne nur die von Happier installierte Regel, falls sie noch vorhanden ist.`,
                     preauthorizedAllowTitle: ({ machine }) => `Zum Einschalten erlaube sudo ohne Passwort auf ${machine}`,
                     preauthorizedSudoAsks: `Sudo fragt Happier dort noch nach einem Passwort.`,
                     preauthorizedStepsUnread: `Happier konnte die genauen Schritte noch nicht lesen.`,
