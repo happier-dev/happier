@@ -447,7 +447,7 @@ describe('Design Fill', () => {
     expect(kit.onCreatedWork).not.toHaveBeenCalled();
   });
 
-  it('retries only the failed Bulk row after editing its template and preserves the edit through Undo and Redo', async () => {
+  it.each(['Single', 'Single with a refused edit', 'Bulk'] as const)('%s Create settles the edit still saving', async flow => {
     const work = createFillTemplate();
     work.assets = [];
     work.parameters = (work.parameters ?? []).filter(parameter => parameter.kind === 'text');
@@ -458,10 +458,12 @@ describe('Design Fill', () => {
     const outputs = new Map<string, ReturnType<typeof createFillTemplate>>();
     let current = revision;
     let refuse = true;
+    const editStarted = Promise.withResolvers<void>();
+    const finishEdit = Promise.withResolvers<void>();
     const context = {
       signal: new AbortController().signal,
       accountScope: { serverId: 'home', accountId: 'designer' },
-      services: { actions: { async execute(id: string, input: unknown) {
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, input: unknown) {
         if (id === 'artifact.get') {
           const request = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
           const selected = request.revision ?? current;
@@ -473,6 +475,13 @@ describe('Design Fill', () => {
         if (id === 'artifact.update') {
           const update = ArtifactActionInputSchemasV1['artifact.update'].parse(input);
           expect(update.expectedRevision).toEqual(current);
+          if (current === revision) {
+            editStarted.resolve();
+            await finishEdit.promise;
+            if (flow === 'Single with a refused edit') {
+              throw new PluginError({ code: 'artifact_blob_stage_unavailable', message: 'Upload expired.', effectAttempted: false });
+            }
+          }
           current = { ...current, bodyVersion: current.bodyVersion + 1 };
           if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected a Design snapshot write');
           snapshots.set(current.bodyVersion, DesignWorkV1Schema.parse(JSON.parse(update.body)));
@@ -504,21 +513,13 @@ describe('Design Fill', () => {
       .flatMap(frame => Object.values(frame.layerTree.nodes))
       .filter(node => node.kind === 'text' && node.text === 'Acme').length;
 
-    await kit.press('Fill');
-    await kit.press('Bulk');
-    await kit.press('Paste rows');
-    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline\nSaved\nRetry');
-    await kit.press('Use rows');
-    await kit.press('One design per row');
-    await kit.press('Create 2 designs');
-    expect([...outputs.keys()]).toEqual(['Saved']);
-    expect(kit.host.textContent).toContain('Upload expired.');
-
-    await kit.press('Design');
     const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
       .find(row => row.querySelector('.t')?.textContent === name);
-    if (!layer('Logo')) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
-    await act(async () => layer('Logo')!.click());
+    const selectLogo = async () => {
+      if (!layer('Logo')) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
+      await act(async () => layer('Logo')!.click());
+    };
+    await selectLogo();
     const key = (name: string, shiftKey = false) => act(async () => {
       kit.host.querySelector('.dce')!.dispatchEvent(new KeyboardEvent('keydown', {
         key: name, ctrlKey: true, shiftKey, bubbles: true, cancelable: true,
@@ -526,21 +527,56 @@ describe('Design Fill', () => {
     });
     const initialLogoCount = logoCount(work);
     await key('d');
-    expect(logoCount(snapshots.get(current.bodyVersion)!)).toBe(initialLogoCount + 1);
+    await editStarted.promise;
+
+    await kit.press('Fill');
+    if (flow === 'Bulk') {
+      await kit.press('Bulk');
+      await kit.press('Paste rows');
+      await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline\nSaved\nRetry');
+      await kit.press('Use rows');
+      await kit.press('One design per row');
+      await kit.press('Create 2 designs');
+    } else {
+      await kit.type(kit.host.querySelector<HTMLInputElement>('input[aria-label="Headline"]')!, 'Saved');
+      await kit.press('Create design');
+    }
+    await act(async () => finishEdit.resolve());
+
+    if (flow === 'Single with a refused edit') {
+      expect([...outputs.keys()]).toEqual([]);
+      expect(kit.onStatus).toHaveBeenCalledWith('Upload expired.');
+      await kit.press('Create design');
+      expect([...outputs.values()].map(logoCount)).toEqual([initialLogoCount]);
+      return;
+    }
+    expect([...outputs.keys()]).toEqual(['Saved']);
+    if (flow === 'Single') {
+      expect(logoCount(outputs.get('Saved')!)).toBe(initialLogoCount + 1);
+      return;
+    }
+    expect(kit.host.textContent).toContain('Upload expired.');
+    const initialSelectedLogoCount = logoCount({ ...work, frames: { [frameId]: work.frames[frameId]! } });
+    expect(logoCount(outputs.get('Saved')!)).toBe(initialSelectedLogoCount + 1);
+
+    await kit.press('Design');
+    await selectLogo();
+    await key('d');
+    expect(logoCount(snapshots.get(current.bodyVersion)!)).toBe(initialLogoCount + 2);
 
     await kit.press('Fill');
     await kit.press('Retry 1 failed row');
     expect([...outputs.keys()]).toEqual(['Saved', 'Retry']);
     expect(kit.host.textContent).toContain('2 designs created');
     expect(logoCount(outputs.get('Retry')!)).toBe(logoCount(outputs.get('Saved')!));
-    expect(logoCount(snapshots.get(current.bodyVersion)!)).toBe(initialLogoCount + 1);
+    expect(logoCount(snapshots.get(current.bodyVersion)!)).toBe(initialLogoCount + 2);
 
     const readSavedWork = async () => (await openDesignWorkRevision(context, { serverId: 'home', artifactId: 'kit' }, undefined)).work;
     await kit.press('Design');
     await key('z');
-    expect(logoCount(await readSavedWork())).toBe(initialLogoCount);
-    await key('z', true);
     expect(logoCount(await readSavedWork())).toBe(initialLogoCount + 1);
+    await key('z', true);
+    expect(logoCount(await readSavedWork())).toBe(initialLogoCount + 2);
   });
 
   it('starts a manual Bulk draft and hands its parameter keys to Side Chat', async () => {

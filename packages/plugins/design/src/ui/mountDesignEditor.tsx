@@ -2180,7 +2180,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       return;
     }
-    const { ref, revision } = artifactBasis();
+    const saved = await savedWork().catch((error: unknown) => {
+      if (root && !input.signal.aborted) input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignCouldNotBeCreated', 'The design could not be created.')));
+      return undefined;
+    });
+    if (!saved?.artifact) return;
+    const { ref, revision } = saved.artifact;
     const sourceProjectKey = projectKey;
     // The failed rows belong to the Work revision that produced the successful rows.
     async function apply(request: DesignFillCreateRequest, retry = false) {
