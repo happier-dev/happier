@@ -463,17 +463,20 @@ it('uses the stored Compose definition for a Use redeploy without acquiring the 
 it.each([
     { actorAccountId: 'owner', session: false, enabled: true, direct: true },
     { actorAccountId: 'owner', session: true, enabled: false, direct: true },
-    { actorAccountId: 'owner', session: true, enabled: true, direct: false },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: true },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: false, folder: true },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: false, unverified: true },
     { actorAccountId: 'use-grantee', session: false, enabled: false, direct: true },
     { actorAccountId: 'use-grantee', session: false, enabled: true, direct: false },
     // The registry of a deployment platform selects the requester without a filesystem admission.
     { actorAccountId: 'owner', session: false, enabled: true, direct: true, platform: true },
     { actorAccountId: 'owner', session: true, enabled: false, direct: true, platform: true },
-    { actorAccountId: 'owner', session: true, enabled: true, direct: false, platform: true },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: true, platform: true },
     { actorAccountId: 'use-grantee', session: false, enabled: false, direct: true, platform: true },
     { actorAccountId: 'use-grantee', session: true, enabled: false, direct: true, platform: true },
+    { actorAccountId: 'use-grantee', session: true, enabled: true, direct: false, platform: true },
     { actorAccountId: 'use-grantee', session: false, enabled: true, direct: false, platform: true },
-])('acquires requester workspace only for admitted direct placement ($actorAccountId, session=$session, isolation=$enabled, platform=$platform)', async ({ actorAccountId, session, enabled, direct, platform }) => {
+])('admits only qualified deployment source requesters ($actorAccountId, session=$session, isolation=$enabled, platform=$platform, folder=$folder, unverified=$unverified)', async ({ actorAccountId, session, enabled, direct, platform, folder, unverified }) => {
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());
     await withTempDir('deployment-source-requester-', async directory => {
@@ -484,6 +487,7 @@ it.each([
         await writeFile(join(repository, 'compose.yaml'), 'services: {}');
         git(['add', '.']); git(['commit', '--quiet', '-m', 'Pinned source']);
         const environment = createDeploymentEnvironmentDetailV1();
+        if (folder) environment.content.definition = { kind: 'folder', workspaceId: 'workspace' };
         const receipt = createDeploymentReceiptDetailV1();
         if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
         const sourceIntent = { ...receipt.content.sourceIntent, sha: git(['rev-parse', 'HEAD']) };
@@ -495,14 +499,16 @@ it.each([
                 audience: [], owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: {
                     id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: {
                     nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } }) });
-        const context = { authority: 'present_user' as const, signal: new AbortController().signal,
+        const context = { authority: session ? 'account_automation' as const : 'present_user' as const,
+            signal: new AbortController().signal,
             ...(session ? { actionCaller: { kind: 'session' as const, sessionId: 'build-session', starterDepth: 0, turnDepth: 0 } } : {}),
             machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'controller',
                 installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
-            verifyMachineAdmissionCurrent: async () => true };
+            ...(unverified ? {} : { verifyMachineAdmissionCurrent: async () => true }) };
         // The existing identity owner consumes held physical receiver facts and admitted ingress.
         const readAgentIsolation = () => ({ enabled, workspaceRoots: [], status: enabled
-            ? { kind: 'unavailable' as const, code: 'provisioning_unavailable' as const } : { kind: 'disabled' as const } });
+            ? { kind: 'effective' as const, platform: 'linux' as const } : { kind: 'disabled' as const },
+            ...(enabled ? { memberProvisioning: 'linuxUsersV1' as const } : {}) });
         const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home', readAgentIsolation,
             resolveHostIdentity: async () => ({ machineId: 'controller', installationId: 'installation', custodianAccountId: 'owner' }) });
         const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -518,7 +524,8 @@ it.each([
         const phases: string[] = [];
         const port = createDeploymentSourceMaterializationPort({ registry: createDeploymentGitRegistry(),
             onProgress: phase => { phases.push(phase); }, async admit() {
-                const selected = await readDeploymentSourceIntentForHost({ host, request: { environment, sourceIntent, context } });
+                const selected = await readDeploymentSourceIntentForHost({ host, request: { environment, context,
+                    ...(folder ? { retainFolderExport: true as const } : { sourceIntent }) } });
                 return { environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
                     environmentInstanceId: 'fixture-instance', machineId: 'controller', installationId: 'installation',
                     deploymentRoot: join(directory, 'deployments'), artifactDirectory: join(directory, 'artifacts'),
@@ -531,7 +538,8 @@ it.each([
             expect(phases).toEqual(['export', 'materialize']);
             await source.abort();
         } else {
-            await expect(operation).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+            await expect(operation).rejects.toMatchObject({ code: 'agent_isolation_unavailable',
+                details: { reason: unverified ? 'requester_authority_unavailable' : 'requester_workspace_requires_owner' } });
             expect(rows).not.toHaveBeenCalled();
             expect(phases).toEqual([]);
         }

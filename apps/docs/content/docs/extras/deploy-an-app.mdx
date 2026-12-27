@@ -217,8 +217,9 @@ Live validation of the Railway deployment and database journeys remains pending.
 
 - A signed-in Happier app and an online Machine connected to the same Home.
 - Permission to manage the Project and deploy on the selected Machine. When you put an app on your own Machine,
-  the people you let deploy it under **Who may deploy** can also build its saved repository and branch there, with
-  the registry sign-ins saved for that environment.
+  people with **Use** access whom you allow under **Who may deploy** can build its saved repository and branch
+  there with the Environment's registry sign-ins when Separate users is off. With Separate users on, you can
+  still deploy the saved repository through your own Session Agent.
 - Docker Engine, Compose, and Buildx available to the daemon user on that Machine,
   including permission to access Docker. Buildx is needed even for image-only deployments.
 - For a public address: an ingress route and, for a custom domain, a hostname

@@ -12,6 +12,7 @@ import { chooseEnvironmentDeployersV1, environmentDeployersShareIdV1 } from '@ha
 import { EMPTY_ITEM_SHARE_AUDIENCE_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { MachineAuthorityPresentationV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
+import { readMachineAgentIsolationPolicyV1, resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachineAuthority } from '@/components/machines/security/useMachineAuthority';
@@ -93,12 +94,17 @@ export const DeploymentPermissionsPanel = React.memo(
     const linkShareScope = selectActiveServerAccountScopeForServer(props.lifetime?.scope ?? null, environment.serverId)
       ?? selectActiveServerAccountScopeForServer(settingsScope, environment.serverId);
     const source = useProjectSource(props.lifetime ?? null, environment.projectSourceId).source?.source ?? null;
-    // Others' deploys build from code only on a computer whose owner put this app there.
+    // Others' deploys build from code only on the daemon of a computer whose owner put this app there.
     const runtimeLink = props.detail.runtimeTargetLink;
     const buildMachineId = runtimeLink?.targetKind === 'ownServer' && props.detail.content?.definition.kind === 'repository'
       ? environment.buildMachineId ?? controllerMachineId : null;
-    const builderOwnerId = useServerScopedMachine(environment.serverId, buildMachineId, machine =>
-      machine?.isShared ? machine.access?.custodian.accountId : machine ? accountScope?.accountId : undefined);
+    const builderOwnerId = useServerScopedMachine(environment.serverId, buildMachineId, machine => {
+      if (!machine?.metadata) return undefined;
+      const policy = readMachineAgentIsolationPolicyV1(machine.metadata);
+      if (policy.status !== 'ready' || resolveMachineAgentExecutionPlacementV1({ policy: policy.policy,
+        platform: machine.metadata.platform }) !== 'daemon') return undefined;
+      return machine.isShared ? machine.access?.custodian.accountId : accountScope?.accountId;
+    });
     const buildsOn = buildMachineId && builderOwnerId && builderOwnerId === runtimeLink?.createdByAccountId
       ? props.machineName(buildMachineId) : null;
     // Picking "Chosen people" before anyone is chosen opens the list locally; the first pick saves both.

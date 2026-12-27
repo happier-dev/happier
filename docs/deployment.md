@@ -7315,10 +7315,14 @@ Checkout-backed source acquisition belongs to `readDeploymentSourceIntentForHost
 Before opening requester workspace rows or running Git in a local checkout, it
 consumes the existing physical host requester identity decision. The custodian
 and a verified Manage grantee on this Machine qualify for host checkout effects.
+With Separate users on, the Machine custodian's verified Session Agent can
+deploy from the Environment's saved repository. Folder sources for that Agent
+still return `agent_isolation_unavailable`, as do checkout-backed requests from
+unverified callers or a Session Agent acting for another Account on that Machine.
 A Use grantee qualifies for their own checkout where the owner turned isolation
-off (owner ruling 2026-11-23); the Environment's deployer policy has already
-decided who may deploy. With isolation on, or for an unqualified requester, the
-result is `agent_isolation_unavailable`.
+off (owner ruling 2026-11-23). The Environment's deployer policy still decides who
+may deploy. Permissions shows the builder hint for other deployers only when the
+builder's Machine policy places their work on the daemon.
 An own-server build for another Account runs only when the Machine's custodian
 created the target link, and only from the Environment's saved repository, build
 selection and a commit published on its saved ref; everything else is refused

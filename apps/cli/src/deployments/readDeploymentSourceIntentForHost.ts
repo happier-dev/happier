@@ -39,7 +39,7 @@ import { requireRepositorySavedForEnvironment } from './secrets/environmentSecre
 import { captureDeploymentFolderSourceForHost } from './captureDeploymentFolderSourceForHost';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { canReadRequesterCheckoutOnDaemonForHost, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { canReadRequesterCheckoutOnDaemonForHost, isHostCustodianSessionAgent, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 export type DeploymentSourceRequesterIdentityResolver = (context: ActionExecutorContext) => Promise<
     HostRequesterExecutionIdentity & Readonly<{ canExecuteWorkspaceOnDaemon?: boolean }>
@@ -85,9 +85,11 @@ type DeploymentSourceReadInput = Readonly<{
     }>;
 }>;
 
-async function requireWorkspaceRequester(context: ActionExecutorContext, resolveRequesterIdentity: DeploymentSourceRequesterIdentityResolver) {
+async function requireWorkspaceRequester(context: ActionExecutorContext, resolveRequesterIdentity: DeploymentSourceRequesterIdentityResolver,
+    savedRepository = false) {
     const requester = await resolveRequesterIdentity(context);
     if (requester.canExecuteWorkspaceOnDaemon ?? canReadRequesterCheckoutOnDaemonForHost(requester)) return;
+    if (savedRepository && isHostCustodianSessionAgent(requester, context)) return;
     const details: DeploymentSourceAdmissionFailureV1 = requester.kind === 'unknown'
         ? { phase: 'deployment_source_admission', reason: requester.reason,
             requiredFact: 'verified_root_requester', remedy: 'retry_original_request' }
@@ -171,9 +173,11 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         : request.context.signal ?? host.signal;
     signal?.throwIfAborted();
     if (request.sha && (request.sourceIntent || environment.content.definition.kind !== 'repository')) return refuse('deployment_invalid');
+    // An earlier deployment keeps the Source revision it was made from; later Source changes don't rule it out.
+    const retained = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || request.retainedSourceIntent !== undefined;
     const selected = request.retainedSourceIntent ?? request.sourceIntent;
     let intent = selected ? structuredClone(selected) : undefined;
-    if (intent && request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && !request.retainedSourceIntent) admitDeploymentSourceIntent(environment, intent);
+    if (intent && !retained) admitDeploymentSourceIntent(environment, intent);
     const selectedSource = intent ?? environment.content.definition;
     const repository = selectedSource.kind === 'repository';
     const folder = selectedSource.kind === 'folder' ? selectedSource : undefined;
@@ -181,15 +185,13 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     const publishedGitProviders = request.publishedGitProviders;
     if (publishedGitProviders && !repository) return refuse('repository_required');
     const needsWorkspace = folder !== undefined || repository && (publishedGitProviders !== undefined || request.requireWorkspace !== false);
-    if (needsWorkspace) await requireWorkspaceRequester(request.context, host.resolveRequesterIdentity);
+    if (needsWorkspace) await requireWorkspaceRequester(request.context, host.resolveRequesterIdentity, repository && !retained);
     const custody = repository ? selectActionRequesterCustody(request.context) : undefined;
     const withRepositoryCredentials = custody?.kind === 'another_account' ? <T>(effect: () => T): T =>
         readScmRequesterCredentials() === undefined ? runWithAdmittedScmRequesterCredentials(null, effect) : effect() : undefined;
     // Local reads need the scope too: in a partial checkout Git fetches a missing object on demand.
     const runRepositoryGit = <T>(effect: () => T): T => withRepositoryCredentials ? withRepositoryCredentials(effect) : effect();
     const sourceId = intent?.kind === 'repository' ? intent.projectSourceId : environment.environment.projectSourceId;
-    // An earlier deployment keeps the Source revision it was made from; later Source changes don't rule it out.
-    const retained = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || request.retainedSourceIntent !== undefined;
     let sourceRevision = intent?.kind === 'repository' && !retained ? intent.sourceRevision : undefined;
     let sourceRepository: ProjectSourceRepositorySelectorV1 | undefined;
     let sourceDefaults: Pick<ProjectSourceV1, 'defaultRef' | 'subdir'> = {};
