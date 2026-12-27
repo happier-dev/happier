@@ -683,15 +683,14 @@ describe('OnboardingWizardSurface', () => {
         }
     });
 
-    it('keeps the pending sign-in destination when a chosen service returns to Welcome', async () => {
+    it('returns to Welcome after choosing a service with a pending sign-in destination', async () => {
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const abandon = vi.fn();
         const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
             layout: 'portrait',
             isDesktopShell: false,
             initialStepId: 'auth_restore',
             authEntryOptions: baseAuthOptions,
-            onAbandonAuthentication: abandon,
+            hasPendingDestination: true,
             onSelectAccountService: async () => ({ kind: 'selected' as const }),
         }));
         try {
@@ -701,7 +700,6 @@ describe('OnboardingWizardSurface', () => {
             });
             await pressOnboarding(screen, 'account-service-url-submit');
             expect(getOnboardingStepId(screen)).toBe('welcome');
-            expect(abandon, 'choosing a service continues the sign-in').not.toHaveBeenCalled();
         } finally {
             await screen.unmount();
         }

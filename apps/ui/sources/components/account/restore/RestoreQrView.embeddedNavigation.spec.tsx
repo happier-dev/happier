@@ -107,7 +107,7 @@ async function mount(
     returnTo?: string,
 ) {
     const screen = await renderScreen(<AuthProvider initialCredentials={null}>
-        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo, abandon: vi.fn() } : null}>
+        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo } : null}>
             <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profileId} {...props} />
         </WizardAuthReturnRouteContext.Provider>
     </AuthProvider>);

@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -30,6 +31,7 @@ const { runAppBootSequence } = await import('@/boot/runAppBootSequence');
 const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { RootLayoutRedirectGate, WebServerOverrideGate } = await import('./RootLayoutRedirectGate');
+const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const TOKEN_A = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
 const networkReads = vi.fn(async () => new Response('{}', { status: 404 }));
@@ -37,8 +39,17 @@ const networkReads = vi.fn(async () => new Response('{}', { status: 404 }));
 describe('cold destination Home through boot and root redirect admission', () => {
     let storage: ReturnType<typeof installLocalStorageMock>;
     let locks: ReturnType<typeof installWebLockManagerMock>;
+    let restorePortal: () => void;
+
+    const appOrigin = 'https://app.example.test';
+    const seededHome = 'https://seeded.example.test';
+    let origin: string;
+    let organizationPolicyJson: string | undefined;
 
     beforeEach(() => {
+        origin = appOrigin;
+        organizationPolicyJson = undefined;
+        restorePortal = installReactDomPortalBoundaryForTests().restore;
         storage = installLocalStorageMock();
         profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
         locks = installWebLockManagerMock();
@@ -47,6 +58,7 @@ describe('cold destination Home through boot and root redirect admission', () =>
         setRuntimeFetch(networkReads);
     });
     afterEach(() => {
+        restorePortal();
         locks.restore();
         storage.restore();
         vi.unstubAllGlobals();
@@ -60,9 +72,25 @@ describe('cold destination Home through boot and root redirect admission', () =>
         const query = new URLSearchParams(params);
         // The Expo publication may be malformed. Its browser document still has an absolute URL.
         const documentPath = pathname.startsWith('/') ? pathname : '/';
-        const href = `https://app.example.test${documentPath}${query.size ? `?${query}` : ''}#retained-target`;
-        vi.stubGlobal('window', { localStorage: globalThis.localStorage, location: { href }, history: { replaceState: vi.fn() } });
+        const href = `${origin}${documentPath}${query.size ? `?${query}` : ''}#retained-target`;
+        vi.stubGlobal('window', {
+            localStorage: globalThis.localStorage,
+            location: { href, origin, hostname: new URL(origin).hostname },
+            history: { replaceState: vi.fn() },
+            __HAPPIER_WEB_RUNTIME_CONFIG__: { organizationPolicyJson },
+        });
         return href;
+    }
+
+    function seedDefaultHome(serverUrl?: string) {
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_CONTEXT', 'stack');
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify(serverUrl
+            ? { home: { url: serverUrl, webappUrl: serverUrl } } : {}));
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS', '');
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_URL', '');
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_URL', '');
+        vi.stubEnv('EXPO_PUBLIC_SERVER_URL', '');
+        profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     }
 
     async function coldLoad(pathname: string, serverId?: string, params: Record<string, string> = {}) {
@@ -77,32 +105,80 @@ describe('cold destination Home through boot and root redirect admission', () =>
         });
         const protectedMount = vi.fn();
         function ProtectedSurface() { protectedMount(); return <div data-testid="protected-destination" />; }
-        function Welcome() {
+        function WelcomeJourney({ onSignIn }: Readonly<{ onSignIn: () => void }>) {
             const entry = React.useContext(WizardAuthReturnRouteContext);
-            return <button data-testid="welcome" onClick={() => entry?.abandon?.()}>Welcome</button>;
+            const { serverId, serverUrl } = profiles.getActiveServerSnapshot();
+            const homeTarget = { kind: 'saved_profile', profileRef: serverId } as const;
+            return <div data-testid="welcome">
+                <OnboardingWizardSurface
+                    layout="portrait"
+                    isDesktopShell={false}
+                    hasPendingDestination={entry !== null}
+                    authEntryOptions={{
+                        authEntryUnavailable: false,
+                        retryServerCheck: () => {},
+                        homeTarget,
+                        requestedHomeTarget: homeTarget,
+                        serverAvailability: 'ready',
+                        serverUrlForCopy: serverUrl,
+                        showAuthActions: true,
+                        authenticationActions: [
+                            {
+                                method: { id: 'email_password', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+                                action: { id: 'login', mode: 'keyless' },
+                                execution: { kind: 'email_password', action: 'login', mode: 'keyless' },
+                            },
+                            {
+                                method: { id: 'key_challenge', enabledActions: [{ id: 'login', mode: 'keyed' }] },
+                                action: { id: 'login', mode: 'keyed' },
+                                execution: { kind: 'key_entry' },
+                            },
+                        ],
+                    }}
+                    onContinueWithHomeAuthentication={({ execution }) => {
+                        expect(execution.kind).toBe('email_password');
+                        onSignIn();
+                    }}
+                />
+            </div>;
         }
-        function App({ credentials }: Readonly<{ credentials: Awaited<ReturnType<typeof resolveBootCredentials>> }>) {
+        function App({ credentials, onSignIn }: Readonly<{
+            credentials: Awaited<ReturnType<typeof resolveBootCredentials>>;
+            onSignIn?: () => void;
+        }>) {
             return <InjectedAuthProvider credentials={credentials}>
                 <WebServerOverrideGate><RootLayoutRedirectGate>
-                    {navigation.pathname === '/' ? <Welcome /> : <ProtectedSurface />}
+                    {navigation.pathname === '/'
+                        ? onSignIn ? <WelcomeJourney onSignIn={onSignIn} /> : <div data-testid="welcome" />
+                        : <ProtectedSurface />}
                 </RootLayoutRedirectGate></WebServerOverrideGate>
             </InjectedAuthProvider>;
         }
         const screen = await renderScreen(<App credentials={credentials} />);
-        async function finishSignIn(options?: { abandon?: boolean; switchHome?: boolean; publishHomeIdentity?: string; signInOnSavedHome?: boolean }) {
-            const redirect = await vi.waitFor(() => screen.findByType('Redirect').props.href);
+        async function finishSignIn(options?: { recoveryBack?: boolean; switchHome?: boolean; publishHomeIdentity?: string; signInOnSavedHome?: boolean }) {
+            const redirect = options?.recoveryBack && navigation.pathname === '/'
+                ? '/' : await vi.waitFor(() => screen.findByType('Redirect').props.href);
             expect(typeof redirect).toBe('string');
             const entry = new URL(redirect, 'https://app.example.test');
             navigate(entry.pathname, Object.fromEntries(entry.searchParams));
-            await screen.update(<App credentials={null} />);
+            let providerSignedIn = false;
+            const onSignIn = options?.recoveryBack ? () => { providerSignedIn = true; } : undefined;
+            await screen.update(<App credentials={null} onSignIn={onSignIn} />);
             expect(screen.findByTestId('welcome')).not.toBeNull();
             expect(protectedMount).not.toHaveBeenCalled();
-            if (options?.abandon) {
-                screen.findByTestId('welcome')?.props.onClick();
-                expect(navigation.replace).toHaveBeenCalledExactlyOnceWith('/');
-                navigate('/', {});
-                await screen.update(<App credentials={null} />);
-                navigation.replace.mockClear();
+            if (options?.recoveryBack) {
+                await screen.pressByTestIdAsync('welcome-login-key-entry');
+                expect(screen.findByTestId('restore-manual-secret-input')).not.toBeNull();
+                await screen.pressByTestIdAsync('onboarding-wizard-back');
+                expect(screen.findByTestId('welcome-decision-panel')).not.toBeNull();
+                const replacement = navigation.replace.mock.lastCall?.[0];
+                if (typeof replacement === 'string') {
+                    const next = new URL(replacement, origin);
+                    navigate(next.pathname, Object.fromEntries(next.searchParams));
+                    await screen.update(<App credentials={null} onSignIn={onSignIn} />);
+                }
+                await screen.pressByTestIdAsync('welcome-email-password-login');
+                expect(providerSignedIn).toBe(true);
             }
             if (options?.switchHome) {
                 await upsertAndActivateServer({ serverUrl: 'https://other-selected.example.test', source: 'manual', scope: 'device' });
@@ -170,16 +246,13 @@ describe('cold destination Home through boot and root redirect admission', () =>
         }
     });
 
-    it('keeps a bare cold destination while the device chooses its first Home', async () => {
-        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', '{}');
-        vi.stubEnv('EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS', '');
-        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_URL', '');
-        vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_URL', '');
-        vi.stubEnv('EXPO_PUBLIC_SERVER_URL', '');
-        profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+    it.each([undefined, seededHome])('keeps a bare cold destination when choosing a Home over default %s', async (serverUrl) => {
+        seedDefaultHome(serverUrl);
         const { screen, protectedMount, finishSignIn } = await coldLoad('/session/session-a/sharing');
         try {
-            expect(profiles.getActiveServerSnapshot().serverId).toBe('');
+            const defaultHome = profiles.getActiveServerSnapshot();
+            expect(defaultHome.serverId !== '').toBe(Boolean(serverUrl));
+            expect(defaultHome.isSelectionExplicit).toBe(false);
             const entry = await finishSignIn({ switchHome: true });
             const chosenId = profiles.getActiveServerSnapshot().serverId;
             expect(entry).toContain('onboardingDestination');
@@ -202,15 +275,68 @@ describe('cold destination Home through boot and root redirect admission', () =>
     it.each([
         { label: 'another Home', params: {}, options: { switchHome: true } },
         { label: 'another Account', params: { accountId: 'account-b' }, options: {} },
-        { label: 'an abandoned sign-in', params: {}, options: { abandon: true } },
     ])('settles at Home after $label', async ({ params, options }) => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://scoped-resume.example.test', source: 'manual', scope: 'device' });
         const { screen, protectedMount, finishSignIn } = await coldLoad('/session/session-a/sharing', home.id, params);
         try {
             await finishSignIn(options);
             expect(protectedMount).not.toHaveBeenCalled();
-            if ('abandon' in options) expect(navigation.replace).not.toHaveBeenCalled();
-            else expect(navigation.replace).toHaveBeenCalledExactlyOnceWith('/');
+            expect(navigation.replace).toHaveBeenCalledExactlyOnceWith('/');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { pathname: '/session/session-a/sharing', protectedLink: true },
+        { pathname: '/', protectedLink: false },
+    ])('keeps the Welcome destination after Recovery key Back and email sign-in ($pathname)', async ({ pathname, protectedLink }) => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://recovery.example.test', source: 'manual', scope: 'device' });
+        const { screen, finishSignIn } = await coldLoad(pathname);
+        try {
+            await finishSignIn({ recoveryBack: true });
+            if (protectedLink) {
+                await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(
+                    `${pathname}?serverId=${encodeURIComponent(home.id)}`,
+                ));
+            } else {
+                expect(navigation.replace).not.toHaveBeenCalled();
+            }
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['chosen', 'serving', 'policy'] as const)('settles at Home after a mismatch with the %s Home on a bare link', async (basis) => {
+        if (basis === 'chosen') {
+            await upsertAndActivateServer({ serverUrl: seededHome, source: 'manual', scope: 'device' });
+        } else {
+            seedDefaultHome(seededHome);
+            if (basis === 'serving') origin = seededHome;
+            else {
+                vi.stubGlobal('isTauri', true);
+                organizationPolicyJson = JSON.stringify({ schemaVersion: 1, organization: 'Example', home: {
+                    url: 'https://policy.example.test', locked: false,
+                } });
+            }
+        }
+        const { screen, finishSignIn } = await coldLoad('/session/session-a/sharing');
+        try {
+            const boundHome = profiles.getActiveServerSnapshot();
+            expect(boundHome.serverUrl).toBe(basis === 'policy' ? 'https://policy.example.test' : seededHome);
+            expect(boundHome.isSelectionExplicit).toBe(basis !== 'policy');
+            const redirect = await finishSignIn({ switchHome: true });
+            const entry = new URL(redirect, origin);
+            expect(JSON.parse(entry.searchParams.get('onboardingDestination')!)[1]).toBe(boundHome.serverId);
+            expect(navigation.replace).toHaveBeenCalledExactlyOnceWith('/');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['source & section', '  '])('admits only a valid Project Source with its named Home (%j)', async (source) => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://sources.example.test', source: 'manual', scope: 'device' });
+        const pathname = '/projects/sources';
+        const { screen, finishSignIn } = await coldLoad(pathname, home.id, { source, unrelated: 'discard-me' });
+        try {
+            await finishSignIn();
+            const query = new URLSearchParams({ serverId: home.id });
+            if (source.trim()) query.set('source', source);
+            expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(`${pathname}?${query}`);
         } finally { await screen.unmount(); }
     });
 

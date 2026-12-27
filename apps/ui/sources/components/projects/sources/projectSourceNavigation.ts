@@ -5,6 +5,11 @@ import { projectSourceSetupRouteV1, readProjectSourceSetupSelectionV1,
 /** Projects › Sources, optionally opening one saved Source in the existing editor. */
 export const PROJECT_SOURCES_ROUTE = '/projects/sources';
 
+export function readProjectSourcesRouteParam(value: unknown): string | null {
+  const first: unknown = Array.isArray(value) ? value[0] : value;
+  return typeof first === 'string' && first.trim() ? first : null;
+}
+
 export function projectSourceRoute(sourceId: string | null, serverId?: string): typeof PROJECT_SOURCES_ROUTE | `${typeof PROJECT_SOURCES_ROUTE}?source=${string}` {
   if (!sourceId) return PROJECT_SOURCES_ROUTE;
   const source = `${PROJECT_SOURCES_ROUTE}?source=${encodeURIComponent(sourceId)}` as const;

@@ -350,6 +350,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             rememberNativeEmailVerificationContinuation({
                 homeServerIdentityId: props.target.serverIdentityId,
                 normalizedEmail: validated.normalizedEmail,
+                ...(signInEntry ? { returnTo: signInEntry.returnTo } : {}),
                 ...(transferableInvitation ? { admission: transferableInvitation } : {}),
             });
             setView({ kind: 'verification_sent', email: validated.email });
@@ -394,6 +395,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         props,
         createPublicRequest,
         run,
+        signInEntry,
         transferableInvitation,
         view.kind,
         withHomeTransport,

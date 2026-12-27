@@ -293,14 +293,13 @@ describe('first-run custom Home address connection', () => {
         await setActiveServerId(otherHome.id, { scope: 'device' });
         expect(getActiveServerSnapshot().serverId).toBe(otherHomeScopeId);
         await vi.waitFor(() => expect(readUsableHomeServerIds()).toEqual([]));
-        const abandon = vi.fn();
         const socket = installDisconnectedServerSocketBoundary(
             configureConnectedServerSocketBoundaryWithoutInitialCurrentness, { serverUrl: homeUrl, token },
         );
         try {
             const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
                 layout="portrait" isDesktopShell={false} initialStepId="connect_home"
-                authEntryOptions={authEntryOptions} onAbandonAuthentication={abandon} /></AuthProvider>);
+                authEntryOptions={authEntryOptions} hasPendingDestination /></AuthProvider>);
             try {
                 await typeAndConnect(screen, homeUrl);
                 await vi.waitFor(() => expect(screen.findByTestId('welcome-scan-existing-home')).not.toBeNull());
@@ -325,7 +324,6 @@ describe('first-run custom Home address connection', () => {
                 await vi.waitFor(() => expect(getActiveServerSnapshot().serverId).toBe(homeId));
                 await vi.waitFor(() => expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: { token } }));
                 await flushHookEffects({ cycles: 3, turns: 3 });
-                expect(abandon).not.toHaveBeenCalled();
             } finally {
                 redemption.resolve();
                 authenticatedFeatures.resolve();

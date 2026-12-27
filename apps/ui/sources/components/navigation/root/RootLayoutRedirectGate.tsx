@@ -40,6 +40,7 @@ import { admitOpaqueInternalReturnPath, tryAdmitInternalRouteHref, withInternalR
 import { parseToken } from '@/utils/auth/parseToken';
 import { PASSWORD_RECOVERY_ROUTE, SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
+import { PROJECT_SOURCES_ROUTE, readProjectSourcesRouteParam } from '@/components/projects/sources/projectSourceNavigation';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { holdWorkflowImportLink, WORKFLOW_IMPORT_LINK_PARAM } from '@/components/workflows/preview/workflowImportLink';
 
@@ -69,6 +70,7 @@ function admitProtectedPath(value: unknown): string | null {
 
 /** The one query value a protected destination keeps through sign-in; every other one is dropped. */
 const PROTECTED_DESTINATION_VALUES: Readonly<Record<string, Readonly<{ param: string; admits: (value: unknown) => boolean }>>> = {
+    [PROJECT_SOURCES_ROUTE]: { param: 'source', admits: value => readProjectSourcesRouteParam(value) !== null },
     [SETTINGS_ROUTES.plan]: { param: CUSTOMER_REFERRAL_LINK_PARAM, admits: value => CustomerReferralCodeV1Schema.safeParse(value).success },
     '/discussions/new': { param: 'draftId', admits: value => typeof value === 'string' && typeof readDiscussionRouteDraftId(value) === 'string' },
     '/workflows/new': { param: 'importJson', admits: value => value === WORKFLOW_IMPORT_LINK_PARAM },
@@ -195,7 +197,6 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         const entry = resolveWebServerEntrySignInRoute();
         return {
             returnTo: withInternalRouteQueryParams(entry, { [PROTECTED_DESTINATION_PARAM]: pending }),
-            abandon: () => router.replace(entry),
         };
     }, [destination, pending]);
     const finishSignIn = atSignInEntry && isAuthenticated && Boolean(pending) && !suppliedHomeNavigation?.draftHref;
@@ -240,10 +241,12 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         const accountId = segments.includes('[accountId]') ? null : firstRouteParam(globalSearchParams.accountId) || null;
         // A terminal link in hand is what this sign-in is for: Home resumes it, so no other destination is kept.
         const path = getPendingTerminalConnect() ? null : admitProtectedPath(pathname);
-        const homeId = queryHomeId ?? (homeIdInPath ? routeHomeId : null) ?? (activeServerSnapshot.serverId || null);
+        const activeHomeId = activeServerSnapshot.isSelectionExplicit || activeServerSnapshot.isSelectionPolicyProvided
+            ? activeServerSnapshot.serverId || null : null;
+        const homeId = queryHomeId ?? (homeIdInPath ? routeHomeId : null) ?? activeHomeId;
         const value = admitDestinationValue(path, param => firstRouteParam(globalSearchParams[param]));
         if (value?.importJson !== undefined) holdWorkflowImportLink();
-        // A bare link on a fresh device awaits the Home chosen in this attempt.
+        // A bare link with only an ambient default awaits the Home chosen in this attempt.
         // The auth operation and the destination's own access policy still own access.
         const href = path
             ? resolveSignInRouteReturningTo({ path, homeId, explicitHome: Boolean(queryHomeId), accountId, value })

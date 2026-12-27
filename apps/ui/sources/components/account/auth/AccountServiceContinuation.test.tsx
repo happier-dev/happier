@@ -564,7 +564,7 @@ describe('exact invoking-surface continuation', () => {
             onboardingDestination: JSON.stringify(['/settings/account', profile.id, false, null]),
         });
         screen = await renderScreen(<WizardAuthReturnRouteContext.Provider
-            value={rootOwnsLanding ? { returnTo, abandon: vi.fn() } : null}>
+            value={rootOwnsLanding ? { returnTo } : null}>
             <AccountServiceContinuation input={input}
                 result={{ kind: 'home_enrolled', homeServerIdentityId: fixture.home.homeServerIdentityId }}
                 onResult={() => {}} onBack={onBack} />

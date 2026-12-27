@@ -998,7 +998,7 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         // Load the root return context after real App and browser preparation.
         const { WizardAuthReturnRouteContext } = await import('@/components/onboarding/state/wizardResume');
         const screen = await renderScreen(<AuthProvider initialCredentials={null}>
-            <WizardAuthReturnRouteContext.Provider value={{ returnTo, abandon: vi.fn() }}>
+            <WizardAuthReturnRouteContext.Provider value={{ returnTo }}>
                 <RestoreScanComputerQrView entryIntent="enter_home" embedded />
             </WizardAuthReturnRouteContext.Provider>
         </AuthProvider>);

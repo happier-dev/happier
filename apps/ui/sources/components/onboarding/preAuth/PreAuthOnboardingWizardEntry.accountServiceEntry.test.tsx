@@ -433,7 +433,7 @@ describe('PreAuthOnboardingWizardEntry — Account Service welcome sign-in', () 
         const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
         const returnTo = `/?${new URLSearchParams({ onboardingDestination: JSON.stringify(['/session/shared-1', 'home-a', true, null]) })}`;
         await renderScreen(
-            <WizardAuthReturnRouteContext.Provider value={{ returnTo, abandon: () => {} }}>
+            <WizardAuthReturnRouteContext.Provider value={{ returnTo }}>
                 <PreAuthOnboardingWizardEntry />
             </WizardAuthReturnRouteContext.Provider>,
         );

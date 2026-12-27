@@ -100,7 +100,7 @@ function answerHome(id: string, home: HomeKey, origin?: string | null) {
 }
 function root(home: HomeKey, returnTo?: string) {
     return <AuthProvider initialCredentials={null}>
-        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo, abandon: vi.fn() } : null}>
+        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo } : null}>
             <E2eePasswordRecoveryScreen homeTarget={`srv_home_${home}`} />
         </WizardAuthReturnRouteContext.Provider>
     </AuthProvider>;

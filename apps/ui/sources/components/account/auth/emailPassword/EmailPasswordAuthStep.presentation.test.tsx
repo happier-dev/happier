@@ -32,7 +32,7 @@ it.each([null, JSON.stringify(['/settings/account', 'srv_home', false, null])])(
     const returnTo = '/?' + new URLSearchParams({ [PROTECTED_DESTINATION_PARAM]: protectedDestinationParam ?? '' });
     screen = await renderScreen(
         <WizardAuthReturnRouteContext.Provider
-            value={protectedDestinationParam ? { returnTo, abandon: vi.fn() } : null}>
+            value={protectedDestinationParam ? { returnTo } : null}>
         <EmailPasswordAuthStep
             target={{
                 endpointUrl: 'https://home.example.test',

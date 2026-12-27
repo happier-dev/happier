@@ -109,6 +109,7 @@ export type ActiveServerSnapshot = Readonly<{
     connectionDescriptorRevision?: number;
     connectionEndpoints?: HomeConnectionDescriptorV1['endpoints'];
     isSelectionExplicit?: boolean;
+    isSelectionPolicyProvided?: boolean;
     generation: number;
 }>;
 
@@ -1740,6 +1741,7 @@ function buildActiveSnapshotFromState(
                 ? sameOriginUrl
                 : null,
             isSelectionExplicit,
+            ...(implicitPolicyHome ? { isSelectionPolicyProvided: true } : {}),
             ...(connectionDescriptor
                 ? { connectionDescriptorRevision: connectionDescriptor.revision, connectionEndpoints: connectionDescriptor.endpoints }
                 : {}),
@@ -1935,6 +1937,7 @@ function getStableActiveServerSnapshot(next: ActiveServerSnapshot): ActiveServer
         && (cached.carrier ?? null) === (next.carrier ?? null)
         && (cached.connectionDescriptorRevision ?? null) === (next.connectionDescriptorRevision ?? null)
         && (cached.isSelectionExplicit ?? null) === (next.isSelectionExplicit ?? null)
+        && cached.isSelectionPolicyProvided === next.isSelectionPolicyProvided
         && cached.generation === next.generation
     ) {
         return cached;
@@ -1981,6 +1984,7 @@ function emitActiveServerChanged(
         || (previous.activeShareableServerUrlValidatedAgainstServerUrl ?? null) !== (next.activeShareableServerUrlValidatedAgainstServerUrl ?? null)
         || (previous.activeLocalRelayUrl ?? null) !== (next.activeLocalRelayUrl ?? null)
         || (previous.isSelectionExplicit ?? null) !== (next.isSelectionExplicit ?? null)
+        || previous.isSelectionPolicyProvided !== next.isSelectionPolicyProvided
         || invalidateRuntimeOrigin;
     if (!materiallyChanged && !options.force) {
         if (revisionChanged) notifyIndependentListeners(activeServerListeners, [next], 'active_server_changed');

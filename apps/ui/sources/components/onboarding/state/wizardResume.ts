@@ -6,7 +6,6 @@ import { resolveWebServerEntrySignInRoute } from '@/sync/domains/server/url/boot
 // navigation through its existing auth handoffs, including external methods.
 export const WizardAuthReturnRouteContext = createContext<Readonly<{
     returnTo: string;
-    abandon: () => void;
 }> | null>(null);
 
 export function resolveWizardAuthReturnToRoute(entry?: null): ReturnType<typeof resolveWebServerEntrySignInRoute>;

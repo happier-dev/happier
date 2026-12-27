@@ -567,7 +567,6 @@ it.each([
     const form = destination === 'root' ? (
         <WizardAuthReturnRouteContext.Provider value={{
             returnTo: '/?onboardingDestination=admitted-at-root',
-            abandon: vi.fn(),
         }}>
             <SecretKeyLoginEmbedded />
         </WizardAuthReturnRouteContext.Provider>

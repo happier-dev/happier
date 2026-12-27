@@ -96,6 +96,24 @@ describe('HomesSignInRoute (account entry)', () => {
         expect(screen.findByType('AuthenticatedAccountEntryRouteSurface').props.routeParams).toBe(routeState.params);
     });
 
+    it.each([
+        { signedIn: true, returnTo: '/settings/account' },
+        { signedIn: false, returnTo: '/projects/project-a?serverId=home-l2' },
+    ])('closes to the account entry return for $returnTo', async ({ signedIn, returnTo }) => {
+        authState.isAuthenticated = signedIn;
+        routeState.params = {
+            accountServiceEndpoint: 'https://accounts.example.test',
+            accountServiceIdentity: 'srv_accounts',
+            accountIntent: JSON.stringify({ kind: 'enter', target: { kind: 'automatic' } }),
+            accountEntryReturnTo: returnTo,
+            ...(!signedIn ? { accountServiceReturn: '1' } : {}),
+        };
+        const screen = await renderScreen(<HomesSignInRoute />);
+
+        await screen.findByType('BaseModal').props.onClose();
+        expect(routeState.replace).toHaveBeenCalledExactlyOnceWith(returnTo);
+    });
+
     it('reacquires an active Home carrier only when service URL and stable identity both match', async () => {
         serverState.carrier = { endpointId: 'carrier-l2' };
         routeState.params = {

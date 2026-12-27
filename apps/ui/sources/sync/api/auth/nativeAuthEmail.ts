@@ -18,6 +18,7 @@ import { HappyError } from '@/utils/errors/errors';
 export type NativeEmailVerificationContinuation = Readonly<{
     homeServerIdentityId: string;
     normalizedEmail: string;
+    returnTo?: string;
     admission?: TeamInvitationAccountAdmissionV1;
 }>;
 

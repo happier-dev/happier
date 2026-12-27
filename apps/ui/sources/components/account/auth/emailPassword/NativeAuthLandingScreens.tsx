@@ -291,7 +291,6 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
     const authenticationRead = useLandingReadRetry();
     const destination = useExactHomeDestination({
         refreshAuth: auth.refreshFromActiveServer,
-        onFocused: React.useCallback(() => resolvePostAuthLanding({ replace: router.replace }), [router]),
     });
     const readyPreview = state.kind === 'ready' ? state.preview : null;
     const verificationContinuation = state.kind === 'ready'
@@ -499,7 +498,9 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                                 }))
                                 : authActions.invited
                                     ? () => setSeatPending(true)
-                                    : undefined,
+                                    : () => resolvePostAuthLanding({
+                                        replace: router.replace, returnTo: verificationContinuation?.returnTo,
+                                    }),
                         );
                     }}
                     onBack={() => moveLandingStep('back', () => setAdmissionOpen(false))}

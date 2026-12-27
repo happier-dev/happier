@@ -84,19 +84,21 @@ export function HomesSignInRoute() {
 
     if (!request || (!auth.isAuthenticated && !callbackReturn)) return null;
 
+    const exit = (returnTo: string) => router.replace(admitInternalRouteHref(returnTo));
+
     return (
         <BaseModal
             visible={true}
             showBackdrop={true}
             accessibilityLabel={t('settingsAccount.accountServiceHomes')}
             webPlacement={shouldUseWizardFullscreenPresentation(windowWidth) ? 'top' : undefined}
-            onClose={() => router.replace('/')}
+            onClose={() => exit(request.returnTo)}
         >
             <AuthenticatedAccountEntryRouteSurface
                 request={request}
                 routeParams={params}
                 transport={transport}
-                onExit={(returnTo) => router.replace(admitInternalRouteHref(returnTo))}
+                onExit={exit}
             />
         </BaseModal>
     );

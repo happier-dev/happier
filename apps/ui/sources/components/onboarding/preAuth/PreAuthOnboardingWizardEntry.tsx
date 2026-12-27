@@ -292,7 +292,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         onInitialServerUrlConnected: suppliedHomeAddress ? clearSuppliedHomeAddress : undefined,
         onContinueWithAccountServiceProvider: continueWithAccountServiceProvider,
         onContinueWithHomeAuthentication: continueWithHomeAuthentication,
-        onAbandonAuthentication: signInEntryReturn?.abandon,
+        hasPendingDestination: signInEntryReturn !== null,
         onAccountDirectoryKeyResult: () => {},
         onSelectAccountService: selectAccountService,
     };

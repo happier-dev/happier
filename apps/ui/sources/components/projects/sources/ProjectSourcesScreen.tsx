@@ -43,7 +43,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectAttachedDashboardSelection } from '../detail/projectRouteState';
-import { PROJECT_SOURCES_ROUTE, projectSourceRoute } from './projectSourceNavigation';
+import { PROJECT_SOURCES_ROUTE, projectSourceRoute, readProjectSourcesRouteParam } from './projectSourceNavigation';
 import { useProjectSourceSetupTarget } from './useProjectSourceSetupTarget';
 import { PROJECT_OPEN_SHARED_SETUP_PARAM } from '../projectSetup/sharedSetupRoute';
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
@@ -54,17 +54,12 @@ const NEW_SOURCE = 'new';
 /** The narrowest detail that keeps the address field beside its label. */
 const SOURCES_DETAIL_MIN_WIDTH_PX = 480;
 
-function readParam(value: string | string[] | undefined): string | null {
-  const first = Array.isArray(value) ? value[0] : value;
-  return typeof first === 'string' && first.trim() ? first : null;
-}
-
 export const ProjectSourcesScreen = React.memo(function ProjectSourcesScreen(props: Readonly<{ setupLink?: boolean }>) {
   const params = useLocalSearchParams<{ source?: string | string[]; target?: string | string[]; serverId?: string | string[] }>();
   const scope = useActiveServerAccountScope();
   if (props.setupLink) return <ProjectSourceSetupEntry params={params} />;
-  const serverId = readParam(params.serverId);
-  const sourceId = readParam(params.source);
+  const serverId = readProjectSourcesRouteParam(params.serverId);
+  const sourceId = readProjectSourcesRouteParam(params.source);
   if (serverId && sourceId) return <AddressedProjectSourceEntry serverId={serverId} sourceId={sourceId} />;
   if (!scope) {
     return (
@@ -146,7 +141,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
   const fontScale = useWindowFontScale();
   const railWidth = useCollectionRailWidth('project-sources');
   const params = useLocalSearchParams<{ source?: string | string[] }>();
-  const requested = props.selectedSourceId ?? readParam(params.source);
+  const requested = props.selectedSourceId ?? readProjectSourcesRouteParam(params.source);
   const creating = requested === NEW_SOURCE;
   const selectedId = creating ? null : requested;
   // An addressed Source is the only one read, so there is no list to put beside it.

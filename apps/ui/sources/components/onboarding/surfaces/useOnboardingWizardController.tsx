@@ -100,7 +100,7 @@ export type OnboardingWizardSurfaceProps = Readonly<{
     initialStepId?: WizardStepId;
     initialServerUrl?: string;
     onInitialServerUrlConnected?: () => void;
-    onAbandonAuthentication?: () => void;
+    hasPendingDestination?: boolean;
 
     /** Provider sign-in on the selected sign-in service. Never touches the focused Home. */
     onContinueWithAccountServiceProvider?: (request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) => Promise<void> | void;
@@ -239,7 +239,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const currentState = React.useRef(state);
     const homeAddressAttempt = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => homeAddressAttempt.current?.abort(), []);
-    const onAbandonAuthentication = props.onAbandonAuthentication;
+    const { hasPendingDestination } = props;
     const dispatch = React.useCallback((action: WizardAction, kind?: 'back' | 'notice') => {
         const previous = currentState.current;
         const next = wizardReducer(previous, action);
@@ -249,9 +249,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             homeAddressAttempt.current?.abort();
             currentState.current = next;
             setState(next);
-            // Only Back gives up the sign-in. Choosing a service or signing in again also returns to Welcome,
-            // and the root gate still owes that attempt its destination.
-            if (moveKind === 'back' && previous.currentStepId !== 'welcome' && next.currentStepId === 'welcome') onAbandonAuthentication?.();
         };
         if (next.currentStepId === previous.currentStepId) {
             commit();
@@ -264,7 +261,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             toWelcome: next.currentStepId === 'welcome',
             commit,
         });
-    }, [onAbandonAuthentication]);
+    }, []);
     const canCreatePersonalHome = requestPersonalHomeBootstrap != null;
     React.useEffect(() => {
         if (!preparedPersonalHome) return;
@@ -454,7 +451,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
     const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
     const automaticEntryAvailable = props.presented !== false && props.isHomeAuthenticated === false && authoritativeEntry
-        && !props.accountServiceEntry?.selectedInWelcome && !props.onAbandonAuthentication;
+        && !props.accountServiceEntry?.selectedInWelcome && !hasPendingDestination;
     React.useEffect(() => {
         if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
         if (stepId !== 'auth_problem') setAuthenticationProblem(null);
@@ -780,8 +777,8 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
 
     const handleConnectHomeFocused = React.useCallback(() => {
         // The root gate completes a pending destination after the Home is focused.
-        if (!onAbandonAuthentication) handleBackToWelcome();
-    }, [handleBackToWelcome, onAbandonAuthentication]);
+        if (!hasPendingDestination) handleBackToWelcome();
+    }, [handleBackToWelcome, hasPendingDestination]);
 
     const handleOpenConnectHome = React.useCallback(() => {
         dispatch({ type: 'wizard/goToStep', stepId: 'connect_home' });

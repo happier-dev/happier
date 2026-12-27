@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema } from '@happier-dev/protocol/auth/entry';
 import { NativeAuthBearerPreviewRequestV1Schema, NativeEmailVerifyPreviewResponseV1Schema, NativePasswordResetPreviewResponseV1Schema, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordPreloginResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { AccountEmailChangeCompleteRequestV1Schema, AccountPasswordMutationResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, PlainPasswordResetSubmitResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
+import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/auth/accountAdmission';
 import { maskEmailForNativeAuthPreview } from '@happier-dev/protocol/auth/nativeAuthOneTimeOperation';
 import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -35,6 +37,7 @@ afterAll(() => browser.restore());
 await initializeAuthRouteRuntimeForTests();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { NativeAuthEmailVerifyScreen, NativeAuthPasswordResetScreen } = await import('./NativeAuthLandingScreens');
+const { EmailPasswordAuthPanel } = await import('./EmailPasswordAuthPanel');
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const VERIFY = 'V'.repeat(43);
@@ -54,6 +57,9 @@ const ENTRY = '/v1/auth/entry';
 const PROVISION = '/v1/auth/email/provision';
 const LOGIN = '/v1/auth/email/login';
 const PASSWORD = 'correct horse battery staple';
+const PROTECTED_RETURN = '/?' + new URLSearchParams({
+    onboardingDestination: JSON.stringify(['/projects/project-a', SAVED_HOME_IDENTITY, true, null]),
+});
 const MASKED_EMAIL = maskEmailForNativeAuthPreview('person@example.test');
 const token = createAccountTokenForTests('account-a');
 let savedHomeProfileId = '';
@@ -94,6 +100,34 @@ function answerEntry(options: { failOnce?: boolean; publicClosed?: boolean; invi
     } });
 }
 function root(child: React.ReactNode) { return <AuthProvider initialCredentials={null}>{child}</AuthProvider>; }
+async function requestVerification(returnTo?: string, admission?: TeamInvitationAccountAdmissionV1) {
+    const verificationPath = '/v1/auth/email/verify/request';
+    homes.answer(savedHomeProfileId, verificationPath, { body: { accepted: true } });
+    screen = await renderScreen(root(
+        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo } : null}>
+            <EmailPasswordAuthPanel
+                target={{
+                    endpointUrl: SAVED_HOME_URL,
+                    canonicalServerUrl: SAVED_HOME_URL,
+                    addressAnchorUrl: SAVED_HOME_URL,
+                    serverId: savedHomeProfileId,
+                    serverIdentityId: SAVED_HOME_IDENTITY,
+                }}
+                recoveryTarget={SAVED_HOME_IDENTITY}
+                action="provision"
+                mode="keyless"
+                admission={admission}
+                invitationEmailVerificationRequired={admission !== undefined}
+                onAuthenticated={() => {}}
+            />
+        </WizardAuthReturnRouteContext.Provider>,
+    ));
+    await fill('email-password-email', 'person@example.test');
+    await screen.pressByTestIdAsync('email-password-create');
+    expect(homes.requestsFor(verificationPath)).toHaveLength(1);
+    await screen.unmount();
+    screen = null;
+}
 async function mountVerify(options: { bearer?: string; home?: string | null } = {}) {
     screen = await renderScreen(root(<NativeAuthEmailVerifyScreen token={options.bearer ?? VERIFY} homeTarget={options.home === undefined ? SAVED_HOME_IDENTITY : options.home} />));
 }
@@ -199,6 +233,22 @@ it('continues a verified mailbox proof into the exact Home provision controller 
     expect(homes.requestsFor(PROVISION)[0]?.serverId).toBe(savedHomeProfileId);
     expect(NativeAuthBearerPreviewRequestV1Schema.parse(homes.requestsFor(PREVIEW)[0]?.input).token).toBe(VERIFY);
 });
+it.each([
+    { label: 'the current attempt', returnTo: PROTECTED_RETURN, unrelated: false, teamId: null, expected: PROTECTED_RETURN },
+    { label: 'an ordinary attempt', returnTo: undefined, unrelated: false, teamId: null, expected: '/' },
+    { label: 'a different mailbox', returnTo: PROTECTED_RETURN, unrelated: true, teamId: null, expected: '/' },
+    { label: 'a Team selected by admission', returnTo: PROTECTED_RETURN, unrelated: false, teamId: 'team-a', expected: `/settings/teams/${SAVED_HOME_IDENTITY}/team-a` },
+])('honors the email verification arrival for $label', async ({ returnTo, unrelated, teamId, expected }) => {
+    await requestVerification(returnTo);
+    if (unrelated) homes.answer(savedHomeProfileId, PREVIEW, { body: NativeEmailVerifyPreviewResponseV1Schema.parse({
+        v: 1, valid: true, maskedDestination: maskEmailForNativeAuthPreview('different@example.test'), continuation: 'account_admission',
+    }) });
+    await mountVerify();
+    await openProvision();
+    await createAccount(teamId);
+    expect(router.replace).toHaveBeenCalledExactlyOnceWith(expected);
+});
+
 it('retries authentication discovery after a valid verification preview without replaying the preview', async () => {
     answerEntry({ failOnce: true }); await mountVerify(); await waitForId('native-auth-verify-retry-auth');
     await screen!.pressByTestIdAsync('native-auth-verify-retry-auth'); await openProvision();
@@ -225,7 +275,7 @@ it('resumes transferable invitation provision with the unchanged admission and e
 });
 it('says the invited Account waits for its seat when the Home admitted it to no Team yet', async () => {
     const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
-    rememberNativeEmailVerificationContinuation({ homeServerIdentityId: SAVED_HOME_IDENTITY, normalizedEmail: 'person@example.test', admission });
+    await requestVerification(PROTECTED_RETURN, admission);
     await mountVerify(); await openProvision(); await createAccount(null, 'native-auth-verify-seat-pending');
     expect(screen!.getTextContent()).toContain(t('teams.billing.requestedTitle'));
     expect(screen!.getTextContent()).toContain(t('teams.seats.joinPending'));
