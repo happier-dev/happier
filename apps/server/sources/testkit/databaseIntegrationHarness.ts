@@ -10,7 +10,7 @@ import type { DriverStatementObserver } from '@/storage/prismaDriverAdapters';
 
 /** Existing integration suites can also consume the canonical disposable provider
  * contract runner. Outside that exact runner their SQLite lifecycle is unchanged. */
-export async function createDatabaseIntegrationHarness(options: Pick<LightSqliteHarnessOptions, 'tempDirPrefix' | 'initAuth' | 'initEncrypt' | 'env'> & {
+export async function createDatabaseIntegrationHarness(options: Pick<LightSqliteHarnessOptions, 'tempDirPrefix' | 'initAuth' | 'initEncrypt' | 'env' | 'onSqliteStatementAttempt'> & {
     onPostgresStatement?: DriverStatementObserver;
 }): Promise<
     Pick<LightSqliteHarness, 'baseDir' | 'resetEnv' | 'resetDbTables' | 'close'>

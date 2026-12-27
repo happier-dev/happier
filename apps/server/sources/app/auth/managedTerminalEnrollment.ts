@@ -5,6 +5,7 @@ import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { readManagedPairingBinding } from "@/app/machines/managed/managedRead";
 import { readManagedEnrollmentAccountId, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { auth } from "./auth";
+import { MANAGED_PAIRING_SIGN_IN_METHOD } from "./accountSignIns";
 import { hasFullControllerInTx } from "@/app/automations/automationArmingGrant";
 
 const EnrollmentId = z.string().check(z.minLength(1));
@@ -47,7 +48,7 @@ export async function resolveManagedTerminalClaimInTx(tx: Tx, input: Readonly<{
     signInMethod: string | null;
 }>) {
     const { authRequest, accountId } = input;
-    if (input.signInMethod !== "managed_pairing") return { status: "ordinary" } as const;
+    if (input.signInMethod !== MANAGED_PAIRING_SIGN_IN_METHOD) return { status: "ordinary" } as const;
     const row = await tx.managedMachine.findFirst({ where: { custodianAccountId: accountId,
         admittedInput: jsonPathEquals(["managedPairingBinding", "terminalAuthRequestId"], authRequest.id) } });
     if (!row || row.homeId !== input.homeId || !isPendingManagedEnrollment(row, accountId)) return { status: "consumed" } as const;

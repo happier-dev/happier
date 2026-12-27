@@ -6,7 +6,7 @@ import { readManagedCreationBirthInTx, settleManagedHomeCreationInTx } from './m
 import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationInputV1Schema, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
+import { isMachineCliSignIn, MANAGED_PAIRING_SIGN_IN_METHOD } from '@/app/auth/accountSignIns';
 import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
@@ -39,7 +39,7 @@ import { DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES, resolveWorkflowAutoma
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
-import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, cancelManagedWaitingRun, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
+import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, cancelManagedWaitingRun, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -67,6 +67,7 @@ import { SandboxCreditError } from '@/app/sandboxes/sandboxLedger';
 import { registerCloudComputerOfferRoute } from '@/app/sandboxes/cloudComputerOffer';
 import { hasFullControllerInTx } from '@/app/automations/automationArmingGrant';
 import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure } from '@/app/api/routes/auth/completeTerminalAuthRequest';
+import { consumeUnclaimedTerminalAuthRequestInTx } from '@/app/api/routes/auth/terminalAuthRequestLifecycle';
 import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -1022,11 +1023,22 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     throw new ManagedMachineError('enrollment_retired');
                 }
                 const retained = readManagedPairingBinding(row.admittedInput);
-                if (retained && (retained.requestId !== correlation.requestId || retained.terminalAuthRequestId !== terminal.id
-                    || retained.machineId !== pairingApproval.machineId || retained.installationId !== pairingApproval.installationId)) {
-                    throw new ManagedMachineError('enrollment_retired');
-                }
-                if (!retained) {
+                const retainedMatches = retained?.requestId === correlation.requestId && retained.terminalAuthRequestId === terminal.id
+                    && retained.machineId === pairingApproval.machineId && retained.installationId === pairingApproval.installationId;
+                if (!retainedMatches) {
+                    if (retained) {
+                        if (retained.requestId !== correlation.requestId
+                            || request.externalActionEffectActionId !== MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) {
+                            throw new ManagedMachineError('enrollment_retired');
+                        }
+                        const signIn = await tx.accountSignIn.findUnique({ where: { id: retained.terminalAuthRequestId }, select: { id: true } });
+                        if (signIn) {
+                            if (!await consumeUnclaimedTerminalAuthRequestInTx(tx, signIn.id, 'replace')) {
+                                throw new ManagedMachineError('enrollment_retired');
+                            }
+                            await revokePendingManagedPairingInTx(tx, row);
+                        }
+                    }
                     const managedPairingBinding = {
                         requestId: correlation.requestId, terminalAuthRequestId: terminal.id,
                         machineId: pairingApproval.machineId, installationId: pairingApproval.installationId, publicKeyHex,
@@ -1045,7 +1057,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     accountId: request.userId, publicKeyHex, response: pairingApproval.response, responseKind: pairingApproval.responseKind,
                     restricted: false, requestedUnattendedAccess: false, submittedInstallationBinding: pairingApproval.installationBinding,
                     bindingHomeId: row.homeId, requestHomeEnv, authenticationEvidence: request.authTokenAuthenticationEvidence,
-                    isTerminalAuthExpired, signInMethod: 'managed_pairing',
+                    isTerminalAuthExpired, signInMethod: MANAGED_PAIRING_SIGN_IN_METHOD,
                 });
                 if (completion.status !== 'success') throw new ManagedPairingApprovalError(completion);
                 return completion.receipt;

@@ -1,6 +1,7 @@
-import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { createAccountSignInInTx, MANAGED_PAIRING_SIGN_IN_METHOD } from "@/app/auth/accountSignIns";
 import { type Tx } from "@/storage/inTx";
 import { evaluateProvisioningResponsePolicy, type ProvisioningResponseKind } from "./provisioningResponsePolicy";
+import { isTerminalAuthRequestDeclined, removeExpiredTerminalAuthRequestsInTx } from "./terminalAuthRequestLifecycle";
 import { sameManagedInput } from "@/app/machines/managed/managedRows";
 import { deploymentAppTerminalEnrollmentIsActiveInTx } from "@/app/deployments/deploymentAppEnrollment";
 import { resolveCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticationEvidence";
@@ -34,13 +35,6 @@ export async function verifyApprovedInstallationBinding(input: Readonly<{
     });
 }
 
-/** A request is claimed only after its response; one consumed without a response was declined by a person. */
-export function isTerminalAuthRequestDeclined(request: Readonly<{
-    response: string | null; responseAccountId: string | null; claimedAt: Date | null;
-}>): boolean {
-    return request.claimedAt !== null && request.response === null && request.responseAccountId === null;
-}
-
 /** Complete the admitted terminal request in its caller's authorization transaction. */
 export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -54,11 +48,11 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     requestHomeEnv: NodeJS.ProcessEnv;
     authenticationEvidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined;
     isTerminalAuthExpired: (createdAt: Date) => boolean;
-    signInMethod?: "terminal_pairing" | "deployment_app" | "managed_pairing";
+    signInMethod?: "terminal_pairing" | "deployment_app" | typeof MANAGED_PAIRING_SIGN_IN_METHOD;
 }>) {
     const { publicKeyHex, responseKind, restricted, requestedUnattendedAccess, submittedInstallationBinding,
         bindingHomeId, requestHomeEnv, isTerminalAuthExpired } = input;
-    const capturesApprovalEpoch = requestedUnattendedAccess || restricted || input.signInMethod === "managed_pairing";
+    const capturesApprovalEpoch = requestedUnattendedAccess || restricted || input.signInMethod === MANAGED_PAIRING_SIGN_IN_METHOD;
     const approved = (hasEvidenceSnapshot: boolean, storedBinding: MachineInstallationStoredBinding | null) => {
         const receipt: TerminalApprovalSuccess = {
             success: true,
@@ -72,7 +66,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     });
     if (!authRequest) return { status: "not_found" } as const;
     if (isTerminalAuthExpired(authRequest.createdAt)) {
-        await tx.terminalAuthRequest.deleteMany({ where: { id: authRequest.id } });
+        await removeExpiredTerminalAuthRequestsInTx(tx, [authRequest.id]);
         return { status: "expired" } as const;
     }
     if (isTerminalAuthRequestDeclined(authRequest)) return { status: "not_found" } as const;

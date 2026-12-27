@@ -27,7 +27,7 @@ import { registerTerminalAuthRequestRoutes } from '@/app/api/routes/auth/registe
 import { resolveTerminalAuthRequestPolicyFromEnv } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -40,10 +40,15 @@ import { storeOpaquePresetLaunch } from './managedRows';
 describe('managed guest pairing by a terminal-paired Full controller', () => {
     const homeId = `srv_${'a'.repeat(32)}`;
     const path = '/v1/machines/managed/controller/enrollment-context';
-    let harness: LightSqliteHarness;
+    const postgres = process.env.HAPPIER_DB_PROVIDER === 'postgres' && Boolean(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID);
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     const statements: string[] = [];
+    let observeSqliteStatement: ((sql: string) => void) | undefined;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ onSqliteStatementAttempt: sql => statements.push(sql), tempDirPrefix: 'happier-managed-pairing-', initAuth: true, initEncrypt: true,
+        harness = await createDatabaseIntegrationHarness({ onSqliteStatementAttempt: sql => {
+            statements.push(sql);
+            observeSqliteStatement?.(sql);
+        }, tempDirPrefix: 'happier-managed-pairing-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_SERVER_IDENTITY_ID: homeId, AUTH_REQUIRED_LOGIN_PROVIDERS: '',
                 AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     }, 120_000);
@@ -168,7 +173,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         const approve = (candidate: Awaited<ReturnType<typeof guest>>, extra: Record<string, unknown> = {}) => signed(path,
             { ...correlation, pairingApproval: { publicKey: candidate.publicKey, machineId: candidate.machineId, installationId: candidate.installationId, response: candidate.response,
                 responseKind: candidate.responseKind, ...extra } });
-        async function approveViaRetry(candidate: Awaited<ReturnType<typeof guest>>) {
+        async function prepareRetry(candidate: Awaited<ReturnType<typeof guest>>) {
             const retryRequestId = randomUUID();
             const retryInput = { homeId, managedId: correlation.managedId, expectedIntentRevision: 0 };
             const retryEnvelope = { v: 1, requestId: retryRequestId, target, input: retryInput } as const;
@@ -177,7 +182,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(retryEnvelope),
                 managedAdmission: readExternalActionManagedRecoveryAdmission(MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, retryEnvelope),
                 authentication: { kind: 'terminal', tokenEpoch: account.tokenEpoch } }, { input: retryInput });
-            return signed(path, { ...correlation, pairingApproval: {
+            return () => signed(path, { ...correlation, pairingApproval: {
                 publicKey: candidate.publicKey, machineId: candidate.machineId, installationId: candidate.installationId,
                 response: candidate.response, responseKind: candidate.responseKind,
             } }, retry, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
@@ -186,7 +191,8 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             expect(await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: candidate.publicKeyHex } }))
                 .toMatchObject({ response: null, responseAccountId: null });
         };
-        return { app, account, host, hostToken, signInId: verified.signIn.id, correlation, signed, guest, approve, approveViaRetry, pending,
+        const approveViaRetry = async (candidate: Awaited<ReturnType<typeof guest>>) => (await prepareRetry(candidate))();
+        return { app, account, host, hostToken, signInId: verified.signIn.id, correlation, signed, guest, approve, approveViaRetry, prepareRetry, pending,
             launch: input.selection.launch, observedAuth, afterAuthentication };
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -302,6 +308,184 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         expect(approved.statusCode, approved.body).toBe(200);
         expect(TerminalApprovalSuccessSchema.parse(approved.json())).toEqual({ success: true });
         await enroll(f, guest);
+    });
+
+    it('replaces a revoked pairing on Retry while keeping a live pairing bound to its original request', async () => {
+        const f = await fixture();
+        const first = await f.guest();
+        await accept(f, first);
+        const firstToken = await claimToken(f, first);
+        const second = await f.guest();
+        const refused = await f.approveViaRetry(second);
+        expect(refused.statusCode, refused.body).toBe(409);
+        await f.pending(second);
+
+        const rejectedRegistration = await register(f, first, firstToken, { managedEnrollment: null });
+        expect(rejectedRegistration.statusCode, rejectedRegistration.body).toBe(409);
+        expect((await register(f, first, firstToken)).statusCode).toBe(401);
+        expect((await f.approve(second)).statusCode).toBe(409);
+        await f.pending(second);
+
+        const approved = await f.approveViaRetry(second);
+        expect(approved.statusCode, approved.body).toBe(200);
+        await enroll(f, second);
+        expect((await register(f, first, firstToken)).statusCode).toBe(401);
+    });
+
+    it('replaces an unclaimed approval on Retry and enrolls only the new guest Machine', async () => {
+        const f = await fixture();
+        const first = await f.guest();
+        await accept(f, first);
+        const second = await f.guest();
+        expect((await f.approve(second)).statusCode).toBe(409);
+
+        const approved = await f.approveViaRetry(second);
+        expect(approved.statusCode, approved.body).toBe(200);
+        const lateClaim = await claim(f, first);
+        expect(lateClaim.statusCode).toBe(410);
+        expect(lateClaim.json()).toEqual({ error: 'consumed' });
+        await enroll(f, second);
+        expect(await db.machine.findMany({
+            where: { accountId: f.account.id, OR: [{ id: first.machineId }, { installationId: first.installationId }, { id: second.machineId }] },
+            select: { id: true, installationId: true },
+        })).toEqual([{ id: second.machineId, installationId: second.installationId }]);
+    });
+
+    it('replaces an unused approval after request expiry removes its pending sign-in', async () => {
+        const f = await fixture();
+        const first = await f.guest();
+        await accept(f, first);
+        const expired = await db.terminalAuthRequest.update({
+            where: { publicKey: first.publicKeyHex }, data: { createdAt: new Date(0) },
+        });
+        expect(expired.claimedAt).toBeNull();
+        const status = await f.app.inject({ method: 'GET', url: '/v1/auth/request/status',
+            query: { publicKey: first.publicKey } });
+        expect(status.json()).toMatchObject({ status: 'not_found' });
+        expect(await db.terminalAuthRequest.findUnique({ where: { id: expired.id } })).toBeNull();
+        expect(await db.accountSignIn.count({ where: { id: expired.id } })).toBe(0);
+
+        const second = await f.guest();
+        const retried = await f.approveViaRetry(second);
+        expect(retried.statusCode, retried.body).toBe(200);
+        await enroll(f, second);
+    });
+
+    it('preserves a claimed credential after request expiry and refuses replacement', async () => {
+        const f = await fixture();
+        const first = await f.guest();
+        await accept(f, first);
+        const credential = await claimToken(f, first);
+        const expired = await db.terminalAuthRequest.update({
+            where: { publicKey: first.publicKeyHex }, data: { createdAt: new Date(0) },
+        });
+        const status = await f.app.inject({ method: 'GET', url: '/v1/auth/request/status',
+            query: { publicKey: first.publicKey } });
+        expect(status.json()).toMatchObject({ status: 'not_found' });
+        expect(await db.terminalAuthRequest.findUnique({ where: { id: expired.id } })).toBeNull();
+
+        const second = await f.guest();
+        expect((await f.approveViaRetry(second)).statusCode).toBe(409);
+        expect((await register(f, first, credential)).statusCode).toBe(200);
+    });
+
+    it.each(['claim', 'Retry'] as const)('settles parallel claim and Retry when %s arrives first', async winner => {
+        const f = await fixture();
+        const first = await f.guest();
+        await accept(f, first);
+        const second = await f.guest();
+        const retry = await f.prepareRetry(second);
+        const claimFirst = winner === 'claim';
+        const winnerRequest = claimFirst ? () => claim(f, first) : retry;
+        const contenderRequest = claimFirst ? retry : () => claim(f, first);
+        type Outcome = Awaited<ReturnType<typeof winnerRequest>>;
+        let winnerResponse: Outcome;
+        let contenderResponse: Outcome;
+
+        if (postgres) {
+            // Hold the first real route transaction after its decisive write.
+            // The second route must reach a database lock or return while the first is held.
+            const table = claimFirst ? '"TerminalAuthRequest"' : '"AccountSignIn"';
+            const event = claimFirst ? 'UPDATE' : 'DELETE';
+            await db.$executeRawUnsafe(`CREATE FUNCTION managed_pairing_test_barrier() RETURNS trigger AS $$
+                BEGIN
+                    PERFORM pg_advisory_xact_lock(194701);
+                    RETURN NULL;
+                END
+                $$ LANGUAGE plpgsql`);
+            await db.$executeRawUnsafe(`CREATE TRIGGER managed_pairing_test_barrier AFTER ${event} ON ${table}
+                FOR EACH ROW EXECUTE FUNCTION managed_pairing_test_barrier()`);
+            let release!: () => void;
+            let admit!: (pid: number) => void;
+            const held = new Promise<number>(resolve => { admit = resolve; });
+            const unlocked = new Promise<void>(resolve => { release = resolve; });
+            const blocker = db.$transaction(async tx => {
+                const [backend] = await tx.$queryRawUnsafe<Array<{ pid: number }>>(
+                    'SELECT pg_backend_pid() AS pid FROM pg_advisory_xact_lock(194701)');
+                admit(backend.pid);
+                await unlocked;
+            });
+            const waitingOn = (pid: number) => db.$queryRawUnsafe<Array<{ pid: number; query: string }>>(
+                'SELECT pid, query FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))', pid);
+            let leading: Promise<Outcome> | undefined;
+            let following: Promise<Outcome> | undefined;
+            try {
+                const holderPid = await Promise.race([held, blocker.then(() => { throw new Error('Barrier ended before admission'); })]);
+                leading = winnerRequest();
+                const firstPid = await vi.waitFor(async () => {
+                    const blocked = await waitingOn(holderPid);
+                    expect(blocked).toHaveLength(1);
+                    expect(blocked[0].query).toContain(table);
+                    return blocked[0].pid;
+                });
+                let finished = false;
+                following = contenderRequest().finally(() => { finished = true; });
+                await vi.waitFor(async () => {
+                    if (finished) return;
+                    expect(await waitingOn(firstPid)).toEqual([
+                        expect.objectContaining({ query: expect.stringContaining('"TerminalAuthRequest"') }),
+                    ]);
+                });
+                release();
+                [winnerResponse, contenderResponse] = await Promise.all([leading, following]);
+            } finally {
+                release();
+                await Promise.allSettled([blocker, leading, following]);
+                await db.$executeRawUnsafe(`DROP TRIGGER managed_pairing_test_barrier ON ${table}`);
+                await db.$executeRawUnsafe('DROP FUNCTION managed_pairing_test_barrier()');
+            }
+        } else {
+            // Start the competing request during the first SQLite write transaction.
+            // Its write can begin only after SQLite releases the first writer.
+            let following: Promise<Outcome> | undefined;
+            const decisiveWrite = claimFirst ? /UPDATE.*TerminalAuthRequest/i : /DELETE.*AccountSignIn/i;
+            observeSqliteStatement = sql => {
+                if (!decisiveWrite.test(sql)) return;
+                observeSqliteStatement = undefined;
+                following = contenderRequest();
+            };
+            try {
+                winnerResponse = await winnerRequest();
+                if (!following) throw new Error('Competing request did not start during the first transaction');
+                contenderResponse = await following;
+            } finally {
+                observeSqliteStatement = undefined;
+                await Promise.allSettled([following]);
+            }
+        }
+
+        expect(winnerResponse.statusCode).toBe(200);
+        if (claimFirst) {
+            expect(contenderResponse.statusCode).toBe(409);
+            expect(contenderResponse.json()).toEqual({ code: 'enrollment_retired' });
+            expect(winnerResponse.json()).toMatchObject({ state: 'authorized', response: first.response, token: expect.any(String) });
+            expect((await register(f, first, winnerResponse.json().token)).statusCode).toBe(200);
+            await f.pending(second);
+        } else {
+            expect(contenderResponse.statusCode).toBe(410);
+            expect(contenderResponse.json()).toEqual({ error: 'consumed' });
+            await enroll(f, second);
+        }
     });
 
     it('3: refuses a different live request presented first after binding guestA', async () => {
@@ -543,7 +727,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         await enroll(f, guest);
     });
 
-    it('ordinary claim uses only the token-mint sign-in read and no managed reads', async () => {
+    it.skipIf(postgres)('ordinary claim uses only the token-mint sign-in read and no managed reads', async () => {
         const f = await fixture();
         const ordinary = await f.guest();
         const request = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: ordinary.publicKeyHex } });
@@ -576,7 +760,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         console.info('claim SQL SELECT counts', { baseline, ordinary: ordinaryReads, managed: managedReads });
     });
 
-    it('adds zero extra database reads for an ordinary terminal sign-in', async () => {
+    it.skipIf(postgres)('adds zero extra database reads for an ordinary terminal sign-in', async () => {
         const f = await fixture();
         const guest = await f.guest();
         await accept(f, guest);

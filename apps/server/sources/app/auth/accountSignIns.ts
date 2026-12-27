@@ -25,6 +25,7 @@ function accountSignInSql() {
 }
 
 export const CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
+export const MANAGED_PAIRING_SIGN_IN_METHOD = "managed_pairing";
 
 /** Whether the verifier found a live Machine binding for the signed credential. */
 export function hasVerifiedMachineBinding(machineId: string | null | undefined): boolean {

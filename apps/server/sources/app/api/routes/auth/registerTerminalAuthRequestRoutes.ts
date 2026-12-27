@@ -1,5 +1,6 @@
 import { resolveManagedTerminalClaimInTx } from "@/app/auth/managedTerminalEnrollment";
-import { completeTerminalAuthRequestInTx, isTerminalAuthRequestDeclined, terminalAuthCompletionFailure, verifyApprovedInstallationBinding } from "./completeTerminalAuthRequest";
+import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure, verifyApprovedInstallationBinding } from "./completeTerminalAuthRequest";
+import { consumeUnclaimedTerminalAuthRequestInTx, isTerminalAuthRequestDeclined, removeExpiredTerminalAuthRequestsInTx } from "./terminalAuthRequestLifecycle";
 import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { readManagedEnrollmentAccountId } from "@/app/machines/managed/managedRows";
 import { readManagedEnrollmentAccessInTx, retainRestrictedKeySelfBindingInTx } from "@/app/machines/managed/restrictedControllerEnrollment";
@@ -89,9 +90,7 @@ async function cleanupExpiredTerminalAuthRequests(params: Readonly<{
         select: { id: true },
     });
     if (expired.length === 0) return;
-    await db.terminalAuthRequest.deleteMany({
-        where: { id: { in: expired.map((row) => row.id) } },
-    });
+    await inTx(tx => removeExpiredTerminalAuthRequestsInTx(tx, expired.map(row => row.id)));
 }
 
 function buildTerminalAuthAuthorizedPayload(params: {
@@ -193,7 +192,7 @@ export function registerTerminalAuthRequestRoutes(
                 excludeId: existing?.id,
             }).catch(() => {});
             if (existing) {
-                await db.terminalAuthRequest.delete({ where: { id: existing.id } }).catch(() => {});
+                await inTx(tx => removeExpiredTerminalAuthRequestsInTx(tx, [existing.id])).catch(() => {});
                 return reply.code(410).send({ error: "expired" as const });
             }
         }
@@ -297,7 +296,7 @@ export function registerTerminalAuthRequestRoutes(
         }
 
         if (isTerminalAuthExpired(authRequest.createdAt)) {
-            await db.terminalAuthRequest.delete({ where: { id: authRequest.id } }).catch(() => {});
+            await inTx(tx => removeExpiredTerminalAuthRequestsInTx(tx, [authRequest.id])).catch(() => {});
             return reply.send({ status: "not_found", supportsV2: false });
         }
 
@@ -369,7 +368,7 @@ export function registerTerminalAuthRequestRoutes(
         }
 
         if (isTerminalAuthExpired(authRequest.createdAt)) {
-            await db.terminalAuthRequest.delete({ where: { id: authRequest.id } }).catch(() => {});
+            await inTx(tx => removeExpiredTerminalAuthRequestsInTx(tx, [authRequest.id])).catch(() => {});
             return reply.code(410).send({ error: "expired" as const });
         }
 
@@ -433,11 +432,9 @@ export function registerTerminalAuthRequestRoutes(
             if (resolved.status === "unavailable") {
                 return { status: "evidence_unavailable" } as const;
             }
-            const claim = await tx.terminalAuthRequest.updateMany({
-                where: { id: authRequest.id, claimedAt: null },
-                data: { claimedAt: new Date() },
-            });
-            if (claim.count === 0) return { status: "consumed" } as const;
+            if (!await consumeUnclaimedTerminalAuthRequestInTx(tx, authRequest.id, "claim")) {
+                return { status: "consumed" } as const;
+            }
 
             // Minting failure rolls back the claim. Pairing provenance requires
             // a consumed, hardened claim carrying the Account's active content custody.
