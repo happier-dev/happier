@@ -422,6 +422,35 @@ describe('MachineSuggestionWidget', () => {
     await screen.unmount();
   });
 
+  it('shows a suggestion that is still waiting once a newer one is declined, and the declined answer when none is', async () => {
+    const request = proposal();
+    const older = signed({ ...request, executionOriginV1: { ...request.executionOriginV1, requestId: 'request-older' },
+      actionArgs: { ...proposalArgs, items: proposalArgs.items.slice(0, 3) } });
+    await seed(older, 'approval-older');
+    putArtifact(older, 'approval-older', Date.now() - 60 * 60_000);
+    const screen = await render('full', request);
+    const publish = (answered: ApprovalRequestV2, id: string) => act(async () => {
+      storage.getState().applyArtifacts([{ ...storage.getState().artifacts[id]!, isDecrypted: true,
+        header: buildApprovalRequestArtifactHeaderV1(answered), body: JSON.stringify(answered),
+        headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: Date.now() }]);
+    });
+    const declined = (asked: ApprovalRequestV2) => ApprovalRequestV2Schema.parse({ ...asked, status: 'rejected',
+      updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } });
+    await vi.waitFor(() => expect(screen.findByTestId('widget.notNow')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('widget.notNow');
+    await publish(declined(request), 'approval-1');
+
+    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK).at(-1)?.payload).toMatchObject({
+      refs: proposalArgs.items.slice(0, 3).map(item => ({ itemId: item.ref.itemId })) }));
+    expect(screen.findByTestId('widget.receipt')).toBeNull();
+
+    await vi.waitFor(() => expect(screen.findByTestId('widget.notNow')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('widget.notNow');
+    await publish(declined(older), 'approval-older');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('machines.widgets.body.suggestion.declined'));
+    await screen.unmount();
+  });
+
   it('shows and approves the selected amount when a Caution item is present', async () => {
     const [safe, caution] = proposalArgs.items;
     const fallback = daemonRpc.getMockImplementation();

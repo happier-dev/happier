@@ -154,14 +154,16 @@ function selectMachineCleanupProposalFromState(
   previous: MachineCleanupProposal | null = null,
 ): MachineCleanupProposal | null {
   if (!state.isDataReady) return null;
-  // The answered proposal stays as its receipt until a newer one asks.
-  let best: MachineCleanupProposal | null = null;
+  // The answered proposal stays as its receipt until a newer one asks; a declined one has nothing left to
+  // undo or empty, so it gives way to any that still waits.
+  let receipt: MachineCleanupProposal | null = null;
   if (keepArtifactId) {
     const keptArtifact = state.artifacts[keepArtifactId];
     if (keptArtifact && !keptArtifact.draft) {
-      best = selectMachineCleanupProposal([keptArtifact], target, keepArtifactId, previous);
+      receipt = selectMachineCleanupProposal([keptArtifact], target, keepArtifactId, previous);
     }
   }
+  let best = receipt?.approval.status === 'rejected' ? null : receipt;
   const openEntries = state.artifactOpenApprovalEntries;
   for (const id in openEntries) {
     const entry = openEntries[id];
@@ -185,7 +187,7 @@ function selectMachineCleanupProposalFromState(
       best = proposal;
     }
   }
-  return best;
+  return best ?? receipt;
 }
 
 function MachineSuggestionWidgetBody(
