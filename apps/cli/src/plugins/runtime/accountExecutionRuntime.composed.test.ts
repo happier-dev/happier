@@ -160,9 +160,12 @@ it.each([
                         const pendingPaths = vendorNetwork.pendingInterceptors().map(entry => entry.path);
                         throw new Error(`Reviewed options failed (${error.code}). Cause: ${JSON.stringify(error.failureCause)}. Unmatched fixture paths: ${pendingPaths.join(', ')}.`);
                     });
-                expect(options).toMatchObject({ dimensions: { image: [{ id: 'blank', nativeFacts: {
-                    preparationGuest: { target: { os: 'linux', arch: 'x64' } },
-                } }] } });
+                expect(options).toMatchObject({
+                    base: { launch: { source: { kind: 'blank' } }, nativeFacts: {
+                        preparationGuest: { target: { os: 'linux', arch: 'x64' } },
+                    } },
+                    dimensions: { image: [] },
+                });
             } else {
                 const checked = await driver.execute('machines.provisioners.check', probe, { requestId: 'controller-check' });
                 expect(checked, JSON.stringify(checked)).toMatchObject({ available: true });
