@@ -20,6 +20,7 @@ import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { readArtifactRecipientCensusInTx } from "./artifactAccessService";
 import { createArtifact, updateArtifact } from './artifactWriteService';
+import { listArtifactRevisionHeaders } from './artifactRevisionService';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { storePlainArtifactDbBytes } from './artifactStoredContent';
@@ -1020,6 +1021,40 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             expect(original.body).not.toEqual(privacyKit.decodeBase64(body("1")));
             expect(await db.accountChange.findFirst({ where: { accountId: owner.id, kind: "artifact", entityId: id } })).not.toBeNull();
         });
+    });
+
+    it("keeps as many versions as the Home's settings say, and restores the oldest of them", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const id = crypto.randomUUID();
+        await db.homeSettings.upsert({ where: { id: "home" }, create: { id: "home", revision: 1, values: { HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT: 20 } },
+            update: { values: { HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT: 20 } } });
+        try {
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const get = async (path: string) => (await app.inject({ method: "GET", url: `/v1/artifacts/${path}`, headers: headers(owner.id) })).json();
+                expect((await app.inject({ method: "POST", url: "/v1/artifacts", headers: headers(owner.id), payload: {
+                    id, header: encodePlainArtifactStoredContent({ title: "Kept" }), body: body("1"), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                } })).statusCode).toBe(200);
+                for (let version = 1; version <= 22; version++) {
+                    expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}`, headers: headers(owner.id),
+                        payload: { body: body(String(version + 1)), expectedBodyVersion: version } })).statusCode).toBe(200);
+                }
+                expect((await get("storage/usage")).revisionRetentionCount).toBe(20);
+                const list = await get(`${id}/revisions`);
+                expect(list.retentionCount).toBe(20);
+                expect(list.revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual(Array.from({ length: 20 }, (_, index) => 22 - index));
+                const summary = await listArtifactRevisionHeaders({ actorAccountId: owner.id, artifactId: id });
+                expect(summary).toMatchObject({ ok: true, retentionCount: 20 });
+                expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/3/restore`, headers: headers(owner.id), payload: {
+                    header: encodePlainArtifactStoredContent({ title: "Kept", revision: { headerVersion: 2, bodyVersion: 24 } }),
+                    expectedHeaderVersion: 1, expectedBodyVersion: 23 } })).json()).toMatchObject({ success: true, bodyVersion: 24 });
+                expect((await get(id)).body).toBe(body("3"));
+                const head = await db.artifact.findUniqueOrThrow({ where: { id } });
+                const kept = await db.artifactRevision.findMany({ where: { artifactId: id } });
+                expect(kept).toHaveLength(20);
+                expect((await get("storage/usage")).usedBytes).toBe([head.header, head.body, ...kept.map(row => row.body)]
+                    .reduce((total, bytes) => total + bytes.byteLength, 0));
+            });
+        } finally { await db.homeSettings.deleteMany({}); }
     });
 
     it("reports unlimited storage by default and enforces configured document and account budgets including history atomically", async () => {

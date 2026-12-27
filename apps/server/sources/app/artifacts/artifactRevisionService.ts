@@ -3,6 +3,7 @@ import { artifactRestoreRequiresContentOwnerV1 } from '@happier-dev/protocol/art
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acquireArtifactPublicationLocksInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
 import { deleteArtifactRevisionsOutsideKeepSetInTx, readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
@@ -43,7 +44,8 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
         projected.push({ bodyVersion: revision.bodyVersion, body, provenance: metadata.artifact.provenance, createdAt: revision.createdAt,
             sizeBytes: revision.body.byteLength + (revision.provenance?.byteLength ?? 0) });
     }
-    return { ok: true as const, revisions: projected, retentionCount: readArtifactStorageEnv(process.env).revisionRetentionCount };
+    return { ok: true as const, revisions: projected,
+        retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
 }
 
 export async function listArtifactBodyRevisionsInTx(tx: Tx, input: Parameters<typeof captureArtifactBodyRevisionsInTx>[1]) {
@@ -75,7 +77,7 @@ export async function listArtifactRevisionHeaders(input: Readonly<{
             ORDER BY r.${name('bodyVersion')} DESC`);
         return { ok: true as const, revisions: rows.map(row => ({ bodyVersion: storageSize(row.bodyVersion),
             createdAt: storedDateTimestamp(row.createdAt), sizeBytes: storageSize(row.sizeBytes) })),
-            retentionCount: readArtifactStorageEnv(process.env).revisionRetentionCount };
+            retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
     });
 }
 

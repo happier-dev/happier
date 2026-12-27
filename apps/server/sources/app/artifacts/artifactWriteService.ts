@@ -2189,6 +2189,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     const nextApprovalState = params.actorUserId !== ownerAccountId ? null
         : nextKind ? nextKind.approvalState : current.approvalState;
     const pinnedBodyVersions = params.body ? await readProjectPinnedArtifactBodyVersionsInTx(tx, current.id, currentKind) : [];
+    // The budget and the clearing of earlier versions follow the same Home setting.
+    const env = batch?.env ?? await readHomeEffectiveEnv({ tx });
     // Linking the Workflow preserves stored content, history and billing.
     const quota = params.reviewWorkflowLink ? undefined : await checkArtifactStorageBudgetInTx(tx, { owner, artifactId: current.id,
         currentKind: current.kind, nextKind: nextKind === undefined ? current.kind : nextKind.kind, approvalState: nextApprovalState,
@@ -2200,7 +2202,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             currentProvenanceBytes: current.provenance?.byteLength ?? 0,
             nextProvenanceBytes: (params.body ? updateData.provenance : current.provenance)?.byteLength ?? 0,
             currentBlobId: current.currentBlobId, nextBlobId: params.body ? updateData.currentBlobId : current.currentBlobId,
-            candidateBlobBytes: params.preparedBlob?.candidate ? Number(params.preparedBlob.row.storedSizeBytes) : 0 }) }, batch?.env);
+            candidateBlobBytes: params.preparedBlob?.candidate ? Number(params.preparedBlob.row.storedSizeBytes) : 0 }) }, env);
     if (quota) return { ok: false, ...quota };
 
     const previousFolderAudience = inheritanceChanged ? await resolveArtifactAudienceInTx(tx, params.artifactId) : undefined;
@@ -2311,7 +2313,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         provenance: current.provenance,
         // History dates the displaced version by its own last save, not by the write replacing it.
         createdAt: current.updatedAt,
-    });
+    }, env);
 
     const previousActionAudience = publication.publicationGrants.length > 0
         ? await resolveArtifactAudienceInTx(tx, params.artifactId) : undefined;
