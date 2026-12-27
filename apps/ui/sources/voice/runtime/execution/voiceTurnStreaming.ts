@@ -13,7 +13,7 @@ import {
     captureAssistantTextMessageBaseline,
     collectAssistantTextMessagesSinceBaseline,
 } from '@/voice/runtime/waitForNextAssistantTextMessage';
-import { isVoiceAgentNotFoundError, isVoiceAgentRpcMethodUnavailable } from '@/voice/agent/voiceAgentErrorGuards';
+import { isVoiceAgentRpcMethodUnavailable } from '@/voice/agent/voiceAgentErrorGuards';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { clearStaleDaemonRunState } from '@/voice/agent/voiceAgentRunState';
 import { streamVoiceAgentTurn } from '@/voice/agent/streamVoiceAgentTurn';
@@ -25,6 +25,7 @@ import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
 import { createVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
+import { isVoiceRunGone } from './voiceRunStopReconciliation';
 
 export function createVoiceTurnStreaming(args: Readonly<{
     getVoiceAgentHandle: (sessionId: string) => Promise<VoiceAgentHandle>;
@@ -82,6 +83,11 @@ export function createVoiceTurnStreaming(args: Readonly<{
     ): Promise<Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }>> => {
         let lastHandle: VoiceAgentHandle | null = null;
         let preparedPayloadText: string | null = null;
+        let turnAccepted = false;
+        const onUserTranscriptAccepted = () => {
+            turnAccepted = true;
+            return options?.onUserTranscriptAccepted?.();
+        };
         let preparedAttemptContext: readonly string[] = [];
         const preparePayloadText = async (handle: VoiceAgentHandle, pictureUnavailable: boolean): Promise<string> => {
             if (preparedPayloadText !== null) return preparedPayloadText;
@@ -189,7 +195,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
                     userText: nextUserText,
                     displayUserText,
                     picture,
-                    options,
+                    options: { ...options, onUserTranscriptAccepted },
                 })
                 : await handle.client.sendTurn({
                     sessionId: handle.rpcSessionId,
@@ -199,9 +205,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
                     ...(picture ? { picture } : {}),
                     ...(options?.signal ? { signal: options.signal } : {}),
                     ...(options?.userTranscript ? { userTranscript: options.userTranscript } : {}),
-                    ...(options?.onUserTranscriptAccepted
-                        ? { onUserTranscriptAccepted: options.onUserTranscriptAccepted }
-                        : {}),
+                    onUserTranscriptAccepted,
                     ...(options?.onPreparedInstructionsFor
                         ? { onPreparedInstructionsFor: options.onPreparedInstructionsFor }
                         : {}),
@@ -249,13 +253,14 @@ export function createVoiceTurnStreaming(args: Readonly<{
         try {
             return await sendWithHandle(userText);
         } catch (error) {
-            if (!lastHandle) throw error;
+            // An accepted turn may have acted already, and its words are stored: a new Run would hear them twice.
+            if (!lastHandle || turnAccepted) throw error;
             if (isVoiceAgentRpcMethodUnavailable(error)) {
                 await clearStaleDaemonRunState(lastHandle).catch(() => {});
                 args.resetCachedHandle(sessionId);
                 return await sendWithHandle(userText);
             }
-            if (!isVoiceAgentNotFoundError(error)) throw error;
+            if (!await isVoiceRunGone(error, lastHandle, options?.signal)) throw error;
             args.resetCachedHandle(sessionId);
             return await sendWithHandle(userText);
         }

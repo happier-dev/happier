@@ -12,7 +12,7 @@ import {
     ExecutionRunTurnStreamStartResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamCancelRequestSchema,
     type ExecutionRunTurnStreamEvent,
 } from '@happier-dev/protocol/execution/runs/streaming';
-import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/index';
+import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/index';
 import { AgentRuntimeFacetsV1Schema } from '@happier-dev/protocol/sessions/metadata/agentRuntimeFacetsV1';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -35,7 +35,7 @@ afterEach(async () => {
     finally { disposeStreamingFixture = undefined; }
 });
 
-async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; staleRpc?: boolean; bootstrapReceipt?: boolean; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>> }> = {}) {
+async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; staleRpc?: boolean; bootstrapReceipt?: boolean; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>> }> = {}) {
     const starts: Array<ReturnType<typeof ExecutionRunTurnStreamStartRequestSchema.parse>> = [];
     const reads: Array<ReturnType<typeof ExecutionRunTurnStreamReadRequestSchema.parse>> = [];
     let events: ExecutionRunTurnStreamEvent[] = [{ t: 'done', assistantText: 'assistant reply', actions: [] }];
@@ -90,7 +90,10 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
             const response = pending.handle(new URL(path, 'https://voice.test'), init);
             if (response) return response;
             const [, localId] = /^\/v2\/sessions\/voice-parent\/pending\/([^/]+)\/delivery\/handled$/.exec(path) ?? [];
-            return init?.method === 'POST' && localId && pending.enqueued.has(localId) ? Response.json({}) : null;
+            if (init?.method !== 'POST' || !localId || !pending.enqueued.has(localId)) return null;
+            // The Home moves the words from the waiting line into the transcript here, not before.
+            options.daemon!.transcriptWords.push(JSON.stringify(pending.enqueued.get(localId)!.content));
+            return Response.json({});
         } } : {}),
         mode: 'off', sessions: [
             ...(options.target ? [target] : []),
@@ -139,7 +142,7 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: writeVoiceProviderSettingsConfig(storage.getState().settings.voice, 'local_conversation', {
         ...local, streaming: { ...local.streaming, enabled: options.streaming !== false },
         ...(options.daemon ? { tts: { ...local.tts, autoSpeakReplies: false } } : {}),
-        agent: { ...local.agent, resumabilityMode: 'provider_resume',
+        agent: { ...local.agent, resumabilityMode: options.resumabilityMode ?? 'provider_resume',
             transcript: { ...local.agent.transcript, persistenceMode: options.persistent ? 'persistent' : 'ephemeral' } },
     }) }, storage.getState().settings));
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -218,6 +221,8 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     const { bindBackgroundTaskGeneration } = await import('../../../../../cli/src/providers/broker/backgroundTaskRequest');
     const { createBackgroundTaskRuntime } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/runtime/backgroundTaskRuntime');
     const { startExecutionRun } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/startExecutionRun');
+    const { ensureExecutionRun } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/ensureExecutionRun');
+    const { projectExecutionRunHostLoss, projectRetainedExecutionRunState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/retainedState');
     const { projectExecutionRunPublicState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/publicState');
     const { startVoiceAgentTurnStream, readVoiceAgentTurnStream, cancelVoiceAgentTurnStream } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/voiceAgentTurnStreams');
     const bodies: Array<{ input: Array<Record<string, unknown>> }> = [];
@@ -245,11 +250,12 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     });
     const createRuntime = ({ runId }: { runId?: string }) =>
         createBackgroundTaskRuntime(runId!, generate, bindDirectVoiceTurn(generate.createStreaming!, generate.imageDestination));
-    const manager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Expected the admitted Run runtime'); } });
+    const createManager = () => new VoiceAgentManager({ createRuntime: () => { throw new Error('Expected the admitted Run runtime'); } });
+    let manager = createManager();
     const runs: Parameters<typeof startExecutionRun>[0]['runs'] = new Map();
     const controllers: Parameters<typeof startExecutionRun>[0]['controllers'] = new Map();
     const bridge = {
-        runs, controllers, voiceAgentManager: manager, getNowMs: () => 1, writeActivityMarker: async () => {},
+        runs, controllers, get voiceAgentManager() { return manager; }, getNowMs: () => 1, writeActivityMarker: async () => {},
     };
     type TranscriptWriter = NonNullable<Parameters<typeof startVoiceAgentTurnStream>[0]['transcriptWriter']>;
     const transcript: Parameters<TranscriptWriter['commitVoiceAgentTranscriptTurn']>[0][] = [];
@@ -265,23 +271,48 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
         },
     };
     const runNotFound = { ok: false, error: 'execution_run_not_found', errorCode: 'execution_run_not_found' } as const;
+    /** The person's words in the Home's transcript, and what of them each new Run could read as past conversation. */
+    const transcriptWords: string[] = [];
+    const pastWordsByStart: string[][] = [];
     let runId: string;
     let turnsUntilRunIsLost: number | undefined;
+    let restartsBeforeNextRead: 'kept' | 'gone' | 'away' | null = null;
+    /** The computer's process is replaced: only the retained record survives, ended as the next process ends it. */
+    const restart = async (record: 'kept' | 'gone' = 'kept') => {
+        const lost = projectExecutionRunHostLoss({ ownerPid: 1, state: projectRetainedExecutionRunState(runs.get(runId)!) }, 2);
+        await manager.dispose();
+        controllers.clear();
+        if (record === 'kept') runs.set(runId, lost.state);
+        else runs.delete(runId);
+        manager = createManager();
+    };
     return {
         bodies,
         script,
+        transcriptWords,
+        pastWordsByStart,
         transcript,
         assistantHistory,
         /** The Run ends on its computer between the next turn and the one after it, without the App knowing. */
         loseRunBeforeNextTurn() { turnsUntilRunIsLost = 1; },
+        readRunId: () => runId,
+        restart,
+        /** The computer restarts after it accepted the turn and before the App reads the answer. */
+        restartBeforeNextRead(record: 'kept' | 'gone' | 'away') { restartsBeforeNextRead = record; },
         async dispatch(method: string, input: unknown): Promise<unknown> {
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
                 || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) {
                 const request = ExecutionRunEnsureOrStartRequestSchema.parse(input);
-                const retained = runs.get(runId);
+                if (request.runId && !request.start) {
+                    const ensured = await ensureExecutionRun({ ...bridge, runId: request.runId, params: { resume: request.resume },
+                        budgetRegistry: null, createRuntime, sendAcp: async () => {}, parentProvider: 'claude', streamedTranscriptSession: null });
+                    const { callId, sidechainId } = runs.get(request.runId) ?? {};
+                    return ensured.ok ? { ok: true, runId: request.runId, callId, sidechainId, created: false } : ensured;
+                }
+                const retained = controllers.has(runId) ? runs.get(runId) : undefined;
                 if (retained) return { ok: true, runId, callId: retained.callId, sidechainId: retained.sidechainId, created: false };
-                if (request.runId && !request.start) return runNotFound;
                 if (!request.start?.backendTarget) throw new Error('Expected the App to start a Voice Run with a backend target');
+                if (request.start.replay) pastWordsByStart.push([...transcriptWords]);
                 const backendTarget = convertBackendTargetRefV2ToV1(readBackendTargetRefV2(request.start.backendTarget));
                 const started = await startExecutionRun({
                     ...bridge,
@@ -294,10 +325,12 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
                 return { ...started, ok: true, created: true };
             }
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) {
-                const run = runs.get(runId);
+                const requestedId = ExecutionRunGetRequestSchema.parse(input).runId;
+                const run = runs.get(requestedId);
                 if (!run) return runNotFound;
-                return { run: { ...projectExecutionRunPublicState(run, controllers.get(runId) ?? null),
-                    voiceImageDestination: manager.getImageDestination(runId) } };
+                const controller = controllers.get(requestedId) ?? null;
+                return { run: { ...projectExecutionRunPublicState(run, controller),
+                    voiceImageDestination: controller ? manager.getImageDestination(requestedId) : undefined } };
             }
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START || method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
                 const params = method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2
@@ -312,6 +345,13 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
             }
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
                 const params = ExecutionRunTurnStreamReadRequestSchema.parse(input);
+                if (restartsBeforeNextRead) {
+                    const record = restartsBeforeNextRead;
+                    restartsBeforeNextRead = null;
+                    // Not back yet: the Home answers for it.
+                    if (record === 'away') return { ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' };
+                    await restart(record);
+                }
                 return await readVoiceAgentTurnStream({ ...bridge, runId: params.runId, transcriptWriter, params });
             }
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL) {
@@ -326,9 +366,9 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     };
 }
 
-async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported', target: boolean | 'available' = false, persistent = true) {
+async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported', target: boolean | 'available' = false, persistent = true, resumabilityMode?: 'replay') {
     const daemon = await createPictureTurnDaemon(imageInput);
-    const f = await createStreamingFixture({ daemon, persistent, target });
+    const f = await createStreamingFixture({ daemon, persistent, target, resumabilityMode });
     const voiceImageDestination = imageInput === 'supported' ? 'vision-model' : undefined;
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -416,6 +456,9 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
     });
     return {
         daemon, share, markHeldPicture, ask, type, say, pending: f.pending!,
+        transport: f.transport, controlSessionId: f.controlSessionId,
+        /** What Retry asks of the Agent before the person can speak. */
+        retry: () => f.transport.ensureRunningAndMaybeWelcome(f.controlSessionId),
         chooseTarget: { callId: 'call_target', action: { t: 'setPrimaryActionSession',
             args: { serverId: lifetime.scope.serverId, sessionId: 'streaming-target' } } } as const,
         queueContext: (text: string) => f.transport.appendAttemptContextUpdate(f.controlSessionId, text),
@@ -536,6 +579,74 @@ describe('Voice streaming through retained initialization, execution transport a
             expect(request).toContain('Report the actual outcome');
             expect(request).toContain(bound);
             expect(request).toContain('A Computer display is shared');
+        } finally {
+            await f.close();
+        }
+    });
+
+    it('answers the first words after the computer restarted once, on a new Run', async () => {
+        const f = await createSharedPictureFixture('unsupported', false, false);
+        try {
+            await f.say('Before the restart.');
+            const before = f.daemon.readRunId();
+            await f.daemon.restart();
+            await f.retry();
+
+            await f.say('After the restart.');
+            expect(f.daemon.bodies).toHaveLength(2);
+            expect(JSON.stringify(f.daemon.bodies[1]).match(/After the restart\./g)).toHaveLength(1);
+            expect(f.daemon.readRunId()).not.toBe(before);
+            await f.say('And again.');
+            expect(f.daemon.bodies).toHaveLength(3);
+        } finally {
+            await f.close();
+        }
+    });
+
+    it('gives a new Run the earlier words as past conversation and the present ones only as the turn', async () => {
+        const f = await createSharedPictureFixture('unsupported', false, true, 'replay');
+        try {
+            await f.say('Before the restart.');
+            await f.daemon.restart();
+            await f.retry();
+            await f.say('After the restart.');
+
+            const past = f.daemon.pastWordsByStart.at(-1)!.join();
+            expect(past).toContain('Before the restart.');
+            expect(past).not.toContain('After the restart.');
+            expect(JSON.stringify(f.daemon.bodies[1]).match(/After the restart\./g)).toHaveLength(1);
+            expect(f.daemon.transcriptWords.join().match(/After the restart\./g)).toHaveLength(1);
+        } finally {
+            await f.close();
+        }
+    });
+
+    it.each([
+        ['kept', 'execution_run_not_allowed'],
+        ['gone', 'execution_run_not_found'],
+        ['away', 'RPC_METHOD_NOT_AVAILABLE'],
+    ] as const)('does not repeat a turn the computer had accepted when it restarted (%s)', async (record, rpcErrorCode) => {
+        const f = await createSharedPictureFixture('unsupported', false, false);
+        try {
+            const before = f.daemon.readRunId();
+            f.daemon.restartBeforeNextRead(record);
+            await expect(f.ask('Do it once.')).rejects.toMatchObject({ rpcErrorCode });
+            expect(f.daemon.bodies.length).toBeLessThanOrEqual(1);
+            expect(f.daemon.readRunId()).toBe(before);
+        } finally {
+            await f.close();
+        }
+    });
+
+    it('keeps a refusal of a running Run a refusal', async () => {
+        const f = await createSharedPictureFixture('unsupported', false, false);
+        try {
+            const before = f.daemon.readRunId();
+            await expect(f.transport.sendTurn(f.controlSessionId, 'Keep these words.', {
+                userTranscript: { mode: 'persist', localId: 'refused-words' },
+            })).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+            expect(f.daemon.bodies).toHaveLength(0);
+            expect(f.daemon.readRunId()).toBe(before);
         } finally {
             await f.close();
         }

@@ -77,6 +77,7 @@ let resumeCountAtRunReadRefusal = 0;
 let daemonStreamSequence = 0;
 const daemonStart = vi.fn(async (params?: any) => ({ ok: true, runId: params?.runId ?? 'run_1', created: !params?.runId }));
 const daemonTurn = vi.fn(async () => ({ assistantText: 'ok', actions: [] }));
+const daemonStreamStart = vi.fn(() => ({ streamId: `turn-${++daemonStreamSequence}` }));
 const daemonCommit = vi.fn(async () => ({ commitText: 'commit' }));
 const daemonWelcome = vi.fn(async () => ({ assistantText: '' }));
 const readSessions = vi.fn(async () => {});
@@ -359,7 +360,7 @@ installDisconnectedServerSocketBoundary((socket) => {
             runId: admission.runId, resume: admission.resume }) };
         }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) {
-          return { ok: true, result: { streamId: `turn-${++daemonStreamSequence}` } };
+          return { ok: true, result: daemonStreamStart() };
         }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
           const reply = await daemonTurn();
@@ -1198,9 +1199,8 @@ describe('VoiceExecutionTransport (persistence)', () => {
   });
 
   it('retries when daemon sendTurn fails with the plain Voice agent not found message', async () => {
-    daemonTurn
-      .mockRejectedValueOnce(new Error('Voice agent not found'))
-      .mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
+    daemonStreamStart.mockImplementationOnce(() => { throw new Error('Voice agent not found'); });
+    daemonTurn.mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
 
     const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
     const controller = createVoiceExecutionTransport();
@@ -1211,7 +1211,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     });
 
     expect(daemonStart).toHaveBeenCalledTimes(2);
-    expect(daemonTurn).toHaveBeenCalledTimes(2);
+    expect(daemonTurn).toHaveBeenCalledTimes(1);
   });
 
   it('reports a failed immediate welcome and clears its stale handle, so the next turn recovers, with the plain Voice agent not found message', async () => {
@@ -1235,6 +1235,30 @@ describe('VoiceExecutionTransport (persistence)', () => {
     expect(daemonStart).toHaveBeenCalledTimes(2);
     expect(daemonWelcome).toHaveBeenCalledTimes(1);
     expect(daemonTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['failed', 'cancelled', 'running'] as const)('gives the greeting and a commit a new Run only when the refusing Run ended by itself (%s)', async (status) => {
+    state.settings.voice.welcome = { enabled: true, mode: 'immediate', templateId: null };
+    const refusal = Object.assign(new Error('Refused'), { rpcErrorCode: 'execution_run_not_allowed' });
+    const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
+    const controller = createVoiceExecutionTransport();
+    await controller.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+    const observe = async () => {
+      const { run } = await daemonRunGet();
+      daemonRunGet.mockImplementationOnce(async (_sessionId, input) => ({ run: { ...run, runId: input.runId, status } }));
+    };
+
+    await observe();
+    daemonWelcome.mockRejectedValueOnce(refusal);
+    await expect(controller.ensureRunningAndMaybeWelcome(VOICE_AGENT_GLOBAL_SESSION_ID)).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+    expect(controller.isActive(VOICE_AGENT_GLOBAL_SESSION_ID)).toBe(status !== 'failed');
+
+    await controller.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+    await observe();
+    daemonCommit.mockRejectedValueOnce(refusal);
+    const committed = controller.commit(VOICE_AGENT_GLOBAL_SESSION_ID);
+    if (status !== 'failed') await expect(committed).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+    else await expect(committed).resolves.toEqual(expect.any(String));
   });
 
   it('persists welcomedEpoch after an immediate welcome and suppresses duplicate welcome after controller recreation', async () => {
@@ -1365,9 +1389,8 @@ describe('VoiceExecutionTransport (persistence)', () => {
     daemonStart
       .mockResolvedValueOnce({ ok: true, runId: 'run_1', created: true })
       .mockResolvedValueOnce({ ok: true, runId: 'run_2', created: true });
-    daemonTurn
-      .mockRejectedValueOnce(Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }))
-      .mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
+    daemonStreamStart.mockImplementationOnce(() => { throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }); });
+    daemonTurn.mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
 
     const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
     const controller = createVoiceExecutionTransport();
@@ -1377,7 +1400,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     });
 
     expect(daemonStart).toHaveBeenCalledTimes(2);
-    expect(daemonTurn).toHaveBeenCalledTimes(2);
+    expect(daemonTurn).toHaveBeenCalledTimes(1);
   });
 
   it('clears stale persisted daemon run metadata before retrying after RPC method not available', async () => {
@@ -1389,9 +1412,8 @@ describe('VoiceExecutionTransport (persistence)', () => {
       updatedAtMs: 1,
     };
     daemonStart.mockImplementation(async (params?: any) => ({ ok: true, runId: params?.runId ?? 'run_fresh', created: !params?.runId }));
-    daemonTurn
-      .mockRejectedValueOnce(Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }))
-      .mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
+    daemonStreamStart.mockImplementationOnce(() => { throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }); });
+    daemonTurn.mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
     daemonRunGet.mockImplementation(async (_sessionId: string, params: { runId: string }) => ({
       run: buildExecutionRunPublicState({
         runId: params.runId,

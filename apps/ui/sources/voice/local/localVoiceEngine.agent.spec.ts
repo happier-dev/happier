@@ -403,9 +403,8 @@ describe('local voice engine agent behavior', () => {
         ensureAgentRpc
             .mockResolvedValueOnce({ ok: true, runId: 'local-agent-run', created: true })
             .mockResolvedValueOnce({ ok: true, runId: 'local-agent-run', created: true });
-        readTurnRpc
-            .mockRejectedValueOnce(Object.assign(new Error('not found'), { rpcErrorCode: 'VOICE_AGENT_NOT_FOUND' }))
-            .mockResolvedValueOnce(createTurnReadReply({ assistantText: 'Recovered reply' }));
+        startTurnRpc.mockRejectedValueOnce(Object.assign(new Error('not found'), { rpcErrorCode: 'VOICE_AGENT_NOT_FOUND' }));
+        readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: 'Recovered reply' }));
 
         localVoiceSpeechTranscription.mockResolvedValueOnce('hello world');
 
@@ -414,7 +413,8 @@ describe('local voice engine agent behavior', () => {
         await toggleLocalVoiceTurn('s1');
 
         expect(ensureAgentRpc).toHaveBeenCalledTimes(2);
-        expect(readTurnRpc).toHaveBeenCalledTimes(2);
+        expect(startTurnRpc).toHaveBeenCalledTimes(2);
+        expect(readTurnRpc).toHaveBeenCalledTimes(1);
     });
 
     it('delivers automatic bounded current UI metadata through the active local agent attempt only', async () => {

@@ -783,6 +783,74 @@ describe('local voice engine local conversation binding', () => {
         }
     }, 60_000);
 
+    it('answers the first words after the computer restarted during a call and the person pressed Retry', async () => {
+        await configureAgentMode();
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: { ...voice,
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
+                handsFree: { ...config.handsFree, enabled: false },
+                stt: { ...config.stt, provider: 'device' },
+                tts: { ...config.tts, provider: 'device', autoSpeakReplies: true },
+            } } },
+        } } });
+        speechRecStart.mockImplementation(() => emitSpeechRecEvent('audiostart'));
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        expoSpeechSpeak.mockImplementation((_text, options) => { options.onStart?.(); options.onDone?.(); });
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId('local_conversation');
+        const target = { serverId: localVoiceHomeId, sessionId: 'session-1' };
+        const say = (transcript: string) => {
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 0.9 }] });
+            return lifecycle.commitInput(VOICE_AGENT_GLOBAL_SESSION_ID);
+        };
+        type RunRequest = Readonly<{ method: string; payload: Readonly<{ runId?: string; message?: string }> }>;
+        let computer: 'serving' | 'away' | 'restarted' = 'serving';
+        let lostRun: ReturnType<typeof localVoiceAgentRpc.readRetainedRun> = null;
+        const accepted: string[] = [];
+        // The computer's own answers: silence while it is away, then a process that knows the old Run only as ended.
+        sessionRpcWithServerScope.mockImplementation(async (request: RunRequest) => {
+            const { method, payload } = request;
+            if (computer === 'away') throw createRpcCallError({ error: 'socket has been disconnected', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+            if (isRunStart(method) && !payload.runId) lostRun = null;
+            if (lostRun && payload.runId === lostRun.runId) {
+                return method === SESSION_RPC_METHODS.EXECUTION_RUN_GET ? { run: lostRun }
+                    : { ok: false, error: 'Not running', errorCode: 'execution_run_not_allowed' };
+            }
+            if (payload.message) accepted.push(payload.message);
+            return await localVoiceAgentRpc.dispatch(method, payload);
+        });
+        try {
+            await lifecycle.toggle(target);
+            await say('Before the restart');
+            expect(accepted).toHaveLength(1);
+
+            computer = 'away';
+            await say('Lost with the computer').catch(() => undefined);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', errorRecoveryAction: 'retry' });
+
+            const running = localVoiceAgentRpc.readRetainedRun()!;
+            await localVoiceAgentRpc.dispatch(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: running.runId });
+            lostRun = { ...running, status: 'failed', finishedAtMs: 2 };
+            computer = 'restarted';
+            await lifecycle.toggle(target);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+
+            const spokenBefore = expoSpeechSpeak.mock.calls.length;
+            await say('After the restart');
+            expect(accepted.filter(message => message.includes('After the restart'))).toHaveLength(1);
+            expect(expoSpeechSpeak.mock.calls.slice(spokenBefore).map(([text]) => text)).toEqual(['Daemon reply']);
+            expect(localVoicePendingEnqueue.mock.calls.filter(([request]) => JSON.stringify(request).includes('After the restart')))
+                .toHaveLength(1);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+        } finally {
+            computer = 'restarted';
+            await lifecycle.dispose();
+        }
+    }, 60_000);
+
     it('keeps the typed resume failure when a same-target restart loses its RPC outcome', async () => {
         await configureAgentMode();
         const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
