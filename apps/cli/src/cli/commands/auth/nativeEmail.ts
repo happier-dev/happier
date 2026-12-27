@@ -52,6 +52,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMismatchError } from '@/server/serverProfiles';
 import { isInteractiveTerminal, promptSecretInput } from '@/terminal/prompts/promptInput';
+import { confirmSignInRemoval } from './confirmSignInRemoval';
 import { confirmKeepEncryptionKeys } from './keepEncryptionKeys';
 import { logger } from '@/ui/logger';
 import { isMachineLimitReachedError, isMachineSignInRefusedError } from '@/api/machine/machineRegistrationErrors';
@@ -613,6 +614,34 @@ async function registerMachineForEmailSignIn(credentials: StoredCredentials, ser
   });
 }
 
+/**
+ * One saved sign-in per Home: asks before a sign-in of another Account replaces a key that may exist only here.
+ * False means the person kept it. Signing in to the Account of the saved key again loses nothing.
+ */
+async function confirmReplacingSavedSignIn(input: Readonly<{
+  serverId: string;
+  /** Null: the Account doesn't exist yet. */
+  accountId: string | null;
+  args: readonly string[];
+  json: boolean;
+  signal?: AbortSignal;
+}>): Promise<boolean> {
+  const saved = await readStoredCredentialCustodyForServerId(input.serverId);
+  if (saved && input.accountId && readAccountIdFromToken(saved.token) === input.accountId) return true;
+  try {
+    return await confirmSignInRemoval({
+      serverIds: [input.serverId],
+      yes: input.args.includes('--yes'),
+      json: input.json,
+      question: 'Continue and delete the recovery key from this computer?',
+      signal: input.signal,
+    });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'invalid_arguments') throw new NativeEmailCommandError('invalid_arguments', error.message);
+    throw error;
+  }
+}
+
 async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_email_login';
   const jsonRequested = wantsJson(args);
@@ -620,9 +649,9 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
     args = await applyServerSelectionFromArgs(args);
     signal?.throwIfAborted();
     assertCommandArguments(args, {
-      usage: 'Usage: happier auth email login --email <email> --password <password> [--invitation-token <token>] [--json]',
+      usage: 'Usage: happier auth email login --email <email> --password <password> [--invitation-token <token>] [--yes] [--json]',
       startIndex: 0,
-      booleanFlags: ['--json'],
+      booleanFlags: ['--json', '--yes'],
       valueFlags: ['--email', '--password', '--invitation-token'],
       maxPositionals: 0,
     });
@@ -676,6 +705,9 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         secret = envelope.v === 2 ? await openRotatedNativeEmailPasswordEnvelope(envelope, keys.wrapKey)
           : openNativeEmailPasswordEnvelope(envelope, keys.wrapKey);
         keys.wrapKey.fill(0);
+        if (!await confirmReplacingSavedSignIn({
+          serverId: captured.serverId, accountId: unlocked.expectedAccountId, args, json: jsonRequested, signal,
+        })) return;
         const token = await redeemNativePasswordChallenge({
           captured,
           credentialKind: 'account',
@@ -733,6 +765,15 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
     // Plain login issues the existing token-only credential; no recovery
     // secret or content key is fabricated for a keyless Account.
     const accountId = readAccountIdFromToken(token);
+    let replacing = false;
+    try {
+      replacing = await confirmReplacingSavedSignIn({ serverId: captured.serverId, accountId, args, json: jsonRequested, signal });
+    } finally {
+      if (!replacing && !await signOutUnusedSignIn(captured.serverApiUrl, token)) {
+        console.error('Could not confirm sign-out of the incomplete email sign-in.');
+      }
+    }
+    if (!replacing) return;
     // Captured continuation: exact Home identity plus the optional bounded
     // invitation reference survive into the stored result. Invitation
     // consumption stays with the Lane 01 owner; login never mints membership.
@@ -808,9 +849,9 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     signal?.throwIfAborted();
     assertCommandArguments(args, {
       usage:
-        'Usage: happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--invitation-token <token>] [--accept-terms] [--json]',
+        'Usage: happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--invitation-token <token>] [--accept-terms] [--yes] [--json]',
       startIndex: 0,
-      booleanFlags: ['--json', '--accept-terms'],
+      booleanFlags: ['--json', '--accept-terms', '--yes'],
       valueFlags: ['--email', '--mode', '--password', '--verification-token', '--invitation-token'],
       maxPositionals: 0,
     });
@@ -854,6 +895,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     if (isHappierCloudServerUrl(captured.serverUrl) && !cloudTermsAcceptance) {
       throw new NativeEmailCommandError('terms_acceptance_required');
     }
+    if (!await confirmReplacingSavedSignIn({ serverId: captured.serverId, accountId: null, args, json: jsonRequested, signal })) return;
     const password = await readSecretFlagOrPrompt(args, '--password', 'Choose a password: ', wantsJson(args));
     assertNewPasswordAccepted(password);
     // Strict must-create provision: the shared Account-insert owner never
@@ -1189,9 +1231,9 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     if (subcommand === 'login') args = await applyServerSelectionFromArgs(args);
     const rest = subcommand === 'login' ? args.slice(1) : args;
     assertCommandArguments(rest, {
-      usage: 'Usage: happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--keep-encryption-keys] [--json]',
+      usage: 'Usage: happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--keep-encryption-keys] [--yes] [--json]',
       startIndex: 0,
-      booleanFlags: ['--json', '--force', '--keep-machine-id', '--keep-encryption-keys'],
+      booleanFlags: ['--json', '--force', '--keep-machine-id', '--keep-encryption-keys', '--yes'],
       valueFlags: ['--key'],
       maxPositionals: 0,
     });
@@ -1294,6 +1336,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         }
         const accountId = readAccountIdFromToken(token);
         if (parsed.locator && !accountId) throw new NativeEmailCommandError('authentication_failed');
+        if (!await confirmReplacingSavedSignIn({ serverId, accountId, args: rest, json: jsonRequested, signal })) return;
         let plain = false;
         let needsMachineConfirmation = false;
         if (accountId) {

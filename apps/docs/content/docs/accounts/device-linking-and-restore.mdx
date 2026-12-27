@@ -160,7 +160,7 @@ In unreleased 0.3, setting up this computer from the app, or approving a request
 
 In unreleased 0.3, `happier auth login`, with or without `--force`, keeps this computer's Machine when you approve it from the same Account, so its Sessions and schedules continue. This also works after **Sign out everywhere** and on a computer that comes from 0.2. The Home signs out the Machine's previous sign-in; your other devices stay signed in. Approving from another Account, or signing in again after the Machine was removed, creates a new Machine. To add this computer as a new Machine on purpose, run `happier auth logout`, then `happier auth login`.
 
-In unreleased 0.3, `happier auth login` asks before it deletes a saved sign-in whose recovery key may be the only copy, and names the file to copy the key from. This applies with `--force` and when the Home no longer accepts the saved sign-in. Without a terminal it stops and removes nothing; add `--yes` to continue anyway.
+In unreleased 0.3, `happier auth login` asks before it deletes a saved sign-in whose recovery key may be the only copy, and names the file to copy the key from. This applies with `--force`, when the Home no longer accepts the saved sign-in, and when you sign in to another Account with a password or recovery key or create one with `happier auth email provision`. Without a terminal it stops and removes nothing; add `--yes` to continue anyway.
 
 In unreleased 0.3, a terminal upgrading with its retained installation key can recover access to its own Machine when it reconnects. If the Home cannot verify the retained installation, use the same-Account re-pair flow.
 

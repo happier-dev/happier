@@ -46,6 +46,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import * as terminal from '@/terminal/prompts/promptInput';
+import { prepareNativeEmailPasswordCredential } from '@/auth/nativeEmailPasswordCrypto';
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
 import { handleAuthCommand } from './auth';
 import { logger } from '@/ui/logger';
@@ -944,6 +945,80 @@ describe('native email and recovery CLI commands', () => {
       restore();
       await app.close();
     }
+  });
+
+  describe('when this computer holds the possibly only recovery key of another Account', () => {
+    const tokenOf = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub, tokenEpoch: 0, nonce: 'saved',
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const flows = ['encrypted password', 'plain password', 'recovery key', 'new Account'] as const;
+
+    it.each([
+      ...flows.flatMap(flow => (['decline', 'json', 'yes'] as const).map(interaction => ({ flow, interaction, saved: 'account-other' }))),
+      ...flows.filter(flow => flow !== 'new Account').map(flow => ({ flow, interaction: 'none' as const, saved: 'account-1' })),
+    ])('$flow, saved $saved, $interaction', async ({ flow, interaction, saved }) => {
+      const app = fastify();
+      const secret = new Uint8Array(32).fill(7);
+      const password = 'private-password';
+      const mode = flow === 'plain password' || flow === 'new Account' ? 'plain' : 'e2ee';
+      const { envelope } = await prepareNativeEmailPasswordCredential({ password, secret });
+      const challenge = { challengeId: 'sign-in-challenge', nonce: 'sign-in-nonce',
+        issuedAt: '2026-10-11T12:00:00Z', expiresAt: '2026-10-11T13:00:00Z',
+        audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' } };
+      const calls = { machines: 0, created: 0, signedIn: 0, signedOut: 0 };
+      app.addHook('onRequest', async request => {
+        if (request.method === 'POST' && request.url === '/v1/machines') calls.machines++;
+      });
+      const signIn = () => { calls.signedIn++; return terminalBearer; };
+      app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kdf: envelope.kdf,
+        kind: flow === 'encrypted password' ? 'e2ee_password_unlock' : 'password_sign_in' }));
+      app.post('/v1/auth/email/unlock', async () => ({ envelope, expectedAccountId: 'account-1', challenge }));
+      app.post('/v1/auth/email/login', async () => ({ token: signIn() }));
+      app.post('/v1/auth/challenge', async () => challenge);
+      app.post('/v1/auth', async () => ({ success: true, token: signIn() }));
+      app.post('/v1/auth/email/provision', async () => { calls.created++; return { accountId: 'account-1', teamId: null, token: terminalBearer }; });
+      app.post(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, async () => { calls.signedOut++; return { status: 'signed_out' }; });
+      const currentness = mode === 'plain' ? createAccountEncryptionCurrentnessFixture({ mode })
+        : await createAccountSealCurrentnessFixture({ token: terminalBearer, encryption: { type: 'legacy', secret } }, 'srv_home');
+      app.get('/v1/account/encryption/currentness', async () => currentness);
+      const restore = installNativeAuthTransport(app, mode);
+      const savedToken = tokenOf(saved);
+      await writeCredentialsLegacy({ token: savedToken, secret: saved === 'account-1' ? secret : new Uint8Array(32).fill(5) });
+      if (flow === 'plain password') await writeAccountE2eeCustodyForServerId(configuration.activeServerId, savedToken, 'historical');
+      const savedFile = await readFile(configuration.privateKeyFile, 'utf8');
+      vi.spyOn(terminal, 'isInteractiveTerminal').mockReturnValue(true);
+      const prompt = vi.spyOn(terminal, 'promptInput').mockResolvedValue('');
+      const output = captureConsoleText();
+      try {
+        await handleAuthCommand([
+          ...(flow === 'recovery key' ? ['recovery-key', 'login', '--key', formatRecoveryKey(secret)]
+            : ['email', flow === 'new Account' ? 'provision' : 'login', '--email', 'person@example.test', '--password', password]),
+          ...(flow === 'new Account' ? ['--verification-token', 'V'.repeat(43)] : []),
+          ...(interaction === 'json' ? ['--json'] : interaction === 'yes' ? ['--yes'] : []),
+        ]);
+        if (interaction === 'yes' || interaction === 'none') {
+          expect(prompt).not.toHaveBeenCalled();
+          expect(await readStoredCredentials(), output.text()).toMatchObject({ token: terminalBearer });
+          expect(calls.machines).toBe(1);
+          return;
+        }
+        expect(await readFile(configuration.privateKeyFile, 'utf8')).toBe(savedFile);
+        expect(calls).toMatchObject({ machines: 0, created: 0 });
+        // A sign-in the Home already issued is ended again.
+        expect(calls.signedOut).toBe(calls.signedIn);
+        if (interaction === 'decline') {
+          expect(prompt).toHaveBeenCalledOnce();
+          expect(output.text()).toContain(configuration.privateKeyFile);
+        } else {
+          expect(prompt).not.toHaveBeenCalled();
+          expect(JSON.parse(output.lines.find(line => line.startsWith('{')) ?? '')).toMatchObject({ ok: false,
+            error: { code: 'invalid_arguments', message: expect.stringContaining('--yes') } });
+        }
+      } finally {
+        output.restore();
+        restore();
+        await app.close();
+      }
+    });
   });
 
   it('creates no encrypted Account when the challenge hides the address this Home reports', async () => {
