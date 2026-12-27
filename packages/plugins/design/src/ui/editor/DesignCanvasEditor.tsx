@@ -574,7 +574,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const live = !props.frozenPreview;
   const canEditWork = live && props.canEdit !== false;
   const collaboration = live && props.collaboration !== false;
-  const { openLinkReview } = useContext(DesignDiscussionDemand) ?? {};
+  const { openLinkReview, counted = true, resolvedCounted = true } = useContext(DesignDiscussionDemand) ?? {};
   const showComments = live && (collaboration || Boolean(openLinkReview));
   const editorScope = useRef<HTMLDivElement>(null);
   const agent = live ? (props.agent ?? null) : null;
@@ -1922,7 +1922,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           // Top bar above; quick bar and pill below, or a sheet over the lower part of the screen.
           insets={{ left: 0, right: 0, top: strokes.length ? 110 : 150, bottom: !strokes.length ? 170 : quickBar ? 268 : 212 }}
           reveal={lastStroke ? strokeBounds(lastStroke) : undefined}
-          sheetCover={sheet === 'viewports' ? 0.56 : sheet || threadOpen || inserting ? 0.74 : 0}
+          sheetCover={sheet === 'viewports' || sheet === 'comments' ? 0.56 : sheet || threadOpen || inserting ? 0.74 : 0}
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
         >
           {markupLayer}
@@ -1988,8 +1988,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         </DesignSheet> : null}
         {threadOpen ? <DesignSheet label={say('plugins.design.ui.commentThread', 'Comment thread')} title={openedThread ? say('plugins.design.ui.commentsOn', 'Comments on {place}', { place: threadLayer }) : say('plugins.design.ui.feedbackOn2', 'Feedback on {place}', { place: threadLayer })} detent="fit"
           onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
-        {sheet === 'comments' ? <DesignSheet label={say('plugins.design.ui.comments', 'Comments')} title={say('plugins.design.ui.comments', 'Comments')} detent="large" onClose={() => setSheet(null)}>
-          <DesignCommentsList threads={comments} onOpen={(threadId) => { setSheet(null); openListedThread(threadId); }} />
+        {sheet === 'comments' ? <DesignSheet label={say('plugins.design.ui.comments', 'Comments')} title={say('plugins.design.ui.comments', 'Comments')}
+          {...(counted && resolvedCounted ? { count: comments.length } : {})} detent="medium" onClose={() => setSheet(null)}>
+          <DesignCommentsList touch threads={comments} onOpen={(threadId) => { setSheet(null); openListedThread(threadId); }} />
         </DesignSheet> : null}
         {sheet === 'layers' ? <DesignSheet label={say('plugins.design.ui.layers', 'Layers')} detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
         {sheet === 'inspector' ? <DesignSheet label={say('plugins.design.ui.inspector', 'Inspector')} detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}

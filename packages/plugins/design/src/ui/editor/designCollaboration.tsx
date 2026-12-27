@@ -247,7 +247,12 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
     );
 }
 
-export function DesignCommentsList(props: { threads: readonly DesignCommentThread[]; onOpen: (threadId: string) => void }) {
+export function DesignCommentsList(props: {
+    threads: readonly DesignCommentThread[];
+    onOpen: (threadId: string) => void;
+    /** On a phone there is no key to press and nothing to click. */
+    touch?: boolean;
+}) {
     const demand = useContext(DesignDiscussionDemand);
     const openLinkReview = demand?.openLinkReview;
     useEffect(() => { openLinkReview?.(); }, [openLinkReview]);
@@ -267,12 +272,11 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
         const total = props.threads.filter(thread => thread.resolved === ofResolved).length;
         return total ? <em> {total}</em> : null;
     };
+    const noComments = openLinkReview || props.touch ? say('plugins.design.ui.noCommentsYet', 'No comments yet.')
+        : say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.');
     const previousReviews = demand?.previousLinkReviews;
     const hasPreviousReviews = Boolean(previousReviews && (previousReviews.entries.length > 0 || previousReviews.hasMore || previousReviews.loading || previousReviews.error));
-    if (!demand?.selectState && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">
-        {openLinkReview ? say('plugins.design.ui.noCommentsYet', 'No comments yet.')
-            : say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.')}
-    </div>;
+    if (!demand?.selectState && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">{noComments}</div>;
     let pinned = 0;
     return (
         <div className="dce-cms" role="list">
@@ -282,7 +286,7 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
             </div> : null}
             {demand?.loading ? <div role="status" className="dce-empty">{say('plugins.design.ui.loadingDiscussions', 'Loading discussions…')}</div> : demand?.error ? <div role="alert" className="dce-empty">{demand.error}<button type="button" className="dce-btn ghost" aria-label={say('plugins.design.ui.retryDiscussions', 'Retry discussions')} onClick={demand.retry}>{say('plugins.design.ui.retry', 'Retry')}</button></div> : null}
             {!demand?.loading && !demand?.error && !demand?.locked && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews
-                ? <div className="dce-empty">{resolved ? say('plugins.design.ui.noResolvedDiscussions', 'No resolved discussions.') : say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.')}</div> : null}
+                ? <div className="dce-empty">{resolved ? say('plugins.design.ui.noResolvedDiscussions', 'No resolved discussions.') : noComments}</div> : null}
             {open.map((thread) => row(thread, thread.unpinned || resolved ? null : ++pinned))}
             {demand?.locked && !demand.loading ? <div className="dce-empty">{say('plugins.design.ui.someEarlierCommentsCantBe', 'Some earlier comments can’t be read here.')}</div> : null}
             {demand?.loadMore ? <button type="button" className="dce-btn ghost" onClick={demand.loadMore}>{say('plugins.design.ui.loadMoreComments', 'Load more comments')}</button> : null}

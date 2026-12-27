@@ -360,6 +360,8 @@ export function useDesignSheetOpener(covered: boolean) {
 export function DesignSheet(props: {
   label: string;
   title?: string;
+  /** How many the sheet lists, beside its title; absent while that isn't known. */
+  count?: number;
   /** fit: the sheet hugs its content up to the large height (a comment thread); medium and large are fixed. */
   detent: 'fit' | 'medium' | 'large';
   children: ReactNode;
@@ -400,6 +402,7 @@ export function DesignSheet(props: {
       <div className="sbody">
         {props.title ? <div className="dce-sheethead">
           <h2 id={titleId}>{props.title}</h2>
+          {props.count ? <em>{props.count}</em> : null}
           {props.onClose ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={props.onClose}><DesignIcon name="x" /></button> : null}
         </div> : null}
         {props.children}
@@ -1325,6 +1328,8 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-sheethead :is(b,h2){flex:1;font-size:17px;line-height:22px;font-weight:var(--dce-semi)}
 .dce-sheethead h2{margin:0;min-width:0;overflow-wrap:anywhere}
 .dce-sheethead:has(h2){height:auto;min-height:40px}
+.dce-sheethead:has(em) h2{flex:0 1 auto}
+.dce-sheethead em{margin-right:auto;font-style:normal;font-size:var(--dce-label-size);font-variant-numeric:tabular-nums;color:var(--dce-text3)}
 .dce-pagepick{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:16px;background:var(--dce-field);font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
 .dce-pagepick svg{color:var(--dce-text3)}
 /* 30 pt visual rows; the chevron and the eye extend an invisible 44 × 44 target past the row */

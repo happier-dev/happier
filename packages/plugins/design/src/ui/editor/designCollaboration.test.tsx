@@ -162,6 +162,30 @@ describe('Design collaboration', () => {
         expect(editor.container.querySelector('.dce-sheet[role=dialog]')).toBeNull();
     });
 
+    it('lists comments on a phone over the lower part of the art, with their total and no keyboard advice', async () => {
+        const work = createPricingWork();
+        const thread = (id: string, resolved: boolean): DesignCommentThread => ({ id, frameId: 'pricing-page', nodeId: layerIdByName(work, 'pricing-page', 'Start a Team'),
+            where: 'Start a Team', resolved, parent: null,
+            messages: [{ id: `${id}-1`, author: { name: 'Ana', initials: 'A', color: '#888888', agent: false }, at: 'now', text: 'Looks good.' }] });
+        const open = async (props: Partial<DesignCanvasEditorProps>, demand?: ContextType<typeof DesignDiscussionDemand>) => {
+            const editor = await mount({ work, chrome: 'touch', initialSelection: null, onComment: vi.fn(async () => ({ accepted: true })), ...props }, demand);
+            onTestFinished(editor.unmount);
+            await act(async () => editor.button('More')!.click());
+            const entry = [...editor.container.querySelectorAll('button')].find(candidate => candidate.textContent === 'Comments')!;
+            await act(async () => entry.click());
+            return editor.container.querySelector('.dce-sheet[role=dialog]')!;
+        };
+        const listed = await open({ comments: [thread('a', false), thread('b', false), thread('c', true)] });
+        expect(listed.classList.contains('medium')).toBe(true);
+        expect(listed.querySelector('.dce-sheethead')?.textContent).toBe('Comments3');
+        expect(listed.querySelector('h2')?.textContent).toBe('Comments');
+        // The resolved comments weren't read, so their total isn't known.
+        const partly = await open({ comments: [thread('a', false)] }, { openThread: () => undefined, counted: true, resolvedCounted: false });
+        expect(partly.querySelector('.dce-sheethead')?.textContent).toBe('Comments');
+        const empty = await open({ comments: [] });
+        expect(empty.querySelector('.dce-empty')?.textContent).toBe('No comments yet.');
+    });
+
     it('keeps Tell in the device draft until Clear after both refusal and delivery', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
