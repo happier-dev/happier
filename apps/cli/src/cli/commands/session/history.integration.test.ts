@@ -33,6 +33,7 @@ describe('happier session history (integration)', () => {
   let followCursors: string[];
   let transcriptSocket: SocketServer;
   let finishStreamedRow: (() => void) | null;
+  let loseStreamedAnswerHost: (() => void) | null;
   let streamedFollow: boolean;
   let streamedRowWasRead: boolean;
   let streamedExactReads: number;
@@ -44,6 +45,7 @@ describe('happier session history (integration)', () => {
     followOutage = null;
     followCursors = [];
     finishStreamedRow = null;
+    loseStreamedAnswerHost = null;
     streamedFollow = false;
     streamedRowWasRead = false;
     streamedExactReads = 0;
@@ -195,11 +197,19 @@ describe('happier session history (integration)', () => {
     });
 
     let segmentComplete = false;
+    const hostLostIssue = {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error',
+      code: 'session_host_lost', occurredAt: 8,
+    };
+    const acceptedTurn = {
+      v: 1, turnId: 'native-turn-1', startedAt: 5, transcriptAnchors: { startUserMessageSeq: 5, userMessageSeqs: [5] },
+    };
+    let hostLost = false;
     const streamedRow = () => ({
       id: 'streamed-answer', localId: 'segment-6', seq: 6, createdAt: 6, updatedAt: segmentComplete ? 7 : 6,
       content: { t: 'encrypted' as const, c: encodeBase64Session(encryptWithDataKey({
         role: 'agent',
-        content: { type: 'text', text: segmentComplete ? 'First piece and the complete answer' : 'First piece' },
+        content: { type: 'text', text: segmentComplete ? 'First piece and the complete answer' : 'GUESTBED piece one.' },
         meta: { happierStreamSegmentV1: {
           v: 1, segmentKind: 'assistant', segmentLocalId: 'segment-6',
           segmentState: segmentComplete ? 'complete' : 'streaming',
@@ -211,6 +221,14 @@ describe('happier session history (integration)', () => {
       transcriptSocket.emit('update', UpdateContainerSchema.parse({
         id: 'streamed-answer-revision', seq: 1, createdAt: 7,
         body: { t: 'message-updated', sid: sessionId, delivery: 'full', message: streamedRow() },
+      }));
+    };
+    loseStreamedAnswerHost = () => {
+      hostLost = true;
+      transcriptSocket.emit('update', UpdateContainerSchema.parse({
+        id: 'streamed-answer-host-exit', seq: 2, createdAt: 8,
+        body: { t: 'update-session', id: sessionId, active: false, latestTurnId: acceptedTurn.turnId,
+          latestTurnStatus: 'failed', latestTurnStatusObservedAt: 8, lastRuntimeIssue: hostLostIssue },
       }));
     };
     server = createServer((req, res) => {
@@ -276,6 +294,14 @@ describe('happier session history (integration)', () => {
               : sessionRow,
           }),
         );
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === `/v1/sessions/${sessionId}/turns` && streamedFollow) {
+        const turn = hostLost
+          ? { ...acceptedTurn, status: 'failed', updatedAt: 8, terminalAt: 8, lastRuntimeIssue: hostLostIssue }
+          : { ...acceptedTurn, status: 'in_progress', updatedAt: 5 };
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ v: 1, sessionId, updatedAt: turn.updatedAt, turns: [turn] }));
         return;
       }
 
@@ -400,7 +426,9 @@ describe('happier session history (integration)', () => {
     reloadConfiguration();
   });
 
-  it.each(['compact', 'jsonl'] as const)('prints one settled streamed answer in %s follow output', async (format) => {
+  it.each([
+    ['compact', 'completed'], ['jsonl', 'completed'], ['compact', 'host lost'], ['jsonl', 'host lost'],
+  ] as const)('prints one %s streamed answer when the turn is %s', async (format, outcome) => {
     streamedFollow = true;
     const { handleSessionCommand } = await import('./index');
     const controller = new AbortController();
@@ -423,14 +451,21 @@ describe('happier session history (integration)', () => {
       expect([...output.logs]).toEqual([]);
       // Wait until the observer's initial catch-up has already read the partial row.
       await expect.poll(() => streamedExactReads, { timeout: 5_000 }).toBe(1);
-      finishStreamedRow?.();
-      await expect.poll(() => streamedExactReads, { timeout: 3_000 }).toBe(2);
-      await expect.poll(() => output.logs.filter(line => line.includes('First piece and the complete answer'))).toHaveLength(1);
+      const expectedText = outcome === 'completed' ? 'First piece and the complete answer' : 'GUESTBED piece one.';
+      if (outcome === 'completed') finishStreamedRow?.();
+      else loseStreamedAnswerHost?.();
+      await expect.poll(() => output.logs.filter(line => line.includes(expectedText)), { timeout: 3_000 }).toHaveLength(1);
+      if (outcome === 'host lost') {
+        await expect.poll(() => output.logs.filter(line => line.includes('the session stopped unexpectedly'))).toHaveLength(1);
+        expect(output.logs.at(0)).toContain(expectedText);
+        expect(output.logs.at(1)).toContain('the session stopped unexpectedly');
+        if (format === 'jsonl') expect(JSON.parse(output.logs[1]!)).toMatchObject({ runtimeIssueV1: { code: 'session_host_lost' } });
+      }
       controller.abort();
       await follow;
-      expect(output.logs.filter(line => line.includes('First piece'))).toHaveLength(1);
+      expect(output.logs.filter(line => line.includes(expectedText))).toHaveLength(1);
       if (format === 'jsonl') expect(JSON.parse(output.logs[0]!)).toMatchObject({
-        seq: 6, text: 'First piece and the complete answer',
+        seq: 6, text: expectedText,
       });
     } finally {
       controller.abort();

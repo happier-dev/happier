@@ -22,28 +22,34 @@ export function insertCutOffAnswerItems(params: Readonly<{
   pageEndSeqExclusive?: number;
   includeRaw: boolean;
 }>): readonly SemanticTranscriptItem[] {
-  const startSeqs = params.turns.map(readTurnStartSeq);
   const items = [...params.items];
-  params.turns.forEach((turn, index) => {
+  for (const { nextStartSeq, contains, marker } of projectCutOffAnswers(params.turns, params.includeRaw)) {
+    if (params.pageEndSeqExclusive !== undefined && params.pageEndSeqExclusive < nextStartSeq) continue;
+    const last = items.findLastIndex(({ seq }) => contains(seq));
+    if (last >= 0) items.splice(last + 1, 0, marker);
+  }
+  return items;
+}
+
+export function projectCutOffAnswers(turns: readonly SessionTurnV1[], includeRaw: boolean) {
+  const startSeqs = turns.map(readTurnStartSeq);
+  return turns.flatMap((turn, index) => {
     const startSeq = startSeqs[index];
-    if (turn.lastRuntimeIssue?.code !== SESSION_HOST_LOST_TURN_ISSUE_CODE || startSeq === undefined) return;
+    if (turn.lastRuntimeIssue?.code !== SESSION_HOST_LOST_TURN_ISSUE_CODE || startSeq === undefined) return [];
     const nextStartSeq = Math.min(...startSeqs.filter((seq): seq is number => seq !== undefined && seq > startSeq));
-    if (params.pageEndSeqExclusive !== undefined && params.pageEndSeqExclusive < nextStartSeq) return;
-    const last = items.findLastIndex(({ seq }) => seq !== undefined && seq >= startSeq && seq < nextStartSeq);
-    if (last < 0) return;
-    items.splice(last + 1, 0, {
+    const marker: SemanticTranscriptItem = {
       id: `turn-cut-off:${turn.turnId}`,
       createdAt: turn.terminalAt ?? turn.updatedAt,
       semanticRole: 'event',
       role: 'event',
       kind: 'text',
       text: CUT_OFF_ANSWER_TEXT,
-      ...(params.includeRaw ? { raw: {
+      ...(includeRaw ? { raw: {
         role: 'event',
         content: { type: 'text', text: CUT_OFF_ANSWER_TEXT },
         meta: { source: 'runtime', runtimeIssueV1: turn.lastRuntimeIssue },
       } } : {}),
-    });
+    };
+    return [{ nextStartSeq, contains: (seq: number | undefined) => seq !== undefined && seq >= startSeq && seq < nextStartSeq, marker }];
   });
-  return items;
 }

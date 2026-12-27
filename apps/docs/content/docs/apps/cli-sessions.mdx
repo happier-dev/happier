@@ -434,10 +434,12 @@ hdev history <session-id-or-prefix-or-tag> --format raw --include-meta --include
 Use `--follow` for a human-readable live tail, or `--follow --jsonl` to consume
 the history stream from another program. When signed in and following
 Home-stored history directly, both forms print a streamed answer once, when
-the row finishes. An interrupted answer prints the text that was saved. Each
-JSONL history row has its stored sequence number, which can be lower than a row
-already printed if the answer finished later. A follow routed through a machine
-with `--machine-id` or an API token uses that machine's transcript feed.
+the row finishes. An interrupted answer prints the text that was saved. If the
+Session process dies, the saved text and cut-off reason appear when the Home
+records that turn as ended. Stored rows in JSONL carry their sequence number.
+An answer that finishes later can have a lower sequence number than a row
+already printed. A follow routed through a machine with `--machine-id` or an API
+token uses that machine's transcript feed.
 
 History keeps following while Home is unreachable and resumes automatically
 when it returns. The waiting and recovery notices go to stderr, so stdout

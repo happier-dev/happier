@@ -14,6 +14,8 @@ import { createSessionTranscriptStoredContentUnavailableError } from './sessionT
 import { openSessionMessageContent, SessionStoredContentError, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readRecord, normalizeBoundedInt, type SessionTranscriptActionItem } from './sessionTranscriptActionInput';
 import { fetchEncryptedTranscriptMessagesPage, type RawTranscriptRow } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { projectCutOffAnswers } from '@/session/services/transcript/cutOffAnswerItems';
+import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import {
     createTranscriptHistoryNormalizationSequenceState,
     extractCompactRow,
@@ -37,7 +39,8 @@ type ObserveChanges = NonNullable<FileBackedTranscriptSessionStore['observeChang
 
 // The command owns this projection across its finite reads. The transcript
 // cursor advances through stored rows, while unfinished rows remain eligible
-// for an exact read when their existing revision notification arrives.
+// for an exact read on a revision or a recorded end. A lost connection alone
+// cannot settle them: the same turn can still resume on its computer.
 export function createSettledTranscriptHistoryFollow() {
     const pending = new Set<string>();
     const revised = new Set<string>();
@@ -50,6 +53,7 @@ export function createSettledTranscriptHistoryFollow() {
             items: readonly HistoryFollowItem[],
             observe: ObserveChanges,
             readRow: (id: string) => Promise<HistoryFollowItem | null>,
+            readCutOffAnswers: () => Promise<ReturnType<typeof projectCutOffAnswers>>,
         ): Promise<readonly SessionTranscriptActionItem[]> {
             if (observationFailed) {
                 const { error } = observationFailed;
@@ -59,7 +63,8 @@ export function createSettledTranscriptHistoryFollow() {
                 await failedObservation?.dispose().catch(() => undefined);
                 throw error;
             }
-            const refresh = refreshPending;
+            const refresh = refreshPending || (observation !== undefined
+                && items.some(({ deferredHistoryId }) => deferredHistoryId && !pending.has(deferredHistoryId)));
             const hints = [...revised];
             refreshPending = false;
             revised.clear();
@@ -71,11 +76,29 @@ export function createSettledTranscriptHistoryFollow() {
             }
             const updated = refresh ? nextPending : hints.filter(id => nextPending.has(id));
             try {
+                const unfinished: { id: string; row: SessionTranscriptActionItem }[] = [];
                 for (const id of updated) {
                     const row = await readRow(id);
-                    if (row?.deferredHistoryId) continue;
+                    if (row?.deferredHistoryId) {
+                        const { deferredHistoryId, ...item } = row;
+                        unfinished.push({ id: deferredHistoryId, row: item });
+                        continue;
+                    }
                     nextPending.delete(id);
                     if (row) settled.push(row);
+                }
+                if (refresh && unfinished.length) {
+                    // A host that died cannot revise its last segment. The same
+                    // recorded Turn that explains it in snapshot history settles it here.
+                    for (const { contains, marker } of await readCutOffAnswers()) {
+                        const rows = unfinished.filter(({ row }) => contains(row.seq));
+                        if (!rows.length) continue;
+                        for (const { id, row } of rows) {
+                            nextPending.delete(id);
+                            settled.push(row);
+                        }
+                        settled.push(marker);
+                    }
                 }
             } catch (error) {
                 refreshPending ||= refresh;
@@ -87,7 +110,7 @@ export function createSettledTranscriptHistoryFollow() {
             if (pending.size && !observation) {
                 observation = observe((change) => {
                     if (change.kind === 'revision') revised.add(change.messageId);
-                    if (change.kind === 'reset') refreshPending = true;
+                    if (change.kind === 'reset' || change.kind === 'session') refreshPending = true;
                 }, (error) => { observationFailed = { error }; });
                 // A row may settle between its first read and socket readiness.
                 void observation.ready.then(() => { refreshPending = true; }, () => undefined);
@@ -292,6 +315,11 @@ export function createServerBackedSessionTranscriptStore(
                             ...(signal ? { signal } : {}),
                         });
                         return rowsToTranscriptItems(exact.messages, true)[0] ?? null;
+                    }, async () => {
+                        const projection = await fetchSessionTurnsProjection({
+                            token: params.token, sessionId: params.sessionId, ...(signal ? { signal } : {}),
+                        });
+                        return projectCutOffAnswers(projection?.turns ?? [], true);
                     })
                     : limited.items,
                 nextCursor: limited.truncated
