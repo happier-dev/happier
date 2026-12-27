@@ -24,7 +24,7 @@ describe('Claude External Sessions takeover launch derivation', () => {
         if (!validated.ok) throw new Error(validated.error);
         const plan = resolveClaudeExternalSessionTakeoverPlan({
             remoteSessionId: 'native-session', source: validated.source,
-            linkData: { projectId: 'project-1' }, linkedDirectory: '/project',
+            linkData: { projectId: 'project-1' },
         });
 
         expect(plan?.environmentVariables).toEqual(selection === 'unset' ? {} : { CLAUDE_CONFIG_DIR: configDir });
@@ -39,7 +39,6 @@ describe('Claude External Sessions takeover launch derivation', () => {
                 projectId: 'project-1',
             },
             linkData: { projectId: 'project-1' },
-            linkedDirectory: ' /repo/project ',
         });
 
         // The launch plan carries no cwd authority: the host enforces the
@@ -67,7 +66,6 @@ describe('Claude External Sessions takeover launch derivation', () => {
                 projectId: 'project-1',
             },
             linkData: { projectId: 'project-2' },
-            linkedDirectory: '/repo/project',
         })).toBeNull();
     });
 
@@ -98,7 +96,7 @@ describe('Claude External Sessions takeover launch derivation', () => {
         ]);
     });
 
-    it('distinguishes invalid fresh identity from an unavailable linked directory', async () => {
+    it('uses the admitted identity when the link has no directory hint', async () => {
         const base = {
             signal: new AbortController().signal,
             deadlineAtMs: Date.now() + 15_000,
@@ -118,7 +116,6 @@ describe('Claude External Sessions takeover launch derivation', () => {
             claudeExternalSessionTakeoverContribution.resolveLaunch({
                 ...base,
                 linkData: { projectId: 'project-stale' },
-                linkedDirectory: '/repo/project',
             }),
         )).resolves.toEqual({ ok: false, code: 'source_invalid' });
         await expect(Promise.resolve(
@@ -126,6 +123,9 @@ describe('Claude External Sessions takeover launch derivation', () => {
                 ...base,
                 linkData: { projectId: 'project-1' },
             }),
-        )).resolves.toEqual({ ok: false, code: 'unavailable' });
+        )).resolves.toMatchObject({
+            ok: true,
+            value: { applyConnectedAccountDefaults: true },
+        });
     });
 });

@@ -251,3 +251,79 @@ describe('continuing a conversation begun outside Happier', () => {
     expect(kept(sessionId)).toEqual(originalHomeTranscript);
   }, 1_800_000);
 });
+
+it('imports a stopped Claude conversation linked without a directory hint and delivers the first composer message', async () => {
+  const testDir = run.testDir('claude-persisted-encrypted');
+  const project = join(testDir, 'project');
+  await mkdir(project, { recursive: true });
+  await mkdir(join(testDir, 'agent'), { recursive: true });
+  const agent = await agents.claude(join(testDir, 'agent'), project);
+  const { remoteSessionId, source } = agent;
+  const home = await startProjectDaemonFixture({
+    testDir,
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+    },
+  });
+  try {
+    const account = await home.createAccount('owner');
+    const machine = await home.enrollDaemon(account, { workspaceDir: project, env: agent.env });
+    const machineId = machine.target.machineId;
+    const rpc = createCliMachineRpcClient({ credentials: account.credentials, serverUrl: home.server.baseUrl });
+    const call = (method: string, payload: unknown) => rpc.call(`${machineId}:${method}`, payload, 600_000);
+
+    const opened = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE, {
+      machineId, agentId: 'claude', remoteSessionId, source,
+    });
+    expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { ok: true, created: true, sessionId: expect.any(String) } });
+    const sessionId = (opened as { result: { sessionId: string } }).result.sessionId;
+    const metadata = await account.readSessionMetadata(sessionId);
+    expect(metadata.path).toBe('');
+    const linked = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+    if (!linked?.qualifiedIdentity) throw new Error('Expected the daemon to create a qualified link');
+    const status = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET, {
+      machineId, sessionId, agentId: 'claude', remoteSessionId, source: linked.source,
+    });
+    expect(status, JSON.stringify(status)).toMatchObject({
+      ok: true, result: { machineOnline: true, runnerActive: false, canTakeOverPersist: true },
+    });
+
+    // Confirm Import and take over before the composer submits its draft.
+    const draft = 'ASKED_IN_APP';
+    const started = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START, { request: {
+      v: 1, idempotencyKey: randomUUID(), sessionId,
+      source: { machineId, remoteSessionId, qualifiedIdentity: linked.qualifiedIdentity, linkGeneration: String(linked.linkedAtMs) },
+      plan: 'takeover', targetStorageMode: 'persisted', targetDirectory: project, targetRuntimeMode: 'terminal',
+    } satisfies ExternalSessionTakeoverStartInputV1['request'] });
+    expect(started, JSON.stringify(started)).toMatchObject({
+      ok: true, result: { ok: true, progress: { operationId: expect.any(String) } },
+    });
+    const { operationId } = (started as { result: { progress: { operationId: string } } }).result.progress;
+    await waitFor(async () => {
+      const current = (await account.readSessionMetadata(sessionId)).externalSessionOperationV1 as
+        { progress: { operationId: string; status: string; currentStorageState: string } } | undefined;
+      if (current?.progress.operationId !== operationId) return false;
+      if (current.progress.status === 'failed') throw new Error(JSON.stringify(current.progress));
+      if (current.progress.status !== 'completed') return false;
+      expect(current.progress.currentStorageState).toBe('hosted');
+      return true;
+    }, { timeoutMs: 300_000, intervalMs: 1_000, failFast: true, context: 'import and takeover completes' });
+
+    await account.withPersonActionClient(async (_execute, compose, openSession) => {
+      const conversation = await openSession(sessionId);
+      try {
+        await waitFor(() => conversation.text().includes('REPLIED_OUTSIDE'),
+          { timeoutMs: 180_000, context: 'the imported outside reply is visible' });
+        const sent = await compose(sessionId, draft);
+        expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
+        await waitFor(async () => (await agent.asked()).some(entry => entry.includes(draft)),
+          { timeoutMs: 180_000, context: 'the resumed Agent receives the first composer message' });
+      } finally {
+        conversation.close();
+      }
+    });
+  } finally {
+    await home.stop();
+  }
+});
