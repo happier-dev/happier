@@ -187,7 +187,10 @@ export function buildDiscussionContent(
         const selected = participant ? null : composerReferencesFromStructuredMentions({ text, mentions: [mention] })[0];
         if (!participant && !selected) continue;
         if (mention.start > offset) {
-            parts.push({ t: 'text', text: text.slice(offset, mention.start).normalize('NFC') });
+            const precedingText = text.slice(offset, mention.start);
+            if (parts.length > 0 || precedingText.trim().length > 0) {
+                parts.push({ t: 'text', text: precedingText.normalize('NFC') });
+            }
         }
         if (participant) parts.push({ t: 'mention', participant });
         else if (selected) {

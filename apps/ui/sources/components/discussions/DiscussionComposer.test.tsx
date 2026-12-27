@@ -547,7 +547,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         expect(composer().attachmentRowItems ?? []).toEqual([]);
     });
 
-    it('types @Ali in the real composer, picks Alice and posts her as a mention part', async () => {
+    it.each(['', '\n \n'])('posts the selected participant after an opening prefix of %j', async (prefix) => {
         const onSend = vi.fn();
         const screen = await render(<Harness onSend={onSend} />);
 
@@ -555,7 +555,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
             composerInput(screen).props.onComposerFocus?.();
         });
         await act(async () => {
-            changeTextTestInstance(composerInput(screen), '@Ali');
+            changeTextTestInstance(composerInput(screen), `${prefix}@Ali`);
         });
         await settle();
         // The picker lists who this discussion can mention; Enter picks the highlighted person.
@@ -565,11 +565,11 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         });
         await settle();
         const token = formatInlineReferenceTokenV1({ label: 'Alice Ng', ref: 'account:account-alice' });
-        expect(composerInput(screen).props.value).toBe(`${token} `);
+        expect(composerInput(screen).props.value).toBe(`${prefix}${token} `);
 
         await act(async () => {
             const input = composerInput(screen);
-            const text = `${token} can you look?`;
+            const text = `${prefix}${token} can you look?`;
             // The native editor reports the retained chip on an append. A
             // text-only synthetic event with references: [] means deletion.
             if (typeof input.props.onChangeText === 'function') changeTextTestInstance(input, text);
