@@ -12,7 +12,7 @@ test('Gate waits for every independent artifact and compiler partition', () => {
   assert.ok(job.needs.includes('gate-prepare'));
 
   const expected = {
-    cli: [/--compiler-partition=cli\b/, /build:prepared --prepared-declarations/, /verify:native/, /probeCliDistRuntimeImport/],
+    cli: [/--compiler-partition=cli\b/, /verify:native/, /probeCliDistRuntimeImport/],
     'host-rest': [/--compiler-partition=host-rest\b/],
     'public-packages': [/turbo run api:finite/, /@happier-dev\/channels-protocol run build/],
     server: [/run build:runtime/],
@@ -24,5 +24,7 @@ test('Gate waits for every independent artifact and compiler partition', () => {
     const run = job.steps.filter((step) => step.if === `matrix.part == '${part}'`).map((step) => step.run).join('\n');
     for (const command of commands) assert.match(run, command, part);
   }
+  const cliBuilds = job.steps.filter((step) => step.if === "matrix.part == 'cli'" && /\bbuild:prepared\b/u.test(step.run ?? ''));
+  assert.deepEqual(cliBuilds.map(({ run }) => run), ['pnpm --filter @happier-dev/cli run build:prepared']);
   assert.ok(job.steps.some((step) => step.with?.name === 'perf-web-boot-weight' && step.if === "matrix.part == 'web'"));
 });
