@@ -218,11 +218,23 @@ for (const cancel of [false, true]) test(`Metro preserves its incumbent while a 
   await waitFor(async () => fetch(`${origin}/status`).then(r => r.ok).catch(() => false));
   let entered;
   const admitted = new Promise(resolve => { entered = resolve; });
-  const writer = withDependencyRefreshLock({ installDir: fixture.root, env: fixture.env }, async () => { entered(); await held; });
-  await admitted;
+  const install = { installDir: fixture.root, env: fixture.env };
+  const writer = withDependencyRefreshLock(install, async () => {
+    await markDependencyMutation(install);
+    entered();
+    await held;
+  });
+  await Promise.race([admitted, writer]);
+  let observeWriterWait;
+  const waitingForWriter = new Promise(resolve => { observeWriterWait = resolve; });
+  t.mock.method(process.stderr, 'write', chunk => {
+    if (String(chunk).includes('waiting for dependency refresh lock')) observeWriterWait();
+    return true;
+  });
   replacementStart = ensureDevExpoServer({ ...options, restart: true,
-    baseEnv: { ...fixture.env, HAPPIER_STACK_EXPO_DEV_PORT: String(original.port), HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'stable' } });
-  await new Promise(resolve => setTimeout(resolve, 100));
+    baseEnv: { ...fixture.env, HAPPIER_STACK_EXPO_DEV_PORT: String(original.port), HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'stable',
+      HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' } });
+  await Promise.race([waitingForWriter, replacementStart]);
   assert.equal(original.proc.exitCode ?? original.proc.signalCode, null);
   assert.equal((await fetch(`${origin}/status`)).status, 200);
   if (cancel) shuttingDown = true;
