@@ -1894,7 +1894,26 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const selectedRelatedProgress = selectedRelatedInvocationId === null ? null
         : visibleProgressByInvocationId.get(selectedRelatedInvocationId) ?? null;
     const activeGeneration = selectedGenerationPreviousId !== null && selectedRelatedProgress?.review?.decision?.kind === 'generate';
-    const selectedRelatedReadInvocationId = selectedGenerationPreviousId ?? (
+    let previousAttemptResult: WorkflowProgressEnvelopeV1['result'];
+    let unreadPreviousAttemptId: string | null = null;
+    if (selectedInvocation?.lifecycle === 'waiting_for_review' && selectedProgress?.blockKind === 'step'
+        && selectedProgress.result === undefined) {
+        let attempt = selectedProgress;
+        while (attempt.previousAttemptRecordId) {
+            const previous = visibleProgressByInvocationId.get(attempt.previousAttemptRecordId);
+            if (!previous) {
+                unreadPreviousAttemptId = attempt.previousAttemptRecordId;
+                break;
+            }
+            if (previous.review?.decision?.kind !== 'generate' || BigInt(previous.attempt) >= BigInt(attempt.attempt)) break;
+            if (previous.result !== undefined) {
+                previousAttemptResult = previous.result;
+                break;
+            }
+            attempt = previous;
+        }
+    }
+    const selectedRelatedReadInvocationId = selectedGenerationPreviousId ?? unreadPreviousAttemptId ?? (
         selectedOpenPrContext && selectedCondition === undefined ? selectedInvocation?.parentRecordId ?? null : null
     );
 
@@ -2786,7 +2805,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                         run={summary} callerAccess={{ canEdit }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
                         definition={visibleDefinition ?? undefined}
                         progress={selectedReviewProgress} contentRevision={selectedInvocationContentRevision} buffers={reviewBuffers}
-                        generation={selectedGeneration}
+                        generation={selectedGeneration} previousAttemptResult={previousAttemptResult}
                         waitPresentation={selectedOpenPrContext ? {
                             title: t('workflows.review.openPrTitle'), waitingLabel: t('workflows.review.openPrWaiting'),
                             primaryLabel: t('workflows.review.openPrContinue'), consequence: t('workflows.review.openPrContinueBody'),

@@ -1339,6 +1339,35 @@ describe('WorkflowRunScreen', () => {
         }
     });
 
+    it('reopens a twice-failed generation and seeds the earlier value only on request', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', origin: { kind: 'direct' } });
+        const root = createWorkflowInvocationIndexFixture({ sequence: '0' });
+        const prior = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'superseded' });
+        const failed = createWorkflowInvocationIndexFixture({ id: '55555555-5555-4555-8555-555555555555',
+            parentRecordId: root.id, sequence: '2', attempt: '1', lifecycle: 'superseded' });
+        const current = createWorkflowInvocationIndexFixture({ id: '66666666-6666-4666-8666-666666666666',
+            parentRecordId: root.id, sequence: '3', attempt: '2', lifecycle: 'waiting_for_review' });
+        routeState.invocationId = current.id;
+        const progress = (index: typeof prior, previousAttemptRecordId?: string) => WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: index.attempt,
+            logicalInvocationRecordId: prior.id, ...(previousAttemptRecordId ? { previousAttemptRecordId } : {}),
+            invocationPath: { blockId: 'analyze', scope: [] }, resultContract: { kind: 'text' },
+            ...(index === prior ? { result: 'Earlier exact value' } : {}),
+            ...(index === current ? {} : { review: { decision: { kind: 'generate', requestedFromContentRevision: '0' } } }),
+        });
+        const currentDetail = { index: current, parentRevision: run.revision, progress: progress(current, failed.id) };
+        detailActions.getInvocation.mockResolvedValue({ invocation: currentDetail });
+        keyInvocationReads([root, prior, failed, current], new Map([[prior.id, progress(prior)], [failed.id, progress(failed, prior.id)]]));
+        const screen = await renderRunScreen({ run, invocations: [root, current], invocationDetails: [currentDetail] });
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-review-previous-attempt')?.props.disabled).toBe(false));
+        expect(screen.findByType(WorkflowReviewCard).props.generation).toBeUndefined();
+        expect(screen.findByType(WorkflowReviewCard).props.progress.result).toBeUndefined();
+        await screen.pressByTestIdAsync('workflow-review-previous-attempt');
+        expect(screen.findHostByTestId('workflow-review-editor')?.props.value).toBe('Earlier exact value');
+        expect(screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(false);
+    });
+
     it.each(['builtin', 'nested', 'inline', 'off-page', 'off-page-frame'] as const)('FIN selected hold shows second opinion risks for %s Open PR identity', async sourceKind => {
         const { definition } = requireDefined(resolveBuiltinWorkflowDefinitionV1('open-a-pull-request') ?? undefined, 'Expected Open PR builtin');
         const nested = sourceKind === 'nested';

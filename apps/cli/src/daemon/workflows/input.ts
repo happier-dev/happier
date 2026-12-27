@@ -484,7 +484,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   imageReferences?: readonly WorkflowAuthoredResultReference[];
   retainedInput?: WorkflowAuthoredInputV1;
   runtime: WorkflowValueResolutionRuntime;
-  reviewContext?: Readonly<{ runId: string; invocationRecordId: string; contentRevision: string }>;
+  reviewContext?: Readonly<{ runId: string; invocationRecordId: string }>;
   /** Immutable Automation origin, carried only for prompt presentation. */
   automationCause?: AutomationRunCause;
 }>): Promise<MaterializedWorkflowStepInput> {
@@ -551,7 +551,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
     const authored = values.length === 0 ? params.document.text
       : `${params.document.text}\n\n${renderWorkflowPromptContext(promptContext)}`;
     return params.reviewContext === undefined ? authored
-      : `${authored}\n\nThis step requires human review. You may publish a provisional result with workflow.run.invocations.publish_draft using ${JSON.stringify({ runId: params.reviewContext.runId, invocation: { recordId: params.reviewContext.invocationRecordId }, expectedContentRevision: params.reviewContext.contentRevision })} and value. Read the exact invocation first if its content revision changed. Publishing does not approve the result or continue the workflow.`;
+      : `${authored}\n\nThis step requires human review. You may publish a provisional result with workflow.run.invocations.publish_draft using ${JSON.stringify({ runId: params.reviewContext.runId, invocation: { recordId: params.reviewContext.invocationRecordId } })} and value. Read the exact invocation and use its current content revision as expectedContentRevision. Publishing does not approve the result or continue the workflow.`;
   };
   // The host reads the prepared round from `values`; the reviewer reads its description.
   const preparedReviews = promptContext.flatMap(entry => {

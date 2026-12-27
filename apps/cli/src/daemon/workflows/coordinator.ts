@@ -4230,7 +4230,7 @@ async function executeStepBlock(
       // reconstructed literal is not an invitation to append today's history.
       runtime: persistedInput ? { ...inputRuntime, resolveDiscussionContext: undefined } : inputRuntime,
       ...(step.pauseForReview && !isReviewGeneration ? { reviewContext: { runId: context.runId,
-        invocationRecordId: admitted.recordId, contentRevision: admitted.contentRevision ?? '0' } } : {}),
+        invocationRecordId: admitted.recordId } } : {}),
     });
   } catch (error) {
     // No executor or workspace preparation has run at this point.

@@ -56,6 +56,7 @@ export type WorkflowReviewCardProps = Readonly<{
     progress: WorkflowProgressEnvelopeV1;
     contract: WorkflowResultContract | undefined;
     waitForYou: boolean;
+    previousAttemptResult?: JsonValue;
     invocationId?: string;
     onOpenWaitResource?: (intent: PluginUiOpenResourceIntentV1) => Promise<boolean>;
     /** The exact frozen Wait's authored question and selected occurrence identity. */
@@ -415,8 +416,13 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
             selectedId={typeof shown === 'string' ? shown : null} onSelect={selectDecision} />;
     // The label says what happens, so the choice needs no paragraph; its accessible hint keeps the detail.
     const quietActions = !props.readOnly && held && !props.waitForYou && !props.generation ? <View testID={`${prefix}-quiet-actions`} style={styles.quietActions}>
-        {editing || shown === undefined ? null : <RoundButton testID={`${prefix}-edit`} size="small" display="inverted"
+        {editing ? null : <RoundButton testID={`${prefix}-edit`} size="small" display="inverted"
             title={t('common.edit')} accessibilityLabel={t('workflows.review.editResult')} disabled={blocked} onPress={seedEdit} />}
+        {!editing && props.previousAttemptResult !== undefined ? <RoundButton testID={`${prefix}-previous-attempt`} size="small" display="inverted"
+            title={t('workflows.review.previousAttempt')} disabled={blocked}
+            onPress={() => {
+                if (!blocked) updateText(serializeWorkflowReviewValue(props.previousAttemptResult, props.contract));
+            }} /> : null}
         {editing ? <RoundButton testID={`${prefix}-cancel`} size="small" display="inverted"
             title={t('common.cancel')} disabled={blocked} onPress={() => { if (!blocked) props.onChangeDraft(undefined); }} /> : null}
         {props.onDiscuss ? <RoundButton testID={`${prefix}-discuss`} size="small" display="inverted"

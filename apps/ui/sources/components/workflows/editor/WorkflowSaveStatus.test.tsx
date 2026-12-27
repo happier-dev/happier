@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
@@ -9,7 +9,7 @@ import { formatRelativeTime, formatRelativeTimeShort } from '@/utils/time/format
 import { applyWorkflowDefinitionEditsV1, WorkflowDefinitionEditOpV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
-import { storage } from '@/sync/domains/state/storage';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
 vi.mock('@/text', async () => {
@@ -272,7 +272,11 @@ describe('WorkflowSaveStatus', () => {
         const savedAt = now - 20_000;
         const person = UserProfileSchema.parse({ id: 'compare-saver', name: 'Mara Novak', firstName: 'Mara', lastName: 'Novak',
             avatar: null, username: 'mara', bio: null, status: 'friend', publicKey: null });
-        storage.getState().applyUsers({ [person.id]: person });
+        const home = await serveAccountHomes({
+            homes: [{ key: 'compare', serverUrl: 'https://workflow-save-comparison.test', accountId: 'viewer' }],
+            route: request => request.path === '/v1/user/profiles' ? Response.json({ users: [person] }) : undefined,
+        });
+        onTestFinished(home.dispose);
         const attribution = {
             ...(facts === 'no author' ? {} : { savedBy: { kind: 'person' as const, accountId: person.id } }),
             ...(facts === 'no timestamp' ? {} : { savedAt }),
@@ -286,7 +290,7 @@ describe('WorkflowSaveStatus', () => {
         expect(formatRelativeTime(savedAt, now)).toBe('time.justNow');
         const label = `workflows.page.saveStatus.compareSavedBy:${JSON.stringify({ name: 'Mara Novak', age: formatRelativeTime(savedAt, now) })}`;
         if (facts === 'both facts') {
-            expect(screen.getTextContent()).toContain(label);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(label));
         } else {
             expect(screen.getTextContent()).toContain('workflows.page.saveStatus.compareIntro');
             expect(screen.getTextContent()).not.toContain('workflows.page.saveStatus.compareSavedBy');

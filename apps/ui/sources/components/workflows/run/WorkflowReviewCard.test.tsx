@@ -393,6 +393,17 @@ describe('WorkflowReviewCard', () => {
         expect(screen.findByTestId('review-use')).toBeNull();
         expect(onComplete).not.toHaveBeenCalled();
     });
+    it('edits an empty held result and accepts only a valid replacement', async () => {
+        const { screen, onComplete } = await mount({ progress: progress({ result: undefined }), canGenerate: false });
+        await screen.pressByTestIdAsync('review-edit');
+        await changeText(screen, 'review-field-summary', 'Typed replacement');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('review-field-approved:true');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7',
+            value: { summary: 'Typed replacement', approved: true } });
+    });
     it('keeps invalid edits visible and cannot use a value rejected by the canonical schema', async () => {
         const { screen, onComplete } = await mount();
         await screen.pressByTestIdAsync('review-edit');

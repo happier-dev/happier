@@ -82,6 +82,7 @@ vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).
 const machineRpc = vi.hoisted(() => vi.fn<AccountActionTransport>(async () => { throw new Error('offline_machine'); }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 type PlanStartBoundary = Extract<Parameters<typeof createExternalActionAccountHttpBoundary>[0], { requesterInvocation?: 'required' }>;
+const refusedPlanStart = Symbol('refused Plan start');
 const startPlan = vi.fn<PlanStartBoundary['execute']>(async () => { throw new Error('offline_machine'); });
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -253,7 +254,7 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
     }
     const operations: Readonly<Record<string, unknown>>[] = [];
     const events: string[] = [];
-    const boundary = { refuse: false, failSubmit: false, loseResponse: false, workflowsEnabled: true, admittedPlan: options.admittedPlan === true, access: options.access ?? 'owner', exactRead: options.exactRead as 'pending' | 'failed' | undefined };
+    const boundary = { reviewReply: undefined as Promise<void> | undefined, refuse: false, failSubmit: false, loseResponse: false, workflowsEnabled: true, admittedPlan: options.admittedPlan === true, access: options.access ?? 'owner', exactRead: options.exactRead as 'pending' | 'failed' | undefined };
     let runReadError: typeof options.runReadError;
     const exactRead = createDeferred<void>();
     const planRunId = deriveWorkflowPlanRunId(runId, heldId);
@@ -263,6 +264,7 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
     const accountToken = createAccountTokenForTests(actorAccountId, { currentAccount: true });
     const external = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: actorAccountId,
         machineId: 'machine-a', actionId: 'workflow.run.start', tokenEpoch: 0,
+        failure: result => result === refusedPlanStart ? { errorCode: 'run_access_denied', error: 'run_access_denied', effectAttempted: false } : null,
         execute: (input, context) => startPlan(input, context) });
     const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: actorAccountId,
         credentials: { token: accountToken }, request: async (url, init) => {
@@ -333,6 +335,7 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
             row.index = { ...row.index, contentRevision: String(BigInt(row.index.contentRevision) + 1n), ...(completed ? { lifecycle: 'completed' as const } : {}) };
             if (operation.operation === 'invocations.complete_review') { run.revision++; if (run.state !== 'paused') run.state = 'queued'; }
             row.parentRevision = run.revision;
+            if (operation.operation === 'invocations.complete_review') await boundary.reviewReply;
             if (boundary.loseResponse) { boundary.loseResponse = false; throw new Error('response_lost_after_commit'); }
             return operation.operation === 'invocations.publish_draft' ? json({ invocation: row, parentRevision: run.revision })
                 : json({ run, invocation: row, disposition: completed ? 'completed' : 'generation_requested' });
@@ -898,15 +901,15 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         expect(h.readProgress().review?.decision).toBeUndefined();
         expect(admissions()).toHaveLength(0);
     });
-    it.each([
-        { acceptEdit: false, refuseReview: false },
-        { acceptEdit: true, refuseReview: false },
-        { acceptEdit: true, refuseReview: true },
-    ])('routes Cancel, edit, Run through explicit Edit first (accepted: $acceptEdit, refused: $refuseReview) before any admission', async ({ acceptEdit, refuseReview }) => {
+    it.each(['accepted', 'start refused', 'completion refused', 'completion response lost'] as const)(
+        'starts the edited held proposal from one press (%s)', async (outcome) => {
         const h = await harness({ plan: true, planProposal: true });
-        h.boundary.refuse = refuseReview;
+        h.boundary.refuse = outcome === 'completion refused';
+        h.boundary.loseResponse = outcome === 'completion response lost';
         startPlan.mockImplementation(async raw => {
             const input = WorkflowRunStartRequestV1Schema.parse(raw);
+            if (outcome === 'start refused') return refusedPlanStart;
+            h.events.push('start');
             h.admitPlan(input);
             return WorkflowRunStartResultV1Schema.parse({ run: { ...h.run, id: input.runId, state: 'queued' }, admission: 'created' });
         });
@@ -918,32 +921,44 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         await act(async () => changeTextTestInstance(editorPromptInput(h.screen), 'Implement my edited proposal', 'Workflow prompt input'));
         await h.screen.pressByTestIdAsync('workflow-editor-run-now');
         await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
-        expect(admissions()).toHaveLength(0);
-        await vi.waitFor(() => expect(h.readModals().filter(modal => modal.type === 'confirm')).toHaveLength(1));
-        await h.screen.pressByTestIdAsync(acceptEdit ? 'web-modal-confirm' : 'web-modal-cancel');
-        await vi.waitFor(() => expect(h.readModals().filter(modal => modal.type === 'confirm')).toEqual([]));
-        if (!acceptEdit || refuseReview) {
+        await vi.waitFor(() => expect(admissions()).toHaveLength(1));
+        const [request] = admissions()[0]!;
+        expect(request).toMatchObject({ runId: h.planRunId,
+            source: { kind: 'inline', definition: { blocks: [{ document: { text: 'Implement my edited proposal' } }] } } });
+        expect(h.readModals().filter(modal => modal.type === 'confirm')).toEqual([]);
+        if (outcome === 'start refused') {
+            await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            expect(admissions()).toHaveLength(1);
             expect(h.rows.get(heldId)?.index.lifecycle).toBe('waiting_for_review');
-            expect(h.readProgress().review?.decision).toBeUndefined();
-            expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(acceptEdit ? 1 : 0);
-            expect(editorPromptInput(h.screen)?.props.value).toBe('Implement my edited proposal');
+            expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toEqual([]);
+            return;
+        }
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).toBeNull());
+        expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(1);
+        if (outcome === 'completion refused') {
+            expect(h.rows.get(heldId)?.index.lifecycle).toBe('waiting_for_review');
+            expect(h.events).toEqual(['start']);
         } else {
-            await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
-            expect(h.readProgress().review?.decision).toEqual({ kind: 'use_result', requestedFromContentRevision: '7',
-                followUp: { kind: 'editing' } });
-            await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).toBeNull());
+            expect(h.events).toEqual(['start', 'invocations.complete_review']);
+            expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed');
+            expect(h.readProgress().review?.decision).toMatchObject({ kind: 'use_result',
+                followUp: { kind: 'run_started', runId: h.planRunId } });
+            expect(h.readProgress().result).toMatchObject({ proposal: {
+                blocks: [{ document: { text: 'Implement my edited proposal' } }],
+            } });
+        }
+        expect(routerMock.spies.push).toHaveBeenCalledWith(createWorkflowRunRoute(h.planRunId, 'srv_workflow-review-integration'));
+        if (outcome === 'completion refused') {
+            expect(h.readModals()).toContainEqual(expect.objectContaining({ type: 'alert',
+                title: t('workflows.review.planStarted'), message: t('workflows.problem.conflict') }));
+        }
+        if (outcome === 'completion refused' || outcome === 'completion response lost') {
             await settleRunComposerExitMotion();
-            expect(editorPromptInput(h.screen)?.props.value).toBe('Implement my edited proposal');
-            startPlan.mockImplementation(async raw => {
-                const input = WorkflowRunStartRequestV1Schema.parse(raw);
-                expect(input.runId).not.toBe(h.planRunId);
-                expect(input.source).toMatchObject({ kind: 'inline', definition: { blocks: [{ document: { text: 'Implement my edited proposal' } }] } });
-                return WorkflowRunStartResultV1Schema.parse({ run: { ...h.run, id: input.runId, state: 'queued' }, admission: 'created' });
-            });
-            expect(admissions()).toHaveLength(0);
             await h.screen.pressByTestIdAsync('workflow-editor-run-now');
-            await vi.waitFor(() => expect(admissions()).toHaveLength(1));
-            expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(1);
+            await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+            await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).toBeNull());
+            expect(admissions()).toHaveLength(1);
         }
     });
     it('keeps paused acceptance feedback after the Run removes its completed review card', async () => {
@@ -955,6 +970,24 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull());
         expect(h.run.state).toBe('paused');
         expect(h.screen.getTextContent()).toContain(t('workflows.review.acceptedPaused'));
+    });
+    it('releases the paused review controls when the revision arrives before the Generate reply', async () => {
+        const h = await harness({ paused: true });
+        const reply = createDeferred<void>();
+        h.boundary.reviewReply = reply.promise;
+        const press = h.screen.pressByTestIdAsync('workflow-review-generate');
+        try {
+            await vi.waitFor(() => expect(h.rows.get(heldId)?.index.contentRevision).toBe('8'));
+            await h.refresh();
+            expect(h.onSettled).not.toHaveBeenCalled();
+        } finally {
+            reply.resolve();
+            await press;
+        }
+        await vi.waitFor(() => expect(h.onSettled).toHaveBeenCalled());
+        expect(h.run.state).toBe('paused');
+        expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(false);
+        expect(h.screen.findHostByTestId('workflow-review-edit')?.props.disabled).toBe(false);
     });
     it('shows settled generate feedback while the Run remains paused', async () => {
         const h = await harness();
@@ -1176,6 +1209,25 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             definition: expect.objectContaining({ blocks: [expect.objectContaining({ document: { text: h.readProgress().result && (h.readProgress().result as { document: string }).document, references: [], attachments: [] } })] }) }));
         expect(h.onSettled.mock.invocationCallOrder[0]).toBeLessThan(h.onOpenDraft.mock.invocationCallOrder[0]!);
     });
+    it('keeps the accepted proposal and performs no additional validation or Plan Run reads through 20 document edits', async () => {
+        const validation = vi.spyOn(await import('@/sync/domains/workflows/workflowPlanReview'), 'validateWorkflowPlanProposal');
+        try {
+            const h = await harness({ plan: true, planProposal: true, admittedPlan: true });
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-open-plan-run')).not.toBeNull());
+            const runReads = () => h.operations.filter(op => op.operation === 'get' && op.runId === h.planRunId).length;
+            expect(runReads()).toBe(1);
+            expect(validation).toHaveBeenCalledTimes(1);
+            await h.screen.pressByTestIdAsync('workflow-review-edit');
+            for (let edit = 1; edit <= 20; edit++) {
+                await change(h.screen, 'workflow-review-field-document', 'Review edit ' + edit);
+            }
+            expect(h.screen.findHostByTestId('workflow-review-field-document')?.props.value).toBe('Review edit 20');
+            expect(h.screen.findHostByTestId('workflow-review-open-plan-run')).not.toBeNull();
+            expect({ reads: runReads(), validations: validation.mock.calls.length }).toEqual({ reads: 1, validations: 1 });
+        } finally {
+            validation.mockRestore();
+        }
+    });
     it('rejoins the exact previously admitted Plan Run and recovers a lost completion response', async () => {
         const h = await harness({ plan: true, planProposal: true, admittedPlan: true });
         await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-open-plan-run')).not.toBeNull());
@@ -1231,11 +1283,11 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             followUp: { kind: 'run_started', runId: h.planRunId } });
         expect(admissions()).toHaveLength(1);
     });
-    it.each(['open', 'run', 'run-loss', 'use'] as const)('discloses an earlier admitted proposal after response loss and publication, then %s', async choice => {
+    it.each(['document-only Plan', 'open', 'run', 'run-loss', 'use'] as const)('discloses an earlier admitted proposal after response loss and publication, then %s', async choice => {
         const h = await harness({ plan: true, planProposal: true });
         const proposalB = WorkflowDefinitionV1Schema.parse({ ...h.proposal, blocks: [{ ...h.proposal.blocks[0],
             document: { text: 'Implement the new proposal B', references: [], attachments: [] } }] });
-        const valueB = StrictJsonValueSchema.parse({ document: 'Updated plan B', proposal: proposalB });
+        const valueB = StrictJsonValueSchema.parse({ document: 'Updated plan B', ...(choice === 'document-only Plan' ? {} : { proposal: proposalB }) });
         startPlan.mockImplementation(async raw => {
             const input = WorkflowRunStartRequestV1Schema.parse(raw);
             h.admitPlan(input);
@@ -1253,11 +1305,16 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         await h.reopen();
         await h.screen.pressByTestIdAsync('workflow-review-show-newer');
         await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-earlier-plan-run'), h.screen.getTextContent()).not.toBeNull());
-        expect(h.screen.findHostByTestId('workflow-review-plan-run')).not.toBeNull();
-        if (choice === 'open') {
+        if (choice === 'document-only Plan') {
+            expect(h.screen.findHostByTestId('workflow-review-plan-run')).toBeNull();
+        } else {
+            expect(h.screen.findHostByTestId('workflow-review-plan-run')).not.toBeNull();
+        }
+        if (choice === 'open' || choice === 'document-only Plan') {
             await h.screen.pressByTestIdAsync('workflow-review-open-plan-run');
             expect(h.onOpenRun).toHaveBeenCalledWith(h.planRunId);
             expect(h.readProgress().review?.decision).toBeUndefined();
+            expect(admissions()).toHaveLength(1);
         } else if (choice === 'use') {
             await h.screen.pressByTestIdAsync('workflow-review-use');
             await vi.waitFor(() => expect(h.onSettled).toHaveBeenCalled());

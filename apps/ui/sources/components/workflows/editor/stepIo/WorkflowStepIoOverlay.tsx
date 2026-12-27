@@ -86,6 +86,7 @@ export type WorkflowStepIoTab = 'input' | WorkflowStepIoCentreTab | 'output';
 export type WorkflowTestStepSource = Readonly<{
   fromOccurrencePath: WorkflowInvocationPathV1;
   seed?: Readonly<{ seededFromRunId: string; sourceAttemptId: string }>;
+  sourceInputs?: WorkflowRunGetResultV1['acceptedContext']['inputs'];
 }>;
 
 /** Device pins are read again for each Test step request. */
@@ -234,10 +235,20 @@ export function WorkflowStepIoOverlay(
   );
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
   // A partial Test is a result to inspect. The original admitted cut remains the replay source.
-  const seed = props.testStepSource
-    ? sameStrictJsonValue(props.testStepSource.fromOccurrencePath, occurrence) ? props.testStepSource.seed : undefined
+  const previousSource = props.testStepSource;
+  const seedSource = previousSource
+    ? sameStrictJsonValue(previousSource.fromOccurrencePath, occurrence) ? previousSource : undefined
     : invocationId && props.runId && props.canSeedRun
-      ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
+      ? {
+          seed: { seededFromRunId: props.runId, sourceAttemptId: invocationId },
+          sourceInputs: props.runDetail?.run.id === props.runId ? props.runDetail.acceptedContext.inputs : undefined,
+        }
+      : undefined;
+  const seed = seedSource?.seed;
+  const sourceInputs = seedSource?.sourceInputs;
+  const sourceUnresolved = props.runId !== null && previousSource == null && !cut
+    && (props.runDetail?.run.id !== props.runId || (!invocationId && props.runHistory.pending));
+  const testStepBusy = props.testStepPending === true || (sourceUnresolved && props.runHistory.failure === null);
   const livePins = useWorkflowPinnedOutputs(
     props.pinScope?.scope ?? null,
     props.pinScope?.workflowId ?? null,
@@ -423,8 +434,8 @@ export function WorkflowStepIoOverlay(
       {canTestStep ? (
         <ToolbarButton
           label={t('workflows.run.stepIo.testStep')}
-          busy={props.testStepPending === true}
-          disabled={props.testStepPending === true}
+          busy={testStepBusy}
+          disabled={testStepBusy || sourceUnresolved}
           onPress={() =>
             props.onTestStep?.({
               fromOccurrencePath: occurrence,
@@ -434,6 +445,7 @@ export function WorkflowStepIoOverlay(
                 pins,
               }),
               ...(seed === undefined ? {} : { seed }),
+              ...(sourceInputs === undefined ? {} : { sourceInputs }),
             })
           }
           testID={`${id}-test-step`}

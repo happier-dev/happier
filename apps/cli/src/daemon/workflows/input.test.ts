@@ -173,7 +173,7 @@ describe('workflow input materialization', () => {
   ])('displays only authored text for $name', async ({ references, review }) => {
     const document = { text: 'Authored task', references: [], attachments: [] };
     const result = await materializeWorkflowStepInput({ document, references, runtime,
-      ...(review ? { reviewContext: { runId: 'run', invocationRecordId: 'held', contentRevision: '0' } } : {}) });
+      ...(review ? { reviewContext: { runId: 'run', invocationRecordId: 'held' } } : {}) });
     expect(result.displayText === document.text).toBe(true);
     expect(result.text.startsWith(document.text)).toBe(true);
     expect(result.text.includes('<happier_discussion_context>')).toBe(references.length > 0);
@@ -185,7 +185,7 @@ describe('workflow input materialization', () => {
       document: { text: 'Reply with the input item.', references: [], attachments: [] },
       references: [{ kind: 'item', field: 'value' }], runtime: { ...runtime,
         item: { value: 'alpha', index: 0, position: 1, count: 3 } },
-      reviewContext: { runId: 'run', invocationRecordId: 'held', contentRevision: '0' },
+      reviewContext: { runId: 'run', invocationRecordId: 'held' },
     });
     const lines = result.text.split('<happier_discussion_context>\n')[1]!.split('\n</happier_discussion_context>')[0]!
       .split('\n').slice(1).map(line => JSON.parse(line));

@@ -21,7 +21,9 @@ import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflo
 
 import { useSyncedAccountName } from '@/components/account/useSyncedAccountName';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
-import { useActiveServerAccountScope, useUser } from '@/sync/store/hooks';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
+import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
@@ -57,9 +59,9 @@ export type WorkflowSaveStatusState =
     | Readonly<{ kind: 'unsaved' }>
     | Readonly<{ kind: 'saving' }>
     | Readonly<{ kind: 'checkingAutomations'; onCancel: () => void }>
-    /** `savedAtMs` is when this editor saved it; `null` when the time is not known (an opened revision). */
+    /** `savedAtMs` is the accepted revision time when available. */
     /** `discarded`: the saved version is back because edits were just discarded, and Undo can restore them. */
-    | Readonly<{ kind: 'saved'; savedAtMs: number | null; byAgent?: boolean; discarded?: boolean;
+    | Readonly<{ kind: 'saved'; savedAtMs: number | null; savedBy?: WorkflowDefinitionGetResultV1['savedBy']; byAgent?: boolean; discarded?: boolean;
         agentComparison?: Omit<WorkflowSaveComparisonProps, 'testID' | 'nowMs' | 'basis'> }>
     | Readonly<{ kind: 'failed'; reason: string | null; recovery?: Readonly<{ label: string; onPress: () => void }> }>
     | Readonly<{ kind: 'conflict'; conflict: WorkflowSaveConflict }>;
@@ -305,17 +307,24 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
     return <WorkflowDraftComparisonContent {...props} />;
 }
 
+function useWorkflowSaverName(savedBy: WorkflowDefinitionGetResultV1['savedBy']): string | null {
+    const saverId = savedBy?.kind === 'person' ? savedBy.accountId : undefined;
+    const activeScope = useActiveServerAccountScope();
+    const lifetime = useWorkflowAccountLifetime();
+    const scope = lifetime === undefined ? activeScope : lifetime?.scope;
+    const { profiles } = useWorkflowSourcePeople([savedBy]);
+    const viewer = useSyncedAccountName(saverId === scope?.accountId ? scope ?? null : null);
+    const profile = saverId === undefined ? null : profiles.get(saverId)?.profile;
+    return savedBy?.kind === 'agent'
+        ? t('workflows.authoring.agent')
+        : viewer?.label ?? (profile ? formatAccountDisplayName(profile) : null);
+}
+
 function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): React.ReactElement {
     const { localDraft, localDescription, currentDraft, currentDescription, currentRevision, savedBy, savedAt } = props;
     const savedRevisions = props.basis === 'savedRevisions';
     const leftLabel = t(savedRevisions ? 'workflows.page.saveStatus.previousSavedVersion' : 'workflows.page.saveStatus.yourEdits');
-    const saverId = savedAt !== undefined && savedBy?.kind === 'person' ? savedBy.accountId : undefined;
-    const scope = useActiveServerAccountScope();
-    const cachedPerson = useUser(saverId);
-    const viewer = useSyncedAccountName(saverId === scope?.accountId ? scope ?? null : null);
-    const name = savedBy?.kind === 'agent'
-        ? t('workflows.authoring.agent')
-        : viewer?.label ?? (cachedPerson ? formatAccountDisplayName(cachedPerson) : null);
+    const name = useWorkflowSaverName(savedAt === undefined ? undefined : savedBy);
     const presented = useLayoutPresentationActive();
     const nowMs = useSaveAgeClock(presented && name !== null ? savedAt ?? null : null, props.nowMs);
     const attribution = name !== null && savedAt !== undefined
@@ -548,6 +557,7 @@ export function WorkflowSaveStatus(props: Readonly<{
     const saveKeyHint = useKeyboardShortcutLabel(useDeviceType() === 'phone' ? undefined : 'workflow.save');
     const presented = useLayoutPresentationActive();
     const nowMs = useSaveAgeClock(presented && state.kind === 'saved' && !state.discarded ? state.savedAtMs : null, props.nowMs);
+    const saverName = useWorkflowSaverName(presented && state.kind === 'saved' && !state.discarded && !state.byAgent ? state.savedBy : undefined);
     // The status line hangs in the page header's action column, too narrow for two documents: Compare opens
     // them in the canonical card, a centred dialog wide enough to set them side by side, a bottom sheet on a phone.
     const conflict = state.kind === 'conflict' ? state.conflict : null;
@@ -598,6 +608,10 @@ export function WorkflowSaveStatus(props: Readonly<{
         case 'saving': statusText = t('workflows.page.saveStatus.saving'); break;
         case 'failed': statusText = t('workflows.page.saveStatus.failed'); break;
         case 'saved':
+            if (saverName !== null && state.savedAtMs !== null) {
+                statusText = t('workflows.page.saveStatus.compareSavedBy', { name: saverName, age: formatRelativeTime(state.savedAtMs, nowMs) });
+                break;
+            }
             statusText = state.discarded === true ? t('workflows.page.saveStatus.discarded') : state.byAgent === true
                 ? state.savedAtMs !== null && nowMs - state.savedAtMs >= MINUTE_MS
                     ? t('workflows.authoring.savedAge', { age: formatRelativeTimeShort(state.savedAtMs, nowMs) })

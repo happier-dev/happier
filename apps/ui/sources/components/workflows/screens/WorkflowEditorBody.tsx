@@ -1565,7 +1565,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // A read-only or built-in workflow reads on the same Canvas, its editing affordances off (plan D UD3).
     const canvasShown = !compactLayout && (shownView === 'flow' || flowOpen);
     const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
-    const latestRunDemanded = explicitRunId === null && (settingsPopoverShown || canvasShown);
+    const latestRunDemanded = settingsPopoverShown || (explicitRunId === null && canvasShown);
     const latestRunIds = React.useMemo(() => latestRunDemanded && props.currentWorkflowRef ? [props.currentWorkflowRef] : NO_WORKFLOW_IDS,
         [props.currentWorkflowRef, latestRunDemanded]);
     const latestRunSummary = useWorkflowLibrarySummaries(latestRunIds,
@@ -1573,17 +1573,22 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const sourceRuns = props.currentWorkflowRef ? latestRunSummary.summaries?.get(props.currentWorkflowRef) : undefined;
     const latestRunId = sourceRuns?.lastRun?.runId ?? null;
     const runChoices = React.useMemo(() => {
-        if (explicitRunId !== null) return [
-            ...(props.testRunId == null ? [] : [{ id: props.testRunId, title: t('workflows.testRun.title') }]),
-            ...(props.debugRun == null || props.debugRun.runId === props.testRunId ? []
-                : [{ id: props.debugRun.runId, title: t('workflows.run.debugRun.title') }]),
-        ];
-        return (sourceRuns?.recent ?? []).map((run, index) => ({ id: run.runId,
-            title: run.runId === latestRunId ? t('workflows.run.stepIo.lastRun')
-                : t('workflows.run.stepIo.earlierRun', { number: index + 1 }),
-            subtitle: readWorkflowRunWorkStatusFacts(run).word,
-        }));
-    }, [explicitRunId, latestRunId, props.debugRun, props.testRunId, sourceRuns?.recent]);
+        const choices: Array<{ id: string; title: string; subtitle?: string }> = [];
+        if (props.testRunId != null) choices.push({ id: props.testRunId, title: t('workflows.testRun.title') });
+        const debugRunId = props.debugRun?.runId;
+        if (debugRunId != null && debugRunId !== props.testRunId) {
+            choices.push({ id: debugRunId, title: t('workflows.run.debugRun.title') });
+        }
+        sourceRuns?.recent.forEach((run, index) => {
+            if (run.runId === debugRunId || run.runId === props.testRunId) return;
+            choices.push({ id: run.runId,
+                title: run.runId === latestRunId ? t('workflows.run.stepIo.lastRun')
+                    : t('workflows.run.stepIo.earlierRun', { number: index + 1 }),
+                subtitle: readWorkflowRunWorkStatusFacts(run).word,
+            });
+        });
+        return choices;
+    }, [latestRunId, props.debugRun?.runId, props.testRunId, sourceRuns?.recent]);
     const [pickedRunId, setPickedRunId] = React.useState<string | null>(null);
     const stepIoRunId = runChoices.some(run => run.id === pickedRunId) ? pickedRunId : explicitRunId ?? latestRunId;
     const inspectedRunTitle = runChoices.find(run => run.id === stepIoRunId)?.title

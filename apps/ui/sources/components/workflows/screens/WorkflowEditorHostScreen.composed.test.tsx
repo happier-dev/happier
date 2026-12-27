@@ -190,7 +190,7 @@ const editorCredentials = { token: createAccountTokenForTests('account-a', { cur
 const editorArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => getStorage().getState().profileScope?.accountId ?? 'account-a', encryptionMode: 'plain' });
 const editorAutomations = createWorkflowAutomationHttpBoundary();
 let corruptStoredHeader = false;
-let refuseArtifactRead = false;
+let refuseArtifactRead: boolean | Promise<true> = false;
 let missingStoredArtifact = false;
 let refuseArtifactCreate = false;
 let loseArtifactCreateAcknowledgement = false;
@@ -608,9 +608,11 @@ beforeEach(async ({ onTestFinished }) => {
             if (artifactId && method === 'GET') {
                 artifactReads.push(artifactId);
                 if (missingStoredArtifact) return Response.json({ error: 'not-found' }, { status: 404 });
-                // A terminal HTTP failure exercises manual Retry. A single
-                // thrown fetch error is retried by the real transport owner.
-                if (refuseArtifactRead) return Response.json({ error: 'Failed to read Artifact' }, { status: 400 });
+                // Use a terminal failure here. A single thrown fetch error is
+                // retried by the real transport owner.
+                if (refuseArtifactRead && await refuseArtifactRead) {
+                    return Response.json({ error: 'Failed to read Artifact' }, { status: 400 });
+                }
             }
             if (path === '/v1/artifacts' && method === 'POST') {
                 const { request } = readArtifactMutation(JSON.parse(String(init?.body)));
@@ -760,6 +762,11 @@ describe('unresolved editor create identity (FIX194)', () => {
         expect(createdRows()).toEqual([]);
         expect(readBodyProps()!.currentWorkflowRef).toBeNull();
         expect(readBodyProps()!.draftStore.get().blocks).toEqual(definition().blocks);
+
+        await copy();
+        expect(createdRows()).toHaveLength(1);
+        await expectStored(createdDefinitionId(), 'A Machine went offline');
+        expect(editorAutomations.creates).toEqual([]);
     });
 
     it.each(['Save', 'Copy'] as const)('%s retries a committed POST after failed recovery reads with exactly one new Artifact', async kind => {
@@ -1107,7 +1114,15 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     const updateSchema = z.looseObject({ header: z.string(), body: z.string(), expectedHeaderVersion: z.number().check(z.int()),
         expectedBodyVersion: z.number().check(z.int()) });
     const updates: Array<ReturnType<typeof updateSchema.parse> & { definitionId: string }> = [];
-    const creates: Array<{ id: string; header: string; body: string; headerVersion: number; bodyVersion: number }> = [];
+    const creates: Array<{ id: string; header: string; body: string; headerVersion: number; bodyVersion: number; owner?: unknown }> = [];
+    const readCreatedArtifact = (created: typeof creates[number]) => {
+        const { ownerAccountId, ...row } = artifact;
+        return {
+            ...row, id: created.id, header: created.header, body: created.body,
+            headerVersion: created.headerVersion, bodyVersion: created.bodyVersion,
+            ...(created.owner === undefined ? { ownerAccountId } : { owner: created.owner, access: 'admin' }),
+        };
+    };
     const automationBoundary = createWorkflowAutomationHttpBoundary();
     const automationCreates = automationBoundary.creates;
     const registryCatalog = registry
@@ -1135,6 +1150,11 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         accountId: 'account-a', currentAccount: true, settings, accountMode, encryptionCurrentness: () => currentness,
         ...(encryptedCredentials ? { credentials: encryptedCredentials } : {}),
         ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}) }], route: async request => {
+        if (request.path === '/v1/user/profiles' && request.method === 'POST'
+            && JSON.stringify(request.body) === JSON.stringify({ ids: ['other-saver'] })) {
+            return Response.json({ users: [{ id: 'other-saver', name: 'R26 Second Saver', firstName: '', lastName: null,
+                username: '', avatar: null, bio: null, status: 'none', publicKey: null }] });
+        }
         const runResponse = await runActionBoundary?.handle(request.url, { method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (runResponse) return runResponse;
@@ -1196,10 +1216,12 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         }
         if (!encryptedArtifacts && request.path === '/v1/artifacts/read' && request.method === 'POST') {
             const { createArtifactReadBatchHttpResponse } = await import('@/dev/testkit/harness/artifactStoreBoundary');
-            return createArtifactReadBatchHttpResponse(request.body, artifactId =>
-                includeSavedArtifact && artifactId === artifact.id
-                    ? { artifactId, ok: true, artifact, recipientCensus: null }
-                    : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false });
+            return createArtifactReadBatchHttpResponse(request.body, artifactId => {
+                const created = creates.find(row => row.id === artifactId);
+                const found = includeSavedArtifact && artifactId === artifact.id ? artifact : created ? readCreatedArtifact(created) : null;
+                return found === null ? { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false }
+                    : { artifactId, ok: true, artifact: found, recipientCensus: null };
+            });
         }
         if (encryptedArtifacts && request.path.startsWith('/v1/artifacts')) {
             if (request.method === 'POST' && request.path === '/v1/artifacts') {
@@ -1236,14 +1258,15 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         if (automationResponse) return automationResponse;
         if (request.path === '/v1/artifacts' && request.method === 'POST') {
             const created = z.looseObject({ id: z.string(), header: z.string(), body: z.string() }).parse(request.body);
-            creates.push({ ...created, headerVersion: 1, bodyVersion: 1 });
+            const stored: typeof creates[number] = { ...created, headerVersion: 1, bodyVersion: 1 };
+            creates.push(stored);
             artifactCreated.resolve();
-            return Response.json({ ...artifact, ...created, headerVersion: 1, bodyVersion: 1 });
+            return Response.json(stored.owner === undefined ? { ...artifact, ...stored } : readCreatedArtifact(stored));
         }
         if (request.path.startsWith('/v1/artifacts/') && (!includeSavedArtifact || request.path !== `/v1/artifacts/${artifact.id}`)) {
             const created = creates.find(row => request.path === `/v1/artifacts/${row.id}`);
             if (!created) return Response.json({ error: 'not-found' }, { status: 404 });
-            if (request.method === 'GET') return Response.json({ ...artifact, ...created });
+            if (request.method === 'GET') return Response.json(created.owner === undefined ? { ...artifact, ...created } : readCreatedArtifact(created));
             if (request.method !== 'POST') return undefined;
             const update = updateSchema.parse(request.body);
             updates.push({ ...update, definitionId: created.id });
@@ -3100,6 +3123,35 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' });
     });
 
+    it('shows the remote saver and save time after Home adoption and a cold reopen', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const renderEditor = () => renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        const screen = await renderEditor();
+        const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const original = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
+        await updateWorkflowDefinition({ definitionId: original.definitionId, expectedRevision: original.revision,
+            definition: original.definition, metadata: { ...original.metadata, title: 'Saved by another person' } });
+        boundary.artifact.updatedAt = 123_456;
+        const savedBy = { kind: 'person' as const, accountId: 'other-saver' };
+        const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        Object.assign(boundary.artifact, { provenance: encodePlainArtifactStoredContent({
+            v: 1, artifactId: SAVED_TRIGGER_WORKFLOW_ID, bodyVersion: boundary.artifact.bodyVersion, provenance: { savedBy },
+        }), provenanceDataEncryptionKey: null });
+        expect(await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID })).toMatchObject({ savedBy, savedAt: 123_456 });
+        await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
+        await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()!.name).toBe('Saved by another person'));
+        const status = { kind: 'saved', savedBy, savedAtMs: 123_456 };
+        expect.soft(readBodyProps()!.saveStatus).toMatchObject(status);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('R26 Second Saver'));
+        await screen.unmount();
+        const reopened = await renderEditor();
+        await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()!.name).toBe('Saved by another person'));
+        expect(readBodyProps()!.saveStatus).toMatchObject(status);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain('R26 Second Saver'));
+        await reopened.unmount();
+    });
+
     it('keeps Saving visible when Home pushes that Save before the receipt', async () => {
         const boundary = await serveMountedDraftActionHome();
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
@@ -3335,6 +3387,24 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {})).toMatchObject({ status: 'applied' }); });
         expect(boundary.requests.filter(isAutomationSetWrite)).toHaveLength(1);
         expect(getStorage().getState().workflowTriggerSetsById[initial.set.automationId]?.triggers).toHaveLength(1);
+    });
+
+    it('copies a Workflow with an expired one-off trigger without saving the trigger', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        const section = readBodyProps()!.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing trigger editor');
+        await act(async () => { section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+            kind: 'add', clientId: 'expired-once', trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'once', scheduledAt: Date.now() - 60_000 } },
+        })); });
+        await act(async () => {
+            expect(await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {}))
+                .toMatchObject({ status: 'refused', reason: 'workflow_trigger_setup_required' });
+        });
+        await copyDirectlyFromUi();
+        expect(boundary.creates).toHaveLength(1);
+        expect(boundary.requests.filter(isAutomationSetWrite)).toHaveLength(0);
     });
 
     it('restores a removed attached trigger through Undo and preserves a later edit', async () => {
@@ -5341,6 +5411,34 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(routerSpy.replace).toHaveBeenCalledWith(teamSharedKindPath(address, 'workflows'));
         await screen.unmount();
     });
+    it('uses the Team owner and desktop default view when an open editor changes to Team New', async () => {
+        const definition = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } });
+        const boundary = await serveMountedDraftActionHome(definition);
+        nativeRouteBoundary.width = 1280;
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await act(async () => readBodyProps()!.onChangeView('steps'));
+        const teamCreation = { serverId: editorAccount!.home.id, teamId: workflowRouteTeam.id };
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Team workflow', definition });
+        await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', teamCreation, definitionDraftSeedId }} />);
+        expect.soft(readBodyProps()?.view).toBe('flow');
+        const owner = { kind: 'team', teamId: teamCreation.teamId };
+        expect.soft(readBodyProps()?.createOwnerField).toMatchObject({ props: { owner } });
+        await saveDirectlyFromUi();
+        expect(boundary.creates).toEqual([expect.objectContaining({ owner })]);
+        const definitionId = boundary.creates[0]!.id;
+        await screen.unmount();
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        await expect(getWorkflowDefinition({ definitionId })).resolves.toMatchObject({
+            definitionId, metadata: { title: 'Team workflow' }, access: 'admin',
+        });
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Team workflow'));
+        expect(readBodyProps()?.view).toBe('flow');
+        await reopened.unmount();
+    });
+
     it.each([false, true])('uses the existing stack for editor Back, with a list fallback only for a deep link (hasHistory=%s)', async hasHistory => {
         routerSpy.canGoBack.mockReturnValue(hasHistory);
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
@@ -5502,7 +5600,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         await screen.unmount();
     });
 
-    it.each(['while mounted', 'after reopening'] as const)('saves a Can-use recipient’s personal trigger after the owner pushes a Workflow revision %s', async (when) => {
+    it.each(['while mounted', 'after unmount'] as const)('saves a Can-use recipient’s personal trigger after the owner pushes a Workflow revision %s', async (when) => {
         const boundary = await serveMountedDraftActionHome();
         boundary.artifact.ownerAccountId = 'other-owner';
         boundary.artifact.access = 'view';
@@ -5519,6 +5617,7 @@ describe('WorkflowEditorHostScreen composition', () => {
 
         const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        if (when === 'after unmount') await screen.unmount();
         const original = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
         boundary.artifact.access = 'owner';
         try {
@@ -5527,19 +5626,83 @@ describe('WorkflowEditorHostScreen composition', () => {
         } finally {
             boundary.artifact.access = 'view';
         }
-        await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
-        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Owner’s revised Workflow'));
-        if (when === 'after reopening') {
-            await screen.unmount();
+        if (when === 'after unmount') {
             screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-            await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved'));
+        } else {
+            await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
         }
+        await vi.waitFor(() => {
+            expect(readBodyProps()?.draftStore.get().name).toBe('Owner’s revised Workflow');
+            expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved');
+        });
         await saveDirectlyFromUi();
         expect(readBodyProps()?.saveStatus?.kind).toBe('saved');
         expect([...boundary.automations.values()]).toEqual([expect.objectContaining({
             workflowDefinitionId: SAVED_TRIGGER_WORKFLOW_ID, triggers: [expect.objectContaining({ schedule })],
         })]);
         expect(boundary.updates).toHaveLength(1);
+        await screen.unmount();
+    });
+
+    it('offers Discard if a Can-use recipient’s trigger set changed while their draft was closed', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        boundary.artifact.ownerAccountId = 'other-owner';
+        boundary.artifact.access = 'view';
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await act(async () => readBodyProps()?.onChangeProjectTarget?.({ machineId: 'machine-a', directory: '/repo' }));
+        const section = readBodyProps()?.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing personal triggers');
+        await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+            kind: 'add', clientId: 'stale-personal', trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } },
+        })));
+        await screen.unmount();
+        const incoming = createWorkflowAutomationDetailFixture({ id: '00000000-0000-4000-8000-000000000022',
+            revision: 1, triggerId: '00000000-0000-4000-8000-000000000023', workflowDefinitionId: source.definitionId });
+        boundary.automations.set(incoming.id, incoming);
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        await act(async () => publishHomeAccountChange(boundary.scope.serverId, [incoming.id],
+            { feedPageConsumed: true, changeKinds: ['automation'] }));
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(reopened.findByTestId('workflow-editor-recovery-discard')).not.toBeNull());
+        await saveDirectlyFromUi();
+        expect(boundary.requests.filter(isAutomationSetWrite)).toHaveLength(0);
+        await reopened.pressByTestIdAsync('workflow-editor-recovery-discard');
+        expect(reopened.findByTestId('workflow-editor-recovery-discard')).toBeNull();
+        expect(readBodyProps()?.saveStatus?.kind).toBe('saved');
+        expect(readBodyProps()?.hasTriggerRow?.('stale-personal')).toBe(false);
+        expect(boundary.automations.get(incoming.id)).toEqual(incoming);
+        expect(boundary.updates).toHaveLength(0);
+        await reopened.unmount();
+    });
+
+    it('discards personal trigger and placement edits in place for a Can-use recipient', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        boundary.artifact.ownerAccountId = 'other-owner';
+        boundary.artifact.access = 'view';
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        const baseline = readBodyProps()!.draftStore.get();
+        const section = readBodyProps()?.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing personal triggers');
+        await act(async () => readBodyProps()?.onChangeProjectTarget?.({ machineId: 'machine-a', directory: '/repo' }));
+        await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+            kind: 'add', clientId: 'personal', trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } },
+        })));
+        expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved');
+
+        const discard = readBodyProps()?.menuActions?.find(action => action.id === 'discardChanges');
+        expect(discard).toBeDefined();
+        await act(async () => discard!.onSelect());
+        expect(readBodyProps()?.draftStore.get()).toEqual(baseline);
+        expect(readBodyProps()?.saveStatus?.kind).toBe('saved');
+        expect(readBodyProps()?.projectTarget).toBeNull();
+        expect(readBodyProps()?.hasTriggerRow?.('personal')).toBe(false);
+        expect(readBodyProps()?.history).toBeUndefined();
+        expect(boundary.updates).toHaveLength(0);
+        expect(boundary.requests.filter(isAutomationSetWrite)).toHaveLength(0);
         await screen.unmount();
     });
 
@@ -7608,7 +7771,13 @@ describe('WorkflowEditorHostScreen composition', () => {
         const screen = await renderScreen(
             <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />,
         );
-        await act(async () => {});
+        try {
+            await waitForHomeGovernance(() => expect(artifactReads).toEqual([SAVED_TRIGGER_WORKFLOW_ID]));
+            await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }));
+            expect(artifactReads).toEqual([SAVED_TRIGGER_WORKFLOW_ID]);
+        } finally {
+            await act(async () => firstRead.resolve(true));
+        }
 
         await waitForHomeGovernance(async () => {
             await flushHookEffects();

@@ -108,8 +108,8 @@ it('marks this exact unseen Workflow failure through the Run read-state Action',
     });
 });
 
-it.each(['approve', 'retry'] as const)('publishes exact Workflow %s operands and dispatches them after cold launch', async kind => {
-    const held = kind === 'approve';
+it.each(['approve', 'retry', 'choices'] as const)('projects the Workflow %s case for cold-launch actions', async kind => {
+    const held = kind !== 'retry';
     const summary = createWorkflowRunSummaryFixture({
         id: 'run', state: held ? 'running' : 'failed', ownerAccountId: requester.accountId, revision: 9,
         workflowCustodyState: 'settled', failureUnseen: false,
@@ -125,7 +125,8 @@ it.each(['approve', 'retry'] as const)('publishes exact Workflow %s operands and
     const unavailable = { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const };
     const detail = { index, parentRevision: 9, progress: { kind: 'happier.workflow-progress.v1',
         blockKind: (held ? 'wait' : 'step') as 'wait' | 'step' | 'root', attempt: index.attempt, logicalInvocationRecordId: index.id,
-        invocationPath: { blockId: 'step', scope: [] } },
+        invocationPath: { blockId: 'step', scope: [] },
+        ...(kind === 'choices' ? { wait: { choices: [{ id: 'ship', label: 'Ship' }] } } : {}) },
         recoveryAvailability: { retry: { ...available, causalInvocationIds: ['invocation'] },
             continueSameConversation: unavailable as typeof unavailable | typeof available,
             continueFreshAgent: available as typeof unavailable | typeof available,
@@ -144,7 +145,12 @@ it.each(['approve', 'retry'] as const)('publishes exact Workflow %s operands and
                 ? { parentRevision: 9, invocations: [index] } : { invocation: detail } });
     const execute = createFrontDoorActionExecute({ execute: read });
     const offered = await readHomeWidgetWorkflowAction(subject!, execute, new AbortController().signal);
-    const target = projectHomeWidgetSnapshot(offered, false).actions?.find(action => action.kind === kind)?.target;
+    const actions = projectHomeWidgetSnapshot(offered, false).actions;
+    if (kind === 'choices') {
+        expect(actions?.find(action => action.kind === 'approve')).toBeUndefined();
+        return;
+    }
+    const target = actions?.find(action => action.kind === kind)?.target;
     expect(target).toEqual(expect.any(String));
     const tap = (account = requester) => resolveActivityInteractionCommand({
         actionIdentifier: target!, surfaceName: 'HappierWidget.workflow', defaultActionIdentifier: '', data: {},

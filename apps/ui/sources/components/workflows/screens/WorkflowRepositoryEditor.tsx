@@ -155,6 +155,8 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             value = editor.current?.getValue() ?? yaml;
             const selectedDocument = visualSeed ?? baseline.document;
             const authoredDocument = definition !== undefined && selectedDocument ? { ...selectedDocument, definition } : undefined;
+            const authoredYaml = authoredDocument === undefined ? undefined : await serializeWorkflowDocumentYamlV1(authoredDocument);
+            if (!isCurrent()) return false;
             const result = await saveRepositoryWorkflowEditorDefinition({ ...seed, accountLifetime: lifetime,
                 expectedHash: baseline.digest,
                 content: definition && authoredDocument ? { ...readWorkflowDocumentAuthoredDetailsV1(authoredDocument), definition } : { yaml: value },
@@ -169,9 +171,10 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
                 const parsed = definition === undefined ? await parseWorkflowDocumentYamlIngressV1(value) : undefined;
                 if (!isCurrent()) return false;
                 const savedDocument = parsed?.ok ? parsed.document : authoredDocument;
-                setBaseline({ ...baseline, ...result, yaml: value,
+                const savedYaml = authoredYaml ?? value;
+                setBaseline({ ...baseline, ...result, yaml: savedYaml,
                     ...(savedDocument ? { document: savedDocument } : {}) });
-                setYaml(value);
+                setYaml(savedYaml);
             }
             setVisualSeed(undefined);
             setVisualDirty(false);

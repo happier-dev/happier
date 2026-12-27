@@ -139,6 +139,8 @@ describe('workflow review pipeline', () => {
         expect(params.input.text).toContain('workflow.run.invocations.publish_draft');
         expect(params.input.text).toContain('context-run');
         expect(params.input.text).toContain(params.invocationRecordId!);
+        expect(params.input.text).not.toContain('"expectedContentRevision":');
+        expect(params.input.text).toContain('Read the exact invocation and use its current content revision as expectedContentRevision');
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'input' });
         return { kind: 'completed', result: 'draft' };

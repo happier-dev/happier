@@ -1,6 +1,6 @@
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowInvocationCompleteReviewResultV1, WorkflowRunAcceptedContextV1, WorkflowRunStartResultV1} from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunAcceptedContextV1, WorkflowRunStartResultV1} from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { deriveWorkflowPlanRunIdV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -24,18 +24,22 @@ export async function startWorkflowPlanReview(params: Readonly<{
 }>, dependencies: Readonly<{
     start: (runId: string) => Promise<WorkflowRunStartResultV1 | null>;
     completeReview: WorkflowRunDetailActions['completeReview'];
-}>): Promise<Readonly<{ started: WorkflowRunStartResultV1; review: WorkflowInvocationCompleteReviewResultV1 }> | null> {
+}>): Promise<Readonly<{ started: WorkflowRunStartResultV1; completionFailure?: { cause: unknown } }> | null> {
     const started = await dependencies.start(params.planRunId ?? deriveWorkflowPlanRunId(params.runId, params.invocationId));
     if (started === null) return null;
-    const review = await dependencies.completeReview({
-        runId: params.runId,
-        invocation: { recordId: params.invocationId },
-        expectedContentRevision: params.expectedContentRevision,
-        mode: 'use_result',
-        value: params.value,
-        followUp: { kind: 'run_started', runId: started.run.id },
-    });
-    return { started, review };
+    try {
+        await dependencies.completeReview({
+            runId: params.runId,
+            invocation: { recordId: params.invocationId },
+            expectedContentRevision: params.expectedContentRevision,
+            mode: 'use_result',
+            value: params.value,
+            followUp: { kind: 'run_started', runId: started.run.id },
+        });
+        return { started };
+    } catch (cause) {
+        return { started, completionFailure: { cause } };
+    }
 }
 
 export function deriveWorkflowPlanRunId(runId: string, invocationId: string, normalizedProposal?: WorkflowDefinitionV1): string {
@@ -52,10 +56,8 @@ export function readWorkflowPlanResult(value: JsonValue): Readonly<{ document: s
     };
 }
 
-export async function validateWorkflowPlanProposal(value: JsonValue, signal?: AbortSignal, accountLifetime?: ServerAccountScopeLifetime | null): Promise<WorkflowDefinitionV1 | null> {
-    const plan = readWorkflowPlanResult(value);
-    if (plan?.proposal === undefined) return null;
-    const request = WorkflowActionInputSchemasV1['workflow.validate'].safeParse({ definition: plan.proposal });
+export async function validateWorkflowPlanProposal(proposal: JsonValue, signal?: AbortSignal, accountLifetime?: ServerAccountScopeLifetime | null): Promise<WorkflowDefinitionV1 | null> {
+    const request = WorkflowActionInputSchemasV1['workflow.validate'].safeParse({ definition: proposal });
     if (!request.success) return null;
     const result = await callWorkflowAction({
         actionId: 'workflow.validate',

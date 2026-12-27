@@ -200,8 +200,10 @@ export function WorkflowStepIoOutputPane(
   const block = useWorkflowEditorSelector(props.draftStore,
     (draft) => getWorkflowDraftBlockIndex(draft).blocksById.get(props.blockId) ?? null,
     sameOutputBlock);
+  // An agent step's Reply is edited once, in Settings; Wait and Code keep their Result here.
+  const resultBlock = block?.kind === 'wait' || block?.kind === 'code' ? block : null;
   const run = useWorkflowRunStepOutput({
-    runId: props.runId,
+    runId: props.format === 'result' && resultBlock !== null ? null : props.runId,
     definition: props.runDefinition,
     blockId: props.blockId,
     history: props.runHistory,
@@ -258,8 +260,6 @@ export function WorkflowStepIoOutputPane(
     return props.runDefinition === null ? undefined : readAuthoredResultContract(findWorkflowBlock(props.runDefinition, props.blockId));
   }, [block, pinned, props.blockId, props.runDefinition, props.runId, recordedContract]);
   const declaredSchema = resultContract?.kind === 'json' ? resultContract.schema : undefined;
-  // An agent step's Reply is edited once, in Settings; Wait and Code keep their Result here.
-  const resultBlock = block?.kind === 'wait' || block?.kind === 'code' ? block : null;
   const tabs: SegmentedTab<WorkflowStepIoOutputFormat>[] = [{ id: 'preview', label: t('common.preview') }];
   if (shownValue !== undefined) tabs.push(
     { id: 'table', label: t('sessionBoard.item.provenance.table') },

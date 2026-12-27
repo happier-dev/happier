@@ -1,6 +1,6 @@
 import { createHomeWidgetActionOffer, createHomeWidgetDecisionOffer } from '@/activity/actions/homeWidgetActionOffer';
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
-import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowResultContractSchema, workflowWaitAsksForAnswerV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import type { ActivitySurfaceDeliveryAdmission } from '@/activity/delivery/resolveActivitySurfaceDeliveryAdmission';
 import { buildActivitySurfaceViewModel, type ActivitySurfaceItemViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
@@ -176,7 +176,9 @@ export async function readHomeWidgetWorkflowAction(subject: HomeWidgetSubject, e
         const contract = WorkflowResultContractSchema.safeParse(progress.resultContract);
         // A Wait that requires a value must be answered in the editor. For a
         // held result the owner already stores the value at this exact revision.
-        const canUseStoredResult = progress.blockKind === 'wait' ? progress.resultContract === undefined && progress.result === undefined
+        const canUseStoredResult = progress.blockKind === 'wait'
+            ? (contract.success || progress.resultContract === undefined) && progress.result === undefined
+                && !workflowWaitAsksForAnswerV1({ result: contract.data, choices: progress.wait?.choices })
             : progress.result !== undefined && (contract.success || progress.resultContract === undefined)
                 && decodeExecutionRunResultObservation({ encoding: 'typed', value: progress.result }, contract.data).ok
                 && !(contract.data?.kind === 'json' && readWorkflowPlanResult(progress.result));

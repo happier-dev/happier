@@ -24,6 +24,7 @@ import { isTerminalWorkflowRunState } from '../presentation/workflowLifecyclePre
 import { WorkflowFlowView } from '../flow/WorkflowFlowView';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { t } from '@/text';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -65,6 +66,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     machineName?: string | null;
     machineReachable?: boolean;
     generation?: WorkflowReviewCardProps['generation'];
+    previousAttemptResult?: JsonValue;
     waitPresentation?: Pick<NonNullable<WorkflowReviewCardProps['waitIdentity']>,
         'title' | 'subtitle' | 'waitingLabel' | 'primaryLabel' | 'consequence' | 'onStop' | 'stopConsequence' | 'previousResult'>;
     acknowledgeUncertainPriorEffects?: Readonly<{ recordId: string; contentRevision: string }>;
@@ -133,9 +135,12 @@ export function WorkflowInvocationReview(props: Readonly<{
     const contractResult = React.useMemo(() => WorkflowResultContractSchema.safeParse(progress.resultContract), [progress.resultContract]);
     const contract = contractResult.success ? contractResult.data : undefined;
     const shown = React.useMemo(() => draft ? decodeWorkflowReviewDraft(draft.text, contract) : reading.value, [contract, draft, reading]);
-    const plan = contract?.kind === 'json' && progress.blockKind !== 'wait' && shown !== undefined ? readWorkflowPlanResult(shown) : null;
-    const [validated, setValidated] = React.useState<Readonly<{ value: JsonValue; proposal: WorkflowDefinitionV1 | null }> | null>(null);
-    const proposal = validated !== null && validated.value === shown ? validated.proposal : null;
+    const canShowPlan = contract?.kind === 'json' && progress.blockKind !== 'wait';
+    const plan = canShowPlan && shown !== undefined ? readWorkflowPlanResult(shown) : null;
+    const rawProposal = plan?.proposal;
+    const proposalContent = React.useMemo(() => rawProposal === undefined ? undefined : stableJsonStringify(rawProposal), [rawProposal]);
+    const [validated, setValidated] = React.useState<Readonly<{ content: string; proposal: WorkflowDefinitionV1 | null }> | null>(null);
+    const proposal = validated?.content === proposalContent ? validated?.proposal ?? null : null;
     const uncertaintyAcknowledgementRequired = requiresUncertainPriorEffectsAcknowledgement({ invocation, progress });
     const uncertaintyAcknowledged = props.acknowledgeUncertainPriorEffects?.recordId === invocation.id
         && props.acknowledgeUncertainPriorEffects.contentRevision === props.contentRevision;
@@ -147,15 +152,19 @@ export function WorkflowInvocationReview(props: Readonly<{
         ? answeredBy ?? undefined
         : resultSource?.kind === 'published'
             ? t(resultSource.by === 'agent' ? 'workflows.review.publishedByAgent' : 'workflows.review.publishedByYou') : undefined;
-    const [recoveredPlanRun, setRecoveredPlanRun] = React.useState<Readonly<{
-        id: string; parentRunId: string; invocationId: string; authoredDefinition: WorkflowDefinitionV1;
+    const basePlanRunId = React.useMemo(() => deriveWorkflowPlanRunId(props.run.id, invocation.id), [props.run.id, invocation.id]);
+    const [basePlanRun, setBasePlanRun] = React.useState<Readonly<{
+        id: string; authoredDefinition: WorkflowDefinitionV1;
     }> | null>(null);
-    const recovered = recoveredPlanRun?.parentRunId === props.run.id && recoveredPlanRun.invocationId === invocation.id
-        ? recoveredPlanRun : null;
-    const matchesRecoveredProposal = React.useMemo(() => proposal !== null && recovered !== null
-        && matchesWorkflowAcceptedDefinitionV1(recovered.authoredDefinition, proposal), [proposal, recovered]);
-    const startedPlanRunId = matchesRecoveredProposal ? recovered!.id : null;
-    const earlierPlanRunId = recovered && proposal && !startedPlanRunId ? recovered.id : null;
+    const baseRun = basePlanRun?.id === basePlanRunId ? basePlanRun : null;
+    const [proposalPlanRun, setProposalPlanRun] = React.useState<Readonly<{
+        id: string; baseId: string; proposal: WorkflowDefinitionV1;
+    }> | null>(null);
+    const matchesBaseProposal = React.useMemo(() => proposal !== null && baseRun !== null
+        && matchesWorkflowAcceptedDefinitionV1(baseRun.authoredDefinition, proposal), [proposal, baseRun]);
+    const startedPlanRunId = matchesBaseProposal ? baseRun!.id
+        : proposal !== null && proposalPlanRun?.baseId === basePlanRunId && proposalPlanRun.proposal === proposal ? proposalPlanRun.id : null;
+    const earlierPlanRunId = baseRun && !startedPlanRunId ? baseRun.id : null;
     const [pending, setPending] = React.useState(false);
     const busy = React.useRef(false);
     // An accepted answer stays busy until the hold itself moves on (its lifecycle or content changes),
@@ -229,40 +238,43 @@ export function WorkflowInvocationReview(props: Readonly<{
     }, [accountLifetime, props.run.id, invocation.id, props.active, invocation.lifecycle, actionApproval]);
 
     React.useEffect(() => {
-        if (!props.active || plan === null || shown === undefined) return;
+        if (!props.active || proposalContent === undefined) return;
         const controller = new AbortController();
         let current = true;
-        void validateWorkflowPlanProposal(shown, controller.signal, accountLifetime).then((definition) => {
-            if (current && props.current()) setValidated({ value: shown, proposal: definition });
+        void validateWorkflowPlanProposal(JSON.parse(proposalContent), controller.signal, accountLifetime).then((definition) => {
+            if (current && props.current()) setValidated({ content: proposalContent, proposal: definition });
         }).catch((cause: unknown) => {
             if (current && props.current()) setError(resolveWorkflowProblemPresentation(cause));
         });
         return () => { current = false; controller.abort(); };
-    }, [accountLifetime, props.active, props.current, plan !== null, shown]);
+    }, [accountLifetime, props.active, props.current, proposalContent]);
 
-    const isPlan = plan !== null;
+    const canReadPlanRun = props.active && invocation.lifecycle !== 'superseded' && canShowPlan
+        && ((reading.value !== undefined && readWorkflowPlanResult(reading.value) !== null)
+            || plan !== null);
     React.useEffect(() => {
-        if (!props.active || !isPlan || !proposal || invocation.lifecycle === 'superseded') return;
+        if (!canReadPlanRun) return;
         const controller = new AbortController();
         let current = true;
-        const baseId = deriveWorkflowPlanRunId(props.run.id, invocation.id);
-        void (async () => {
-            const first = await workflowRunDetailActions.getRun(baseId, controller.signal);
-            if (!current || !props.current()) return;
-            setRecoveredPlanRun({ id: first.run.id, parentRunId: props.run.id, invocationId: invocation.id,
-                authoredDefinition: first.authoredDefinition });
-            if (matchesWorkflowAcceptedDefinitionV1(first.authoredDefinition, proposal)) return;
-            // A changed proposal uses its own deterministic admission id. Recover
-            // that exact admission too if its response was lost, without a history scan.
-            const id = deriveWorkflowPlanRunId(props.run.id, invocation.id, proposal);
-            const next = await workflowRunDetailActions.getRun(id, controller.signal);
-            if (current && props.current() && matchesWorkflowAcceptedDefinitionV1(next.authoredDefinition, proposal)) {
-                setRecoveredPlanRun({ id: next.run.id, parentRunId: props.run.id, invocationId: invocation.id,
-                    authoredDefinition: next.authoredDefinition });
-            }
-        })().catch(() => { /* An unavailable exact read is not evidence that admission never happened. */ });
+        void workflowRunDetailActions.getRun(basePlanRunId, controller.signal).then(({ run, authoredDefinition }) => {
+            if (current && props.current()) setBasePlanRun({ id: run.id, authoredDefinition });
+        }).catch(() => { /* An unavailable exact read leaves admission unconfirmed. */ });
         return () => { current = false; controller.abort(); };
-    }, [props.active, props.current, isPlan, invocation.id, props.run.id, proposal, workflowRunDetailActions]);
+    }, [canReadPlanRun, basePlanRunId, props.current, workflowRunDetailActions]);
+
+    React.useEffect(() => {
+        if (!canReadPlanRun || !baseRun || !proposal || matchesBaseProposal) return;
+        const controller = new AbortController();
+        let current = true;
+        // A changed proposal has its own admission id, including after a lost reply.
+        const id = deriveWorkflowPlanRunId(props.run.id, invocation.id, proposal);
+        void workflowRunDetailActions.getRun(id, controller.signal).then(({ run, authoredDefinition }) => {
+            if (current && props.current() && matchesWorkflowAcceptedDefinitionV1(authoredDefinition, proposal)) {
+                setProposalPlanRun({ id: run.id, baseId: baseRun.id, proposal });
+            }
+        }).catch(() => { /* The base Run remains available to open. */ });
+        return () => { current = false; controller.abort(); };
+    }, [canReadPlanRun, baseRun, matchesBaseProposal, proposal, props.current, props.run.id, invocation.id, workflowRunDetailActions]);
 
     const perform = async (operation: (current: () => boolean) => Promise<void>) => {
         if (busy.current || !props.callerAccess.canEdit || !props.active || !props.confirmed || !props.current()) return;
@@ -288,7 +300,9 @@ export function WorkflowInvocationReview(props: Readonly<{
         });
         if (!current()) return;
         // `use_result` on a hold that is already completed (a plan result) leaves its lifecycle as it is.
-        awaitingHoldChange.current = invocation.lifecycle !== 'completed';
+        const latest = draftOwner.current.props;
+        awaitingHoldChange.current = invocation.lifecycle !== 'completed'
+            && latest.invocation.lifecycle === invocation.lifecycle && latest.contentRevision === props.contentRevision;
         props.onSettled(result.run, choice.mode === 'generate' ? undefined : invocation.id);
     });
     const editPlan = async (value: JsonValue, revision: string) => perform(async (current) => {
@@ -319,6 +333,7 @@ export function WorkflowInvocationReview(props: Readonly<{
                 stopLabel: actionApproval ? t('workflows.review.actionApprovalDeny') : undefined,
                 onStop: actionApproval ? () => complete({ mode: 'use_result', value: 'deny', expectedContentRevision: reading.revision })
                     : waitIdentity.onStop ? () => perform(async () => { await waitIdentity.onStop?.(); }) : undefined } : undefined}
+            previousAttemptResult={props.previousAttemptResult}
             generation={props.generation ? { ...props.generation,
                 onStop: props.generation.onStop ? () => perform(async () => { await props.generation?.onStop?.(); }) : undefined } : undefined}
             contentRevision={props.contentRevision} lifecycle={invocation.lifecycle} isCurrent={invocation.lifecycle !== 'superseded'}
