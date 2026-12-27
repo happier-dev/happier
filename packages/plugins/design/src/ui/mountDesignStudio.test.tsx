@@ -3178,7 +3178,9 @@ it('restores the title when both rename and reopen fail, and retries the propose
 
   expect(rename).toHaveBeenCalledOnce();
   expect(reopen).toHaveBeenCalledOnce();
-  button(root, 'Scratch: rename or link to a Project');
+  // Nothing can be renamed until Retry has read the Design again; the page shows the name it still has.
+  expect(root.querySelector('header')?.textContent).toContain('Scratch');
+  expect(root.textContent).not.toContain('Campaign');
   await act(async () => button(root, 'Retry').click());
   expect(rename.mock.calls.map(([request]) => request)).toEqual([
     expect.objectContaining({ title: 'Campaign' }),

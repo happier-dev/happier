@@ -435,7 +435,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return repo && next && 'checkoutRefresh' in next ? next : undefined;
   };
   const canWrite = () => !repo || !repo.failure && !repo.refreshing;
-  const editable = () => canEdit && !input.readOnly && !input.frozenPreview && !repo?.refreshing;
+  const editable = () => committed !== undefined && canEdit && !input.readOnly && !input.frozenPreview && !repo?.refreshing;
   const presence = createDesignPresenceStore();
   const observationLifetime = new AbortController();
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
@@ -2532,7 +2532,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           {...(input.onImplement ? { onImplement: implementFrame } : {})}
           {...(input.appearance ? { appearance: input.appearance } : {})}
           title={title}
-          {...(artifact && canEdit && !input.readOnly ? { place: {
+          {...(artifact && editable() ? { place: {
             projectKey,
             listProjects: (signal: AbortSignal) => listDesignProjects(input.executeAction, input.serverId, signal),
             onRename: (next: string) => updateWork({ title: next }),
@@ -2722,7 +2722,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function reopen(accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1, ownWrite = false) {
     const active = artifactBasis();
     const previous = committed;
-    committed = undefined;
     function accept(snapshot: DesignWorkV1, revision: ArtifactRevisionV1) {
       if (ownWrite && revision.bodyVersion === active.revision.bodyVersion) {
         // This editor's own whole-design step, with nobody's change after it: the steps before it still fit.
@@ -2753,7 +2752,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       { ref: active.ref },
       options,
     );
-    if (!isRecord(result)) return;
+    if (!isRecord(result)) throw new PluginError({ code: 'design_content_unavailable' });
     const snapshot = DesignWorkV1Schema.parse(result.work);
     const revision = readRevision(result);
     accept(snapshot, revision);
@@ -3077,6 +3076,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */
   function updateWork(patch: Readonly<{ title?: string; projectKey?: string | null; projectSourceId?: string }>) {
+    if (!editable()) return;
     const previousTitle = title;
     const previousProjectKey = projectKey;
     const nextProjectKey = patch.projectKey ?? undefined;
@@ -3174,8 +3174,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ? `${reason} ${say('plugins.design.ui.retryReplacesTheOtherVersion', 'Retry replaces the other version, which stays in History.')}`
           : reason;
         if (!root || input.signal.aborted) return;
+        if (committed) {
+          const lastConfirmed = committed;
+          try {
+            await reopen();
+          } catch (cause) {
+            if (!root || input.signal.aborted) return;
+            // Keep the saved scene visible while Retry obtains a writable basis.
+            work = lastConfirmed;
+            committed = undefined;
+            write?.restoreHeader?.();
+            if (!write) throw cause;
+          }
+        }
+        if (!root || input.signal.aborted) return;
         // An explicit Retry can reapply the original operations to the reopened Work.
-        const retryWrites = isPluginError(error) && write ? [{ write, savesRestoredDraft }] : undefined;
+        const retryWrites = write && (isPluginError(error) || !committed) ? [{ write, savesRestoredDraft }] : undefined;
         if (retryWrites) failure = { cause: error, retry: { writes: retryWrites } };
         const retry = retryWrites ? { label: say('plugins.design.ui.retry', 'Retry'), run: async () => {
           await pending;
@@ -3185,10 +3199,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         } } : undefined;
         if (retry) input.onStatus(message, retry);
         else input.onStatus(message);
-        return reopen().catch(cause => {
-          if (root && !input.signal.aborted) write?.restoreHeader?.();
-          if (!retry) throw cause;
-        });
+        return;
       }
       if (!root || input.signal.aborted) return;
       const code = isPluginError(error) ? error.code : undefined;
@@ -3224,7 +3235,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           projected = undefined;
         }
       }
-      if (repo || committed) render();
+      if (root && !input.signal.aborted) render();
     });
     const outcome = settled.then(() => failure);
     pending = outcome.then(async own => (ongoing ? await previous : undefined) ?? own);

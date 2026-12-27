@@ -4305,6 +4305,48 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith('');
     });
 
+    it('keeps the saved canvas and offers queued edits after repeated offline reopen failures', async () => {
+        const first = Promise.withResolvers<void>();
+        const started = vi.fn();
+        const f = await studio({ beforeEdit: async () => { if (started.mock.calls.length === 0) { started(); await first.promise; } } });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const startTyping = () => layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        const type = (text: string) => act(async () => {
+            startTyping();
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        const original = layer().textContent;
+        const read = f.reopen.getMockImplementation()!;
+        f.reopen.mockRejectedValue(new Error('Offline'));
+        try {
+            await type('Local A');
+            expect(started).toHaveBeenCalledOnce();
+            await type('Local B');
+        } finally {
+            await act(async () => first.reject(new PluginError({ code: 'action_failed' })));
+        }
+        expect(layer().textContent).toBe(original);
+        await act(async () => { startTyping(); });
+        expect(layer().getAttribute('contenteditable')).not.toBe('plaintext-only');
+        expect(f.persist).not.toHaveBeenCalled();
+
+        const retry = () => {
+            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+            return act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        };
+        await retry();
+        expect(f.persist).not.toHaveBeenCalled();
+        f.reopen.mockImplementation(read);
+        await retry();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
+        expect(layer().textContent).toBe('Local B');
+        expect(f.status).toHaveBeenLastCalledWith('');
+    });
+
     it('says why an edit failed and Retry saves the same edit', async () => {
         const f = await studio();
         const before = Object.keys(f.nodes()).length;
