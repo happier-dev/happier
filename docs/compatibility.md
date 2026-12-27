@@ -20667,6 +20667,13 @@ new publications with publisher-local scheduling controls. Existing versions
 remain readable with those fields omitted, and the next conditional read
 refreshes any previously cached Workflow version response.
 
+For Store Workflow bundles, private Prompt headers reuse Store copy lineage to
+record the accepted member content. Prompt keys survive reference ordering
+changes across publications. The closed `workflow.store.version` comparison
+can include Prompt differences, so App and host builds using that comparison
+need matching Protocol sources. The public bundle format and released 0.2
+contracts keep their shapes.
+
 ## Registries on http addresses (unreleased 0.3)
 
 An npm registry, a catalog source and a skill site may use an `http` address.

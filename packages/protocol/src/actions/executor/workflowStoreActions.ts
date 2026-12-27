@@ -1,7 +1,7 @@
 import type { WorkflowStoreUpdateCheckResultV1, WorkflowStoreVersionInputV1 } from '../../workflows/workflowStoreActionsV1.js';
-import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1, storeCopyUpdateUpstreamV1 } from '../../registries/registryCopyLineageV1.js';
+import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1, readStoreArtifactCopyLineageV1, storeCopyUpdateUpstreamV1 } from '../../registries/registryCopyLineageV1.js';
 import type { RegistryCopyLineageV1 } from '../../registries/registryCopyLineageV1.js';
-import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1 } from '../../registries/registryWorkflowPublicationV1.js';
+import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1, readStoreWorkflowPromptCandidatesV1 } from '../../registries/registryWorkflowPublicationV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
@@ -17,12 +17,18 @@ import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from './normalizeActionExecutorThrownError.js';
 import type { ActionExecuteResult } from './types.js';
+import { freezeWave2StoreArtifactContentV1, isUnchangedWave2StoreCopyContentV1 } from '../../artifacts/artifactSharingV1.js';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../../artifacts/artifactKindV1.js';
+import type { ArtifactDocumentV1Schema } from '../../artifacts/artifactActionsV1.js';
+import type { z } from '../../zodRuntimePolicy.js';
+import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '../../prompts/library/promptDocV2.js';
 
 type StorePromptMember = NonNullable<RegistryWorkflowPublicationV1['prompts']>[number];
-type CreateStorePrompt = (prompt: StorePromptMember, artifactId: string) => Promise<() => Promise<void>>;
+type CreateStorePrompt = (prompt: StorePromptMember, artifactId: string, source: RegistryItemPointerV1) => Promise<() => Promise<void>>;
 
 export type WorkflowStorePorts = Readonly<{
   createPrompt: CreateStorePrompt;
+  getArtifact: (artifactId: string) => Promise<Pick<z.output<typeof ArtifactDocumentV1Schema>, 'access' | 'header' | 'body'> | null>;
   executeRegistry: (actionId: typeof REGISTRY_ITEMS_READ_ACTION_ID_V1 | typeof REGISTRY_UPDATES_CHECK_ACTION_ID_V1, input: unknown) => Promise<ActionExecuteResult>;
   getWorkflowDefinition: (input: { definitionId: string; signal?: AbortSignal }) => Promise<WorkflowDefinitionGetResultV1>;
   createWorkflowDefinition: (input: Omit<WorkflowDefinitionCreateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionCreateResultV1>;
@@ -38,7 +44,7 @@ type StoreCopyWorkflowUpdateResult =
   | Readonly<{ kind: 'replaced'; definitionId: string; version: string; receipt: WorkflowDefinitionUpdateResultV1 }>;
 
 /** Only this invocation's new members can be removed, and only while no root can reference them. */
-async function withStoreWorkflowCopyCleanup<T>(ports: WorkflowStorePorts, copy: (
+async function withStoreWorkflowCopyCleanup<T>(ports: WorkflowStorePorts, source: RegistryItemPointerV1, copy: (
   createMember: WorkflowStorePorts['createWorkflowDefinition'],
   writeRoot: <R>(write: () => Promise<R>) => Promise<R>,
   createPrompt: (prompt: StorePromptMember, artifactId: string) => Promise<void>,
@@ -59,7 +65,7 @@ async function withStoreWorkflowCopyCleanup<T>(ports: WorkflowStorePorts, copy: 
       rootWriteStarted = true;
       return write();
     }, (prompt, artifactId) => {
-      const pending = ports.createPrompt(prompt, artifactId).then(remove => {
+      const pending = ports.createPrompt(prompt, artifactId, source).then(remove => {
         created.push({ subject: { artifactId }, remove });
       });
       pendingCreates.push(pending);
@@ -102,19 +108,51 @@ function requireStoreWorkflowNextSource(lineage: RegistryCopyLineageV1, latestVe
   return { ...source, version: latestVersion };
 }
 
+async function readBundlePrompt(artifactId: string, source: RegistryItemPointerV1, ports: WorkflowStorePorts) {
+  const artifact = await ports.getArtifact(artifactId);
+  if (!artifact) throw createActionExecuteFailureError({ ok: false, errorCode: 'not_found', error: 'The saved bundle reference is unavailable.' });
+  if (artifact.header.kind !== PROMPT_DOC_ARTIFACT_KIND_V2) return null;
+  const lineage = readStoreArtifactCopyLineageV1(artifact.header);
+  const key = lineage?.source.sourceId === source.sourceId && lineage.source.itemId === source.itemId
+    ? lineage.memberKey : undefined;
+  const content = artifact.access === 'owner' && typeof artifact.body === 'string'
+    ? freezeWave2StoreArtifactContentV1('prompt', { artifactId, header: artifact.header, body: artifact.body }) : null;
+  return {
+    artifactId,
+    key,
+    locallyModified: !key || lineage?.source.version !== source.version
+      || !isUnchangedWave2StoreCopyContentV1(content, lineage.baseContentHash),
+    content: content ? {
+      title: PromptDocArtifactHeaderV1Schema.parse(content.header).title,
+      markdown: PromptDocBodyV1Schema.parse(JSON.parse(content.body)).markdown,
+    } : undefined,
+  };
+}
+
 async function workflowBundleMemberContentChanged(input: Readonly<{
   definition: WorkflowDefinitionV1;
   lineage: RegistryCopyLineageV1;
   ports: WorkflowStorePorts;
   signal?: AbortSignal;
 }>): Promise<boolean> {
+  const source = input.lineage.source;
+  const visited = new Set<string>();
+  const promptChanged = async (definition: WorkflowDefinitionV1) => {
+    for (const artifactId of readStoreWorkflowPromptCandidatesV1(definition)) {
+      if (visited.has(artifactId)) continue;
+      visited.add(artifactId);
+      if ((await readBundlePrompt(artifactId, source, input.ports))?.locallyModified) return true;
+    }
+    return false;
+  };
   try {
+    if (await promptChanged(input.definition)) return true;
     for await (const member of readWorkflowBundleMembers(input)) {
       const lineage = member.metadata.storeCopy?.lineage;
-      const source = input.lineage.source;
       // Adopted bundle members have no description. Adding one edits the saved copy even if its steps are unchanged.
       if (member.metadata.description || !lineage?.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId
           || lineage.source.version !== source.version || hashRegistryCopyContentV1(member.definition) !== lineage.baseContentHash) return true;
+      if (await promptChanged(member.definition)) return true;
     }
     return false;
   } catch {
@@ -215,33 +253,53 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
   const source = requireStoreWorkflowNextSource(lineage, input.latestVersion);
   const readLocalMembers = async () => {
     const members = new Map<string, WorkflowDefinitionGetResultV1>();
-    if (!saved) return members;
+    const prompts = new Map<string, NonNullable<Awaited<ReturnType<typeof readBundlePrompt>>>>();
+    if (!saved) return { members, prompts };
+    const promptIds = new Set(readStoreWorkflowPromptCandidatesV1(saved.definition));
     for await (const member of readWorkflowBundleMembers({ ...input, definition: saved.definition, readAll: true })) {
       const memberLineage = member.metadata.storeCopy?.lineage;
       if (memberLineage?.memberKey && memberLineage.source.sourceId === lineage.source.sourceId
           && memberLineage.source.itemId === lineage.source.itemId) members.set(memberLineage.memberKey, member);
+      for (const artifactId of readStoreWorkflowPromptCandidatesV1(member.definition)) promptIds.add(artifactId);
     }
-    return members;
+    const reads = await Promise.all([...promptIds].map(artifactId => readBundlePrompt(artifactId, lineage.source, input.ports)));
+    for (const prompt of reads) {
+      if (prompt?.key) prompts.set(prompt.key, prompt);
+    }
+    return { members, prompts };
   };
   // Compare consumes both sources. Preserve the pinned Registry refusal if both reads fail.
   const local = readLocalMembers().then(
-    members => ({ ok: true as const, members }),
+    bundle => ({ ok: true as const, bundle }),
     (error: unknown) => ({ ok: false as const, error }),
   );
   const { title, description, publication } = await readStoreCopyWorkflowPublication({ ...input, source });
   const localResult = await local;
   if (!localResult.ok) throw localResult.error;
-  const localMembers = localResult.members;
+  const { members: localMembers, prompts: localPrompts } = localResult.bundle;
   const idsByMember = new Map((publication.members ?? []).map(member => [member.key,
     localMembers.get(member.key)?.definitionId ?? input.ports.newId()]));
-  const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
+  const currentPrompts = new Map((publication.prompts ?? []).map(({ key, title, markdown }) => [key, { title, markdown }]));
+  const idsByPrompt = new Map([...currentPrompts.keys()].map(key => [key, localPrompts.get(key)?.artifactId ?? input.ports.newId()]));
+  const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
   if (!bundle) throw new Error('invalid_payload');
   const currentMembers = new Map(bundle.members.map(member => [member.key, member]));
   const memberKeys = new Set([...localMembers.keys(), ...currentMembers.keys()]);
+  const promptKeys = new Set([...localPrompts.keys(), ...currentPrompts.keys()]);
+  const prompts = [...promptKeys].flatMap(key => {
+    const held = localPrompts.get(key);
+    const local = held?.content;
+    const current = currentPrompts.get(key);
+    if ((!local && !current) || (!held?.locallyModified && local && current
+      && local.title === current.title && local.markdown === current.markdown)) return [];
+    return [{ key, ...(local ? { local } : {}), ...(current ? { current } : {}),
+      ...(held?.locallyModified ? { locallyModified: true as const } : {}) }];
+  });
   return { title, description, definition: bundle.definition,
     ...(saved ? { comparison: {
       automations: { local: saved.metadata.storeCopy?.automations ?? [],
         current: bundle.automations.filter(recipe => recipe.memberKey === undefined).map(({ name, triggers }) => ({ name, triggers })) },
+      ...(prompts.length > 0 ? { prompts } : {}),
       members: [...memberKeys].map(key => {
         const local = localMembers.get(key);
         const current = currentMembers.get(key);
@@ -321,7 +379,7 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   if (!bundle) throw new Error('invalid_payload');
   const definition = keepRecipientAgent(bundle.definition, saved.definition);
 
-  return withStoreWorkflowCopyCleanup(input.ports, async (createMember, writeRoot, createPrompt) => {
+  return withStoreWorkflowCopyCleanup(input.ports, nextSource, async (createMember, writeRoot, createPrompt) => {
     await Promise.all([
       ...(publication.prompts ?? []).map(prompt => createPrompt(prompt, idsByPrompt.get(prompt.key)!)),
       ...bundle.members.map(member =>
@@ -376,7 +434,7 @@ export async function adoptStoreWorkflow(
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
   if (!bundle) throw new Error('invalid_payload');
 
-  return withStoreWorkflowCopyCleanup(ports, async (createMember, writeRoot, createPrompt) => {
+  return withStoreWorkflowCopyCleanup(ports, source, async (createMember, writeRoot, createPrompt) => {
     const save = (create: WorkflowStorePorts['createWorkflowDefinition'], definitionId: string, title: string, published: WorkflowDefinitionV1, memberKey?: string, definition = published) =>
       create({
         definitionId, definition, intendedTriggers: [],

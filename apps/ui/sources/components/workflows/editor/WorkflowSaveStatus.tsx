@@ -206,7 +206,7 @@ export function useWorkflowDraftComparison(params: Readonly<{
     });
 }
 
-type ComparisonRow = Readonly<{ key: string; label: string; word: string; blockId?: string; values?: Readonly<{ yours: string; saved: string }> }>;
+type ComparisonRow = Readonly<{ key: string; label: string; word: string; blockId?: string; storePrompt?: true; values?: Readonly<{ yours: string; saved: string }> }>;
 
 const DIFFERENCE_WORD = {
     changed: 'workflows.page.saveStatus.compareChanged',
@@ -252,7 +252,8 @@ function comparisonAutomationValue(recipe: WorkflowDraftAutomationDifference['lo
 }
 
 function comparisonRows(differences: WorkflowDraftDifferences, localDraft: WorkflowEditorDraft,
-    currentDraft: WorkflowEditorDraft, savedRevisions: boolean): readonly ComparisonRow[] {
+    currentDraft: WorkflowEditorDraft, savedRevisions: boolean,
+    prompts?: NonNullable<WorkflowStoreVersionResultV1['comparison']>['prompts']): readonly ComparisonRow[] {
         const changed = t(DIFFERENCE_WORD.changed);
         return [
             ...(differences.name ? [{ key: 'name', label: t('workflows.page.saveStatus.compareName'), word: changed,
@@ -277,6 +278,19 @@ function comparisonRows(differences: WorkflowDraftDifferences, localDraft: Workf
                         : t('workflows.page.saveStatus.compareLaneName', { position: block.field.target.position }) }),
                     values: { yours: block.field.local, saved: block.field.current },
                 } : { label: block.label }) }];
+            }),
+            ...(prompts ?? []).map(({ key, local, current, locallyModified }) => {
+                const title = local?.title ?? current?.title ?? '';
+                const content = (prompt: typeof local) => prompt
+                    ? prompt.title !== title ? `${prompt.title}
+${prompt.markdown}` : prompt.markdown
+                    : t('common.notProvided');
+                return { key: `prompt:${key}`, storePrompt: true as const,
+                    label: t('workflows.page.saveStatus.compareFieldOf', { part: title, field: t('runs.delivery.promptLabel') }),
+                    word: locallyModified ? t('workflows.page.saveStatus.yourEdits')
+                        : t(DIFFERENCE_WORD[local && current ? 'changed' : local ? 'onlyLocal' : 'onlyCurrent']),
+                    values: { yours: content(local), saved: content(current) },
+                };
             }),
             ...(differences.settings ? [{ key: 'settings', label: t('workflows.page.saveStatus.compareSettings'), word: changed }] : []),
         ];
@@ -309,8 +323,9 @@ function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): Rea
         : null;
     const differences = React.useMemo(() => listWorkflowDraftDifferences(localDraft, currentDraft,
         { local: localDescription, current: currentDescription }, props.bundle), [localDraft, currentDraft, localDescription, currentDescription, props.bundle]);
-    const rows = React.useMemo(() => comparisonRows(differences, localDraft, currentDraft, savedRevisions),
-        [differences, localDraft, currentDraft, savedRevisions]);
+    const prompts = props.bundle?.prompts;
+    const rows = React.useMemo(() => comparisonRows(differences, localDraft, currentDraft, savedRevisions, prompts),
+        [differences, localDraft, currentDraft, savedRevisions, prompts]);
     const technicalLines = React.useMemo(() => [
         { key: 'yours', label: leftLabel, value: readableDraft(localDraft, localDescription) },
         { key: 'newer', label: t('workflows.page.saveStatus.newerVersion'), value: readableDraft(currentDraft, currentDescription) },
@@ -398,9 +413,11 @@ function WorkflowComparisonSection(props: Readonly<{
             {rows.map(row => {
                 const content = <>
                     <Text style={styles.differenceLabel}>{row.label}</Text>
+                    {row.storePrompt ? <Text style={styles.status}>{row.word}</Text> : null}
                     {row.values ? (['yours', 'saved'] as const).map(side => <Text key={side}
                         testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>
                         {props.savedRevisions && side === 'yours' ? `${props.leftLabel} · ${row.values![side]}`
+                            : row.storePrompt && side === 'saved' ? `${t('workflows.page.saveStatus.newerVersion')} · ${row.values.saved}`
                             : t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
                                 { value: row.values![side] })}
                     </Text>) : <Text style={styles.status}>{row.word}</Text>}

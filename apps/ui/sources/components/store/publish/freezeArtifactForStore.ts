@@ -13,7 +13,7 @@ import {
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { encodeBase64 } from '@/encryption/base64';
 import { decodeRegistryAssetPackBodyV1, freezeRegistryWorkflowV1, freezeStoreWorkflowAutomationV1,
-  isWave2CommunityArtifactKindV1, readStoreWorkflowPromptCandidatesV1, StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
+  hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1, readStoreWorkflowPromptCandidatesV1, StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
 import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { retargetWorkflowDefinitionArtifactHeaderV1, WorkflowDefinitionArtifactBodyV1ReadSchema,
   WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -83,7 +83,9 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
     if (prompt?.access !== 'owner' || prompt.rawHeader?.kind !== PROMPT_DOC_ARTIFACT_KIND_V2 || typeof prompt.body !== 'string') continue;
     const { title } = PromptDocArtifactHeaderV1Schema.parse(prompt.rawHeader);
     const { markdown } = PromptDocBodyV1Schema.parse(JSON.parse(prompt.body));
-    const key = `00000000-0000-8000-8001-${prompts.length.toString(16).padStart(12, '0')}`;
+    // A surviving Prompt keeps its public member key when another reference is added, removed, or reordered.
+    const digest = hashRegistryCopyContentV1([artifact.id, sourceRef]);
+    const key = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
     prompts.push({ sourceRef, key, title, markdown });
   }
   return freezeRegistryWorkflowV1({ version, definition: root.definition, members, prompts, automations });

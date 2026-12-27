@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { RegistryCopyLineageV1Schema, isWave2CommunityPayloadV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
+import { readStoreArtifactCopyLineageV1, isWave2CommunityPayloadV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
 
 import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -21,9 +21,8 @@ export const noSubscription = {} satisfies StorageSubscriptionScope;
 
 /** Where the Account's own document came from in the Store; its header says it, so no body is read. */
 export function readStoreCopySource(artifact: DecryptedArtifact) {
-    const stored = artifact.rawHeader?.storeCopy;
-    return RegistryCopyLineageV1Schema.safeParse(stored && typeof stored === 'object' && 'lineage' in stored ? stored.lineage : null)
-        .data?.source ?? null;
+    const lineage = readStoreArtifactCopyLineageV1(artifact.rawHeader);
+    return lineage && lineage.memberKey === undefined ? lineage.source : null;
 }
 
 /**

@@ -117,6 +117,10 @@ describe('WorkflowSaveStatus Compare width', () => {
           { name: 'Release event', triggers: [event(12)] },
           weekdayReview('America/New_York'),
         ] },
+        }], prompts: [{
+          key: '2c3920a8-39d3-4f48-9841-ef23be816028', locallyModified: true,
+          local: { title: 'Review guide', markdown: 'Follow my team’s review steps.' },
+          current: { title: 'Review guide', markdown: 'Read the new reviewer handbook.' },
         }] },
       };
     function StoreCompare() {
@@ -128,6 +132,10 @@ describe('WorkflowSaveStatus Compare width', () => {
     expect(screen.getTextContent()).toContain('Review local changes');
     expect(screen.getTextContent()).toContain('Check the release');
     expect(screen.getTextContent()).toContain('Daily review');
+    const prompt = 'bundle-comparison-sheet-prompt:2c3920a8-39d3-4f48-9841-ef23be816028';
+    expect(screen.findByTestId(prompt)?.findAll(node => node.props.children === 'workflows.page.saveStatus.yourEdits').length).toBeGreaterThan(0);
+    expect(screen.findByTestId(`${prompt}-yours`)?.props.children).toContain('Follow my team’s review steps.');
+    expect(screen.findByTestId(`${prompt}-saved`)?.props.children).toContain('Read the new reviewer handbook.');
     const prefix = `bundle-comparison-sheet-member:${memberId}`;
     expect(screen.findByTestId(`${prefix}-automation:0-yours`)?.props.children)
       .not.toEqual(screen.findByTestId(`${prefix}-automation:0-saved`)?.props.children);

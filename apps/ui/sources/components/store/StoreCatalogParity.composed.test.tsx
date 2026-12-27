@@ -182,18 +182,18 @@ it('uses a pinned Store Workflow bundle in the recipient Home without creating a
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
-it('brings both referenced Prompt documents to a clean Account when it takes a Workflow bundle', async () => {
+it('preserves a locally edited bundled Prompt until the recipient confirms replacement', async () => {
     const { fixture: publisher, answer: publisherAnswer } = await setup('workflow-prompt-publisher', 'workflow');
     for (const path of ['/v3/automations', '/v3/automations/query']) {
         publisherAnswer(path, { body: { automations: [], nextCursor: null } });
     }
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { createWorkflowDefinition, getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
     const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
     const { freezeArtifactForStore } = await import('./publish/freezeArtifactForStore');
     const { openStorePayloadPreview, isStoreArtifactPayload } = await import('./catalog/storePayloadPreview');
-    const { projectStoredRegistryWorkflowPublicationV1 } = await import('@happier-dev/protocol/registries');
+    const { projectStoredRegistryWorkflowPublicationV1, readStoreWorkflowPromptCandidatesV1 } = await import('@happier-dev/protocol/registries');
     const { WORKFLOW_STORE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
     const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
     const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
@@ -201,31 +201,53 @@ it('brings both referenced Prompt documents to a clean Account when it takes a W
     const prompts = [
         { title: 'Review guide', markdown: 'Read the contribution guide before reviewing.' },
         { title: 'Release checklist', markdown: 'Compare the build number with the release list.' },
-    ];
-    const references = [];
-    let payload: unknown;
-    try {
-        for (const [index, { title, markdown }] of prompts.entries()) {
-            const artifactId = index === 0 ? '3f4455fb-7fb7-43dd-aa25-c79b9f1f065f' : '511d99de-548e-44be-96bc-1a9d2afd3101';
-            await account.createArtifactDocument({ artifactId, header: { kind: 'prompt_doc.v2', v: 1, title, favorite: true },
-                body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) });
-            const kind = MENTION_KIND_V1.artifact;
-            const ref = buildMentionRefForKindV1(kind, artifactId);
-            references.push({ kind, ref, token: formatInlineReferenceTokenV1({ label: title, ref }), label: title });
-        }
-        const definitionId = 'c56b8ebd-8712-49e8-92a5-c16ee222c9dc';
-        await createWorkflowDefinition({ definitionId, accountLifetime: account.accountLifetime, metadata: { title: 'Release bundle' },
-            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'checklists',
-                document: { text: references.map(row => row.token).join(' '), references, attachments: [] } }] } });
-        const frozen = await freezeArtifactForStore(account.accountLifetime.scope, definitionId, new AbortController().signal);
+    ] as const;
+    const added = { title: 'Rollout notes', markdown: 'Check the rollout schedule.' };
+    const theirs = 'Read the new reviewer handbook.';
+    const authoredRoot = 'c56b8ebd-8712-49e8-92a5-c16ee222c9dc';
+    const promptIds = ['3f4455fb-7fb7-43dd-aa25-c79b9f1f065f', '511d99de-548e-44be-96bc-1a9d2afd3101', 'e87545d1-ade4-4d1f-8710-4405557c841a'];
+    const author = scopedHomeActionExecutor({ serverId: publisher.home.id, accountId: 'alice' });
+    const admission = { surface: 'ui', authority: 'present_user' } as const;
+    const publish = async (version: string) => {
+        const frozen = await freezeArtifactForStore(account.accountLifetime.scope, authoredRoot, new AbortController().signal);
         const content = frozen?.publication.payload;
         if (!content || !isStoreArtifactPayload(content) || content.kind !== 'workflow' || !('format' in content)) {
             throw new Error('Expected the frozen Workflow');
         }
-        const review = await openStorePayloadPreview(content, 'Release bundle');
-        for (const { markdown } of prompts) expect(review?.exactText).toContain(markdown);
-        payload = projectStoredRegistryWorkflowPublicationV1(content);
-    } finally { account.dispose(); }
+        return projectStoredRegistryWorkflowPublicationV1({ ...content, version });
+    };
+    const authored = await (async () => {
+        try {
+            const references = await Promise.all([...prompts, added].map(async ({ title, markdown }, index) => {
+                const artifactId = promptIds[index]!;
+                await account.createArtifactDocument({ artifactId, header: { kind: 'prompt_doc.v2', v: 1, title, favorite: true },
+                    body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) });
+                const kind = MENTION_KIND_V1.artifact;
+                const ref = buildMentionRefForKindV1(kind, artifactId);
+                return { kind, ref, token: formatInlineReferenceTokenV1({ label: title, ref }), label: title };
+            }));
+            const definition = (rows: typeof references) => ({ version: 1 as const, inputs: [], defaults: {},
+                blocks: [{ kind: 'wait' as const, id: 'checklists',
+                    document: { text: rows.map(row => row.token).join(' '), references: rows, attachments: [] } }] });
+            const metadata = { title: 'Release bundle' };
+            const created = await createWorkflowDefinition({ definitionId: authoredRoot, accountLifetime: account.accountLifetime,
+                metadata, definition: definition(references.slice(0, 2)) });
+            const base = await publish('1');
+            const review = await openStorePayloadPreview(base, metadata.title);
+            for (const { markdown } of prompts) expect(review?.exactText).toContain(markdown);
+
+            const held = await account.fetchArtifact(promptIds[0]!);
+            expect(await author.confirmed('prompt_doc.update', { artifactId: promptIds[0]!, title: prompts[0].title,
+                markdown: theirs, expectedRevision: { headerVersion: held!.headerVersion, bodyVersion: held!.bodyVersion },
+            }, admission)).toMatchObject({ ok: true });
+            const revised = await publish('2');
+
+            await updateWorkflowDefinition({ definitionId: authoredRoot, accountLifetime: account.accountLifetime,
+                expectedRevision: created.revision, metadata, definition: definition(references.slice(1)) });
+            return { base, revised, replacedReference: await publish('3') };
+        } finally { account.dispose(); }
+    })();
+    const payload = authored.base;
 
     const { answer, fixture, sourceId } = await setup('workflow-prompt-recipient', 'workflow');
     const source = { sourceId, itemId: 'release-bundle', version: '1' };
@@ -243,11 +265,76 @@ it('brings both referenced Prompt documents to a clean Account when it takes a W
     expect(copied.map(row => row.body.markdown)).toEqual(expect.arrayContaining(prompts.map(prompt => prompt.markdown)));
     expect(copied).toHaveLength(2);
     for (const row of copied) expect(row.header).not.toHaveProperty('favorite');
-    expect(references.some(row => JSON.stringify(payload).includes(row.ref))).toBe(false);
+    expect(promptIds.some(id => JSON.stringify(payload).includes(id))).toBe(false);
     const root = fixture.boundary.list().find(row => !copied.some(prompt => prompt.id === row.id));
     expect(root).toBeDefined();
     for (const row of copied) expect(fixture.boundary.readPlainBody(root!.id)).toContain(row.id);
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
+
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
+    const recipient = captureActiveServerAccountScopeLifetime();
+    if (!recipient || !root) throw new Error('Expected the installed Workflow');
+    const definitionId = root.id;
+    const reopen = () => getWorkflowDefinition({ definitionId, accountLifetime: recipient });
+    const saved = await reopen();
+    const first = copied.find(row => row.body.markdown === prompts[0].markdown)!;
+    const mine = 'Check my team’s contribution rules.';
+    const listingPath = '/v1/community-index/listings/release-bundle';
+    const offer = (publication: typeof payload) => {
+        const version = publication.version;
+        const summary = { ...source, version, kind: 'workflow', title: 'Release bundle' };
+        answer(listingPath, { body: { status: 'live', summary, markdownDescription: '', galleryKeys: [], cover: null,
+            creatorAccountId: null, versions: [{ version, changelog: null, createdAt: 1 }] } });
+        answer(`${listingPath}/versions/${version}`, { body: { fetchedAt: 1, summary, payload: publication } });
+    };
+    const check = (copy = saved) => checkStoreCopyUpdate({ kind: 'workflow', definitionId,
+        lineage: copy.metadata.storeCopy!.lineage, definition: copy.definition, recipient });
+    const compare = (latestVersion: string) => readStoreCopyWorkflowVersion({ definitionId, latestVersion, recipient });
+    const instructions = (definition: typeof saved.definition) => [...readStoreWorkflowPromptCandidatesV1(definition)].map(id =>
+        JSON.parse(fixture.boundary.readPlainBody(id)!).markdown);
+
+    offer(payload);
+    expect(await check()).toMatchObject({ state: 'up_to_date', locallyModified: false });
+    expect((await compare('1')).comparison?.prompts).toBeUndefined();
+
+    offer(authored.revised);
+    expect(await check()).toMatchObject({ state: 'update_available' });
+    expect((await compare('2')).comparison?.prompts).toEqual([{ key: payload.prompts![0]!.key,
+        local: prompts[0], current: { title: prompts[0].title, markdown: theirs } }]);
+    expect(readStoreWorkflowPromptCandidatesV1((await compare('2')).definition))
+        .toEqual(readStoreWorkflowPromptCandidatesV1(saved.definition));
+    const accountCopy = await captureLazyActionAccountContext(fixture.home.id);
+    const held = await accountCopy.fetchArtifact(first.id);
+    accountCopy.dispose();
+    const executor = scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' });
+    expect(await executor.confirmed('prompt_doc.update', { artifactId: first.id, title: prompts[0].title,
+        markdown: mine, expectedRevision: { headerVersion: held!.headerVersion, bodyVersion: held!.bodyVersion },
+    }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+
+    expect(await check()).toMatchObject({ state: 'needs_choice', memberContentChanged: true });
+    expect((await compare('2')).comparison?.prompts).toEqual([{ key: payload.prompts![0]!.key, locallyModified: true,
+        local: { title: prompts[0].title, markdown: mine }, current: { title: prompts[0].title, markdown: theirs } }]);
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: saved.revision,
+        latestVersion: '2', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
+    const reopened = await reopen();
+    expect(instructions(reopened.definition)).toEqual([mine, prompts[1].markdown]);
+
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: reopened.revision,
+        latestVersion: '2', mode: 'replace_confirmed', recipient })).toMatchObject({ kind: 'replaced' });
+    const updated = await reopen();
+    expect(instructions(updated.definition)).toEqual([theirs, prompts[1].markdown]);
+    expect(JSON.parse(fixture.boundary.readPlainBody(first.id)!).markdown).toBe(mine);
+
+    offer(authored.replacedReference);
+    expect(await check(updated)).toMatchObject({ state: 'update_available' });
+    expect((await compare('3')).comparison?.prompts).toEqual([
+        { key: payload.prompts![0]!.key, local: { title: prompts[0].title, markdown: theirs } },
+        { key: authored.replacedReference.prompts![1]!.key, current: added },
+    ]);
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: updated.revision,
+        latestVersion: '3', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'replaced' });
+    expect(instructions((await reopen()).definition)).toEqual([prompts[1].markdown, added.markdown]);
 });
 
 it('opens a Store Bot copy against its exact Community source', async () => {

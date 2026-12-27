@@ -460,6 +460,14 @@ export function hashWave2StoreCopyContentV1(kind: Wave2CommunityArtifactKindV1,
   return content ? hashRegistryCopyContentV1({ header: content.header, body: content.body }) : null;
 }
 
+/** Choices omitted from the portable copy still count as local edits when replacement would overwrite them. */
+export function isUnchangedWave2StoreCopyContentV1(
+  content: ReturnType<typeof freezeWave2StoreArtifactContentV1>, baseContentHash: string,
+): boolean {
+  return content !== null && !content.losesLocalContent && !content.removed?.length
+    && hashRegistryCopyContentV1({ header: content.header, body: content.body }) === baseContentHash;
+}
+
 /** Coverage checks use the declared rows without granting the ordinary fallback. */
 export function hasExplicitArtifactKindPolicyV1(kind: string): boolean {
   return kindPolicies.some(policy => policy.kind === kind);

@@ -5,7 +5,7 @@ import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { RegistrySourceFailureV1Schema, type RegistrySourceFailureV1, type RegistryUpstreamCheckV1 } from './registryUpstreamV1.js';
-import type { RegistryCopyLineageV1 } from './registryCopyLineageSchemasV1.js';
+import { RegistryCopyLineageV1Schema, type RegistryCopyLineageV1 } from './registryCopyLineageSchemasV1.js';
 
 export {
   RegistryCopyMemberKeyV1Schema,
@@ -14,6 +14,11 @@ export {
   RegistryCopyLineageV1Schema,
   type RegistryCopyLineageV1,
 } from './registryCopyLineageSchemasV1.js';
+
+export function readStoreArtifactCopyLineageV1(header: Readonly<Record<string, unknown>> | undefined): RegistryCopyLineageV1 | undefined {
+  const stored = header?.storeCopy;
+  return RegistryCopyLineageV1Schema.safeParse(stored && typeof stored === 'object' && 'lineage' in stored ? stored.lineage : null).data;
+}
 
 export type StoreCopyUpdateUpstreamV1 =
   | Readonly<{ kind: 'available'; latestVersion: string }>

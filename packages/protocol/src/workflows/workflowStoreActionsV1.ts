@@ -20,12 +20,19 @@ const WorkflowStoreComparisonContentV1Schema = lazyZodSchema(() => z.strictObjec
   description: WorkflowDefinitionMetadataV1Schema.shape.description,
   automations: z.array(StoreWorkflowAutomationRecipeV1Schema),
 }));
+const WorkflowStoreComparisonPromptV1Schema = lazyZodSchema(() => z.strictObject({
+  title: z.string(), markdown: z.string(),
+}));
 export const WorkflowStoreVersionResultV1Schema = lazyZodSchema(() => z.strictObject({
   title: z.string(), description: z.string(), definition: WorkflowDefinitionV1Schema,
   comparison: z.optional(z.strictObject({
     automations: z.strictObject({ local: z.array(StoreWorkflowAutomationRecipeV1Schema), current: z.array(StoreWorkflowAutomationRecipeV1Schema) }),
     members: z.array(z.strictObject({ key: RegistryCopyMemberKeyV1Schema, definitionId: WorkflowDefinitionIdV1Schema,
       local: z.optional(WorkflowStoreComparisonContentV1Schema), current: z.optional(WorkflowStoreComparisonContentV1Schema) })),
+    prompts: z.optional(z.array(z.strictObject({ key: RegistryCopyMemberKeyV1Schema,
+      local: z.optional(WorkflowStoreComparisonPromptV1Schema), current: z.optional(WorkflowStoreComparisonPromptV1Schema),
+      locallyModified: z.optional(z.literal(true)),
+    }))),
   })),
 }));
 export type WorkflowStoreVersionResultV1 = z.infer<typeof WorkflowStoreVersionResultV1Schema>;
