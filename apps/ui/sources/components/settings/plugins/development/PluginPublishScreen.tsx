@@ -340,7 +340,7 @@ function PublicationResult({ controller, onScaffold }: Readonly<{ controller: Pl
             subtitle={effect.github.errorCode} detail={effect.github.status} mode="info" showChevron={false}
             rightElement={effect.github.releaseUrl || effect.github.repositoryUrl ? <RoundButton title={copy('openGithub')} size="small"
                 display="secondary" onPress={() => { void controller.openExternal(effect.github?.releaseUrl ?? effect.github?.repositoryUrl ?? ''); }} /> : undefined} /> : null}
-        {effect?.github && effect.github.status !== 'published' ? <SectionButtonRow>
+        {effect?.github && (effect.github.status === 'outcome_unknown' || effect.github.status !== 'published' && controller.canRetryGithub) ? <SectionButtonRow>
             {effect.github.status === 'outcome_unknown' ? <Text>{copy('githubReviewUnknown')}</Text> :
                 <RoundButton title={copy('retryGithub')} display="secondary" disabled={controller.pending !== null || !controller.available}
                     onPress={() => { void controller.retryGithub(); }} />}

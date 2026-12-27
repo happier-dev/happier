@@ -8,6 +8,7 @@ import {
     type PluginPublicationGithubInput,
     type PluginPublishActionInput,
     PluginPublicationGithubInputSchema,
+    hasPluginPublicationGithubOperation,
     type PluginPublicationEffectResult,
 } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
@@ -275,7 +276,8 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         return publish(github, false, invocation);
     }
 
-    async function retryGithub(invocation?: CurrentUiContextCommandInvocation) {
+    /** What an earlier attempt left to do on GitHub; undefined when nothing is left or its outcome is unknown. */
+    function remainingGithub(): PluginPublicationGithubInput | undefined {
         if (!attempt?.input.github || !result || attempt.githubOutcomeUnconfirmed) return;
         const previous = 'github' in result ? result.github : undefined;
         if (previous?.status === 'outcome_unknown' || (!previous && result.status !== 'published')) return;
@@ -289,7 +291,12 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
                 ? { source: { ...attempt.input.github.source, commit: undefined } } : {}),
             ...(previous?.releaseId && attempt.input.github.release ? { release: { ...attempt.input.github.release, releaseId: previous.releaseId } } : {}),
         };
-        return publish(github, true, invocation);
+        return hasPluginPublicationGithubOperation(github) ? github : undefined;
+    }
+
+    async function retryGithub(invocation?: CurrentUiContextCommandInvocation) {
+        const github = remainingGithub();
+        if (github) return publish(github, true, invocation);
     }
 
     async function readGithubHistory(cursor?: string, invocation?: CurrentUiContextCommandInvocation) {
@@ -336,6 +343,7 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
     }
 
     return { administration, draft, inspection, profile, preparation: preparation?.report ?? null, currentPreparation, canContinueGithub, canPublish,
+        canRetryGithub: remainingGithub() !== undefined,
         githubHistory, readGithubHistory, scaffold,
         result, published, attempt, pending, error, mode, setMode, inspect, prepare, connect, publishSelected, retryGithub, checkPublication,
         selectProfile, openExternal, takenVersion,

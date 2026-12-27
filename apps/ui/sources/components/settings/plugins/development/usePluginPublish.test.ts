@@ -630,6 +630,7 @@ describe('mounted plugin publisher', () => {
             github: { status: 'partial', phase: 'repository', pushed: false, repositoryUrl: 'https://github.com/acme/triage', errorCode: 'REMOTE_ALREADY_EXISTS' } });
         await act(async () => { await hook.getCurrent().publishSelected(); });
         await act(async () => { hook.getCurrent().draft.getState().patch({ remote: 'published' }); await hook.getCurrent().retryGithub(); });
+        expect(hook.getCurrent().canRetryGithub).toBe(true);
         const requests = homes.requestsFor('/v1/actions/plugins.dev.publish');
         expect(requests).toHaveLength(2);
         expect(ExternalActionRequestEnvelopeV1Schema.parse(requests[1]?.input).input).toMatchObject({ githubOnly: true,
@@ -642,6 +643,26 @@ describe('mounted plugin publisher', () => {
         expect(hook.getCurrent().result).toMatchObject({ status: 'published', github: { status: 'partial', phase: 'repository' } });
         await act(async () => { await hook.getCurrent().retryGithub(); });
         expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(4);
+    });
+    it('asks for a GitHub choice before npm work, and offers no retry when nothing is left to do', async () => {
+        const hook = await mount();
+        await act(async () => { await hook.getCurrent().selectProfile('npm'); });
+        await act(async () => { await hook.getCurrent().prepare(); });
+        answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile],
+            github: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/triage' }, branch: 'main', remote: 'origin' } });
+        await act(async () => { await hook.getCurrent().inspect(undefined, true);
+            hook.getCurrent().draft.getState().patch({ github: true, push: false, commit: false, release: false }); });
+        await act(async () => { await hook.getCurrent().publishSelected(); });
+        expect(hook.getCurrent().error).toBe('publication_github_selection_required');
+        expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(0);
+
+        answer('plugins.dev.publish', { status: 'published', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed',
+            github: { status: 'partial', phase: 'push', pushed: true, errorCode: 'REMOTE_STATUS_UNAVAILABLE' } });
+        await act(async () => { hook.getCurrent().draft.getState().patch({ push: true }); });
+        await act(async () => { await hook.getCurrent().publishSelected(); });
+        expect(hook.getCurrent().canRetryGithub).toBe(false);
+        await act(async () => { await hook.getCurrent().retryGithub(); });
+        expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(1);
     });
     it('keeps publication recovery scoped to the selected registry origin', async () => {
         const sameRegistry = { ...profile, profileId: 'same-registry' };

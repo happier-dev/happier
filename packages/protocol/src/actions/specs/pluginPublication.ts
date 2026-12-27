@@ -22,6 +22,9 @@ export type PluginPublicationMetadata = z.infer<typeof PluginPublicationMetadata
 export const PluginPublicationResourceSchema = lazyZodSchema(() => z.pick(PluginPackagedResourceContributionV2Schema,
   { id: true, path: true, contentType: true, kind: true }));
 
+/** A repository alone names a place, not something to do there. */
+export const hasPluginPublicationGithubOperation = (value: { createRepository?: unknown; source?: unknown; release?: unknown }) =>
+  Boolean(value.createRepository || value.source || value.release);
 export const PluginPublicationGithubInputSchema = lazyZodSchema(() => z.strictObject({
   repository: ScmHostingRepositoryIdentityV1Schema.check(z.refine(value => value.kind === 'github')),
   createRepository: z.optional(ScmHostingRepositoryPublishRequestSchema.check(z.refine(value =>
@@ -33,7 +36,7 @@ export const PluginPublicationGithubInputSchema = lazyZodSchema(() => z.strictOb
     tagName: text(), targetCommitish: text(), name: z.string(), body: z.string(), prerelease: z.boolean(),
     makeLatest: z.enum(['true', 'false', 'legacy']), releaseId: z.optional(text()),
   })),
-}));
+}).check(z.refine(hasPluginPublicationGithubOperation)));
 export type PluginPublicationGithubInput = z.infer<typeof PluginPublicationGithubInputSchema>;
 export const PluginPublicationGithubResultSchema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['published', 'failed', 'partial', 'outcome_unknown', 'conflict', 'cancelled']),
