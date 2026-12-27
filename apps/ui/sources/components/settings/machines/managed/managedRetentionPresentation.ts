@@ -1,6 +1,8 @@
-import type {
-  MachineRetentionCategoryV1,
-  MachineRetentionPolicyV1,
+import {
+  MACHINE_RETENTION_CATEGORIES_V1,
+  type MachineRetentionCategoryV1,
+  type MachineRetentionDefaultsV1,
+  type MachineRetentionPolicyV1,
 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -34,6 +36,21 @@ const UNUSED_DURATIONS_MS: readonly number[] = [
 ];
 
 export type RetentionEffect = 'stop' | 'delete';
+
+/**
+ * The person's defaults for a computer that neither a machine of theirs nor their Home looks after. Its own Happier can
+ * stop it, but nobody deletes it, so no default of deleting is taken over, and one that can't be stopped stays.
+ */
+export function withoutDeleteDefaults(
+  defaults: MachineRetentionDefaultsV1 | undefined,
+  supportedIntents: Parameters<typeof resolveMachineRetentionNativeIntentV1>[1],
+): MachineRetentionDefaultsV1 {
+  const stops = resolveMachineRetentionNativeIntentV1('stop', supportedIntents) !== null;
+  return { v: 1, ...Object.fromEntries(MACHINE_RETENTION_CATEGORIES_V1.flatMap(category => {
+    const policy = stops ? defaults?.[category] : { retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
+    return policy && !('effect' in policy.retention && policy.retention.effect === 'delete') ? [[category, policy]] : [];
+  })) };
+}
 
 /**
  * How a provider parks a machine for the Stop effect: its native Stop, or its native Suspend when that is

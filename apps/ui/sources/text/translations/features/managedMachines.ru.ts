@@ -1147,6 +1147,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         noMachineNeededYours: ({ provider }: { provider: string }) => `Машина не нужна: это приложение создаёт её через ваш аккаунт ${provider}.`,
         restartsFromYourDevices: "Когда она приостановлена, снова запустить её может только одно из ваших устройств.",
         moreSettings: "Другие настройки",
+        neverDeletedForYou: "Happier никогда не удаляет её за вас.",
+        neverStoppedForYou: "Happier никогда не останавливает и не удаляет её за вас.",
         moreName: "имя",
         moreKeep: "хранение",
         morePrewarm: "запуск до отправки",

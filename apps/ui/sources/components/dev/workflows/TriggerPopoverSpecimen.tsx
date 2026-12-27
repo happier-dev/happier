@@ -28,7 +28,7 @@ type CustodyScene = 'custody-hosted' | 'custody-off' | 'custody-home-off' | 'cus
 type DeliveryScene = 'alert' | 'digest';
 type SavedScene = 'daily' | 'hourly' | 'pull-request' | 'turn-off-pending';
 /** A saved trigger that nothing holds, and what New Session says before Create. */
-const UNHELD_SCENES = ['not-held', 'not-held-failed', 'new-session-off', 'new-session-home-off'] as const;
+const UNHELD_SCENES = ['not-held', 'not-held-failed', 'not-held-app', 'new-session-off', 'new-session-home-off', 'new-session-created'] as const;
 /** The same choice on Run settings. */
 const RUN_SETTINGS_SCENES = ['run-settings-off', 'run-settings-on', 'run-settings-home', 'run-settings-fingerprint', 'run-settings-checking', 'run-settings-unreadable', 'run-settings-save-failed', 'run-settings-unfinished'] as const;
 export type TriggerPopoverSpecimenScene = SavedScene | 'new' | DeliveryScene | CustodyScene | typeof UNHELD_SCENES[number] | typeof RUN_SETTINGS_SCENES[number];
@@ -143,8 +143,8 @@ const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
  * with its unattended custody row (`?scene=custody-hosted|custody-home|custody-own|custody-team|custody-channels`; `custody-home` is a self-hosted Home;
  * `custody-off|custody-home-off|custody-checking|custody-unreadable|custody-save-failed|custody-unfinished` are the Account's choice),
  * or the same choice on Run settings (`?scene=run-settings-off|-on|-home|-fingerprint|-checking|-unreadable|-save-failed|-unfinished`), anchored
- * (`?scene=not-held|not-held-failed` is a saved trigger whose start nothing holds; `?scene=new-session-off|new-session-home-off` is
- * New Session's line before Create), under a button the way a Library row anchors it. Never linked from product surfaces.
+ * (`?scene=not-held|not-held-failed` is a saved trigger whose start nothing holds, `not-held-app` one that only the App on a phone can
+ * renew; `?scene=new-session-off|new-session-home-off` is New Session's line before Create and `new-session-created` after it), under a button the way a Library row anchors it. Never linked from product surfaces.
  */
 export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals?: SpecimenApprovals }>) {
   const anchorRef = React.useRef<View>(null);
@@ -162,11 +162,17 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
   // The approval profiles are this Account's own, as in the Account's trigger list.
   const account = useServerCredentialAccountScopeBinding(useActiveServerAccountScope()?.serverId);
   const placement = props.scene in CUSTODY_PLACEMENTS ? CUSTODY_PLACEMENTS[props.scene as CustodyScene] : null;
+  if (props.scene === 'new-session-created') return (
+    <View style={styles.page}>
+      <NewSessionAutomationStatusLine status={{ kind: 'created', when: t('workflows.triggers.composerSentence.everyDay'), startsFromYourDevices: true }}
+        onOpen={noop} onRunNow={noop} onDismiss={noop} />
+    </View>
+  );
   if (props.scene.startsWith('new-session')) {
     const homeServerUrl = props.scene === 'new-session-home-off' ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN;
     return (
       <View style={styles.page}>
-        <NewSessionAutomationStatusLine status={{ kind: 'unattended', custody: readHostedWorkflowChoice(custody, homeServerUrl, noop) }} />
+        <NewSessionAutomationStatusLine status={{ kind: 'unattended', custody: readHostedWorkflowChoice(custody, homeServerUrl) }} />
       </View>
     );
   }
@@ -223,7 +229,7 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
                 description={t('workflows.triggers.editor.runsOnAccountDescription')}
               />
               {props.scene.startsWith('not-held') ? <TriggerCustodyItem testID="trigger-popover-specimen-custody" custody={readUnheldTriggerCustody({
-                saving: false, problem: props.scene === 'not-held-failed' ? t('workflows.triggers.custody.optIn.saveFailed') : null, save: noopAsync }, t('workflows.triggers.custody.heldByHappierDescription'))} /> : null}
+                saving: false, problem: props.scene === 'not-held-failed' ? t('workflows.triggers.custody.optIn.saveFailed') : null, save: noopAsync }, t('workflows.triggers.custody.heldByHappierDescription'), props.scene === 'not-held-app')} /> : null}
               {placement ? <TriggerArmCustodyRow testID="trigger-popover-specimen-custody" placement={placement}
                 hostedWorkflowCustody={custody}
                 homeServerUrl={props.scene.startsWith('custody-home') ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN} /> : null}

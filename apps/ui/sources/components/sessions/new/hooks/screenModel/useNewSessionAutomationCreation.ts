@@ -89,6 +89,7 @@ type CreatedAutomation = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     project: WorkflowTriggerProjectV1;
     triggers: NewSessionAutomationDraft['triggers'];
+    startsFromYourDevices: boolean;
 }>;
 
 export function useNewSessionAutomationCreation(params: Readonly<{
@@ -238,7 +239,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             clearAcceptedSnapshot(snapshot);
             setDraft((current) => current.pendingAutomationId === definitionId ? DEFAULT_NEW_SESSION_AUTOMATION_DRAFT : current);
             setSavedWithoutSchedule(null);
-            setCreated({ receipt, lifetime: accountLifetime, project, triggers: seed.triggers });
+            setCreated({ receipt, lifetime: accountLifetime, project, triggers: seed.triggers, startsFromYourDevices: startsFromYourDevices === true });
         } catch (error) {
             if (accountLifetime.isCurrent() && isComposerCurrent()) {
                 const recovery = error instanceof WorkflowActionError ? error.actionFailure?.workflowScheduleRecovery : undefined;
@@ -251,7 +252,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             inFlight.current = false;
             setPending(false);
         }
-    }, [accountLifetime, availability, buildSeed, captureSubmissionSnapshot, clearAcceptedSnapshot, draft, isComposerCurrent, missing, preset, scopeSignal, setDraft, unattended]);
+    }, [accountLifetime, availability, buildSeed, captureSubmissionSnapshot, clearAcceptedSnapshot, draft, isComposerCurrent, missing, preset, scopeSignal, setDraft, startsFromYourDevices, unattended]);
     const submitLabel = composerAutomation ? t('workflows.triggers.composerSentence.createAutomation') : '';
     const submitDisabled = missing !== null || unattended !== null || availability !== 'available' || !accountLifetime?.isCurrent();
     const automationSubmit = React.useMemo<NewSessionAutomationSubmit | undefined>(() => composerAutomation
@@ -282,7 +283,8 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const status = React.useMemo(() => confirmation
         // "It runs every day at 9:00 AM": the schedule continues the sentence, so it loses its row capital.
         ? { kind: 'created' as const, when: lowerTriggerSentenceStart(formatTriggerSetSummary(
-            confirmation.triggers.map(({ definition }) => definition), { form: 'clause' })) }
+            confirmation.triggers.map(({ definition }) => definition), { form: 'clause' })),
+            ...(confirmation.startsFromYourDevices ? { startsFromYourDevices: true as const } : {}) }
         : recovery && failure ? { kind: 'failed' as const, message: failure, savedDefinition: true }
             : composerAutomation && missing && missing !== 'preset_loading' ? { kind: 'needs' as const, missing }
                 : unattended ? { kind: 'unattended' as const, custody: unattended }

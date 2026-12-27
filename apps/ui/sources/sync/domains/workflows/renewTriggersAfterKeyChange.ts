@@ -20,7 +20,10 @@ import { joinList } from '@/utils/text/joinList';
 
 import { listWorkflowTriggerSets, updateWorkflowTrigger } from './workflowTriggerActions';
 
-const renewing = new Set<string>();
+export type FailedTriggerRenewal = Readonly<{ set: WorkflowTriggerSetV1; error: unknown }>;
+
+/** Each running renewal settles with what stopped it, or `null`. */
+const renewing = new Map<string, Promise<FailedTriggerRenewal | null>>();
 /** The AI accounts and own Agents a kept copy was last renewed for, so one that still reads as older isn't saved over and over. */
 const renewedFor = new Map<string, string>();
 
@@ -44,15 +47,15 @@ async function renewTrigger(set: WorkflowTriggerSetV1, accountLifetime: ServerAc
 /**
  * Renews the triggers whose sealed start holds an older version of their Workflow, or of an AI account or own Agent beside
  * it, than this person has now, and those whose computer lost the sign-in while access was Restricted. One that can't be
- * renewed keeps the older one, which its trigger says, and the next read tries again.
+ * renewed keeps the older one, which its trigger says, and the next read tries again. Returns those.
  */
-export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[], accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[], accountLifetime: ServerAccountScopeLifetime): Promise<readonly FailedTriggerRenewal[]> {
     const accounts = readOwnAccounts(accountLifetime.scope);
     const [own, presets] = await Promise.all([
         readOwnAgentsKept(sets, accountLifetime.scope).catch(() => null),
         readPresetsKept(sets, accountLifetime.scope).catch(() => null),
     ]);
-    await Promise.all(sets.map(async set => {
+    const outcomes = await Promise.all(sets.map(async set => {
         const key = `${accountLifetime.scope.serverId}:${set.automationId}`;
         const kept = accounts ? readKeptAccountsStateV1(set, accounts, own) : null;
         const presetChanges = set.context?.armedWorkflow?.launchPresets?.flatMap(({ profileId, version, secrets }) => {
@@ -69,11 +72,13 @@ export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[
         const held = readHeldStartRenewalV1(set);
         const outdated = held !== null ? held === 'again' : set.armedWorkflowOutdated ? set.arming !== undefined || kept === 'current' || kept === 'outdated'
             : now !== null && renewedFor.get(key) !== now;
-        if (!set.enabled || !outdated || renewing.has(key)) return;
-        renewing.add(key);
-        await renewTrigger(set, accountLifetime).then(() => { if (now !== null) renewedFor.set(key, now); })
-            .catch(() => undefined).finally(() => { renewing.delete(key); });
+        if (!set.enabled || !outdated) return null;
+        const renewal = renewing.get(key) ?? renewTrigger(set, accountLifetime).then(() => { if (now !== null) renewedFor.set(key, now); return null; })
+            .catch((error: unknown) => ({ set, error })).finally(() => { renewing.delete(key); });
+        renewing.set(key, renewal);
+        return await renewal;
     }));
+    return outcomes.filter(outcome => outcome !== null);
 }
 
 /** Ask the same scoped Preset reader as Save. An unreadable row is distinct from a deletion. */
@@ -189,14 +194,14 @@ export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccount
 }
 
 /** Reading the triggers finds the ones that hold something older, also a Workflow inside another one. */
-export async function renewTriggersAfterWorkflowSave(scope: ServerAccountScope): Promise<void> {
+export async function renewTriggersAfterWorkflowSave(scope: ServerAccountScope): Promise<readonly FailedTriggerRenewal[]> {
     const account = await captureLazyActionAccountContext(scope.serverId);
     try {
         // A Plain Account seals no start: its Home reads the saved Workflow itself. Somebody else's computer still needs its sign-in.
         if (account.accountId !== scope.accountId
-            || !usesOthersComputer(scope) && (await account.resolveAccountEncryption()).accountMode === 'plain') return;
+            || !usesOthersComputer(scope) && (await account.resolveAccountEncryption()).accountMode === 'plain') return [];
         const options = { accountLifetime: account.accountLifetime };
-        await renewOutdatedTriggers(await listWorkflowTriggerSets({ scope: 'account_all' }, { ...options, renewal: true }), account.accountLifetime);
+        return await renewOutdatedTriggers(await listWorkflowTriggerSets({ scope: 'account_all' }, { ...options, renewal: true }), account.accountLifetime);
     } finally {
         account.dispose();
     }

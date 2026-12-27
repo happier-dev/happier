@@ -1146,6 +1146,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         noMachineNeededYours: ({ provider }: { provider: string }) => `No cal cap màquina: aquesta app la crea amb el teu compte de ${provider}.`,
         restartsFromYourDevices: "Quan estigui en pausa, només un dels teus dispositius la pot tornar a iniciar.",
         moreSettings: "Més opcions",
+        neverDeletedForYou: "Happier no la suprimeix mai per tu.",
+        neverStoppedForYou: "Happier no l’atura ni la suprimeix mai per tu.",
         moreName: "nom",
         moreKeep: "conservar",
         morePrewarm: "iniciar abans d’enviar",

@@ -28,6 +28,8 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'automation_rearm_required', 'automation_controller_online_required', 'terms_acceptance_required',
   // The Broker has not confirmed that it stopped a Workflow, is not the one this Account allowed, or did not take what was asked.
   'automation_not_turned_off', 'automation_broker_changed', 'automation_broker_unavailable',
+  // Only the App on a phone or tablet signs for the Broker; a browser can't.
+  'automation_installed_app_required',
   // This Home has no Broker at all, so it can start no cloud computer for an encrypted Workflow.
   'automation_broker_not_set_up',
   // Another Team member's computer creates the Preset's computers, and it starts no Workflow for this Account by itself.

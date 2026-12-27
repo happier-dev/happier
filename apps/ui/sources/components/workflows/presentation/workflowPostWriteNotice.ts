@@ -5,9 +5,11 @@ import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/w
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { isWorkflowWebhookRemovalFailure, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import type { FailedTriggerRenewal } from '@/sync/domains/workflows/renewTriggersAfterKeyChange';
 import type { removeWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import { formatWorkflowProblemMessage } from './workflowProblemPresentation';
@@ -34,6 +36,23 @@ function formatWorkflowPostWriteFailure(postWriteFailure: ActionExecuteFailure):
 export function publishWorkflowPostWriteFailure(key: string, failure: ActionExecuteFailure | undefined): void {
     if (!failure) return;
     publishPresentationNotice({ key, severity: 'warning', code: failure.errorCode, message: formatWorkflowPostWriteFailure(failure) });
+}
+
+/** The Workflow is saved, but its schedules that hold their own copy of it couldn't be given the new one. */
+export function publishWorkflowScheduleOlderVersionNotice(definitionId: string, failed: readonly FailedTriggerRenewal[]): void {
+    // Somebody else's save in between isn't an older version.
+    const older = failed.filter(({ set, error }) => set.armedWorkflowOutdated && set.context?.armedWorkflow?.bodyVersions[definitionId] !== undefined
+        && !(error instanceof WorkflowActionError && error.code === 'currentness_conflict'));
+    if (older.length === 0) return;
+    const elsewhere = older.some(({ error }) => error instanceof WorkflowActionError && error.code === 'automation_installed_app_required');
+    publishPresentationNotice({
+        key: `workflow-schedule-older-version:${definitionId}`,
+        severity: 'warning',
+        message: [
+            t('workflows.triggers.custody.refusals.savedOlderVersion', { workflows: joinList([...new Set(older.map(({ set }) => set.name ?? t('workflows.page.untitled')))]) }),
+            t(elsewhere ? 'workflows.triggers.custody.refusals.installedAppRequired' : 'workflows.triggers.custody.refusals.saveForNewest'),
+        ].join(' '),
+    });
 }
 
 export function publishSearchConsoleAccessWithdrawnNotice(): void {

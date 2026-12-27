@@ -5318,6 +5318,9 @@ describe('multi-Home Session creation composition', () => {
             expect(readProps().automationStatus?.status).toEqual(startedByPerson ? { kind: 'startsFromYourDevices' } : undefined);
             await act(async () => { await readProps().automationSubmit?.submit(); });
             await vi.waitFor(() => expect(readProps().automationStatus?.status).toMatchObject({ kind: 'created' }));
+            // Creating it changes nothing about who can start the machine, so it is still said.
+            expect(readProps().automationStatus?.status).toEqual({ kind: 'created', when: expect.any(String),
+                ...(startedByPerson ? { startsFromYourDevices: true } : {}) });
             // The Run still names its computer; the definition says it starts there without a folder.
             expect(automations.creates).toMatchObject([{ assignments: [{ machineId: 'machine-b' }],
                 executionRecipe: { workflow: { v: { workspace: { directory: '~' } } } } }]);

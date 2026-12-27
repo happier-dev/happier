@@ -1163,6 +1163,8 @@ export const managedMachinesEn = {
         noMachineNeededYours: ({ provider }: { provider: string }) => `No machine needed: this app creates it with your ${provider} account.`,
         restartsFromYourDevices: "Once it’s paused, only one of your devices can start it again.",
         moreSettings: "More settings",
+        neverDeletedForYou: "Happier never deletes it for you.",
+        neverStoppedForYou: "Happier never stops or deletes it for you.",
         moreName: "name",
         moreKeep: "keep it",
         morePrewarm: "start before Send",

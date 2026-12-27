@@ -44,6 +44,18 @@ describe('New session automation status', () => {
         await screen.unmount();
     });
 
+    it('keeps saying in full, once created, that a paused machine is not started', async () => {
+        const warning = 'If this machine is paused when a run is due';
+        const screen = await renderScreen(<NewSessionAutomationStatusLine status={{ kind: 'created', when: 'every day at 9:00', startsFromYourDevices: true }} onOpen={vi.fn()} />);
+        expect(screen.getTextContent()).toContain('every day at 9:00');
+        const text = screen.findAllByType(Text).find(node => String(node.props.children).includes(warning));
+        expect(text).toBeDefined();
+        expect(text!.props.numberOfLines).toBeUndefined();
+        await screen.update(<NewSessionAutomationStatusLine status={{ kind: 'created', when: 'every day at 9:00' }} onOpen={vi.fn()} />);
+        expect(screen.getTextContent()).not.toContain(warning);
+        await screen.unmount();
+    });
+
     it('says in full what a cloud schedule still needs, with the step that gives it', async () => {
         const allow = vi.fn();
         const custody = { value: 'Off', description: 'This Home can run this if you allow it.\nCouldn’t save that.',

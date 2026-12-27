@@ -1419,8 +1419,9 @@ describe('mounted managed configurator', () => {
     const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     // The person's own rule for such computers differs from the one the Home uses for those it creates.
     const untilDelete = { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true };
+    const deleteUnused = { retention: { kind: 'unused', afterMs: 7_200_000, effect: 'delete' }, wakeOnAcceptedMessage: false };
     harness.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: { machineRetentionDefaultsV1:
-      { v: 1, 'running-only': untilDelete, 'stopped-billed': untilDelete, unknown: untilDelete } } } } });
+      { v: 1, 'running-only': allow ? untilDelete : deleteUnused, 'stopped-billed': untilDelete, unknown: untilDelete } } } } });
     storage.setState({ profileScope: { serverId, accountId: 'owner' }, settingsScope: { serverId, accountId: 'owner' } });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
@@ -1503,6 +1504,7 @@ describe('mounted managed configurator', () => {
         const said = screen.getTextContent();
         expect(said.includes(t('managedOneOff.noMachineNeededHome', { home: 'Compute', provider: 'E2B' }))).toBe(!identity);
         expect(said.includes(t('managedOneOff.restartsFromYourDevices'))).toBe(Boolean(identity));
+        expect(said.includes(t('managedOneOff.neverStoppedForYou'))).toBe(Boolean(identity));
         expect(said.includes(t('managedOneOff.createdWithoutPreset'))).toBe(Boolean(identity));
         // "Keep it" shows the rule of whoever creates it: the Home's own, or the person's for a computer their device makes.
         await screen.pressByTestIdAsync('managed-config.flow.more');
@@ -1513,6 +1515,16 @@ describe('mounted managed configurator', () => {
         const summary = screen.tree.findByType(ManagedMachineConfigurator).props.summary?.spec;
         expect(summary?.endsWith(t('managedRetention.untilDelete')), summary).toBe(Boolean(identity));
         await ready();
+      } else await screen.pressByTestIdAsync('managed-config.flow.more');
+      // The computer's own Happier can stop it, but only the Home deletes one by itself. So where the Home doesn't make
+      // it, no Delete rule is offered, and the person's own default of deleting such computers isn't promised either.
+      const keep = await vi.waitFor(() => screen.tree.findAllByType(HappierChoiceField)
+        .find(node => node.props.testID === 'managed-config.flow.keep:retention')!.props as { value: string; options: readonly { value: string }[] });
+      expect(keep.options.some(option => option.value.startsWith('unused:stop:'))).toBe(true);
+      expect(keep.options.some(option => option.value.startsWith('unused:delete:')), JSON.stringify(keep.options)).toBe(allow && !identity);
+      if (!allow) {
+        expect(keep.value).toBe('unused:stop:3600000');
+        expect(screen.getTextContent()).toContain(t('managedOneOff.neverDeletedForYou'));
       }
       await footer(rendered => rendered.pressByTestIdAsync(primary));
       await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/create'), screen.getTextContent()).toHaveLength(1));
@@ -1537,7 +1549,8 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(onUse, screen.getTextContent()).toHaveBeenCalledOnce());
       expect(onUse.mock.lastCall?.[0]).toMatchObject(allow && !identity
         ? { selection: { kind: 'preset', id: saved.id, revision: 1 }, presetOrigin: { homeCreates: true, name: 'E2B' } }
-        : { selection: { kind: 'one-off' }, ...(identity ? { enrollmentIdentity: identity } : {}) });
+        : { selection: { kind: 'one-off', ...(allow ? {} : { retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } }) },
+          ...(identity ? { enrollmentIdentity: identity } : {}) });
       expect(onUse.mock.lastCall?.[1]).toEqual({ send: true });
     } finally { await screen.unmount(); }
   });

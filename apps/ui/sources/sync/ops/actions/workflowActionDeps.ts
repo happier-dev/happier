@@ -720,8 +720,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 const current = await resolveEncryption(signal);
                 return isAvailableE2eeAutomationAccountEncryptionV1(current) ? current.material.material.contentRoot : undefined;
             }, prepareBrokerArm: async (input, signal, caller) => {
-            if (Platform.OS === 'web' || input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
+            if (input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
                 || input.presetTarget.homeId !== account.serverIdentityId) return null;
+            // A browser can't sign for the Broker, so saving there again never helps.
+            if (Platform.OS === 'web') throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
             const { homeId, presetId } = input.presetTarget;
             const { triggerId, trigger, withdrawalPublicKey } = input.scheduled;
             const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });

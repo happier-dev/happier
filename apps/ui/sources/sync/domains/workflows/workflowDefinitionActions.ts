@@ -3,7 +3,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema, type WorkflowArtifactRevisionV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
-import { publishWorkflowPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
+import { publishWorkflowPostWriteFailure, publishWorkflowScheduleOlderVersionNotice } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { HappyError } from '@/utils/errors/errors';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -201,7 +201,7 @@ export async function updateWorkflowDefinition(params: Readonly<{
         metadata: params.metadata,
         ...(params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers }),
     });
-    const scope = (params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime)?.scope;
+    const lifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime;
     const saved = await callDefinitionAction({
         actionId: 'workflow.definition.update',
         input,
@@ -212,8 +212,10 @@ export async function updateWorkflowDefinition(params: Readonly<{
         ...(params.operationProgress === undefined ? {} : { operationProgress: params.operationProgress }),
     });
     // A trigger that runs without the person's devices holds its own copy. What isn't renewed now is on the next read.
-    if (scope) void import('./renewTriggersAfterKeyChange').then(({ renewTriggersAfterWorkflowSave }) =>
-        renewTriggersAfterWorkflowSave(scope)).catch(() => undefined);
+    if (lifetime) void import('./renewTriggersAfterKeyChange').then(async ({ renewTriggersAfterWorkflowSave }) => {
+        const failed = await renewTriggersAfterWorkflowSave(lifetime.scope);
+        if (lifetime.isCurrent()) publishWorkflowScheduleOlderVersionNotice(params.definitionId, failed);
+    }).catch(() => undefined);
     return saved;
 }
 

@@ -189,6 +189,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     terms_acceptance_required: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_controller_online_required: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_not_turned_off: { repair: 'retry', accessibilitySemantics: 'alert' },
+    automation_installed_app_required: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_broker_changed: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_broker_unavailable: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_broker_not_set_up: { repair: 'none', accessibilitySemantics: 'alert' },

@@ -79,7 +79,7 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { addWorkflowTrigger, listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } = await import('@/sync/domains/workflows/workflowTriggerActions');
-const { createWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+const { createWorkflowDefinition, getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { useSavedSecretCatalog } = await import('@/components/secrets/useSavedSecretCatalog');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
@@ -398,7 +398,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             // The Home's setting and the person's own encrypted Allow are both stored.
             expect(stored.writes).toEqual(['PUT']);
             expect(home.settings.readAllow()).toBe(true);
-            expect(row.getTextContent()).toContain(t('workflows.triggers.custody.heldByThisHome'));
+            expect(row.getTextContent()).not.toMatch(/heldByThisHome(?!Description)/u);
             // Allowing sends no Workflow. The save does, and it arms. This self-hosted Home has no Terms to accept.
             expectNoMaterialSent();
             expect(show).not.toHaveBeenCalled();
@@ -489,7 +489,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         try {
             const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
             if (!ended) {
-                await vi.waitFor(() => expect(row.getTextContent()).toContain(t('workflows.triggers.custody.armedState')));
+                await vi.waitFor(() => expect(row.getTextContent()).toContain(t('workflows.triggers.custody.optIn.allowed')));
                 await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
                 expect(row.getTextContent()).not.toContain(t('machinePresets.cloudRunsEndedByEncryption'));
                 return;
@@ -548,7 +548,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 source: { kind: 'qualified-connected-account', ref: { service, accountId: 'usual' } },
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
                 cloudSessionCredential: { credentialRevision: revision, values: { token: 'the-key' } } } } }]);
-            expect(asking.getTextContent()).toContain(t('workflows.triggers.custody.armedState'));
+            expect(asking.getTextContent()).toContain(t('workflows.triggers.custody.optIn.allowed'));
             // The Home can't hold a subscription, nor an account of a Team.
             for (const step of [using({ source: 'connected', selection: 'profile', profileId: 'plan' }, 'claude-subscription'),
                 using({ source: 'team_resource', resourceId: 'team-key', deliveryMode: 'brokered' })]) {
@@ -920,6 +920,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         home.settings.writeElsewhere({});
         const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
         const broker = { answers: false };
+        harness.answer(home.serverId, 'GET /v1/account/legal/terms-acceptance', { body: { accepted: true } });
         harness.answer(home.serverId, `GET ${PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1}`, {
             body: { brokerId: 'broker-test', keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') } });
         const asked: unknown[] = [];
@@ -979,6 +980,35 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 { templateVersion: 1, trigger: schedule }, { templateVersion: 3, trigger: schedule }]);
             expect(asked).toEqual(armIds);
         } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('names the installed App in a browser, which can not sign a Workflow for its Broker again', async () => {
+        const { home, ids: [id] } = await saveSignedWorkflows(1);
+        const { Platform } = await import('react-native');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const installed = Platform.OS;
+        const signIn = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(home.credentials);
+        try {
+            const [set] = await listWorkflowTriggerSets({ scope: 'account_all' });
+            Platform.OS = 'web';
+            const failure: unknown = await updateWorkflowTrigger({ automationId: id!, expectedRevision: set!.revision, triggerId: set!.triggers[0]!.id,
+                patch: { trigger: { kind: 'schedule', schedule: { ...schedule.schedule, scheduleExpr: '0 10 * * *' } } } }, { confirmed: true })
+                .then(() => null, (error: unknown) => error);
+            const appRequired = t('workflows.triggers.custody.refusals.installedAppRequired');
+            expect(resolveWorkflowProblemPresentation(failure).message).toBe(appRequired);
+            expect(home.writes).toHaveLength(1);
+            // Where nothing holds its start any more, the editor says so before a Save that can't help here.
+            const page = await renderScreen(triggerSection({ ...set!, arming: undefined }));
+            await vi.waitFor(() => expect(page.getTextContent()).toContain(appRequired));
+            expect(page.getTextContent()).not.toContain(t('workflows.triggers.custody.refusals.rearmRequired'));
+            expect(page.findByTestId('editor-trigger-custody-save')).toBeNull();
+            expect(page.getTextContent()).not.toContain(t('workflows.triggers.custody.heldByHappierDescription'));
+            expect(page.getTextContent()).not.toContain(t('workflows.triggers.custody.heldByThisHomeDescription'));
+        } finally {
+            Platform.OS = installed;
+            signIn.mockRestore();
             home.encryption.retireAccountMaterial();
         }
     });
@@ -1095,8 +1125,11 @@ describe('saving an unattended trigger held by Happier', () => {
             const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
             // Runs on states the custody before the save; this Home is self-hosted, so the Home holds it.
             const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
-            await vi.waitFor(() => expect(row.getTextContent()).toContain(t('workflows.triggers.custody.heldByThisHome')));
-            expect(row.getTextContent()).toContain(t('workflows.triggers.custody.armedState'));
+            // Allowed earlier, but nothing is held before the save.
+            await vi.waitFor(() => expect(row.getTextContent()).toContain(t('workflows.triggers.custody.optIn.allowed')));
+            expect(row.getTextContent()).toContain(t('workflows.triggers.custody.heldByThisHomeDescription'));
+            expect(row.getTextContent()).not.toMatch(/heldByThisHome(?!Description)/u);
+            expect(row.getTextContent()).not.toContain(t('workflows.triggers.custody.armedState'));
             const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
             }) }, project, trigger: schedule });
@@ -1407,6 +1440,45 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(readHostedArm(home.writes[3]!.input).grant).toMatchObject({ resources: [{ kind: 'savedSecret', ownerAccountId: accountId, resourceId: otherKeyId }] });
             expect([saved, keys.get(otherKeyId)]).toEqual([[keyId], { revision: 7, storedContent: kept }]);
         } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('says after saving a Workflow that its schedule keeps the older version when it could not be renewed', async () => {
+        const home = await createArmingHome();
+        serveSavedWorkflows(home.serverId);
+        const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const definitionId = randomUUID();
+        const key = `workflow-schedule-older-version:${definitionId}`;
+        const notice = () => readPresentationNotices().find(candidate => candidate.key === key);
+        const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+        const asks = (text: string) => createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            blocks: [{ kind: 'step', id: 'ask', document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
+        const save = async (bodyVersion: number, text: string) => {
+            const { revision } = await getWorkflowDefinition({ definitionId });
+            expect(revision.bodyVersion).toBe(bodyVersion);
+            await updateWorkflowDefinition({ definitionId, expectedRevision: revision, metadata: { title: 'Nightly check' }, definition: asks(text) });
+        };
+        try {
+            await createWorkflowDefinition({ definitionId, definition: asks('first'), metadata: { title: 'Nightly check' } });
+            const added = await addWorkflowTrigger({ target: { kind: 'workflow', ref: definitionId }, project, trigger: schedule });
+            const { automationId } = added.set;
+            home.rows.set(automationId, { ...home.rows.get(automationId)!, arming: { kind: 'hosted', scope: 'own' } });
+
+            // Renewed: the schedule runs what was saved, so there is nothing to say.
+            await save(1, 'second');
+            await vi.waitFor(() => expect(home.writes).toHaveLength(2));
+            home.rows.set(automationId, { ...home.rows.get(automationId)!, arming: { kind: 'hosted', scope: 'own' } });
+
+            const refused = vi.fn(() => ({ status: 503, body: { error: 'unavailable' } }));
+            harness.answer(home.serverId, `PUT /v3/automations/${automationId}`, { select: refused });
+            expect(notice()).toBeUndefined();
+            await save(2, 'third');
+            await vi.waitFor(() => expect(refused).toHaveBeenCalled());
+            await vi.waitFor(() => expect(notice()).toMatchObject({ severity: 'warning' }));
+            expect(notice()!.message).toContain('refusals.saveForNewest');
+        } finally {
+            retirePresentationNotice(key);
             home.encryption.retireAccountMaterial();
         }
     });
@@ -1741,6 +1813,7 @@ describe('saving an unattended trigger held by Happier', () => {
         const published = { brokerId: 'broker-test', keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') };
         harness.answer(home.serverId, `GET ${PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1}`, { body: published });
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        harness.answer(home.serverId, 'GET /v1/account/legal/terms-acceptance', { body: { accepted: true } });
         const withdrawn: unknown[] = [];
         harness.answer(home.serverId, `POST ${PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1}`, { select: input => {
             withdrawn.push(input);

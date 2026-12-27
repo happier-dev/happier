@@ -64,9 +64,9 @@ describe('unattended custody row', () => {
       'presetComputerDescription',
     ],
     [
-      'a personal preset without a controller',
+      'a personal preset without a controller, before the save',
       personalPreset,
-      'heldByHappier',
+      'optIn.allowed',
       'heldByHappierDescription',
     ],
     [
@@ -81,9 +81,9 @@ describe('unattended custody row', () => {
       const text = await renderRowText(placement);
       expect(text).toContain(t(`workflows.triggers.custody.${value}`));
       expect(text).toContain(t(`workflows.triggers.custody.${description}`));
-      // Nothing starts on another member's computer, so the row promises nothing there.
+      // Nothing starts on another member's computer, and nothing is held before the save, so the row promises nothing there.
       const armed = expect(text);
-      (value === 'teamComputer' ? armed.not : armed).toContain(t('workflows.triggers.custody.armedState'));
+      (value === 'teamComputer' || value === 'optIn.allowed' ? armed.not : armed).toContain(t('workflows.triggers.custody.armedState'));
     },
   );
 
@@ -93,7 +93,7 @@ describe('unattended custody row', () => {
       { kind: 'scheduled-data-view' },
     ] as const) {
       const text = await renderRowText(placement, SELF_HOSTED);
-      expect(text).toContain(t('workflows.triggers.custody.heldByThisHome'));
+      expect(text).toContain(t(`workflows.triggers.custody.${placement === personalPreset ? 'optIn.allowed' : 'heldByThisHome'}`));
       expect(text).toContain(
         t('workflows.triggers.custody.heldByThisHomeDescription'),
       );

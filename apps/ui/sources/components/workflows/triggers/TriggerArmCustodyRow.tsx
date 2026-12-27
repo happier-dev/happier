@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import {
@@ -114,7 +114,7 @@ export type TriggerCustody = Readonly<{
 }>;
 
 /** While the Account has not let its Home hold encrypted Workflows: what it would mean, and the choice. */
-export function readHostedWorkflowChoice(custody: HostedWorkflowCustody, homeServerUrl: string, onAllowed: () => void): TriggerCustody {
+export function readHostedWorkflowChoice(custody: HostedWorkflowCustody, homeServerUrl: string): TriggerCustody {
   const { choice, saving, saveFailed, change, retry } = custody;
   const happier = isHappierCloudServerUrl(homeServerUrl);
   const unreadable = choice === 'unreadable';
@@ -127,7 +127,7 @@ export function readHostedWorkflowChoice(custody: HostedWorkflowCustody, homeSer
       id: unreadable ? 'retry' : 'allow',
       title: t(unreadable ? 'common.retry' : 'workflows.triggers.custody.optIn.allow'),
       loading: saving,
-      onPress: unreadable ? retry : () => { void change(true).then(changed => { if (changed) onAllowed(); }); },
+      onPress: unreadable ? retry : () => { void change(true); },
     },
   };
 }
@@ -137,28 +137,31 @@ export function readHostedWorkflowChoice(custody: HostedWorkflowCustody, homeSer
  * person is away. The saving Home's service decides who holds a hosted arm. A set with no arm kind has none.
  */
 function useTriggerCustody(kind: ArmKind | 'device' | 'hosted-unavailable' | null, homeServerUrl: string, hostedWorkflowCustody: HostedWorkflowCustody, saved: boolean, off = false): TriggerCustody | null {
-  // A choice made here came before any save, so nothing is armed yet.
-  const [allowedHere, setAllowedHere] = React.useState(false);
   if (kind === null) return null;
   // Turning the set off withdraws its arm, so nothing keeps access and nothing runs on its own.
   if (off) return { value: t('workflows.triggers.custody.offState'), description: t('workflows.triggers.custody.offStateDescription'), action: null };
   if (kind === 'hosted-unavailable') return { value: t(HOSTED_UNAVAILABLE.value), description: t(HOSTED_UNAVAILABLE.description), cannotStart: true, action: null };
   const asks = kind === 'hosted-workflow' && !saved;
-  if (asks && hostedWorkflowCustody.choice !== 'on') return readHostedWorkflowChoice(hostedWorkflowCustody, homeServerUrl, () => setAllowedHere(true));
+  if (asks && hostedWorkflowCustody.choice !== 'on') return readHostedWorkflowChoice(hostedWorkflowCustody, homeServerUrl);
   const copy = readCustodyCopy(kind, homeServerUrl);
+  // Allowed, now or earlier, but only the save has anything held.
+  if (asks) return { value: t('workflows.triggers.custody.optIn.allowed'), description: t(copy.description), action: null };
   // The Home lets no other member's computer start this person's triggers, so nothing is kept there.
   if (kind === 'team-device') return { value: t(copy.value), description: t(copy.description), cannotStart: true, action: null };
   return {
     value: t(copy.value),
     // The arm lasts until it is turned off or the set changes; there is no countdown to show.
-    description: `${t(copy.description)}\n${t(asks && allowedHere ? 'workflows.triggers.custody.optIn.allowed' : 'workflows.triggers.custody.armedState')}`,
+    description: `${t(copy.description)}\n${t('workflows.triggers.custody.armedState')}`,
     action: null,
   };
 }
 
 /** A saved trigger that is on while nothing holds its start: it says so, and can be saved here as it is. */
 export function readUnheldTriggerCustody({ saving, problem, save }: Readonly<{ saving: boolean; problem: string | null; save: () => Promise<void> }>,
-  /** Who would keep the access once it is saved. */ holder: string): TriggerCustody {
+  /** Who would keep the access once it is saved. */ holder: string,
+  /** Its Broker's key is on the person's phone or tablet, so a Save here can't renew it. */ appRequired = false): TriggerCustody {
+  if (appRequired) return { value: t('workflows.triggers.custody.optIn.off'),
+    description: t('workflows.triggers.custody.refusals.installedAppRequired'), action: null };
   return {
     value: t('workflows.triggers.custody.optIn.off'),
     // Who keeps it comes first, so that what is wrong now and the Save stand together.
@@ -308,6 +311,7 @@ export function useTriggerPresetCustody(props: Readonly<{
   const custody = useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
   const unheldSet = custody && !props.off && props.unchangedSet?.enabled && !props.unchangedSet.arming
     && kind !== 'hosted-unavailable' && (kind !== 'hosted-workflow' || hostedWorkflowCustody.choice === 'on') ? props.unchangedSet : undefined;
+  const appRequired = Platform.OS === 'web' && (props.unchangedSet ?? props.kept)?.context?.armedWorkflow?.holder?.kind === 'broker';
   const roleChanged = props.kept?.armedRolesOutdated === true && !props.off;
   const oldRoleSet = roleChanged ? props.unchangedSet : undefined;
   const unheld = useSaveUnheldTrigger(unheldSet ?? oldRoleSet, accountLifetime);
@@ -352,7 +356,7 @@ export function useTriggerPresetCustody(props: Readonly<{
       notice: [t('workflows.triggers.custody.roleChanged'), ...(unheld.problem ? [unheld.problem] : [])].join('\n'),
       ...(oldRoleSet ? { action: { label: t('common.save'), busy: unheld.saving, disabled: unheld.saving, onPress: () => { void unheld.save(); } } } : {}),
     } } : {};
-    const notes = [...(props.outdated && !roleChanged && !props.off ? [t('workflows.triggers.custody.olderVersion')] : []),
+    const notes = [...(props.outdated && !roleChanged && !props.off ? [t('workflows.triggers.custody.olderVersion'), ...(appRequired ? [t('workflows.triggers.custody.refusals.installedAppRequired')] : [])] : []),
       ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
       ...(otherSteps ? [t('workflows.triggers.custody.failingSteps', { steps: otherSteps })] : []),
       ...(roleSteps ? [t('workflows.triggers.custody.roleUnavailable', { steps: roleSteps })] : [])];
@@ -363,15 +367,15 @@ export function useTriggerPresetCustody(props: Readonly<{
     if (saved.action || props.off) return saved;
     if (signIns.ask) {
       const { text, pending, allow } = signIns.ask;
-      return { value: custody.value, description: text,
+      return { value: savedArm ? custody.value : t('workflows.triggers.custody.optIn.off'), description: text,
         action: { id: 'allow', title: t('workflows.triggers.custody.optIn.allow'), loading: pending, onPress: allow } };
     }
-    if (unheldSet && kind && kind !== 'hosted-unavailable') return readUnheldTriggerCustody(unheld, t(readCustodyCopy(kind, homeServerUrl).description));
+    if (unheldSet && kind && kind !== 'hosted-unavailable') return readUnheldTriggerCustody(unheld, t(readCustodyCopy(kind, homeServerUrl).description), appRequired);
     return signIns.stepWithoutAccount
       ? { ...saved, description: `${saved.description}\n${t('workflows.triggers.custody.stepWithoutAccount', { step: signIns.stepWithoutAccount })}` } : saved;
   }
   return { value: requester && kind !== 'hosted-workflow' ? formatRequesterRunsOn(requester.owner, requester.machine)
-    : t(readCustodyCopy('hosted-workflow', homeServerUrl).value), description: refusal, cannotStart: true, action: null };
+    : t(savedArm ? readCustodyCopy('hosted-workflow', homeServerUrl).value : 'workflows.triggers.custody.optIn.off'), description: refusal, cannotStart: true, action: null };
 }
 
 /** The custody row for a trigger set that runs on a preset. */

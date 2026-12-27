@@ -670,6 +670,9 @@ export const en = {
         },
         refusals: {
             rearmRequired: "This workflow’s unattended access is out of date. Save the trigger again to renew it.",
+            installedAppRequired: "Only the Happier app on your phone or tablet can renew this workflow’s unattended access. Open this trigger there and save it again.",
+            savedOlderVersion: ({ workflows }: { workflows: string }) => `Saved, but scheduled runs still use the older version: ${workflows}.`,
+            saveForNewest: "Save the trigger again to use the new one.",
             keyChangedTitle: "Save these triggers again",
             keyChanged: ({ workflows }: { workflows: string }) => `The cloud key was saved, but these workflows still use the old one: ${workflows}. Save their triggers again to keep them running.`,
             keyChangedUnread: "The cloud key was saved, but Happier couldn’t check which triggers use the old one. If a workflow stops, save its trigger again.",

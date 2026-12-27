@@ -1146,6 +1146,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         noMachineNeededYours: ({ provider }: { provider: string }) => `不需要機器：此應用程式會用你的 ${provider} 帳戶建立它。`,
         restartsFromYourDevices: "暫停後，只有你的某台裝置才能再次啟動它。",
         moreSettings: "更多設定",
+        neverDeletedForYou: "Happier 不會替你刪除它。",
+        neverStoppedForYou: "Happier 不會替你停止或刪除它。",
         moreName: "名稱",
         moreKeep: "保留",
         morePrewarm: "傳送前啟動",
