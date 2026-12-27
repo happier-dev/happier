@@ -78,9 +78,9 @@ function encode(draft: WorkflowDeviceDraft): string {
     let omittedPrivateValues = false;
     // Mark the typed holders only. A JSON default or binding can have the same keys and shape.
     const replacements = new WeakMap<object, { key: string; value: unknown }>();
-    const omitField = (holder: object, key: string, original: object | undefined, value: unknown) => {
+    const omitField = (holder: object, key: string, original: unknown, value: unknown) => {
         if (original === undefined) return;
-        if (Object.keys(original).length > 0) omittedPrivateValues = true;
+        if (original !== null && (typeof original !== 'object' || Object.keys(original).length > 0)) omittedPrivateValues = true;
         replacements.set(holder, { key, value });
     };
 
@@ -107,7 +107,7 @@ function encode(draft: WorkflowDeviceDraft): string {
 
     for (const row of triggers.rows) {
         // Restore a saved row's definition from the Home. A new private row requires setup again.
-        if (row.trigger?.kind === 'pluginEvent' && Object.keys(row.trigger.sourceConfig).length > 0) {
+        if (row.trigger?.kind === 'pluginEvent' && 'sourceConfig' in row.trigger && Object.keys(row.trigger.sourceConfig).length > 0) {
             omitField(row, 'trigger', row.trigger.sourceConfig, null);
         }
     }
