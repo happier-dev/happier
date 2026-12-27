@@ -5364,10 +5364,12 @@ class Sync {
     };
 
     /** An imperative exact read holds a named presenter, so it borrows the same queue as a mounted reader. */
-    public ensureNamedPluginAccountAvailability = async (lifetime: ServerAccountScopeLifetime, pluginId: string): Promise<void> => {
+    public ensureNamedPluginAccountAvailability = async (lifetime: ServerAccountScopeLifetime, pluginId: string,
+        options?: Readonly<{ refresh?: boolean; signal?: AbortSignal }>): Promise<void> => {
         const release = this.acquirePluginAccountAvailability(lifetime, pluginId);
         if (!release) return;
-        try { await this.pluginAvailabilitySync.read(); }
+        if (options?.refresh) this.pluginAvailabilityProjectionHydrator.requestPlugins([pluginId]);
+        try { await this.pluginAvailabilitySync.read(options?.signal); }
         finally { release(); }
     };
 
@@ -16072,7 +16074,11 @@ class Sync {
                             }
                             publishActiveScopedPluginSettingsChanges(changes);
                             const changedAvailabilityPluginIds = this.pluginAvailabilityProjectionHydrator.invalidate(changes);
-                            if (changedAvailabilityPluginIds.length > 0 && this.pluginAvailabilitySync.hasDemand()) {
+                            // A recipient grant changes which materializations Home can see,
+                            // without changing any plugin on the shared Machine.
+                            const machineAccessChanged = changes.some(change => change.kind === MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1);
+                            if (machineAccessChanged) this.pluginAvailabilityProjectionHydrator.requireFullRefresh();
+                            if ((machineAccessChanged || changedAvailabilityPluginIds.length > 0) && this.pluginAvailabilitySync.hasDemand()) {
                                 // AccountChange is a freshness observation, not
                                 // withdrawal authority. Retain confirmed facts
                                 // until each named plugin read replaces them.

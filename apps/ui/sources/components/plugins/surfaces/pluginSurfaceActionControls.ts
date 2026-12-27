@@ -130,6 +130,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     hostAction: PluginSurfaceHostActionBinding;
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
     readMountedActionMachineId?(occurrenceId?: string): string | undefined;
+    resolveMountedActionMachine?(action: PluginContributionIdentityV1, signal: AbortSignal):
+        Promise<Readonly<{ machineId: string }> | Readonly<{ error: string }> | undefined>;
     environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     projectionScope?: ServerAccountScope;
     accountLifetime?: ServerAccountScopeLifetime;
@@ -291,6 +293,13 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 }
             } else if (contributed && (!declaration || occurrenceId)) {
                 machineId = input.readMountedActionMachineId?.(occurrenceId);
+                if (!machineId && occurrenceId === undefined && input.resolveMountedActionMachine) {
+                    const resolved = await input.resolveMountedActionMachine(contributed, signal);
+                    if (resolved && 'error' in resolved) {
+                        return { ok: false, errorCode: 'plugin_action_machine_required', error: resolved.error, effectAttempted: false };
+                    }
+                    machineId = resolved?.machineId;
+                }
             }
             if (signal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted', effectAttempted: false };
             // The bound Database Workbench can reach the Environment controller before its Action catalog arrives.

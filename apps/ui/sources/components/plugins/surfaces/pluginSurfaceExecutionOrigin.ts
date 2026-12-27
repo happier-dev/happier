@@ -23,6 +23,9 @@ import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugi
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { readRequiredPluginSurfaceHostMethods } from './boundPluginSurfaceController';
+import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { storage } from '@/sync/domains/state/storageStore';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 
@@ -411,7 +414,24 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             for (const machineId of machineIds) publishMachineContributionRegistryProjectionInvalidation({ serverId, machineId }, 'refresh');
         }
     }, [accountLifetime, addressed, contextualTarget, params.pluginId, selection.candidates, selection.storedTarget]);
+    const resolveMountedActionTarget = async (signal: AbortSignal) => {
+        if (!active || !accountLifetime?.isCurrent() || signal.aborted) return undefined;
+        const readTarget = () => {
+            const target = selection.readActionProjectionTarget();
+            return target ? { machineId: target.machineId, serverId: target.serverIdentityId } : undefined;
+        };
+        const target = readTarget();
+        if (target) return target;
+        // The roster and plugin Availability publish independently. Join the
+        // named read already demanded by this page before asking the same
+        // selector again, including when that read wins the race with React.
+        const machines = machineInventoryPresentation(storage).home(storage.getState(), accountLifetime.scope.serverId, 'facts');
+        if (machines && selectMachineFleet(machines).length === 0) return null;
+        await ensureAddressedPluginAccountAvailability(accountLifetime, params.pluginId, { refresh: true, signal });
+        return signal.aborted ? undefined : readTarget();
+    };
     return { selection, selectedSupply, machinePresentationOrigin, loading, unverified, retry, isExecutionOriginCurrent,
+        resolveMountedActionTarget,
         machineProjection,
         canChooseMachine: addressed === null,
         machineActionsById: projectionDemand.phase === 'ready' ? projectionDemand.inputs?.pluginUiProjection?.actionsById ?? null : null };

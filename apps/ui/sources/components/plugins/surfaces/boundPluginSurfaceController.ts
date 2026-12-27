@@ -281,8 +281,10 @@ export type BoundPluginSurfaceFacts = Readonly<{
     executionOrigin?: PluginMachineExecutionOriginV1 | null;
     /** The same Machine source's retained presentation identity during transport revalidation. */
     machinePresentationOrigin?: PluginMachineExecutionOriginV1 | null;
-    /** Address for acquiring a pressed Action before its mounted declaration arrives. */
+    /** Address of the selected Machine while its mounted declarations are loading. */
     pendingMountedActionTarget?: PluginSurfaceMachineHostApiBindings['executionTarget'];
+    /** Address for acquiring a pressed Action before selection reaches this mount. */
+    resolveMountedActionTarget?: (signal: AbortSignal) => Promise<PluginSurfaceMachineHostApiBindings['executionTarget'] | null>;
     /**
      * The selected surface member's canonical Resource admission fact. It is
      * deliberately only a method-shape capability: exact resource identity,
@@ -1612,14 +1614,29 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             // AppShell discovery can lag a targeted mount. Carry the mount's
             // exact source into the existing Machine Action acquisition.
             readMountedActionMachineId: occurrenceId => {
+                if (!isInteractionCurrent()) return undefined;
                 // An Account renderer can borrow a Machine transport without a
                 // daemon Resource occurrence. Action acquisition binds its own occurrence.
                 const admitted = occurrenceId === undefined ? undefined : readAdmittedMachineBinding();
-                const target = occurrenceId === undefined && isInteractionCurrent()
+                const target = occurrenceId === undefined
                     ? isDaemonInteractionEnabled(false) ? machineApiBindings.executionTarget : readActionInputFacts().pendingMountedActionTarget
                     : admitted?.expectedOccurrenceId === occurrenceId ? admitted : undefined;
                 return target && areServerProfileIdentifiersEquivalent(target.serverId ?? homeFamilyScope.serverId, homeFamilyScope.serverId)
                     ? target.machineId : undefined;
+            },
+            resolveMountedActionMachine: async (action, signal) => {
+                const resolveTarget = readActionInputFacts().resolveMountedActionTarget;
+                if (!resolveTarget || signal.aborted || !isInteractionCurrent()) return undefined;
+                const declaration = readPluginAccountAvailability(homeFamilyScope).readCurrentAccountExecution(action.pluginId);
+                if (declaration.kind !== 'available' || !declaration.manifest.contributes.actions?.some(
+                    entry => entry.id === action.localId && entry.execution.target === 'daemon')) return undefined;
+                const target = await resolveTarget(signal);
+                if (signal.aborted || !isInteractionCurrent()) return undefined;
+                if (target && areServerProfileIdentifiersEquivalent(target.serverId ?? homeFamilyScope.serverId, homeFamilyScope.serverId)) {
+                    return { machineId: target.machineId };
+                }
+                return { error: target === null ? t('settingsPlugins.targetSelection.noMachine')
+                    : describeUnreachableMachine()?.sentence ?? t('settingsPlugins.targetSelection.selectionRequired') };
             },
             ...(areServerAccountScopesEqual(homeFamilyScope, getActiveServerAccountScope()) ? { projectionScope: homeFamilyScope } : {}),
             signal: mountLifetime.signal, isCurrent: isInteractionCurrent,

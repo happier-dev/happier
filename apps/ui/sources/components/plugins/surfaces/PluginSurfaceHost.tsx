@@ -3074,11 +3074,12 @@ function PluginSurfaceHostMount(props: Readonly<(
         : undefined, [baseControllerFacts.pluginId, pointsFreeResourceOccurrence, pointsFreeResourceProjection]);
     const pendingMountedActionTarget = needsMachineExecution && machinePrerequisitesPending
         && pluginExecution.selection.state.kind === 'selected' ? pluginExecution.selection.projectionTarget : null;
-    const controllerFacts = Object.freeze({
+    const controllerFacts: BoundPluginSurfaceFacts = Object.freeze({
         ...baseControllerFacts,
         ...(pendingMountedActionTarget ? { pendingMountedActionTarget: {
             machineId: pendingMountedActionTarget.machineId, serverId: pendingMountedActionTarget.serverIdentityId,
         } } : {}),
+        resolveMountedActionTarget: needsMachineExecution ? pluginExecution.resolveMountedActionTarget : undefined,
         isHostCurrent: pluginRetired ? isDisabledPluginSurfaceCurrent : baseControllerFacts.isHostCurrent,
         daemonReachable: daemonInteraction.daemonReachable,
         surfaceTarget: resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined,

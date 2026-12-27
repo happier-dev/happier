@@ -8,6 +8,7 @@ import {
 
 markBundledPluginUiArtifactsConsumerLoaded();
 
+import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginAvailabilityResponseFailure } from './responseFailure';
 import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
@@ -122,6 +123,12 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
         if (!hadCensus) void ensure(pluginIds).catch(() => undefined);
         stopChanges ??= subscribeHomeAccountChange(event => {
             if (event.source === 'connected' && event.changesCatchUp) return;
+            if (event.changeKinds?.includes(MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1)) {
+                hydrator.requireFullRefresh();
+                const names = [...new Set([...presentations].flatMap(reader => reader.pluginIds ?? []))];
+                void ensure(censusPresented() ? undefined : names).catch(() => undefined);
+                return;
+            }
             if (event.changeKinds && !event.changeKinds.includes('pluginDomain')) return;
             const full = censusPresented();
             const changes = event.webhookPluginChanges?.availabilityPluginIds;
@@ -179,10 +186,11 @@ function getAddressedAvailability(credential: ServerAccountScopeLifetime) {
 }
 
 /** An imperative destination joins the exact same named read as its mounted catalog. */
-export async function ensureAddressedPluginAccountAvailability(lifetime: ServerAccountScopeLifetime, pluginId: string): Promise<void> {
-    if (!lifetime.isCurrent()) return;
+export async function ensureAddressedPluginAccountAvailability(lifetime: ServerAccountScopeLifetime, pluginId: string,
+    options?: Readonly<{ refresh?: boolean; signal?: AbortSignal }>): Promise<void> {
+    if (!lifetime.isCurrent() || options?.signal?.aborted) return;
     const active = currentProjectionLifetime(lifetime.scope);
-    if (active) return sync.ensureNamedPluginAccountAvailability(active, pluginId);
+    if (active) return sync.ensureNamedPluginAccountAvailability(active, pluginId, options);
     const credential = readAddressedCredential(lifetime.scope);
     if (credential) await getAddressedAvailability(credential).ensure([pluginId]);
 }

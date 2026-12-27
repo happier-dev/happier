@@ -13,13 +13,14 @@ import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/
 import { PluginUiExecuteActionRequestV1Schema, type PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui/hostApiRequests';
 import { PluginAvailabilityActionHttpPathsV1, PluginMachineMaterializationV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
-import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey, servedMachineActionRelayInstallationRecipient } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installHostResourceWatchSocket } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
@@ -28,7 +29,7 @@ import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { deliverServerSocketUpdate } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
@@ -316,7 +317,10 @@ async function signInBeforePairing() {
         enabled: true, trustState: 'trusted', observedAt: Date.now(), uiArtifacts: [],
     });
     const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+    const { decodeBase64, encodeBase64 } = await import('@/encryption/base64');
+    const installationKey = decodeBase64(installationPublicKey);
     const machine = createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID, installationPublicKey,
+        metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(installationKey, 'base64url') }),
         active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
     const secret = new Uint8Array(32).fill(93);
     let paired = false;
@@ -335,6 +339,11 @@ async function signInBeforePairing() {
                         snapshots: paired ? [{ serverIdentityId: SERVER_IDENTITY, machineId: MACHINE_ID, materializations: [materialization] }] : [] } };
                 },
             },
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`]: {
+                select: () => ({ body: { availabilityCursor: paired ? 2 : 1, pluginIds: [PLUGIN_ID], failedPluginIds: [],
+                    intentReads: [{ pluginId: PLUGIN_ID, response: { availabilityCursor: paired ? 2 : 1,
+                        hostingCapability: { enabled: false }, intent: null, release: null, uiArtifacts: [], packageAssets: [] } }] } }),
+            },
             '/v1/machines': { body: [] },
             '/v2/changes': { select: (_input, request) => ({ body: {
                 changes: paired && Number(new URL(request.url).searchParams.get('after')) < change.cursor ? [change] : [],
@@ -343,9 +352,8 @@ async function signInBeforePairing() {
         },
     });
     const { scope } = captureActiveServerAccountScopeLifetime()!;
-    return { scope, async pair(socket: import('socket.io-client').Socket) {
+    return { scope, async pair(socket: import('socket.io-client').Socket, failFirstProjection = true) {
         const { Encryption } = await import('@/sync/encryption/encryption');
-        const { encodeBase64 } = await import('@/encryption/base64');
         const writer = await Encryption.create(secret);
         const key = writer.getContentPrivateKey();
         const dataEncryptionKey = encodeBase64(await writer.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }));
@@ -361,15 +369,24 @@ async function signInBeforePairing() {
             const method = rpc.method.slice(MACHINE_ID.length + 1);
             const content = { mode: 'e2ee' as const, cipher };
             const request = await socketRpcCodec.decodeRequestParams(content, rpc.params, rpc.method);
-            const first = !described && method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
+            const first = failFirstProjection && !described && method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
             if (first) described = true;
             const result = await packaged.machineRpc({ method, payload: request.params });
             if (first) return { ok: false, error: 'Machine relay unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE };
             return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, request.callId, rpc.responseContentVersion) };
         });
         const now = Date.now();
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { sealMachineInstallationKeySelfBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+        const { installationXWingPublicKey } = servedMachineActionRelayInstallationRecipient(INSTALLATION_ID);
+        const installationKeySelfBindingV1 = sealMachineInstallationKeySelfBindingV1({
+            contentRoot: deriveAccountContentRootV2(secret),
+            randomBytes: length => new Uint8Array(length).fill(93),
+            target: { homeId: SERVER_IDENTITY, accountId: PAIRING_ACCOUNT_ID, machineId: MACHINE_ID, installationId: INSTALLATION_ID,
+                installationPublicKey: installationKey, installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url') },
+        });
         const plain = createPlainMachineRowFixture({ id: MACHINE_ID, accountId: PAIRING_ACCOUNT_ID, machine });
-        const row = { ...plain, storageMode: 'e2ee' as const, dataEncryptionKey,
+        const row = { ...plain, storageMode: 'e2ee' as const, dataEncryptionKey, installationXWingPublicKey, installationKeySelfBindingV1,
             metadata: await cipher.encryptMetadata(machine.metadata!),
             daemonState: await cipher.encryptDaemonState(machine.daemonState!),
             keyBasis: { dataEncryptionKey, metadataVersion: machine.metadataVersion, daemonStateVersion: machine.daemonStateVersion },
@@ -711,60 +728,82 @@ describe('a details tab of the Database rail', () => {
     });
 });
 
-describe('the first Connect on a shared computer', () => {
-    it('sends the pressed Action to the selected computer while its page projection is still loading', async () => {
-        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+async function signInBeforeSharing() {
+    const installKey = await servedMachineActionRelayInstallationPublicKey();
+    const machine = createPlainSharedMachineRowFixture({ id: MACHINE_ID, custodianAccountId: 'database-test-custodian',
+        machine: createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID, installationPublicKey: installKey,
+            active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }) });
+    const { createPackageAssetArchiveV1, PluginReleaseFactsV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const bundled = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!;
+    const packageAssets = createPackageAssetArchiveV1({
+        manifest: bundled.presentationManifest,
+        files: Object.values(bundled.presentationManifest.contributes.resources)
+            .flatMap(resource => resource.kind === 'asset' ? [{ path: resource.path, bytes: new TextEncoder().encode('{}') }] : []),
+    })!;
+    const { archiveDigestSha256 } = packageAssets.descriptor;
+    const release = PluginReleaseFactsV1Schema.parse({
+        ref: { pluginId: PLUGIN_ID, version: bundled.pluginVersion }, archiveDigestSha256,
+        normalizedManifest: bundled.presentationManifest, collectionContracts: [], uiSlots: [],
+        packageAssetArchive: packageAssets.descriptor,
+    });
+    const materialization = PluginMachineMaterializationV1Schema.parse({
+        pluginId: PLUGIN_ID, version: BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!.pluginVersion,
+        machineId: MACHINE_ID, serverIdentityId: SERVER_IDENTITY, materializationId: 'database-install',
+        sourceClass: 'versionedArchive', portableRelease: true, archiveDigestSha256, enabled: true, trustState: 'trusted',
+        observedAt: Date.now(), uiArtifacts: [],
+    });
+    let shared = false;
+    const change = { cursor: 1, kind: MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, entityId: MACHINE_ID, changedAt: Date.now() };
+    await account.restore({ currentAccount: true, e2eeSecret: new Uint8Array(32).fill(27), serverIdentityId: SERVER_IDENTITY,
+        features: createRootLayoutFeaturesResponse({ features: {
+            plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } },
+            machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
+        } }),
+        httpAnswers: {
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`]: {
+                select: () => ({ body: { availabilityCursor: shared ? 2 : 1, inventoryComplete: true, releases: shared ? [release] : [],
+                    snapshots: shared ? [{ serverIdentityId: SERVER_IDENTITY, machineId: MACHINE_ID, materializations: [materialization] }] : [] } }),
+            },
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`]: {
+                select: () => ({ body: { availabilityCursor: shared ? 2 : 1, pluginIds: [PLUGIN_ID], failedPluginIds: [],
+                    intentReads: [{ pluginId: PLUGIN_ID, response: { availabilityCursor: shared ? 2 : 1,
+                        hostingCapability: { enabled: false }, intent: null, release: null, uiArtifacts: [], packageAssets: [] } }] } }),
+            },
+            '/v2/changes': { select: (_input, request) => ({ body: {
+                changes: shared && Number(new URL(request.url).searchParams.get('after')) < change.cursor ? [change] : [],
+                nextCursor: shared ? change.cursor : 0,
+            } }) },
+            '/v1/machines': { select: () => ({ body: shared ? [machine] : [] }) },
+            'POST /v1/machines/read-batch': { select: async input =>
+                ({ body: await createMachineReadBatchResponseFixture(input, id => shared && id === MACHINE_ID ? machine : null).json() }) },
+        },
+    });
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    return (socket: import('socket.io-client').Socket) => {
+        shared = true;
+        deliverServerSocketUpdate(socket, { id: 'database-machine-share-ready', seq: 1, createdAt: change.changedAt,
+            body: { t: 'account-change', changeKinds: [change.kind], entityIds: [change.entityId],
+                rows: { v: 1, after: 0, page: { changes: [change], nextCursor: change.cursor } } } });
+    };
+}
+
+describe('the first Connect on a newly available computer', () => {
+    it.each(['share', 'pairing', 'no computer', 'share after selection'] as const)(
+        'settles the first Connect with %s on a page opened without a computer', async arrival => {
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { storage } = await import('@/sync/domains/state/storage');
         const { buildDeferredDaemonProjectionSections } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { SavedSecretReferenceChoice } = await import('@/components/ui/forms/valueRefs/SavedSecretPickerModal');
         const originModule = await import('@/components/plugins/surfaces/pluginSurfaceExecutionOrigin');
         const dispatchModule = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
-        const installKey = await servedMachineActionRelayInstallationPublicKey();
-        const machine = createPlainSharedMachineRowFixture({ id: MACHINE_ID, custodianAccountId: 'database-test-custodian',
-            machine: createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID, installationPublicKey: installKey,
-                active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }) });
-        const { createPackageAssetArchiveV1, PluginReleaseFactsV1Schema } = await import('@happier-dev/protocol/plugins/availability');
-        const bundled = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!;
-        const packageAssets = createPackageAssetArchiveV1({
-            manifest: bundled.presentationManifest,
-            files: Object.values(bundled.presentationManifest.contributes.resources)
-                .flatMap(resource => resource.kind === 'asset' ? [{ path: resource.path, bytes: new TextEncoder().encode('{}') }] : []),
-        })!;
-        const { archiveDigestSha256 } = packageAssets.descriptor;
-        const release = PluginReleaseFactsV1Schema.parse({
-            ref: { pluginId: PLUGIN_ID, version: bundled.pluginVersion }, archiveDigestSha256,
-            normalizedManifest: bundled.presentationManifest, collectionContracts: [], uiSlots: [],
-            packageAssetArchive: packageAssets.descriptor,
-        });
-        const materialization = PluginMachineMaterializationV1Schema.parse({
-            pluginId: PLUGIN_ID, version: BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!.pluginVersion,
-            machineId: MACHINE_ID, serverIdentityId: SERVER_IDENTITY, materializationId: 'database-install',
-            sourceClass: 'versionedArchive', portableRelease: true, archiveDigestSha256, enabled: true, trustState: 'trusted',
-            observedAt: Date.now(), uiArtifacts: [],
-        });
-        let shared = false;
-        await account.restore({ currentAccount: true, e2eeSecret: new Uint8Array(32).fill(27), serverIdentityId: SERVER_IDENTITY,
-            features: createRootLayoutFeaturesResponse({ features: {
-                plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } },
-                machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
-            } }),
-            httpAnswers: {
-                [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`]: {
-                    select: () => ({ body: { availabilityCursor: shared ? 2 : 1, inventoryComplete: true, releases: shared ? [release] : [],
-                        snapshots: shared ? [{ serverIdentityId: SERVER_IDENTITY, machineId: MACHINE_ID, materializations: [materialization] }] : [] } }),
-                },
-                [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`]: {
-                    select: () => ({ body: { availabilityCursor: shared ? 2 : 1, pluginIds: [PLUGIN_ID], failedPluginIds: [],
-                        intentReads: [{ pluginId: PLUGIN_ID, response: { availabilityCursor: shared ? 2 : 1,
-                            hostingCapability: { enabled: false }, intent: null, release: null, uiArtifacts: [], packageAssets: [] } }] } }),
-                },
-                '/v1/machines': { select: () => ({ body: shared ? [machine] : [] }) },
-                'POST /v1/machines/read-batch': { select: async input =>
-                    ({ body: await createMachineReadBatchResponseFixture(input, id => shared && id === MACHINE_ID ? machine : null).json() }) },
-            },
-        });
-        const { scope } = captureActiveServerAccountScopeLifetime()!;
-        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
-        const daemon = await serveDatabases([database('shared_database')], true);
+        const share = arrival === 'pairing' ? undefined : await signInBeforeSharing();
+        const pair = arrival === 'pairing' ? (await signInBeforePairing()).pair : undefined;
+        packaged.useProjectionSocket = arrival === 'pairing';
+        const { isMachineOnline } = await import('@/sync/domains/machines/reachability/machinePresence');
+        const { subscribeMachineActivity } = await import('@/sync/domains/machines/machineActivity');
+        const label = `${arrival}_database`;
+        const daemon = await serveDatabases([database(label)], true);
         const releasePageProjection = createDeferred<void>();
         const releaseActions = createDeferred<void>();
         const snapshot = buildDeferredDaemonProjectionSections({
@@ -803,18 +842,14 @@ describe('the first Connect on a shared computer', () => {
         });
         const confirmation = holdNativeConfirmation();
         let workspace: Awaited<ReturnType<typeof openWorkspace>> | undefined;
+        let restoreSocket: (() => void) | undefined;
         try {
             workspace = await openWorkspace();
             await workspace.open(buildPluginAppPageRoutePath({ pluginId: PLUGIN_ID, localId: 'database-workbench', subPath: '', view: null, machine: null }));
             const screen = workspace.screen;
             const press = (testID: string) => screen.tree.root.findAllByProps({ testID }).find(node => typeof node.props.onPress === 'function');
-            await workspace.settle(() => expect(press('database.catalogue.connect')).toBeDefined());
-            shared = true;
-            await act(async () => {
-                await getSyncSingleton().refreshMachines({ serverId: scope.serverId });
-                await getSyncSingleton().refreshPluginAccountAvailability([PLUGIN_ID]);
-            });
-            await workspace.settle(() => expect(selection).toEqual({ machineId: MACHINE_ID, loading: true, state: 'selected' }));
+            await workspace.settle(() => expect(press('database.catalogue.connect'), workspace!.report(daemon.seen)).toBeDefined());
+            expect(storage.getState().machines[MACHINE_ID]).toBeUndefined();
             await act(async () => { press('database.catalogue.connect')!.props.onPress(); });
             // The picker has already settled the person's choice. The address itself never enters the control.
             await act(async () => {
@@ -825,18 +860,65 @@ describe('the first Connect on a shared computer', () => {
             const connectButton = () => screen.tree.root.findAll(node => typeof node.props.onPress === 'function'
                 && !node.props.disabled && (node.props.title === 'Connect' || node.props.accessibilityLabel === 'Connect')).at(-1);
             await workspace.settle(() => expect(connectButton(), workspace!.report(daemon.seen)).toBeDefined());
-            expect(selection).toEqual({ machineId: MACHINE_ID, loading: true, state: 'selected' });
-            await act(async () => { connectButton()!.props.onPress(); });
+            const pressConnect = connectButton()!.props.onPress;
+            if (arrival === 'no computer') {
+                await act(async () => { pressConnect(); });
+                await workspace.settle(() => {
+                    const failures = screen.tree.root.findAll(node => node.props.failure?.errorCode)
+                        .map(node => node.props.failure);
+                    expect(failures).toContainEqual(expect.objectContaining({ errorCode: 'plugin_action_machine_required',
+                        message: t('settingsPlugins.targetSelection.noMachine'), effectAttempted: false }));
+                });
+                expect(outcomes).toEqual([]);
+                expect(confirmation.presented).toEqual([]);
+                return;
+            }
+            const socket: import('socket.io-client').Socket = Reflect.get(apiSocket, 'socket');
+            expect(socket.connected).toBe(true);
+            const pairing = await pair?.(socket, false);
+            restoreSocket = pairing?.restoreSocket;
+            if (pairing) await workspace.settle(() => expect(storage.getState().machines[MACHINE_ID]?.daemonState)
+                .toEqual(pluginArtifactTransferDaemonState));
+            let selectionAtPress: typeof selection;
+            let pressed = false;
+            const pressBeforeSelection = () => {
+                if (pressed) return;
+                pressed = true;
+                selectionAtPress = selection;
+                pressConnect();
+            };
+            const machine = () => storage.getState().machines[MACHINE_ID];
+            const unsubscribe = pairing ? subscribeMachineActivity(machine()!, () => {
+                if (isMachineOnline(machine()!) === true) pressBeforeSelection();
+            }) : storage.subscribe(state => {
+                if (arrival === 'share' && state.machines[MACHINE_ID]) pressBeforeSelection();
+            });
+            try {
+                await act(async () => {
+                    if (pairing) pairing.announceOnline();
+                    else share!(socket);
+                });
+                if (arrival === 'share after selection') {
+                    await workspace.settle(() => expect(selection).toMatchObject({ machineId: MACHINE_ID, state: 'selected', loading: true }));
+                    await act(async () => { pressConnect(); });
+                } else {
+                    await workspace.settle(() => expect(pressed).toBe(true));
+                    expect(selectionAtPress?.machineId).toBeUndefined();
+                }
+            } finally { unsubscribe?.(); }
             await act(async () => { releaseActions.resolve(); });
-            await workspace.settle(() => expect(confirmation.presented.length + outcomes.length).toBeGreaterThan(0));
+            await workspace.settle(() => expect(confirmation.presented.length + outcomes.length, workspace!.report(daemon.seen)).toBeGreaterThan(0));
             if (confirmation.presented.length) await act(async () => { confirmation.settle(true); });
-            await workspace.settle(() => expect(outcomes).toEqual([expect.objectContaining({ ok: true, result: expect.objectContaining({ label: 'shared_database' }) })]));
+            await workspace.settle(() => expect(outcomes).toEqual([expect.objectContaining({ ok: true, result: expect.objectContaining({ label }) })]));
             expect(daemon.seen.filter(entry => entry === `signed ${DATABASE_TARGETS_CONNECT_ACTION_ID_V1}`)).toHaveLength(1);
+            await act(async () => { releasePageProjection.resolve(); });
+            await workspace.settle(() => expect(selection?.machineId).toBe(MACHINE_ID));
         } finally {
             confirmation.settle(false);
             releaseActions.resolve();
             releasePageProjection.resolve();
             await workspace?.screen.unmount();
+            restoreSocket?.();
             dispatchSpy.mockRestore();
             originSpy.mockRestore();
         }
