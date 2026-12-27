@@ -153,7 +153,7 @@ describe('native Action configuration discovery', () => {
     }
   });
 
-  it('discovers selected-model and session-wide declarations for an external Agent through the real catalog', async () => {
+  it('discovers local modes and selected-model and session-wide declarations for an external Agent through the real catalog', async () => {
     const pluginId = 'acme.discovery';
     const identity = { pluginId, localId: 'assistant' };
     const agentId = buildQualifiedPluginContributionKey(identity);
@@ -177,6 +177,7 @@ describe('native Action configuration discovery', () => {
           api.agents.register('assistant', createRuntime, {
             sessionRunnerFactory: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
             preflightSessionControls: {
+            probeModes: async () => [{ id: 'plan', name: 'Plan with Discovery Assistant' }],
             probeModels: async () => {
               const observation = ++modelProbes;
               await Promise.resolve();
@@ -211,6 +212,9 @@ describe('native Action configuration discovery', () => {
       const executor = createActionExecutor(inventory);
       const context = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home' };
       const backendTargetKey = `agent:${agentId}`;
+      const localModes = await executor.execute('agents.session_modes.list', { agentId, backendTargetKey }, context);
+      expect(localModes).toMatchObject({ ok: true, result: { agentId, source: 'dynamic',
+        items: [{ id: 'plan', label: 'Plan with Discovery Assistant' }] } });
       const readDefinitions = () => executor.execute('agents.config_options.list', { agentId, backendTargetKey, modelId: 'small', machineId: 'machine' }, context);
       const [definitions, concurrentDefinitions] = await Promise.all([readDefinitions(), readDefinitions()]);
       expect(concurrentDefinitions).toEqual(definitions);

@@ -259,16 +259,12 @@ async function probeActionModesBestEffort(params: Readonly<{
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
 }>): Promise<ProbedAgentModesResult | null> {
-  const { probeAgentId } = params;
-  const { legacyCustomAcpCompat } = await import("@happier-dev/agents");
-  if (!legacyCustomAcpCompat.isAgentLookupId(probeAgentId)) return null;
-
   const probe = params.args.probe;
   const cwd = normalizeStringValue(probe?.cwd) || normalizeStringValue(params.rawSession?.path) || sessionWorkingDirectory();
   try {
     const { probeAgentModesBestEffort } = await import('./resolveAgentProbeInventoryDeps');
     return await probeAgentModesBestEffort({
-      agentId: probeAgentId,
+      agentId: params.probeAgentId,
       ...(params.backendTarget ? { backendTarget: convertBackendTargetRefV2ToV1(params.backendTarget) } : {}),
       cwd,
       ...(probe?.timeoutMs !== undefined ? { timeoutMs: probe.timeoutMs } : {}),
@@ -924,7 +920,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const captured = !usesMachineProbe && (backendTarget?.sourceKind === 'configured' || backendTarget?.configuredBackendId)
         ? await readAcpInventorySnapshot() : null;
       const probeAgentId = await resolveProbeAgentId({ agentId: normalizedAgentId, backendTarget });
-      if (usesMachineProbe && !probeAgentId) return { items: [], source: 'unavailable' };
+      if (!probeAgentId) return { items: [], source: 'unavailable' };
       const probeResult = usesMachineProbe
         ? await probeMachineInventory({ args, context, agentId: probeAgentId, backendTarget,
           method: 'probeModes', schema: AgentSessionModesProbeObservationSchema })
