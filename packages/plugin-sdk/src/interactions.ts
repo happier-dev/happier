@@ -3,6 +3,7 @@ export { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/se
 import type { PluginActionInputById, PluginInvocableActionId } from './actions/service.js';
 import type { SessionPermissionChoicesProducerV1, SessionPermissionDecisionRequestV1 } from '@happier-dev/agents';
 import type {
+    ApprovalRequestV2,
     InteractionTransientApprovalAuthorRequestV1,
     InteractionTransientApprovalResultV1,
     InteractionTransientAuthorRequestV1,
@@ -79,13 +80,7 @@ export type UiWidget = Readonly<{
     lines: readonly string[];
 }>;
 
-export type ApprovalRequestStatus =
-    | 'open'
-    | 'approved'
-    | 'rejected'
-    | 'executed'
-    | 'failed'
-    | 'canceled';
+export type ApprovalRequestStatus = ApprovalRequestV2['status'];
 
 export type ApprovalRequest = Readonly<{
     approvalRequestId: string;

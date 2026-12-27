@@ -15,6 +15,7 @@ import type {
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionPluginCaller } from '@happier-dev/protocol/actions';
+import { ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
@@ -134,12 +135,7 @@ function strictJsonExecutionResultOrOmit(value: unknown): JsonValue | undefined 
 }
 
 function isApprovalStatus(value: unknown): value is ApprovalRequestStatus {
-    return value === 'open'
-        || value === 'approved'
-        || value === 'rejected'
-        || value === 'executed'
-        || value === 'failed'
-        || value === 'canceled';
+    return ApprovalRequestV2StatusSchema.safeParse(value).success;
 }
 
 function invalidQueueResponse(): never {

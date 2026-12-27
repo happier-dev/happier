@@ -314,6 +314,31 @@ describe('stable plugin approval queue owner', () => {
         });
     });
 
+    it.each(['executing', 'outcome_unknown'] as const)('keeps the queue readable while a request is %s', async (status) => {
+        const execute = vi.fn(async (actionId: string) => actionId === 'approval.request.get'
+            ? { ok: true as const, result: { request: { ...request(), v: 2, status } } }
+            : {
+                ok: true as const,
+                result: {
+                    items: [
+                        { artifactId: 'approval-1', status, actionId: 'session.list', summary: 'Running', updatedAtMs: 2 },
+                        { artifactId: 'approval-2', status: 'open', actionId: 'session.list', summary: 'Waiting', updatedAtMs: 1 },
+                    ],
+                },
+            });
+        const queue = createStablePluginApprovalQueueOwner({
+            resolveExecutor: async () => ({ execute }),
+        }).bind(seed());
+
+        await expect(queue.list()).resolves.toMatchObject({
+            items: [
+                { approvalRequestId: 'approval-1', status },
+                { approvalRequestId: 'approval-2', status: 'open' },
+            ],
+        });
+        await expect(queue.get('approval-1')).resolves.toMatchObject({ approvalRequestId: 'approval-1', status });
+    });
+
     it('returns null when the canonical approval owner reports a missing request', async () => {
         const execute = vi.fn()
             .mockResolvedValueOnce({
