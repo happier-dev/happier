@@ -4,7 +4,7 @@ import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceEntit
 import { addUsageMeasuredTokens, aggregateUsageContributionCosts, createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react-test-renderer';
-import { serializeUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
+import { serializeUsageCostBasis, type UsageCostMode } from '@happier-dev/protocol/usage/usageCostFacts';
 
 import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialResourceFixture, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -773,38 +773,51 @@ describe('TeamCredentialUsageScreen', () => {
 
     it('offers the API-equivalent cost mode when the totals carry it and asks the Home for it', async () => {
         const serverId = await addHome();
+        const base = usageResult({ reportedUsd: 2, apiEquivalentUsd: 9 });
+        const body = (mode: UsageCostMode) => ({
+            ...base,
+            totals: { ...base.totals, cost: serializeUsageCostBasis(aggregateUsageContributionCosts([base.totals], mode), mode) },
+        });
         harness.answer(serverId, USAGE_QUERY_PATH, {
-            body: usageResult({ reportedUsd: 2, apiEquivalentUsd: 9 }),
+            body: body('auto'),
         });
 
         const screen = await renderUsage(serverId);
         await chooseCostBasisOption(screen, 'api_equivalent', () => {
-            harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ reportedUsd: 2, apiEquivalentUsd: 9 }) });
+            harness.answer(serverId, USAGE_QUERY_PATH, { body: body('api_equivalent') });
         });
         await vi.waitFor(() => {
             expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ costMode: 'api_equivalent' });
         });
         await vi.waitFor(() => {
             expect(screen.findAllByTestId('team-credential-usage.cost')[0]?.props.caption)
-                .toBe('usage.board.page.factApiEquivalent');
+                .toBe('usage.board.page.basisApiEquivalent');
         });
     });
 
-    it('uses the selected cost mode and says whether cost is reported or estimated', async () => {
+    it('labels the Home-selected cost even when the response retains an overlapping estimate', async () => {
         const serverId = await addHome();
+        const estimate = { ...createEmptyUsageCost(), estimatedUsd: 3, costSource: 'pricing_estimate' as const,
+            reportedTotalId: 'report' };
+        const report = { ...createEmptyUsageCost(), reportedUsd: 2, estimatedUsd: 0,
+            costSource: 'provider_reported' as const, reportedTotalContributionIds: ['reply'] };
+        const rows = [{ id: 'reply', cost: estimate }, { id: 'report', cost: report }];
+        const base = usageResult();
+        const body = (mode: UsageCostMode) => ({
+            ...base,
+            totals: { ...base.totals, cost: serializeUsageCostBasis(aggregateUsageContributionCosts(rows, mode), mode) },
+        });
         harness.answer(serverId, USAGE_QUERY_PATH, {
-            body: usageResult({ estimatedUsd: 3, reportedUsd: 2 }),
+            body: body('auto'),
         });
 
         const screen = await renderUsage(serverId);
         await waitForTestId(screen, 'team-credential-usage-filters.costBasis');
-        // A mixed automatic total names both of its components.
-        expect(screen.findAllByTestId('team-credential-usage.cost')[0]?.props.caption)
-            .toBe('usage.reported + usage.estimated');
+        expect(screen.findAllByTestId('team-credential-usage.cost')[0]?.props.caption).toBe('usage.reported');
         expect(screen.findAllByTestId('team-credential-usage.cost')[0]?.props.value).toBe(2);
         expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ costMode: 'auto' });
 
-        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ estimatedUsd: 3, reportedUsd: 2 }) });
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: body('estimated') });
         await chooseCostBasisOption(screen, 'estimated');
         await vi.waitFor(() => {
             expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ costMode: 'estimated' });
@@ -814,7 +827,7 @@ describe('TeamCredentialUsageScreen', () => {
         });
         expect(screen.findAllByTestId('team-credential-usage.cost')[0]?.props.value).toBe(3);
 
-        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ estimatedUsd: 3, reportedUsd: 2 }) });
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: body('reported') });
         await chooseCostBasisOption(screen, 'reported');
         await vi.waitFor(() => {
             expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ costMode: 'reported' });

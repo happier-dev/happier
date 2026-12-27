@@ -18,6 +18,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import { resolveEffectiveUsageCostUsd } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 const TEST_AUTHENTICATION = {
   env: process.env,
@@ -27,7 +28,12 @@ const TEST_AUTHENTICATION = {
 
 describe('Team credential resource usage query', () => {
   let harness: LightSqliteHarness;
-  beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'team-resource-usage-' }); }, 120_000);
+  beforeAll(async () => {
+    harness = await createLightSqliteHarness({
+      tempDirPrefix: 'team-resource-usage-',
+      env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' },
+    });
+  }, 120_000);
   afterAll(async () => { await harness?.close(); });
 
   it.each(['auto', 'reported', 'estimated', 'api_equivalent'] as const)(
@@ -961,6 +967,74 @@ describe('Team credential resource usage query', () => {
     if ('ok' in invoiceView) throw new Error('expected usage result');
     expect(invoiceView.totals.cost).toMatchObject({ invoiceUsd: 1, reportedUsd: 2, costSource: 'none' });
     expect(invoiceView.totals.cost.effectiveUsd).toBe(3);
+  });
+
+  it('prices Team replies from the Home catalog and counts an overlapping report only once', async () => {
+    const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: randomUUID() } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+    const resource = await db.teamCredentialResource.create({ data: {
+      teamId: team.id, custodianAccountId: manager.id, displayName: 'Shared Claude',
+      disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+      sourceBindingJson: '{}', allMembersDeliveryMode: 'brokered',
+    } });
+    const sessions = await Promise.all(['claude', 'openrouter'].map(tag => db.session.create({ data: {
+      accountId: manager.id, tag, metadata: '{}', encryptionMode: 'plain',
+    } })));
+    const at = Date.UTC(2026, 11, 23, 12);
+    const reply = {
+      accountId: manager.id, teamCredentialActorAccountId: manager.id, teamCredentialResourceId: resource.id,
+      credentialDeliveryMode: 'brokered', source: 'claude-assistant-usage', scope: 'turn_delta', agentId: 'claude',
+      inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1100,
+    };
+    const accounting = { path: 'runtime', status: 'available', inputIncludesCache: false, outputIncludesReasoning: true };
+    await db.usageEvent.createMany({ data: [
+      { ...reply, sessionId: sessions[0]!.id, observedAt: new Date(at), turnId: 'claude-turn',
+        modelId: 'claude-sonnet-4-6', metadata: { usageAccounting: accounting } },
+      { ...reply, sessionId: sessions[0]!.id, observedAt: new Date(at + 1), modelId: null,
+        scope: 'session_snapshot', isCumulative: true, reportedCostUsd: 0.02, costSource: 'provider_reported' },
+      { ...reply, sessionId: sessions[1]!.id, observedAt: new Date(at + 2), turnId: 'provider-turn',
+        modelId: 'anthropic/claude-sonnet-4-6', metadata: {
+          usageAccounting: accounting,
+          usageAttribution: { v: 1, turnId: 'provider-turn', source: {
+            kind: 'provider', providerId: 'happier.provider.openrouter/openrouter', providerConnectionId: 'connection-work',
+          } },
+        } },
+      { ...reply, sessionId: sessions[1]!.id, observedAt: new Date(at + 3), turnId: 'unknown-turn',
+        modelId: 'test-unknown-team-usage-model', metadata: { usageAccounting: accounting } },
+    ] });
+    const query = async (endMs: number, startMs = at) => {
+      const result = await queryTeamCredentialUsage(manager.id, {
+        resourceId: resource.id, startMs, endMs, granularity: 'day', costMode: 'auto', breakdown: 'model',
+      }, TEST_AUTHENTICATION);
+      if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
+      return TeamCredentialUsageQueryResultV1Schema.parse(JSON.parse(JSON.stringify(result)));
+    };
+    const claudeRead = await captureSqlTelemetry(async () => await query(at));
+    const knownRead = await captureSqlTelemetry(async () => await query(at + 2));
+    const countReads = (sample: typeof claudeRead) => sample.summary?.sqlFingerprints
+      ?.filter(({ verb }) => verb === 'SELECT' || verb === 'WITH')
+      .reduce((count, row) => count + row.count, 0) ?? 0;
+    const sqlReads = [countReads(claudeRead), countReads(knownRead)];
+    console.info('Team Claude usage SQL reads (one reply, three observations)', sqlReads);
+    expect(sqlReads[0]).toBeGreaterThan(0);
+    expect(sqlReads[1]).toBe(sqlReads[0]);
+    const claude = claudeRead.result;
+    expect(claude.totals.cost).toMatchObject({ effectiveUsd: 0.0045, selectedBasis: { value: { kind: 'api_equivalent' } } });
+    expect(claude.coverage.costCoverage).toBe('complete');
+
+    const known = knownRead.result;
+    expect(known.totals.cost).toMatchObject({ effectiveUsd: 0.0245, selectedBasis: { value: { kind: 'mixed' } } });
+    expect(known.coverage.costCoverage).toBe('complete');
+    expect(known.series[0]?.totals.cost.effectiveUsd).toBe(0.0245);
+    expect(known.breakdown?.find(row => row.key === 'anthropic/claude-sonnet-4-6')?.totals.cost.effectiveUsd).toBe(0.0045);
+
+    const mixed = await query(at + 3);
+    expect(mixed.coverage.costCoverage).toBe('partial');
+    expect(mixed.totals.cost.selectedBasis?.value?.partial).toBe(true);
+    const unknown = await query(at + 3, at + 3);
+    expect(unknown.coverage.costCoverage).toBe('unavailable');
+    expect(resolveEffectiveUsageCostUsd(unknown.totals.cost, 'auto')).toBeNull();
   });
 
   it('resolves reported-total overlap only inside the selected contribution population', async () => {

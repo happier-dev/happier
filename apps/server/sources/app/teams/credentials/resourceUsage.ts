@@ -22,6 +22,8 @@ import type { TeamOperationAuthenticationContext } from '../actorContext';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import { authorizeTeamCredentialUsageSubjectInTx } from './resourceUsageSubject';
 import { resolveScopedUsageContributions, type ScopedUsageContribution, type ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
+import { projectScopedUsageContribution } from '@/app/usage/query/buildUsageResultProjection';
+import { captureUsageModelPriceCatalog, resolveCapturedUsageModelPriceCatalog } from '@/app/usage/usageModelPriceCatalog';
 import {
     createScopedUsageEventRowNormalizer,
     SCOPED_USAGE_EVENT_DB_ROW_SELECT,
@@ -33,9 +35,19 @@ import { resolveEffectiveSessionAccessWhere } from '@/app/session/access/session
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { resolveEffectiveTeamGroupIdsForAccountInTx } from '../groups/effectiveGroupMembership';
 import { classifyTeamCredentialUsageObservationSource } from '@/app/usage/usageSourceClassifier';
-import { aggregateUsageContributionCosts, compareUsageMeasurementsDescending, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import {
+    aggregateUsageContributionCosts,
+    aggregateUsageCostPartitions,
+    compareUsageMeasurementsDescending,
+    resolveUsageContributionCosts,
+    resolveUsageMeasuredTokens,
+    usageCostAggregationBasis,
+    type AggregatedUsageCost,
+} from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageContributionTotals } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
-import { serializeUsageCostBasis, type UsageCostMode } from '@happier-dev/protocol/usage/usageCostFacts';
+import { resolveUsageCostBasis, serializeUsageCostBasis, type UsageCostMode } from '@happier-dev/protocol/usage/usageCostFacts';
+import { createUsageModelCostEstimator, priceUsageObservation } from '@happier-dev/protocol/usage/usageCostProjection';
+import { readUsagePricingTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
 import {
     projectTeamCredentialExternalApiKeyLabelForRecipient,
     projectTeamCredentialResourceDisplayNameForRecipient,
@@ -68,7 +80,8 @@ function breakdownKey(
     return row.credentialDeliveryMode ?? null;
 }
 
-function aggregate(rows: readonly ScopedUsageContribution[], costMode: UsageCostMode) {
+function aggregate(rows: readonly ScopedUsageContribution[], costMode: UsageCostMode,
+    aggregatedCost = aggregateUsageContributionCosts(rows, costMode)) {
     const ids = new Set<string>();
     let requestCount = 0;
     for (const row of rows) {
@@ -77,13 +90,25 @@ function aggregate(rows: readonly ScopedUsageContribution[], costMode: UsageCost
     }
     const { tokens, cost } = projectUsageContributionTotals(rows.map(row => ({
         tokens: row.tokens, eventCount: row.contributingEventIds.length,
-    })), serializeUsageCostBasis(aggregateUsageContributionCosts(rows, costMode), costMode));
+    })), serializeUsageCostBasis(aggregatedCost, costMode));
     return {
         eventCount: ids.size,
         requestCount,
         tokens,
         cost,
     };
+}
+
+async function priceTeamUsageContributions(tx: Tx, rows: ScopedUsageContribution[], costMode: UsageCostMode) {
+    if (rows.length === 0) return rows;
+    const catalog = resolveCapturedUsageModelPriceCatalog(await captureUsageModelPriceCatalog(tx));
+    const estimateCost = createUsageModelCostEstimator(catalog);
+    return rows.map(row => {
+        const categories = readUsagePricingTokenCategories(projectScopedUsageContribution(row));
+        const { cost } = priceUsageObservation(row.cost, row.modelId, categories, catalog, {},
+            costMode, estimateCost(row.modelId, categories));
+        return { ...row, cost };
+    });
 }
 
 function encodeCoveragePart(value: string | null | undefined): string {
@@ -116,7 +141,7 @@ function externalTerminalMeasurement(row: ScopedUsageEventRow): 'reported' | 'un
  */
 export function projectTeamCredentialUsageCoverage(
     rows: readonly ScopedUsageEventRow[],
-    input: Readonly<{ directUsePossible: boolean }>,
+    input: Readonly<{ directUsePossible: boolean; pricedEventIds: ReadonlySet<string> }>,
 ) {
     const admissions: ScopedUsageEventRow[] = [];
     const externalCoverage = new Map<string, { tokenCovered: boolean; priced: boolean }>();
@@ -133,7 +158,7 @@ export function projectTeamCredentialUsageCoverage(
             admissions.push(row);
             continue;
         }
-        const priced = row.cost.costSource !== null && row.cost.costSource !== 'none';
+        const priced = input.pricedEventIds.has(row.id);
         if (priced) pricedObservationCount += 1;
         if (kind === 'external_terminal') {
             externalTerminalObservationCount += 1;
@@ -361,8 +386,8 @@ export async function queryTeamCredentialUsage(
         const scopedRows = corridorRows.map(normalize);
         const rows = scopedRows.filter(inRange);
         const { bucketAttributions } = resolveScopedUsageContributions(scopedRows);
-        const totalContributions = bucketAttributions.filter(inRange);
-        const costMode = input.costMode as UsageCostMode;
+        const costMode = input.costMode;
+        const totalContributions = await priceTeamUsageContributions(tx, bucketAttributions.filter(inRange), costMode);
         // Source-member and broker-Machine identities are administration
         // knowledge. Normal resource detail hides the broker from members, so
         // usage cannot become a side channel that reveals it.
@@ -419,7 +444,15 @@ export async function queryTeamCredentialUsage(
                 }
             }
         }
-        const totals = aggregate(totalContributions, costMode);
+        const resolvedCosts = resolveUsageContributionCosts(totalContributions, costMode);
+        const totals = aggregate(totalContributions, costMode, resolvedCosts.length > 0
+            ? aggregateUsageCostPartitions(resolvedCosts, costMode) : undefined);
+        const pricedEventIds = new Set<string>();
+        for (const [index, cost] of resolvedCosts.entries()) {
+            if ((cost as AggregatedUsageCost)[usageCostAggregationBasis]?.covered || resolveUsageCostBasis(cost, costMode)) {
+                for (const id of totalContributions[index]!.contributingEventIds) pricedEventIds.add(id);
+            }
+        }
         const rankedBreakdown = authorizedBreakdown
             ? Array.from(totalContributions.reduce((groups, row) => {
                 const key = breakdownKey(row, authorizedBreakdown, { manager: auth.manager, readableSessionIds }) ?? 'unknown';
@@ -468,6 +501,7 @@ export async function queryTeamCredentialUsage(
             : null;
         const coverage = projectTeamCredentialUsageCoverage(rows, {
             directUsePossible: auth.directUsePossible,
+            pricedEventIds,
         });
         const resourceId = input.resourceId;
         const serializedLimits = resourceId === undefined ? [] : await (async () => {

@@ -49,7 +49,8 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
                         get externalKey() { reads += 1; return externalKey; } },
                 ] satisfies ScopedUsageEventRow[];
             }).flat();
-            expect(projectTeamCredentialUsageCoverage(rows, { directUsePossible: false })).toEqual({
+            const pricedEventIds = new Set(rows.filter(row => row.source === 'team_credential_external_terminal').map(row => row.id));
+            expect(projectTeamCredentialUsageCoverage(rows, { directUsePossible: false, pricedEventIds })).toEqual({
                 requestAdmissionCount: pairs, agentObservationCount: 0, externalTerminalObservationCount: pairs,
                 directRecordedUseOnly: false, requestCountCoverage: 'complete', tokenCoverage: 'complete',
                 costCoverage: 'complete', unobservedExternalRequestCount: 0,

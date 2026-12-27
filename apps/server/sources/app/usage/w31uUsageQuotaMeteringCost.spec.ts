@@ -229,11 +229,12 @@ describe('W31-U Server Usage, Quota & Metering Cost Contracts', () => {
             ? { ...row, source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE, externalKey: `ext-${Math.floor(i / 2)}` }
             : { ...row, source: TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE, externalKey: `ext-${Math.floor(i / 2)}` });
 
+        const pricedEventIds = new Set(rows.filter(row => row.source === TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE).map(row => row.id));
         const stringifySpy = vi.spyOn(JSON, 'stringify');
         let stringifyCalls = 0;
         let coverage: ReturnType<typeof projectTeamCredentialUsageCoverage>;
         try {
-            coverage = projectTeamCredentialUsageCoverage(rows, { directUsePossible: false });
+            coverage = projectTeamCredentialUsageCoverage(rows, { directUsePossible: false, pricedEventIds });
             stringifyCalls = stringifySpy.mock.calls.length;
         } finally {
             stringifySpy.mockRestore();

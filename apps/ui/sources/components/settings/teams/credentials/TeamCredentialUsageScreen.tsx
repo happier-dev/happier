@@ -49,6 +49,8 @@ import { useOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivat
 import { teamCredentialExternalApiKeyLabelBinding } from '@/sync/ops/teams/teamCredentialLabels';
 import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
+import { usageCostBasisChipLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import {
     resolveAvailableCostModes,
     resolveAnalyticsCost,
@@ -103,32 +105,6 @@ function metricLabel(metric: UsageVolumeMetric): string {
 }
 
 const EMPTY_SCOPE_FILTERS: readonly never[] = [];
-
-const COST_MODE_LABEL_KEYS = {
-    auto: 'usage.auto',
-    reported: 'usage.reported',
-    estimated: 'usage.estimated',
-    api_equivalent: 'usage.board.page.factApiEquivalent',
-} as const satisfies Record<UsageCostMode, string>;
-
-/**
- * Which kind of cost a total is. An estimate and a Provider-reported amount can
- * be the same number, so the amount alone does not say which one a reader is
- * looking at; the automatic mode sums each event's own best fact and may mix
- * both.
- */
-function costProvenanceLabel(
-    cost: Readonly<{ reportedUsd: number | null; estimatedUsd: number | null }>,
-    mode: UsageCostMode,
-): string | undefined {
-    if (mode !== 'auto') return t(COST_MODE_LABEL_KEYS[mode]);
-    if (cost.reportedUsd !== null && cost.reportedUsd > 0 && cost.estimatedUsd !== null && cost.estimatedUsd > 0) {
-        return `${t('usage.reported')} + ${t('usage.estimated')}`;
-    }
-    if (cost.reportedUsd !== null && cost.reportedUsd > 0) return t('usage.reported');
-    if (cost.estimatedUsd !== null && cost.estimatedUsd > 0) return t('usage.estimated');
-    return undefined;
-}
 
 function seriesBucketLabel(timestampSeconds: number, period: UsagePeriod): string {
     const date = new Date(timestampSeconds * 1000);
@@ -662,6 +638,7 @@ function teamCredentialUsageStats(input: Readonly<{
     const nothingRecorded = result.totals.eventCount === 0 && (coverage?.requestAdmissionCount ?? 0) === 0;
     const tokens = teamCredentialUsageTokens(resolveUsageMeasuredTokens(result.totals.tokens).total, coverage, nothingRecorded);
     const cost = teamCredentialUsageCost(input.costUsd, coverage, nothingRecorded);
+    const selectedBasis = cost.amountUsd === null ? null : resolveUsageCostBasis(result.totals.cost, input.costMode);
     const currency = result.totals.cost.currency;
     return [
         ...(input.showRequests && coverage !== null ? [{
@@ -684,7 +661,7 @@ function teamCredentialUsageStats(input: Readonly<{
             // An unknown or partly priced cost is never a zero: a missing price is not a free request.
             value: cost.amountUsd ?? UNKNOWN_VALUE,
             valueFormatter: (value: number) => formatUsageCost(value, currency),
-            caption: cost.amountUsd === null ? cost.caption : costProvenanceLabel(result.totals.cost, input.costMode),
+            caption: selectedBasis ? usageCostBasisChipLabel(selectedBasis.kind, false) : cost.caption,
         },
     ];
 }
