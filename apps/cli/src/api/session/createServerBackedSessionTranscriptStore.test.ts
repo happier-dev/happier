@@ -8,12 +8,39 @@ vi.mock('@/session/replay/fetchEncryptedTranscriptMessages', () => ({
   fetchEncryptedTranscriptMessagesPage: fetchEncryptedTranscriptMessagesPageMock,
 }));
 
-import { createServerBackedSessionTranscriptStore } from './createServerBackedSessionTranscriptStore';
+import { createServerBackedSessionTranscriptStore, createSettledTranscriptHistoryFollow } from './createServerBackedSessionTranscriptStore';
 import { createSessionTranscriptFollowLeaseRegistry, followSessionTranscript } from './followSessionTranscript';
+import { normalizeTranscriptHistoryResult } from '@/session/services/transcript/transcriptHistoryRows';
 
 describe('createServerBackedSessionTranscriptStore', () => {
   beforeEach(() => {
     fetchEncryptedTranscriptMessagesPageMock.mockReset();
+  });
+
+  it('describes tool use, cancelled results and usage in terminal follow', async () => {
+    const bodies = [
+      { type: 'tool-call', name: 'read', callId: 'call', input: { path: 'example.txt' } },
+      { type: 'tool-result', callId: 'call', output: 'Cancelled', isError: true },
+      { type: 'token_count' },
+    ];
+    fetchEncryptedTranscriptMessagesPageMock.mockResolvedValue({
+      messages: bodies.map((data, index) => ({
+        id: `row-${index}`, seq: index + 1, createdAt: 1,
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'opencode', data } } },
+      })),
+      hasMore: false, nextAfterSeq: null,
+    });
+    const store = createServerBackedSessionTranscriptStore({
+      token: 'token', sessionId: 'session', mode: 'plain', ctx: null,
+      settledHistoryFollow: createSettledTranscriptHistoryFollow(),
+    });
+    const page = await store.readAfter({ cursor: '0' });
+    const result = normalizeTranscriptHistoryResult(page, 'compact', { includeMeta: false, includeStructuredPayload: false });
+    expect(result.messages).toMatchObject([
+      { seq: 1, role: 'tool', kind: 'tool_call', text: expect.stringContaining('example.txt') },
+      { seq: 2, role: 'tool', kind: 'tool_result', text: 'Tool result (error): Cancelled' },
+      { seq: 3, role: 'event', kind: 'usage', text: 'Token count' },
+    ]);
   });
 
   it('uses the newest returned sequence as the tail cursor when the server omits nextAfterSeq', async () => {

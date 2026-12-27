@@ -17,6 +17,7 @@ import { openSessionMessageContent, SessionStoredContentError, type SessionStore
 import { readRecord, normalizeBoundedInt, type SessionTranscriptActionItem } from './sessionTranscriptActionInput';
 import { fetchEncryptedTranscriptMessagesPage, type RawTranscriptRow } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { projectCutOffAnswers } from '@/session/services/transcript/cutOffAnswerItems';
+import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/services/transcript/extractSemanticTranscriptItem';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import {
     createTranscriptHistoryNormalizationSequenceState,
@@ -158,6 +159,20 @@ function rowToTranscriptItem(
     if (decrypted && shouldSuppressTranscriptItemForEmptyCanonicalTurnDiff(decrypted, sequenceState)) {
         return null;
     }
+    const unfinished = deferStreaming && readStreamSegmentMetaV1(readRecord(decrypted).meta)?.segmentState === 'streaming';
+    const deferred = unfinished && typeof row.id === 'string' ? { deferredHistoryId: row.id } : {};
+    if (deferStreaming) {
+        // The signed-in terminal can open the same semantic row as its snapshot.
+        // Store and RPC consumers still receive their existing envelope projection.
+        const { item } = extractSemanticTranscriptItemFromDecryptedPayload({
+            decrypted, row, index,
+            options: {
+                mode: 'transcript', includeTools: true, includeReasoning: true, includeEvents: true,
+                includeRaw: true, maxPayloadChars: null,
+            },
+        });
+        if (item) return { ...item, ...deferred };
+    }
     const compact = decrypted && !isMemoryArtifactDecryptedRow(decrypted)
         ? extractCompactRow({
             decrypted,
@@ -165,13 +180,12 @@ function rowToTranscriptItem(
             fallbackId: typeof seq === 'number' ? String(seq) : String(index),
         })
         : null;
-    const unfinished = deferStreaming && readStreamSegmentMetaV1(readRecord(decrypted).meta)?.segmentState === 'streaming';
     return {
         id: typeof seq === 'number' ? String(seq) : String(index),
         ...(typeof seq === 'number' ? { seq } : {}),
         ...(typeof row.createdAt === 'number' ? { createdAt: row.createdAt } : {}),
         ...(compact?.text ? { text: compact.text } : {}),
-        ...(unfinished && typeof row.id === 'string' ? { deferredHistoryId: row.id } : {}),
+        ...deferred,
         content: row.content,
     };
 }
