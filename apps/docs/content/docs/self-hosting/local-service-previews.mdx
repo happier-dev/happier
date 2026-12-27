@@ -136,6 +136,7 @@ HTML head for script policy, including compressed responses. Each pane keeps its
 navigation identity when following links, even when several panes open the same
 service. Preview admission remains separate from that identity, and the page's
 original Content Security Policy still applies.
+If your page uses an older text encoding, name it in the page's `Content-Type` header.
 
 In 0.3 development, embedded private and public previews use `SameSite=None; Secure;
 HttpOnly; Partitioned` cookies within the preview's own host and path. This lets a preview embedded
