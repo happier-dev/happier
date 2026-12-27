@@ -139,6 +139,39 @@ describe('typing to Direct Voice', () => {
         }
     });
 
+    it('keeps a Direct draft when the computer goes offline and clears it when the Home confirms it', async () => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
+        const storage = await getStorage();
+        const online = storage.getState().machines['machine-1'];
+        const words = 'Keep this until the Session has it';
+        const uncertain = () => view.findAll(node => node.props?.text === t('errors.scmOutcomeUnknown')
+            && node.props?.testID?.endsWith('-composer-refusal'));
+        try {
+            await act(async () => { await controller.toggle(target); });
+            localVoicePendingEnqueue.mockImplementationOnce(async () => { throw new TypeError('Failed to fetch'); });
+            await act(async () => { changeTextTestInstance(field(), words); });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(uncertain()).not.toHaveLength(0));
+            const request = localVoicePendingEnqueue.mock.calls[0]?.[0];
+            if (!request) throw new Error('The Home did not receive the Direct send');
+            await act(async () => {
+                storage.__setState({ machines: { ...storage.getState().machines,
+                    'machine-1': { ...online, active: false, presenceProtocolVersion: 1 } } });
+            });
+            expect(uncertain()).not.toHaveLength(0);
+            expect(field()?.props.textSource.getPrompt()).toBe(words);
+            await act(async () => {
+                await publishLocalVoiceSubmittedUserMessage(request);
+                await publishLocalVoiceAssistantMessage({ sessionId: target.sessionId, id: 'late-ack-reply', text: 'Received.' });
+            });
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+            expect(uncertain()).toHaveLength(0);
+            expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
+        } finally {
+            await view.unmount();
+        }
+    });
+
     it('retries an unconfirmed Direct send with its original Session input identity', async () => {
         const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
         const words = 'Check once';

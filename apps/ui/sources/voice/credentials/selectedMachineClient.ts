@@ -1,8 +1,7 @@
-import type { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { voiceMachineRpc } from '@/voice/runtime/machine/voiceMachineCall';
+import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import {
   resolveVoiceExecutionMachineId,
@@ -51,7 +50,7 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
     // Shared speech clients are constructed while the sync/Voice import graph
     // is still initializing. Read defaults only when an operation needs them.
     resolveMachineId: (override) => resolveVoiceExecutionMachineId(override),
-    machineRpc: (request) => voiceMachineRpc(request),
+    machineRpc: (request) => machineRpcWithServerScope(request),
     ...deps,
   };
 

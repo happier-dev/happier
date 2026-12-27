@@ -109,14 +109,14 @@ describe('local voice engine local neural STT (streaming)', () => {
     expect(getLocalVoiceState(), JSON.stringify({ beforeCapture,
       afterCapture: await readLocalVoiceMachinePrerequisites(),
     })).toMatchObject({
-      status: 'error',
+      status: 'idle',
       sessionId: 's-web-daemon',
-      error: 'daemon_streaming_stt_machine_unreachable',
+      error: 'machine_offline',
     });
     const { getVoiceAdapterRegistry } = await import('@/voice/session/voiceAdapterRegistry');
     const snapshot = getVoiceAdapterRegistry().get('local_conversation')?.getSnapshot();
     if (!snapshot) throw new Error('Missing Local Voice adapter');
-    expect(snapshot).toMatchObject({ errorCode: 'execution_machine_unavailable', errorRecoveryAction: 'select_execution_machine' });
+    expect(snapshot).toMatchObject({ errorMessage: 'machine_offline' });
     expect(resolveVoiceSurfaceState(snapshot)).toBe('error');
   });
 

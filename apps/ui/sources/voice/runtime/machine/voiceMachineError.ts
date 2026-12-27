@@ -21,8 +21,10 @@ import type {
     VoiceMachineErrorPresentation,
     VoiceMachineRecoveryAction,
     VoiceMachineRetryPolicy,
-    VoiceMachineFailureTarget,
 } from './voiceConversationRuntimeTypes';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isVoiceHomeUnreachableFailure } from '@/voice/runtime/voiceHomeUnreachableFailure';
 import { isAbortError } from '@/sync/http/abortError';
 
 export type { VoiceMachineError, VoiceMachineErrorKind };
@@ -38,22 +40,39 @@ export class VoiceMachineFailure extends Error {
     }
 }
 
-const failedMachines = new WeakMap<object, VoiceMachineFailureTarget>();
+const durableFailureKinds = new Set<VoiceMachineErrorKind>([
+    'mic_permission_denied', 'mic_unavailable', 'mic_permission_revoked', 'mic_ended', 'mic_plateau',
+    'speech_recognition_unavailable', 'audio_context_suspended', 'turn_aborted', 'provider_auth_invalid',
+    'provider_setup_required', 'authentication_required', 'unsupported_runtime', 'update_required', 'feature_unavailable',
+]);
 
-export function bindVoiceMachineFailureTarget(error: unknown, target: VoiceMachineFailureTarget): void {
-    if (error && typeof error === 'object') failedMachines.set(error, target);
-}
-
-/** The target stays with the error of the failed call, however often it is wrapped on its way here. */
-function readVoiceMachineFailureTarget(error: unknown): VoiceMachineFailureTarget | undefined {
-    const seen = new Set<object>();
-    for (let current = error; current && typeof current === 'object' && !seen.has(current);
-        current = 'cause' in current ? current.cause : null) {
-        seen.add(current);
-        const target = failedMachines.get(current);
-        if (target) return target;
-    }
-    return undefined;
+/** Positive, typed refusals and local failures already explain the end of the call. */
+function retainsVoiceFailureDuringMachineOutage(
+    error: Pick<VoiceMachineError, 'kind' | 'reason' | 'providerError' | 'uxDiagnostic'>,
+    cause: unknown,
+    facts: VoiceMachineError['failureCause'],
+): boolean {
+    const nested = cause instanceof Error ? cause.cause : undefined;
+    const code = (facts && 'errorCode' in facts ? facts.errorCode : null)
+        ?? readSafeVoiceRuntimeFailureCode(cause) ?? readSafeVoiceRuntimeFailureCode(nested) ?? error.reason;
+    return durableFailureKinds.has(error.kind)
+        || error.reason === SERVER_UNREACHABLE_ERROR_CODE
+        || isVoiceHomeUnreachableFailure(cause)
+        || isVoiceHomeUnreachableFailure(nested)
+        || error.reason === 'usage_limit' || error.reason === 'too_many_sessions' || error.reason === 'rate_limited'
+        || isHostedVoiceConversationStopCause(error.reason)
+        || error.uxDiagnostic !== undefined
+        || code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.MACHINE_REACH_DENIED
+        || code === 'model_not_installed' || code === 'voice_missing' || code === 'runtime_unavailable'
+        || error.reason === 'daemon_streaming_stt_model_not_installed' || error.reason === 'daemon_voice_inference_model_not_installed'
+        || error.providerError?.action === 'choose_model'
+        || error.providerError?.action === 'load_model'
+        || error.providerError?.action === 'enable_on_machine'
+        || error.providerError?.action === 'review_account_grant'
+        || error.providerError?.action === 'review_machine_grant'
+        || error.providerError?.action === 'add_secret'
+        || error.providerError?.action === 'replace_secret'
+        || error.providerError?.code === 'provider_endpoint_rate_limited';
 }
 
 /**
@@ -169,13 +188,16 @@ export function createVoiceMachineError(params: Readonly<{
             usageLimitRecovery: 'usageLimitRecovery' in cause ? cause.usageLimitRecovery : undefined,
             usageLimitResetAtMs: 'usageLimitResetAtMs' in cause ? cause.usageLimitResetAtMs : undefined,
         }) : null;
-    const machineTarget = readVoiceMachineFailureTarget(params.cause);
+    const facts = readSafeVoiceRuntimeFailureFacts(params.cause);
+    const reason = providerError?.code ?? uxDiagnostic?.code ?? params.reason;
+    const preserveDuringMachineOutage = retainsVoiceFailureDuringMachineOutage(
+        { kind: params.kind, reason, providerError: providerError ?? undefined, uxDiagnostic }, cause, facts.failureCause);
     const hostedVoiceStopped = isHostedVoiceConversationStopCause(params.reason);
     return {
         kind: params.kind,
-        reason: providerError?.code ?? uxDiagnostic?.code ?? params.reason,
-        ...readSafeVoiceRuntimeFailureFacts(params.cause),
-        ...(machineTarget ? { machineTarget } : {}),
+        reason,
+        ...facts,
+        ...(preserveDuringMachineOutage ? { preserveDuringMachineOutage: true } : {}),
         ...(providerMessage ? { providerMessage } : {}),
         ...(quota?.success && (quota.data.usageLimitRecovery !== undefined || quota.data.usageLimitResetAtMs !== undefined)
             ? { usageLimit: { usageLimitRecovery: quota.data.usageLimitRecovery,

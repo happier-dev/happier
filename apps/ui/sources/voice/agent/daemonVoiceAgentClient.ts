@@ -15,8 +15,6 @@ import type { VoiceAgentClient, VoiceAgentStartParams, VoiceAgentStartResult, Vo
 import { streamVoiceAgentTurn } from './streamVoiceAgentTurn';
 import { ExternalActionRequesterInvocationBaseV1Schema } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { noteVoiceMachineCallFailure, resolveVoiceSessionMachineId } from '@/voice/runtime/machine/voiceMachineCall';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { defaultExecutionRunRetention } from '@happier-dev/protocol/actions/specs/executionRunCli';
@@ -69,11 +67,6 @@ export class VoiceAgentStartOutcomeUnknownError extends Error {
 export class DaemonVoiceAgentClient implements VoiceAgentClient {
   constructor(private readonly scope: ServerAccountScope, private readonly lifetimeSignal?: AbortSignal) {}
 
-  private noteFailure(error: unknown, sessionId: string): unknown {
-    return noteVoiceMachineCallFailure(error, { account: captureActiveServerAccountScopeLifetime(),
-      machineId: resolveVoiceSessionMachineId({ serverId: this.scope.serverId, sessionId }) });
-  }
-
   private async sessionRpc<R, A>(params: Readonly<{
     sessionId: string;
     method: string;
@@ -90,8 +83,6 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     const lifetime = mergeAbortSignals([params.signal, this.lifetimeSignal]);
     try {
       return await sessionRpcWithServerAccountScope<R, A>({ ...params, scope: this.scope, signal: lifetime.signal });
-    } catch (error) {
-      throw this.noteFailure(error, params.sessionId);
     } finally {
       lifetime.dispose();
     }
@@ -197,7 +188,6 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     try {
       return await ensureOrStart();
     } catch (error) {
-      this.noteFailure(error, params.sessionId);
       if (isSocketIoAckTimeoutError(error)) {
         throw new VoiceAgentStartOutcomeUnknownError(error);
       }

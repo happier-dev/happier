@@ -1,10 +1,12 @@
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { t } from '@/text';
 import { noteVoiceTurnTyped } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
-import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
+import { getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId } from '@/voice/session/voiceSessionStore';
+import { getVoiceConversationRuntimeSnapshot } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
 import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 
@@ -59,8 +61,12 @@ export async function submitVoiceComposerText(input: Readonly<{
     if (!input.isCurrent()) return { status: 'rejected' };
     if (!sent.ok) {
         if (sent.reason === 'direct_turn_refused' && sent.errorCode) {
-            return { status: 'rejected', errorCode: sent.errorCode,
-                message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('provider_error', sent.errorCode)) };
+            const errorCode = !isActionOutcomeUnknownErrorCodeV1(sent.errorCode)
+                && attemptId && attemptId === getVoiceSessionPresentedAttemptId()
+                && getVoiceConversationRuntimeSnapshot().error?.reason === 'machine_offline'
+                ? 'machine_offline' : sent.errorCode;
+            return { status: 'rejected', errorCode,
+                message: translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('provider_error', errorCode)) };
         }
         if (sent.reason === 'visual_turn_refused') {
             return { status: 'rejected', errorCode: sent.errorCode, ...(sent.errorCode === 'tool_cancelled' ? {}

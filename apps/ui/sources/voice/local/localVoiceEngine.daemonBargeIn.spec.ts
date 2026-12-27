@@ -1,3 +1,4 @@
+import { createConnection, createServer } from 'node:net';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
     DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
@@ -6,7 +7,8 @@ import {
     DaemonVoiceInferenceSttStreamStartRequestSchema,
     type DaemonVoiceInferenceSttStreamEvent,
 } from '@happier-dev/protocol/daemon/voiceInference';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS } from '@/voice/adapters/local/settings';
@@ -18,6 +20,9 @@ import {
 
 import {
     acknowledgeLocalVoicePendingEnqueue,
+    emitSpeechRecEvent,
+    speechRecStart,
+    speechRecStop,
     getStorage,
     loadLocalVoiceEngineWithCompatState,
     localVoicePendingEnqueue,
@@ -26,6 +31,7 @@ import {
     publishLocalVoiceSubmittedUserMessage,
     registerLocalVoiceEngineHarnessHooks,
     setPlatformOs,
+    sessionRpcWithServerScope,
     warmLocalVoiceEngineHarnessGraph,
 } from './localVoiceEngine.testHarness';
 
@@ -257,6 +263,166 @@ describe('browser playback interrupted by daemon recognition', () => {
         expect(voiceConversationRuntimeMachine.getSnapshot().error?.reason).toBe(reason);
         await reply.engine.stopLocalVoiceSession();
         await reply.turn.catch(() => {});
+    }, 60_000);
+
+    const outageCases = (['direct_session', 'agent'] as const).flatMap(mode =>
+        (['listening', 'thinking', 'speaking', 'warm-up'] as const).flatMap(phase =>
+            (['before', 'after'] as const).map(offline => ({ mode, phase, offline }))));
+
+    it.each(outageCases)('settles $mode $phase when presence changes $offline the transport fails', async ({ mode, phase, offline }) => {
+        const agentThinking = mode === 'agent' && phase === 'thinking';
+        setPlatformOs(agentThinking ? 'ios' : 'web');
+        if (agentThinking) {
+            speechRecStart.mockImplementation(() => emitSpeechRecEvent('audiostart'));
+            speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        }
+        const context = Object.assign(new TestVoiceAudioContext(), { decodeAudioData: async () => ({ duration: 20 }) });
+        browser = installVoiceWebRtcBrowserBoundary();
+        vi.stubGlobal('AudioContext', class { constructor() { return context; } });
+        vi.stubGlobal('window', globalThis);
+        const { createDeferred } = await import('@/dev/testkit');
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+        const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+        const { t } = await import('@/text');
+        const store = await getStorage();
+        const state = store.getState();
+        const originalMachine = state.machines['machine-1'];
+        const publishPresence = (online: boolean) => store.__setState({
+            machines: { ...store.getState().machines,
+                'machine-1': { ...originalMachine, active: online, presenceProtocolVersion: 1 } },
+        });
+        const config = readLocalConversationVoiceSettings(state.settings.voice);
+        store.__setState({ settings: { ...state.settings, voice: {
+            ...state.settings.voice, providerId: 'local_conversation', spokenReplies: 'always',
+            welcome: { ...state.settings.voice.welcome, enabled: false },
+            executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+            providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: mode,
+                handsFree: { enabled: true, endpointing: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS },
+                stt: { ...config.stt, provider: agentThinking ? 'device' : 'local_neural', localNeural: {
+                    assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', language: 'en', execution: 'daemon',
+                } },
+                tts: { ...config.tts, provider: 'local_neural', autoSpeakReplies: true,
+                    localNeural: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
+                        voiceId: 'af_heart', speed: 1, execution: 'daemon' } },
+            } } },
+        } } });
+        let transportEntered = false;
+        const stop = createDeferred<void>();
+        // Only the wire is replaced. A request remains in flight until the remote socket closes.
+        const carrier = createServer(socket => {
+            socket.once('data', () => { transportEntered = true; });
+            void stop.promise.then(() => socket.destroy());
+        });
+        let port = 0;
+        const stopTransport = (): Promise<never> => new Promise((_, reject) => {
+            const socket = createConnection({ host: '127.0.0.1', port }, () => socket.write('voice operation'));
+            socket.once('error', reject);
+            socket.once('close', () => reject(new Error('socket has been disconnected')));
+        });
+        let segment = 0;
+        const machineRpc = machineRpcWithServerScope.getMockImplementation();
+        machineRpcWithServerScope.mockImplementation(async request => {
+            const { method, payload } = request;
+            switch (method) {
+                case RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM:
+                    return phase === 'warm-up' ? stopTransport() : { ok: true, models: [] };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START: {
+                    const { requestId } = DaemonVoiceInferenceSttStreamStartRequestSchema.parse(payload);
+                    return { ok: true, requestId, streamId: 'outage-listening', generation: 1,
+                        ackSeq: -1, format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT };
+                }
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK:
+                    return stopTransport();
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CANCEL:
+                    return { ok: true, ...payload };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START:
+                    return { ...await machineRpc?.(request), segmentCount: 2 };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT: {
+                    if (++segment > 1) return stopTransport();
+                    const first = await machineRpc?.(request);
+                    return { ...first, event: { ...first.event, segmentCount: 2, isLastSegment: false } };
+                }
+                default:
+                    return machineRpc?.(request);
+            }
+        });
+        const sessionRpc = sessionRpcWithServerScope.getMockImplementation();
+        sessionRpcWithServerScope.mockImplementation(async request => {
+            if (agentThinking && (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START
+                || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2)) {
+                const input = ExecutionRunTurnStreamStartRequestSchema.parse(request.payload);
+                if (input.message.includes('A question')) return stopTransport();
+            }
+            return sessionRpc?.(request);
+        });
+        localVoicePendingEnqueue.mockImplementation(async request => {
+            if (mode === 'direct_session' && phase === 'thinking') {
+                // Home translates loss of the Session's computer into the typed write refusal.
+                return stopTransport().catch(() => Response.json({ code: 'session_input_target_unavailable' }, { status: 409 }));
+            }
+            await publishLocalVoiceSubmittedUserMessage(request);
+            await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'outage-reply', text: REPLY });
+            return acknowledgeLocalVoicePendingEnqueue(request);
+        });
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        await new Promise<void>((resolve, reject) => {
+            carrier.once('error', reject);
+            carrier.listen(0, '127.0.0.1', resolve);
+        });
+        const address = carrier.address();
+        if (!address || typeof address === 'string') throw new Error('Missing Voice test transport port');
+        port = address.port;
+        const started = engine.toggleLocalVoiceTurn('s1');
+        let turn: Promise<unknown> | undefined;
+        const current = () => voiceConversationRuntimeMachine.getSnapshot();
+        const failureMessage = () => {
+            const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', current());
+            return projectVoiceAttemptPresentation({
+                ...snapshot, attemptId: 'stopped-voice-transport', ended: false,
+                control: resolveVoiceAttemptControl({ status: snapshot.status, startAdmitted: false, canStop: snapshot.canStop,
+                    muted: false, capturing: false, surfaceState: 'error', tone: 'error', sessionId: 's1', hasRecovery: true }),
+                recoveryAction: snapshot.errorRecoveryAction ?? null,
+                recoveryContext: { connectRecoveryTarget: { kind: 'default' }, runtimeRecoveryTarget: null,
+                    attemptSessionId: 's1', startSessionId: 's1', globalStartAuthorized: false },
+                serviceTitle: 'Voice', agentTitle: null, agentMachineLabel: null,
+            }).failureMessage;
+        };
+        const offlineMessage = t('settingsProviders.errors.machineOfflineTitle');
+        try {
+            await started;
+            if (phase !== 'warm-up') {
+                if (agentThinking) await vi.waitFor(() => expect(current().state, current().error?.reason).toBe('listening'));
+                if (phase === 'listening') {
+                    await vi.waitFor(() => expect(current().state).toBe('listening'));
+                    context.emitInput(new Float32Array(481).fill(0.25));
+                } else {
+                    turn = engine.sendLocalVoiceAgentTextTurn('s1', 'A question').catch(error => error);
+                }
+            }
+            await vi.waitFor(() => {
+                expect(transportEntered).toBe(true);
+                if (phase !== 'warm-up') expect(current().state, current().error?.reason).toBe(phase);
+            });
+            if (offline === 'before') publishPresence(false);
+            stop.resolve();
+            await vi.waitFor(() => expect(current().error).toBeTruthy());
+            if (offline === 'after') {
+                expect(failureMessage()).not.toBe(offlineMessage);
+                publishPresence(false);
+            }
+            expect(failureMessage()).toBe(offlineMessage);
+            publishPresence(true);
+            expect(failureMessage()).toBe(offlineMessage);
+        } finally {
+            stop.resolve();
+            await started.catch(() => {});
+            await engine.stopLocalVoiceSession();
+            await turn;
+            await new Promise<void>(resolve => carrier.close(() => resolve()));
+        }
     }, 60_000);
 
     it('protects the opening and resumes retained audio when muted', async () => {

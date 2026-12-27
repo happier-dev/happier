@@ -2,7 +2,7 @@ import { DaemonVoiceInferenceModelsWarmResponseSchema } from '@happier-dev/proto
 import { VOICE_RUNTIME_WARM_DEFAULTS } from '@happier-dev/protocol/voice/runtimeConfig';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { voiceMachineRpc } from '@/voice/runtime/machine/voiceMachineCall';
+import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { resolveVoiceHomeDaemonMachineId } from '@/voice/persistence/voiceConversationSession';
 import {
     parseLocalVoiceSttSettings,
@@ -37,7 +37,7 @@ async function warmDaemonVoiceInferenceModels(
     const observation = captureDaemonVoiceModelCatalogObservation(machineId);
 
     const parsed = DaemonVoiceInferenceModelsWarmResponseSchema.safeParse(
-        await voiceMachineRpc({
+        await machineRpcWithServerScope({
             machineId,
             method: RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM,
             payload: { packIds },

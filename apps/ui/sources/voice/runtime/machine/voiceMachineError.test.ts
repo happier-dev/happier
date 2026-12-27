@@ -146,6 +146,7 @@ describe('createVoiceMachineError', () => {
         expect(createVoiceMachineError({ kind: 'mic_permission_denied', reason: 'denied' })).toEqual({
             kind: 'mic_permission_denied',
             reason: 'denied',
+            preserveDuringMachineOutage: true,
             phase: 'preflight',
             retryPolicy: 'user_action',
             recoveryAction: 'open_settings',
@@ -160,6 +161,7 @@ describe('createVoiceMachineError', () => {
         expect(createVoiceMachineError({ kind: 'mic_unavailable', reason: 'mic_unavailable' })).toEqual({
             kind: 'mic_unavailable',
             reason: 'mic_unavailable',
+            preserveDuringMachineOutage: true,
             phase: 'preflight',
             retryPolicy: 'user_action',
             recoveryAction: 'retry',
@@ -177,6 +179,7 @@ describe('createVoiceMachineError', () => {
         expect(createVoiceMachineError({ kind: 'mic_permission_revoked', reason: 'revoked' })).toEqual({
             kind: 'mic_permission_revoked',
             reason: 'revoked',
+            preserveDuringMachineOutage: true,
             phase: 'active_session',
             retryPolicy: 'user_action',
             recoveryAction: 'open_settings_then_reconnect',
@@ -282,6 +285,7 @@ describe('classifyMicSessionFailure', () => {
         expect(classifyMicSessionFailure({ kind: 'mic_ended', reason: 'device_lost' })).toEqual({
             kind: 'mic_ended',
             reason: 'device_lost',
+            preserveDuringMachineOutage: true,
             phase: 'active_session',
             retryPolicy: 'immediate_once',
             recoveryAction: 'reconnect',

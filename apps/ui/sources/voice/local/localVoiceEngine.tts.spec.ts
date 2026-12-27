@@ -143,6 +143,8 @@ describe('local voice engine TTS behavior', () => {
 
     it.each([
         ['computer disconnected', 'settingsProviders.errors.machineOfflineTitle'],
+        ['speech stream closed before presence', 'settingsProviders.errors.machineOfflineTitle'],
+        ['speech stream closed after presence', 'settingsProviders.errors.machineOfflineTitle'],
         ['computer disconnect was reported after the RPC failed', 'settingsProviders.errors.machineOfflineTitle'],
         ['computer disconnect was reported after the wrapped RPC failure', 'settingsProviders.errors.machineOfflineTitle'],
         ['Home disconnected', 'sidebarFooter.homeUnreachableTitle'],
@@ -172,6 +174,7 @@ describe('local voice engine TTS behavior', () => {
             nextSegmentRequested.resolve();
             await finishNextSegment.promise;
             if (failure === 'speech provider failed') return { ok: false, errorCode: 'internal_error' };
+            if (failure.startsWith('speech stream closed')) throw new Error('socket has been disconnected');
             if (failure === 'computer disconnect was reported after the wrapped RPC failure') {
                 return { ok: false, errorCode: 'internal_error', error: 'daemon_voice_inference_internal_error',
                     failureCause: projectActionFailureCauseV1(new RpcError('socket disconnected', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'voice.runtime') };
@@ -194,9 +197,10 @@ describe('local voice engine TTS behavior', () => {
             })]);
             expect(localVoiceEngine.getLocalVoiceState().status).toBe('speaking');
             await Promise.race([nextSegmentRequested.promise, sending.then(() => { throw new Error('Reply finished before requesting the next segment'); })]);
-            const latePresence = failure === 'computer disconnect was reported after the RPC failed'
+            const latePresence = failure === 'speech stream closed before presence'
+                || failure === 'computer disconnect was reported after the RPC failed'
                 || failure === 'computer disconnect was reported after the wrapped RPC failure';
-            if (!latePresence && failure !== 'connection broke with the computer still online') takeMachineOffline();
+            if (!latePresence && failure !== 'connection broke with the computer still online' && failure !== 'speech provider failed') takeMachineOffline();
             if (failure === 'Home disconnected') (await getStorage()).__setState({ endpointStatus: 'offline' });
             finishNextSegment.resolve();
             playback();
@@ -227,7 +231,12 @@ describe('local voice engine TTS behavior', () => {
 
     it.each([
         [RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'settingsProviders.errors.machineOfflineTitle'],
+        ['native_agent_privileged_effect_authority_unavailable', 'settingsProviders.errors.machineOfflineTitle'],
         [RPC_ERROR_CODES.METHOD_NOT_FOUND, null],
+        [RPC_ERROR_CODES.FORBIDDEN, null],
+        [RPC_ERROR_CODES.MACHINE_REACH_DENIED, null],
+        ['model_not_installed', null],
+        ['voice_missing', null],
     ] as const)('names the offline computer after the voice agent failed with %s', async (code, messageKey) => {
         const takeMachineOffline = await configureLocalSpeech('device', 'agent');
         const { t } = await import('@/text');

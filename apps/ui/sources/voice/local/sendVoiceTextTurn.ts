@@ -12,7 +12,6 @@ import {
 } from '@/voice/transcript/voiceConversationTranscript';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { transitionVoiceRuntimeToIdle } from '@/voice/runtime/machine/voiceConversationRuntimeHelpers';
-import { noteVoiceMachineCallFailure, resolveVoiceSessionMachineId } from '@/voice/runtime/machine/voiceMachineCall';
 import { classifyVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutputStatusStore';
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
@@ -33,9 +32,6 @@ import type {
 } from '@/voice/agent/types';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { createMachinePresenceSummarySource } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
@@ -171,20 +167,11 @@ export function prepareVoiceTextTurn(
   return input => dispatchVoiceTextTurn({ ...context, ...input }, playbackEpoch, registerPlaybackStopper);
 }
 
-/** Names an offline computer as the cause of a refused message, once for the call and the field that sent it. */
-function resolveDirectSubmissionFailure(error: unknown, target: SessionAddress | null): unknown {
-  const code = readSafeVoiceRuntimeFailureCode(error);
-  if (code !== 'target_unavailable' && code !== 'session_input_target_update_required'
-    && code !== 'session_input_target_unavailable') return error;
+function resolveDirectSubmissionFailure(error: unknown): unknown {
   const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
-  const offline = MachineAvailabilityDiagnosticV1Schema.safeParse(details).data?.reason === 'machine_offline';
-  const account = captureActiveServerAccountScopeLifetime();
-  const machineId = target && resolveVoiceSessionMachineId(target);
-  if (offline || (target && machineId && account && createMachinePresenceSummarySource(
-    storage, target.serverId, machineId, account.scope).getSnapshot().reachability === 'unreachable')) {
-    return new VoiceMachineFailure('provider_error', 'machine_offline', error);
-  }
-  return noteVoiceMachineCallFailure(error, { account, machineId });
+  return MachineAvailabilityDiagnosticV1Schema.safeParse(details).data?.reason === 'machine_offline'
+    ? new VoiceMachineFailure('provider_error', 'machine_offline', error)
+    : error;
 }
 
 async function dispatchVoiceTextTurn(
@@ -730,7 +717,7 @@ async function dispatchVoiceTextTurn(
       if (directInput && isActionOutcomeUnknownErrorCodeV1(errorCode)) return {
         localId: directInput.localId, persistence: 'none' as const, errorCode,
       };
-      throw resolveDirectSubmissionFailure(error, directAddress);
+      throw resolveDirectSubmissionFailure(error);
     });
     if (directInput && params.signal && params.onDirectSubmitted
         && isActionOutcomeUnknownErrorCodeV1(submission.errorCode)) {

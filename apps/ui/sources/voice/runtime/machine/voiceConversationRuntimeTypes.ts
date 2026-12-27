@@ -1,7 +1,6 @@
 import type { VoiceAdapterId } from '@/voice/session/types';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 
@@ -24,20 +23,13 @@ export type VoiceMachineErrorPresentation =
     | 'error'
     | 'interrupted';
 
-/** The computer of a call that ended without an answer. */
-export type VoiceMachineFailureTarget = Readonly<{
-    machineId: string;
-    account: ServerAccountScopeLifetime;
-}>;
-
 export type VoiceMachineError = Readonly<{
     kind: VoiceMachineErrorKind;
     reason: string;
     /** Producer-authored operation diagnosis, distinct from the presentation policy phase. */
     failureCause?: import('@/voice/runtime/voiceRuntimeFailureCode').VoiceRuntimeFailureCause;
     effectAttempted?: boolean;
-    /** The computer that did not answer, until it is known to be offline. */
-    machineTarget?: VoiceMachineFailureTarget;
+    preserveDuringMachineOutage?: true;
     /** Sanitized provider prose admitted by the shared error-copy owner. */
     providerMessage?: string;
     providerError?: import('@happier-dev/protocol/providers/errors').ProviderErrorV1;

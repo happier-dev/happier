@@ -436,7 +436,7 @@ export function createDaemonSpeechStreamTunnelTransport(
         if (response.ok) options.onRelayAuthenticatedEvidence?.({ phase: 'data', ackSeq: response.ackSeq });
         return response;
       } catch (error) {
-        if (error instanceof DaemonSpeechRelayDisconnectedError) throw error;
+        if (terminalFailure && error === terminalFailure) throw error;
         return relayFailure(step, error);
       }
     },

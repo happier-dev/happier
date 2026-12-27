@@ -7,12 +7,11 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { resolveSpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
 import { presentVoiceUsageLimitMessage } from '@/voice/runtime/machine/voiceMachineErrorCopy';
-import { isUnansweredVoiceMachineCall } from '@/voice/runtime/machine/voiceMachineCall';
 import { classifyVoiceMachineError, createVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
+import { resolveSessionAddressFromLocalState, resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { prepareLocalVoiceSessionPicture } from './localVoiceSessionPicture';
 import { getLocalVoiceVisualSessionAddress, stopVoiceSessionSharedWork } from '@/voice/session/voiceSessionStore';
 import { type Settings } from '@/sync/domains/settings/settings';
@@ -46,7 +45,7 @@ import {
   surfaceRecoverableVoiceCaptureError,
   transitionVoiceRuntimeToIdle,
 } from '@/voice/runtime/machine/voiceConversationRuntimeHelpers';
-import { getVoiceConversationRuntimeSnapshot, useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
+import { beginLocalVoiceCall, getVoiceConversationRuntimeSnapshot, useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
 import {
   createLocalVoiceCaptureOwner,
@@ -603,6 +602,32 @@ function resolveLocalVoiceCaptureProvider(settings: any): LocalVoiceCaptureProvi
   return resolveVoiceSttCapturePlan(settings).provider;
 }
 
+function resolveDaemonSpeechForLocalCall(settings: Settings, includesWarmup = false): boolean {
+  const { config } = resolveLocalVoiceAdapterSettings(settings);
+  const tts = parseLocalVoiceTtsSettings(config?.tts);
+  return resolveVoiceSttCapturePlan(settings).localNeuralExecution === 'daemon'
+    || (tts.provider === 'local_neural' && (tts.autoSpeakReplies || (includesWarmup && tts.localNeural.model === 'kokoro'))
+      && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon');
+}
+
+function admitLocalVoiceCall(
+  settings: Settings,
+  controlSessionId: string,
+  sessionId: string,
+  targetSession?: SessionAddress | null,
+  includesWarmup = false,
+): void {
+  const state = storage.getState();
+  const visual = getLocalVoiceVisualSessionAddress();
+  const target = targetSession !== undefined ? targetSession
+    : sessionId === VOICE_AGENT_GLOBAL_SESSION_ID ? null
+      : visual?.sessionId === sessionId ? visual : resolveSessionAddressFromLocalState(state, sessionId);
+  const usesDaemon = resolveDaemonSpeechForLocalCall(settings, includesWarmup);
+  const machine = usesDaemon || (!target && controlSessionId === VOICE_AGENT_GLOBAL_SESSION_ID)
+    ? resolveVoiceExecutionMachineSelectionFromState(state) : null;
+  beginLocalVoiceCall(controlSessionId, target, machine && machine.kind !== 'none' ? machine.machineId : null);
+}
+
 async function ensureLocalConversationBindingForSession(
   settings: any,
   sessionId: string,
@@ -637,12 +662,7 @@ async function ensureLocalConversationBindingForSession(
   try {
     // A Session-root carrier can run on a different Machine from speech.
     // Refuse unavailable daemon speech before preparing that carrier.
-    const capturePlan = resolveVoiceSttCapturePlan(settings);
-    const tts = parseLocalVoiceTtsSettings(config?.tts);
-    const needsDaemonSpeech = capturePlan.localNeuralExecution === 'daemon'
-      || (tts.autoSpeakReplies && tts.provider === 'local_neural'
-        && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon');
-    if (needsDaemonSpeech && !resolveVoiceExecutionMachineIdFromState(storage.getState())) {
+    if (resolveDaemonSpeechForLocalCall(settings) && !resolveVoiceExecutionMachineIdFromState(storage.getState())) {
       throw Object.assign(new Error('voice_execution_machine_unavailable'), {
         code: resolveVoiceExecutionMachineSelectionFromState(storage.getState()).kind === 'selected_unknown'
           ? 'VOICE_AGENT_TARGET_MACHINE_UNOBSERVED' : 'VOICE_AGENT_TARGET_MACHINE_OFFLINE',
@@ -1432,7 +1452,7 @@ async function stopAndSendRecordedTurn(
       transitionVoiceRuntimeToIdle({
         controlSessionId: sessionId,
         reason: resolveRecordedAudioTranscriptionFailureReason(error),
-        ...(isUnansweredVoiceMachineCall(error) ? { cause: error } : {}),
+        cause: error,
       });
       return;
     } finally {
@@ -1702,6 +1722,10 @@ export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (op
   const dispatch = prepareVoiceTextTurn({ sessionId: resolvedSessionId, playbackController, voiceAgentSessions });
   return async ({ durableDispatch, onAccepted, onDirectSubmitted, directInput }: LocalVoiceTypedTurnOptions = {}) => {
     if (!trimmed) return;
+    if (!readCaptureAdmission(resolvedSessionId)) {
+      admitLocalVoiceCall(settings, resolvedSessionId, sessionId,
+        voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: resolvedSessionId })?.targetSessionAddress);
+    }
     await runVoiceTurnWithSendFailureHandling(resolvedSessionId, signal => dispatch({
       settings, userText: trimmed,
       onTtsStarted: noteTtsStarted,
@@ -2111,8 +2135,10 @@ export async function toggleLocalVoiceTurn(
   // Stop retains a terminal error for diagnostics; a fresh Start must still acquire a new capture.
   if (current.status === 'idle' || current.status === 'error') {
     const precedingTurn = inFlight;
-    const settings = storage.getState().settings as any;
+    const settings = storage.getState().settings;
     const { config } = resolveLocalVoiceAdapterSettings(settings);
+    admitLocalVoiceCall(settings, controlSessionId, sessionId, requestedTargetSessionAddress,
+      VOICE_RUNTIME_CONFIG_DEFAULTS.daemonInference.warmOnVoiceHomeAttach === true);
     prewarmDaemonVoiceInferenceOnConnect({ settings });
     if (!await ensureLocalConversationBindingForSession(settings, sessionId, requestedTargetSessionAddress, conversationSelection, onConversationSelection, onAgentSelection)) {
       return;
