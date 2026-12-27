@@ -28,7 +28,6 @@ import { piExternalSessionsContribution } from './agent/externalSessions/contrib
 import { PLUGIN_MANIFEST } from './manifest.js';
 import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-  PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
 } from './agent/auth/services/requestAuth/index.js';
 
 type Capture = {
@@ -773,7 +772,6 @@ describe('activate', () => {
             ...PI_DIRECT_AUTH_ENV_KEYS.filter(key => key !== 'OPENAI_API_KEY' && key !== 'ANTHROPIC_API_KEY'),
             PI_CONNECTED_ACCOUNT_MODEL_ENV,
             PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-            PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
           ],
         },
       });

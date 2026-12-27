@@ -37,7 +37,6 @@ import { bindNativeSessionSteerClaim } from '@/testkit/backends/nativeSessionSte
 
 import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-  PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
   resolvePiRequestAuthExtensionPath,
 } from '../../auth/services/requestAuth/index.js';
 import { buildPiCompletedContextCompactionPayload, type PiRuntimeEvent } from './events.js';
@@ -1897,14 +1896,14 @@ describe('createPiRuntimeOperations', () => {
   });
 
   it.each([
-    ['0.81.0', '0.81.0'],
-    ['0.81.1', '0.81.1'],
-    ['0.82.1', '0.82.1'],
-    ['v0.82.1', '0.82.1'],
-    ['pi 0.82.1+fork.7', '0.82.1+fork.7'],
+    '0.81.0',
+    '0.81.1',
+    '0.82.1',
+    'v0.82.1',
+    'pi 0.82.1+fork.7',
   ])(
     'loads exactly one request-auth extension on supported Pi %s',
-    async (versionOutput, producerVersion) => {
+    async (versionOutput) => {
       const capture: Capture = { specs: [], written: [], versionOutput };
       const agentDir = '/tmp/happier-pi-agent-dir';
 
@@ -1921,7 +1920,7 @@ describe('createPiRuntimeOperations', () => {
       const extensionIndex = extensionIndexes[0]!;
       expect(extensionIndex).toBeGreaterThanOrEqual(0);
       expect(args[extensionIndex + 1]).toBe(resolvePiRequestAuthExtensionPath(agentDir));
-      expect(capture.specs[0]?.launch.env?.[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV]).toBe(producerVersion);
+      expect(capture.specs[0]?.launch.env?.[PI_REQUEST_AUTH_CAPABILITY_PATH_ENV]).toBe('/tmp/request-auth-capability.json');
       expect(capture.systemToolResolveCount).toBe(1);
       expect(capture.versionProbeCount).toBe(1);
       expect(capture.versionProbeExecutable).toBe(capture.resolvedExecutable);
@@ -1999,7 +1998,6 @@ describe('createPiRuntimeOperations', () => {
     ]));
     // No capability means no request-auth extension and no version floor.
     expect(capture.specs[0]?.launch.args).not.toContain(resolvePiRequestAuthExtensionPath('/tmp/happier-pi-agent-dir'));
-    expect(capture.specs[0]?.launch.env?.[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV]).toBeUndefined();
   });
 
   it('keeps the native terminal event for Pi versions before agent_settled', async () => {

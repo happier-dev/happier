@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { readFileEventually, writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import extensionRecording from '@/testkit/engines/recordings/pi-extension.conversation.json';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createNativeAgentSessionPublications } from './engineRegistry/nativeAgentSessionPublications';
@@ -36,8 +37,6 @@ const PI_PLUGIN_ID = 'happier.agent.pi';
 
 const PI_REQUEST_AUTH_CAPABILITY_PATH_ENV =
   'HAPPIER_CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH';
-const PI_REQUEST_AUTH_PRODUCER_VERSION_ENV =
-  'HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION';
 
 function createPiContributionRegistry() {
   // Pi's declared cross-plugin account references resolve against the actual
@@ -49,6 +48,7 @@ const VERSION_CASES = [
   { version: '0.74.2', supported: false, reason: 'version_too_old' },
   { version: '0.80.10', supported: false, reason: 'version_too_old' },
   { version: '0.81.0', supported: true, reason: null },
+  { version: extensionRecording.cli, supported: true, reason: null },
 ] as const;
 
 describe('engineRegistry (Pi request-auth compatibility)', () => {
@@ -77,7 +77,6 @@ describe('engineRegistry (Pi request-auth compatibility)', () => {
 
           writeFileSync(${JSON.stringify(runtimeCapturePath)}, JSON.stringify({
             args: process.argv.slice(2),
-            producerVersion: process.env[${JSON.stringify(PI_REQUEST_AUTH_PRODUCER_VERSION_ENV)}] ?? null,
           }));
           const decoder = new TextDecoder();
           let buffer = '';
@@ -139,7 +138,7 @@ describe('engineRegistry (Pi request-auth compatibility)', () => {
           const processAccess = declaredPi?.hostAccess?.required.find(
             (request) => request.capability === 'process',
           );
-          expect(processAccess?.scope.envKeys).toContain(PI_REQUEST_AUTH_PRODUCER_VERSION_ENV);
+          expect(processAccess?.scope.envKeys).toContain(PI_REQUEST_AUTH_CAPABILITY_PATH_ENV);
           const lease = runtimeRegistry.agentRuntimesByAgentId.get(PI_AGENT_ID);
           if (!lease?.hasPrimaryRuntime) {
             throw new Error('Expected the activated Pi primary runtime lease');
@@ -264,9 +263,8 @@ describe('engineRegistry (Pi request-auth compatibility)', () => {
             try {
               const runtimeCapture = JSON.parse(
                 await readFileEventually(runtimeCapturePath, { timeoutMs: 5_000 }),
-              ) as { args: string[]; producerVersion: string | null };
+              ) as { args: string[] };
               expect(runtimeCapture.args).toEqual(expect.arrayContaining(['--mode', 'rpc', '--extension']));
-              expect(runtimeCapture.producerVersion).toBe(version);
             } finally {
               await session.dispose();
             }

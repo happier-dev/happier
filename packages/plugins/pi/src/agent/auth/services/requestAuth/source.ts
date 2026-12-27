@@ -2,7 +2,6 @@ import { PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 } from '@happier-dev/p
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 import { PI_REQUEST_AUTH_PURPOSE_ROWS } from '../qualifiedPurposes.js';
-import { PI_REQUEST_AUTH_PRODUCER_VERSION_ENV } from './env.js';
 import { PI_TERMINAL_PROVIDER_EVIDENCE_V1 } from './terminalEvidence.js';
 import {
   PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS,
@@ -44,7 +43,6 @@ const PROVIDER_TARGET_ORIGINS = Object.freeze(${js(Object.fromEntries(
       .map(([providerId, materialization]) => [providerId, materialization.origin]),
   ))});
 const PROVIDER_LIMIT_EVIDENCE = Object.freeze(${js({ ...PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1, piTerminalProviderErrors: PI_TERMINAL_PROVIDER_EVIDENCE_V1 })});
-const PRODUCER_VERSION = String(process.env[${js(PI_REQUEST_AUTH_PRODUCER_VERSION_ENV)}] || "");
 const REQUEST_AUTH_PLACEHOLDER = "happier-connected-account-request-auth";
 const OWNED_HEADERS = Object.freeze(${js(PI_REQUEST_AUTH_PROVIDER_OWNED_HEADERS)});
 
@@ -182,17 +180,6 @@ function readProviderTerminalShape(providerId, event) {
   return { errorMessage };
 }
 
-function isPiReplayTopologyAdmitted() {
-  return PROVIDER_LIMIT_EVIDENCE.piTerminalProviderErrors.producerVersions.includes(
-    PRODUCER_VERSION,
-  );
-}
-
-function readPinnedTerminalShape(providerId, event) {
-  if (!isPiReplayTopologyAdmitted()) return null;
-  return readProviderTerminalShape(providerId, event);
-}
-
 function readStructuredTerminalEnvelope(errorMessage) {
   const envelopeMatch = /^([1-5]\\d{2})\\s+(\\{.*\\})$/u.exec(errorMessage);
   if (!envelopeMatch) return null;
@@ -219,11 +206,11 @@ function readStructuredTerminalEnvelope(errorMessage) {
   };
 }
 
-function parsePinnedTerminalEvidence(providerId, event) {
+function parseExactTerminalEvidence(providerId, event) {
   const frontier = PROVIDER_LIMIT_EVIDENCE.piTerminalProviderErrors;
-  const terminal = readPinnedTerminalShape(providerId, event);
+  const terminal = readProviderTerminalShape(providerId, event);
   if (!terminal) return null;
-  for (const signature of frontier.signatures) {
+  for (const signature of frontier) {
     if (signature.provider !== providerId) continue;
     let httpStatus = null;
     if (signature.terminalMessagePattern) {
@@ -249,92 +236,11 @@ function parsePinnedTerminalEvidence(providerId, event) {
     return {
       category: signature.category,
       quotaScope: signature.quotaScope,
-      piRetryable: signature.piRetryable,
       ...(httpStatus === null ? {} : { httpStatus }),
       evidenceSource: { kind: "structured" },
     };
   }
   return null;
-}
-
-function parsePinnedTransientTerminal(providerId, event) {
-  const frontier = PROVIDER_LIMIT_EVIDENCE.piTerminalProviderErrors;
-  const terminal = readPinnedTerminalShape(providerId, event);
-  if (!terminal) return null;
-  for (const signature of frontier.transientSignatures) {
-    if (signature.provider !== providerId) continue;
-    if (signature.terminalMessagePattern) {
-      if ((new RegExp(signature.terminalMessagePattern, "u")).test(terminal.errorMessage)) {
-        return signature;
-      }
-      continue;
-    }
-    const envelope = readStructuredTerminalEnvelope(terminal.errorMessage);
-    if (
-      !envelope
-      || !signature.httpStatuses.includes(envelope.status)
-      || envelope.providerError.type !== signature.providerErrorType
-      || typeof envelope.providerError.message !== "string"
-      || !(new RegExp(signature.messagePattern, "u"))
-        .test(envelope.providerError.message)
-    ) {
-      continue;
-    }
-    return signature;
-  }
-  return null;
-}
-
-function terminalErrorMessage(event) {
-  const error = readRecord(readRecord(event) && event.error);
-  return error && typeof error.errorMessage === "string" ? error.errorMessage : "";
-}
-
-function piAgentSessionWouldRetry(errorMessage) {
-  if (!errorMessage) return false;
-  const predicate = PROVIDER_LIMIT_EVIDENCE.piTerminalProviderErrors.retryPredicate;
-  if (!isPiReplayTopologyAdmitted()) return false;
-  const nonRetryable = new RegExp(predicate.nonRetryablePatterns.join("|"), "iu");
-  if (nonRetryable.test(errorMessage)) return false;
-  const versionPatterns = predicate.retryablePatternsByVersion[PRODUCER_VERSION] || [];
-  return new RegExp([...predicate.commonRetryablePatterns, ...versionPatterns].join("|"), "iu")
-    .test(errorMessage);
-}
-
-function isPiObservedResponseRetryableStatus(status) {
-  const frontier = PROVIDER_LIMIT_EVIDENCE.piTerminalProviderErrors;
-  return isPiReplayTopologyAdmitted()
-    && frontier.retryPredicate.retryableHttpStatuses.includes(status);
-}
-
-function withProviderDiagnostic(event) {
-  const record = readRecord(event);
-  const error = readRecord(record && record.error);
-  if (!record || !error) return event;
-  const providerDiagnostic = terminalErrorMessage(event);
-  return {
-    ...record,
-    error: {
-      ...error,
-      ...(providerDiagnostic
-        ? { happierRequestAuthProviderDiagnostic: providerDiagnostic }
-        : {}),
-    },
-  };
-}
-
-function withoutPiAgentSessionReplay(event) {
-  const retained = withProviderDiagnostic(event);
-  const record = readRecord(retained);
-  const error = readRecord(record && record.error);
-  if (!record || !error) return retained;
-  return {
-    ...record,
-    error: {
-      ...error,
-      errorMessage: "Provider request failed without a safe automatic continuation.",
-    },
-  };
 }
 
 function classifyStructuredResponseStatus(status) {
@@ -388,16 +294,16 @@ function classifyStructuredTerminalFailure(providerId, event) {
     : null;
 }
 
-function classifyFailure(structured, pinned) {
+function classifyFailure(structured, exact) {
   if (
     structured
     && structured.category === "rate_limit"
-    && pinned
-    && pinned.category === "usage_limit"
+    && exact
+    && exact.category === "usage_limit"
   ) {
-    return pinned;
+    return exact;
   }
-  return structured || pinned;
+  return structured || exact;
 }
 
 async function reportFailure(failure, exactStatus, material, signal) {
@@ -432,8 +338,7 @@ function wrapProviderStream(providerId, purpose, baseStream) {
   return function happierRequestAuthStream(model, context, options = {}) {
     const outer = createAssistantMessageEventStream();
     void (async () => {
-      let retryUsed = false;
-      let withheldLeafTerminal = null;
+      let replay = null;
       let payloadReady = false;
       let payloadSnapshot;
 
@@ -461,9 +366,15 @@ function wrapProviderStream(providerId, purpose, baseStream) {
           if (providerId === "openai-codex") {
             validateCodexAccountHeader(accessToken, material.headers);
           }
+          if (replay && replay.failedTarget === (replay.category === "usage_limit"
+            ? material.credentialContext.account.accountId
+            : accessToken)) {
+            outer.push(replay.terminal);
+            outer.end();
+            return;
+          }
 
           let response = null;
-          let responseObserved = false;
           let responseEventEscaped = false;
           const attemptOptions = {
             ...options,
@@ -474,7 +385,6 @@ function wrapProviderStream(providerId, purpose, baseStream) {
             onPayload: replayPayload,
             onResponse: async (observed, responseModel) => {
               response = observed;
-              responseObserved = true;
               if (typeof options.onResponse === "function") {
                 await options.onResponse(observed, responseModel);
               }
@@ -493,15 +403,11 @@ function wrapProviderStream(providerId, purpose, baseStream) {
           }
 
           if (!terminalError) {
-            withheldLeafTerminal = null;
             outer.end();
             return;
           }
 
-          const observedStatus = responseObserved && response
-            && Number.isInteger(response.status)
-            ? response.status
-            : null;
+          const observedStatus = Number.isInteger(response?.status) ? response.status : null;
           const structuredTerminal =
             classifyStructuredTerminalFailure(providerId, terminalError);
           const structuredResponseFailure =
@@ -513,10 +419,7 @@ function wrapProviderStream(providerId, purpose, baseStream) {
           )
             ? structuredTerminal
             : null;
-          const exactTransientStatus = responseObserved && response
-            && isPiObservedResponseRetryableStatus(response.status);
-          const pinned = parsePinnedTerminalEvidence(providerId, terminalError);
-          const pinnedTransient = parsePinnedTransientTerminal(providerId, terminalError);
+          const exact = parseExactTerminalEvidence(providerId, terminalError);
           const structuredFailure =
             matchedStructuredTerminal?.failure
             || structuredResponseFailure
@@ -525,14 +428,14 @@ function wrapProviderStream(providerId, purpose, baseStream) {
             matchedStructuredTerminal?.httpStatus
             ?? (structuredResponseFailure ? observedStatus : null)
             ?? null;
-          const failure = classifyFailure(structuredFailure, pinned);
-          const levelBAdmitted =
-            observedStatus === null && pinned && !responseEventEscaped;
+          const failure = classifyFailure(structuredFailure, exact);
+          const hasReportableEvidence = structuredFailure !== null
+            || (observedStatus === null && exact !== null);
           let outcome = null;
           if (
             failure
             && !responseEventEscaped
-            && (structuredFailure !== null || levelBAdmitted)
+            && hasReportableEvidence
           ) {
             try {
               outcome = await reportFailure(
@@ -546,53 +449,41 @@ function wrapProviderStream(providerId, purpose, baseStream) {
             }
           }
 
-          if (options.signal && options.signal.aborted) {
-            outer.push(withoutPiAgentSessionReplay(terminalError));
+          if (options.signal?.aborted) {
+            outer.push({
+              ...terminalError,
+              reason: "aborted",
+              error: { ...terminalError.error, stopReason: "aborted" },
+            });
             outer.end();
             return;
           }
 
-          const piRetryable = piAgentSessionWouldRetry(terminalErrorMessage(terminalError));
-          const leafReplayOwner = failure
-            && isPiReplayTopologyAdmitted()
-            && !piRetryable
-            && (failure.category === "auth_invalid" || failure.category === "usage_limit");
-          const retrySafe = !retryUsed
+          if (
+            !replay
             && !responseEventEscaped
             && payloadReady
-            && leafReplayOwner
-            && (structuredFailure !== null || levelBAdmitted)
+            && (failure?.category === "auth_invalid" || failure?.category === "usage_limit")
             && canRetryAfterOutcome(outcome)
-            && !(options.signal && options.signal.aborted);
-          if (retrySafe) {
-            retryUsed = true;
-            withheldLeafTerminal = terminalError;
+          ) {
+            replay = {
+              terminal: terminalError,
+              category: failure.category,
+              failedTarget: failure.category === "usage_limit"
+                ? material.credentialContext.account.accountId
+                : accessToken,
+            };
             continue;
           }
 
-          withheldLeafTerminal = null;
-          const piReplaySafe = piRetryable
-            && !responseEventEscaped
-            && !(options.signal && options.signal.aborted)
-            && (
-              structuredFailure !== null
-              || exactTransientStatus
-              || pinnedTransient
-              || (pinned && pinned.piRetryable)
-            );
-          outer.push(
-            piReplaySafe
-              ? withProviderDiagnostic(terminalError)
-              : withoutPiAgentSessionReplay(terminalError),
-          );
+          // Pi owns session-level retry for the original Provider terminal.
+          outer.push(terminalError);
           outer.end();
           return;
         }
       } catch (error) {
         outer.push(
-          withheldLeafTerminal
-            ? withoutPiAgentSessionReplay(withheldLeafTerminal)
-            : syntheticErrorEvent(model, error, options.signal),
+          replay?.terminal ?? syntheticErrorEvent(model, error, options.signal),
         );
         outer.end();
       }

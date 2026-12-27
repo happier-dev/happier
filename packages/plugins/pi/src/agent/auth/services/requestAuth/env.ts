@@ -15,8 +15,6 @@ import type {
 
 export { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV as PI_REQUEST_AUTH_CAPABILITY_PATH_ENV };
 
-export const PI_REQUEST_AUTH_PRODUCER_VERSION_ENV =
-  'HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION';
 
 export type PiRequestAuthMaterialization = Readonly<{
   purposesByProviderId: PiRequestAuthPurposeMap;

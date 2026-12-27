@@ -26,7 +26,6 @@ import {
 import {
   ensurePiRequestAuthExtensionAsset,
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-  PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
   retireLegacyPiRequestAuthAssets,
 } from '../auth/services/requestAuth/index.js';
 import {
@@ -460,12 +459,7 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
       remove: [
         ...PI_DIRECT_AUTH_ENV_KEYS,
         PI_CONNECTED_ACCOUNT_MODEL_ENV,
-        ...(requestAuthEnabled
-          ? []
-          : [
-            PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-            PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
-          ]),
+        ...(requestAuthEnabled ? [] : [PI_REQUEST_AUTH_CAPABILITY_PATH_ENV]),
       ],
     });
     return Object.freeze({

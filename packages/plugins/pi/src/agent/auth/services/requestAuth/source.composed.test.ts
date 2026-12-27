@@ -726,13 +726,14 @@ function scenarios(): readonly Scenario[] {
       retryEnabled: true,
       responses: [
         () => jsonError(400, 'invalid_request_error', 'rate limit maybe; contact support'),
+        (model) => anthropicSuccess(model.id),
       ],
       expected: {
-        attempts: 1,
-        lookups: 1,
+        attempts: 2,
+        lookups: 2,
         reports: 0,
-        agentSessionRetries: 0,
-        accounts: ['account-a'],
+        agentSessionRetries: 1,
+        accounts: ['account-a', 'account-a'],
         evidence: [],
       },
     },
@@ -758,15 +759,15 @@ function scenarios(): readonly Scenario[] {
       retryEnabled: true,
       responses: [
         (model) => anthropicLateCapacity(model.id),
+        (model) => anthropicSuccess(model.id),
       ],
       expected: {
-        attempts: 1,
-        lookups: 1,
+        attempts: 2,
+        lookups: 2,
         reports: 0,
-        agentSessionRetries: 0,
-        accounts: ['account-a'],
+        agentSessionRetries: 1,
+        accounts: ['account-a', 'account-a'],
         evidence: [],
-        finalDiagnosticIncludes: 'Overloaded',
       },
     },
     {
@@ -775,15 +776,15 @@ function scenarios(): readonly Scenario[] {
       retryEnabled: true,
       responses: [
         (model) => anthropicToolCallThenCapacity(model.id),
+        (model) => anthropicSuccess(model.id),
       ],
       expected: {
-        attempts: 1,
-        lookups: 1,
+        attempts: 2,
+        lookups: 2,
         reports: 0,
-        agentSessionRetries: 0,
-        accounts: ['account-a'],
+        agentSessionRetries: 1,
+        accounts: ['account-a', 'account-a'],
         evidence: [],
-        finalDiagnosticIncludes: 'Overloaded after tool call',
       },
     },
     {
@@ -1394,7 +1395,7 @@ describe('Pi request-auth exact-version AgentSession composed matrix', () => {
     { version: '0.82.0', toolOwnedPiAiVersion: '0.82.1' },
     { version: '0.82.1', toolOwnedPiAiVersion: '0.82.1' },
   ])(
-    'pins producer $version across AgentSession and request-auth recovery policy',
+    'uses native AgentSession $version with request-auth recovery',
     async ({ version, toolOwnedPiAiVersion }) => {
       const modules = await loadExactPiModules(version);
       expect(await readAliasedVersion(modules.codingAlias)).toBe(version);
@@ -1406,18 +1407,8 @@ describe('Pi request-auth exact-version AgentSession composed matrix', () => {
         exportsProviders: true,
       });
 
-      const previousVersion = process.env.HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION;
-      process.env.HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION = version;
-      try {
-        for (const scenario of scenarios()) {
-          await runScenario(version, modules, scenario);
-        }
-      } finally {
-        if (previousVersion === undefined) {
-          delete process.env.HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION;
-        } else {
-          process.env.HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION = previousVersion;
-        }
+      for (const scenario of scenarios()) {
+        await runScenario(version, modules, scenario);
       }
     },
     120_000,

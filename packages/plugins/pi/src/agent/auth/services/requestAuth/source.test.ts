@@ -9,9 +9,6 @@ import {
   CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
-import {
-  PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
-} from './env.js';
 import { buildPiRequestAuthExtensionAssetSource } from './assets.js';
 import {
   buildPiRequestAuthExtensionSource,
@@ -81,6 +78,8 @@ const PURPOSES: PiRequestAuthPurposeMap = {
     purpose: 'openai-codex-upstream',
   },
 };
+
+const requestAuthProviders = ['anthropic', 'openai-codex'] as const;
 
 const TEST_CLIENT_SOURCE = `
 async function lookupConnectedAccountRequestAuth(input) {
@@ -156,7 +155,7 @@ function defaultRequestAuth(overrides: Partial<TestRequestAuthClient> = {}): Tes
       credentialContext: {
         account: {
           service: { pluginId: 'happier.connected-accounts', localId: 'service' },
-          profileId: 'profile-1',
+          accountId: 'profile-1',
         },
         credentialRevision: 'revision-1',
       },
@@ -223,7 +222,6 @@ async function loadExtension(params: Readonly<{
   providers: readonly TestProvider[];
   requestAuth?: TestRequestAuthClient;
   purposes?: PiRequestAuthPurposeMap;
-  producerVersion?: string;
 }>): Promise<readonly TestProvider[]> {
   const root = await mkdtemp(join(tmpdir(), 'happier-pi-request-auth-'));
   await writePiAiFixture(root);
@@ -236,24 +234,14 @@ async function loadExtension(params: Readonly<{
     providers: params.providers,
     requestAuth: params.requestAuth ?? defaultRequestAuth(),
   };
-  const previousProducerVersion = process.env[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV];
-  process.env[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV] = params.producerVersion ?? '0.82.0';
-  try {
-    const extension = await import(`${pathToFileURL(extensionPath).href}?${Math.random()}`);
-    const registered: TestProvider[] = [];
-    await extension.default({
-      registerProvider(candidate: TestProvider) {
-        registered.push(candidate);
-      },
-    });
-    return registered;
-  } finally {
-    if (previousProducerVersion === undefined) {
-      delete process.env[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV];
-    } else {
-      process.env[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV] = previousProducerVersion;
-    }
-  }
+  const extension = await import(`${pathToFileURL(extensionPath).href}?${Math.random()}`);
+  const registered: TestProvider[] = [];
+  await extension.default({
+    registerProvider(candidate: TestProvider) {
+      registered.push(candidate);
+    },
+  });
+  return registered;
 }
 
 async function collect(stream: AsyncIterable<TestEvent>): Promise<TestEvent[]> {
@@ -273,7 +261,6 @@ describe('buildPiRequestAuthExtensionSource', () => {
     const capability = 'a'.repeat(43);
     const previousCapabilityPath =
       process.env[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV];
-    const previousProducerVersion = process.env[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV];
     const previousFetch = globalThis.fetch;
     try {
       await writePiAiFixture(root);
@@ -285,7 +272,6 @@ describe('buildPiRequestAuthExtensionSource', () => {
         httpPort: 43210,
       }), 'utf8');
       process.env[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV] = capabilityPath;
-      process.env[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV] = '0.82.0';
 
       const upstreamOptions: TestStreamOptions[] = [];
       const successfulStream: TestProvider['stream'] = (
@@ -385,11 +371,6 @@ describe('buildPiRequestAuthExtensionSource', () => {
       } else {
         process.env[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV] =
           previousCapabilityPath;
-      }
-      if (previousProducerVersion === undefined) {
-        delete process.env[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV];
-      } else {
-        process.env[PI_REQUEST_AUTH_PRODUCER_VERSION_ENV] = previousProducerVersion;
       }
       await rm(root, { recursive: true, force: true });
     }
@@ -508,7 +489,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
             credentialContext: {
               account: {
                 service: { pluginId: 'happier.connected-accounts', localId: 'anthropic' },
-                profileId: `profile-${lookupCount}`,
+                accountId: `profile-${lookupCount}`,
               },
               credentialRevision: `revision-${lookupCount}`,
             },
@@ -545,7 +526,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
           credentialContext: {
             account: {
               service: { pluginId: 'happier.connected-accounts', localId: 'anthropic' },
-              profileId: 'profile-current',
+              accountId: 'profile-current',
             },
             credentialRevision: 'revision-current',
           },
@@ -579,50 +560,58 @@ describe('buildPiRequestAuthExtensionSource', () => {
     })]);
   });
 
-  it('reports an exact Codex 401 and retries once with a fresh lookup before response content', async () => {
+  it.each(requestAuthProviders.flatMap((providerId) => [
+    { scenario: 'renewed token', roles: ['user'], renew: true, expectedAttempts: 2, expectedLookups: 2 },
+    { scenario: 'after a tool result', roles: ['assistant', 'toolResult'], renew: true, expectedAttempts: 2, expectedLookups: 2 },
+    { scenario: 'after steering during tool use', roles: ['assistant', 'toolResult', 'user'], renew: true, expectedAttempts: 2, expectedLookups: 2 },
+    { scenario: 'a fresh prompt after tool use', roles: ['toolResult', 'assistant', 'user'], renew: true, expectedAttempts: 2, expectedLookups: 2 },
+    { scenario: 'unchanged token', roles: ['user'], renew: false, expectedAttempts: 1, expectedLookups: 2 },
+  ].map((scenario) => ({ providerId, ...scenario }))))('$providerId reports 401 with $scenario', async ({ providerId, roles, renew, expectedAttempts, expectedLookups }) => {
     const attempts: TestStreamOptions[] = [];
     let payloadHookCalls = 0;
     let lookupCount = 0;
     const reportInputs: Readonly<Record<string, unknown>>[] = [];
-    const base = provider('openai-codex', (_model, _context, options) => {
+    const base = provider(providerId, (_model, _context, options) => {
       attempts.push(options ?? {});
       const attempt = attempts.length;
       return (async function* attemptEvents() {
-        await options?.onPayload?.({ stable: true }, { provider: 'openai-codex' });
+        await options?.onPayload?.({ stable: true }, { provider: providerId });
         await options?.onResponse?.(
           { status: attempt === 1 ? 401 : 200, headers: {} },
-          { provider: 'openai-codex' },
+          { provider: providerId },
         );
         if (attempt === 1) {
           yield {
             type: 'error',
             reason: 'error',
-            error: message('openai-codex', 'error', 'unauthorized'),
+            error: message(providerId, 'error', 'unauthorized'),
           };
           return;
         }
-        yield { type: 'start', partial: message('openai-codex', 'stop') };
-        yield { type: 'done', reason: 'stop', message: message('openai-codex', 'stop') };
+        yield { type: 'start', partial: message(providerId, 'stop') };
+        yield { type: 'done', reason: 'stop', message: message(providerId, 'stop') };
       }());
     });
     const registered = await loadExtension({
       providers: [base],
-      purposes: { 'openai-codex': PURPOSES['openai-codex'] },
+      purposes: { [providerId]: PURPOSES[providerId] },
       requestAuth: defaultRequestAuth({
         lookup: async () => {
           lookupCount += 1;
           return {
-            headers: {
+            headers: providerId === 'anthropic' ? {
+              authorization: `Bearer sk-ant-oat-test-${renew ? lookupCount : 1}`,
+            } : {
               authorization: `Bearer header.${btoa(JSON.stringify({
                 'https://api.openai.com/auth': { chatgpt_account_id: 'account-current' },
-              }))}.signature`,
+              }))}.signature-${renew ? lookupCount : 1}`,
               'ChatGPT-Account-ID': 'account-current',
             },
             facts: {},
             credentialContext: {
               account: {
-                service: { pluginId: 'happier.connected-accounts', localId: 'openai-codex' },
-                profileId: `profile-${lookupCount}`,
+                service: { pluginId: 'happier.connected-accounts', localId: providerId },
+                accountId: 'profile',
               },
               credentialRevision: `revision-${lookupCount}`,
             },
@@ -636,8 +625,8 @@ describe('buildPiRequestAuthExtensionSource', () => {
     });
 
     const output = await collect(registered[0].stream(
-      testModel('openai-codex'),
-      { messages: [] },
+      testModel(providerId),
+      { messages: roles.map((role) => ({ role })) },
       {
         onPayload: async (payload) => {
           payloadHookCalls += 1;
@@ -646,11 +635,15 @@ describe('buildPiRequestAuthExtensionSource', () => {
       },
     ));
 
-    expect(output.map((event) => event.type)).toEqual(['start', 'done']);
-    expect(lookupCount).toBe(2);
-    expect(attempts).toHaveLength(2);
+    expect(output.map((event) => event.type)).toEqual(
+      expectedAttempts === 2 ? ['start', 'done'] : ['error'],
+    );
+    expect(lookupCount).toBe(expectedLookups);
+    expect(attempts).toHaveLength(expectedAttempts);
     expect(attempts.every((options) => options.maxRetries === 0)).toBe(true);
-    expect(attempts.every((options) => options.transport === 'sse')).toBe(true);
+    if (providerId === 'openai-codex') {
+      expect(attempts.every((options) => options.transport === 'sse')).toBe(true);
+    }
     expect(payloadHookCalls).toBe(1);
     expect(reportInputs).toEqual([expect.objectContaining({
       normalizedFailure: {
@@ -665,33 +658,43 @@ describe('buildPiRequestAuthExtensionSource', () => {
     })]);
   });
 
-  it('leaf-replays exact Codex usage-limit 429 once because Pi does not retry its normalized message', async () => {
+  it.each(requestAuthProviders.flatMap((providerId) => [
+    { scenario: 'initial request', roles: ['user'] },
+    { scenario: 'after a tool result', roles: ['assistant', 'toolResult'] },
+    { scenario: 'after steering during tool use', roles: ['assistant', 'toolResult', 'user'] },
+  ].map((scenario) => ({ providerId, ...scenario }))))('$providerId replays an exact account limit once for $scenario', async ({ providerId, roles }) => {
     let lookupCount = 0;
     let attemptCount = 0;
     const reportInputs: Readonly<Record<string, unknown>>[] = [];
-    const base = provider('openai-codex', (_model, _context, options) => {
+    const base = provider(providerId, (_model, _context, options) => {
       attemptCount += 1;
       const attempt = attemptCount;
       return (async function* quotaEvents() {
-        await options?.onPayload?.({ stable: true }, { provider: 'openai-codex' });
+        await options?.onPayload?.({ stable: true }, { provider: providerId });
         await options?.onResponse?.(
           { status: attempt === 1 ? 429 : 200, headers: {} },
-          { provider: 'openai-codex' },
+          { provider: providerId },
         );
         if (attempt === 1) {
           yield {
             type: 'error',
             reason: 'error',
-            error: message('openai-codex', 'error', 'You have hit your ChatGPT usage limit.'),
+            error: message(
+              providerId,
+              'error',
+              providerId === 'anthropic'
+                ? '429 {"type":"error","error":{"type":"insufficient_quota","message":"quota exceeded"}}'
+                : 'You have hit your ChatGPT usage limit.',
+            ),
           };
           return;
         }
-        yield { type: 'done', reason: 'stop', message: message('openai-codex', 'stop') };
+        yield { type: 'done', reason: 'stop', message: message(providerId, 'stop') };
       }());
     });
     const registered = await loadExtension({
       providers: [base],
-      purposes: { 'openai-codex': PURPOSES['openai-codex'] },
+      purposes: { [providerId]: PURPOSES[providerId] },
       requestAuth: defaultRequestAuth({
         lookup: async () => {
           lookupCount += 1;
@@ -700,8 +703,8 @@ describe('buildPiRequestAuthExtensionSource', () => {
             facts: {},
             credentialContext: {
               account: {
-                service: { pluginId: 'happier.connected-accounts', localId: 'openai-codex' },
-                profileId: `profile-${lookupCount}`,
+                service: { pluginId: 'happier.connected-accounts', localId: providerId },
+                accountId: `profile-${lookupCount}`,
               },
               credentialRevision: `revision-${lookupCount}`,
             },
@@ -715,8 +718,8 @@ describe('buildPiRequestAuthExtensionSource', () => {
     });
 
     const output = await collect(registered[0].stream(
-      testModel('openai-codex'),
-      { messages: [] },
+      testModel(providerId),
+      { messages: roles.map((role) => ({ role })) },
     ));
 
     expect(output.map((event) => event.type)).toEqual(['done']);
@@ -726,12 +729,12 @@ describe('buildPiRequestAuthExtensionSource', () => {
       expect.objectContaining({
         normalizedFailure: {
           class: 'quota',
-          evidence: {
+          evidence: expect.objectContaining({
             httpStatus: 429,
             limitCategory: 'usage_limit',
             quotaScope: 'account',
             evidenceSource: { kind: 'structured' },
-          },
+          }),
         },
       }),
     ]);
@@ -772,7 +775,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
             credentialContext: {
               account: {
                 service: { pluginId: 'happier.connected-accounts', localId: 'openai-codex' },
-                profileId: accountId,
+                accountId: accountId,
               },
               credentialRevision: `revision-${lookupCount}`,
             },
@@ -796,8 +799,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
     expect(output).toEqual([expect.objectContaining({
       type: 'error',
       error: expect.objectContaining({
-        errorMessage: 'Provider request failed without a safe automatic continuation.',
-        happierRequestAuthProviderDiagnostic: exactDiagnostic,
+        errorMessage: exactDiagnostic,
       }),
     })]);
   });
@@ -845,7 +847,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
               credentialContext: {
                 account: {
                   service: { pluginId: 'happier.connected-accounts', localId: 'openai-codex' },
-                  profileId: tokenAccountId,
+                  accountId: tokenAccountId,
                 },
                 credentialRevision: `revision-${lookupCount}`,
               },
@@ -865,8 +867,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
       expect(output).toEqual([expect.objectContaining({
         type: 'error',
         error: expect.objectContaining({
-          errorMessage: 'Provider request failed without a safe automatic continuation.',
-          happierRequestAuthProviderDiagnostic: exactDiagnostic,
+          errorMessage: exactDiagnostic,
         }),
       })]);
     },
@@ -895,7 +896,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
             credentialContext: {
               account: {
                 service: { pluginId: 'happier.connected-accounts', localId: 'openai-codex' },
-                profileId: 'profile-current',
+                accountId: 'profile-current',
               },
               credentialRevision: 'revision-current',
             },
@@ -983,7 +984,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
             credentialContext: {
               account: {
                 service: { pluginId: 'happier.connected-accounts', localId: 'openai-codex' },
-                profileId: 'profile-1',
+                accountId: 'profile-1',
               },
               credentialRevision: 'revision-1',
             },
@@ -1006,7 +1007,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
     expect(lookupCount).toBe(1);
   });
 
-  it('admits exact version-pinned Anthropic terminal rate evidence without leaf replay', async () => {
+  it('admits exact Anthropic terminal rate evidence without leaf replay', async () => {
     const reportInputs: Readonly<Record<string, unknown>>[] = [];
     let lookupCount = 0;
     const base = provider('anthropic', (_model, _context, options) => (async function* rateEvents() {
@@ -1046,8 +1047,6 @@ describe('buildPiRequestAuthExtensionSource', () => {
     expect(output[0]?.error).toMatchObject({
       errorMessage:
         '429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limit exceeded"}}',
-      happierRequestAuthProviderDiagnostic:
-        '429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limit exceeded"}}',
     });
     expect(reportInputs).toEqual([expect.objectContaining({
       normalizedFailure: {
@@ -1067,21 +1066,21 @@ describe('buildPiRequestAuthExtensionSource', () => {
       status: 503,
       providerType: 'api_error',
       providerMessage: 'service unavailable',
-      piRetryable: true,
+
       expectedProviderCode: undefined,
     },
     {
       status: 501,
       providerType: 'api_error',
       providerMessage: 'unmapped upstream failure',
-      piRetryable: false,
+
       expectedProviderCode: undefined,
     },
     {
       status: 529,
       providerType: 'overloaded_error',
       providerMessage: 'Overloaded',
-      piRetryable: true,
+
       expectedProviderCode: 'overloaded_error',
     },
   ])(
@@ -1090,7 +1089,6 @@ describe('buildPiRequestAuthExtensionSource', () => {
       status,
       providerType,
       providerMessage,
-      piRetryable,
       expectedProviderCode,
     }) => {
       const reportInputs: Readonly<Record<string, unknown>>[] = [];
@@ -1145,10 +1143,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
       })]);
       expect(output).toHaveLength(1);
       expect(output[0]?.error).toMatchObject({
-        errorMessage: piRetryable
-          ? exactDiagnostic
-          : 'Provider request failed without a safe automatic continuation.',
-        happierRequestAuthProviderDiagnostic: exactDiagnostic,
+        errorMessage: exactDiagnostic,
       });
     },
   );
@@ -1196,7 +1191,6 @@ describe('buildPiRequestAuthExtensionSource', () => {
     })]);
     expect(output[0]?.error).toMatchObject({
       errorMessage: exactDiagnostic,
-      happierRequestAuthProviderDiagnostic: exactDiagnostic,
     });
   });
 
@@ -1289,8 +1283,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
         },
       })]);
       expect(output[0]?.error).toMatchObject({
-        errorMessage: 'Provider request failed without a safe automatic continuation.',
-        happierRequestAuthProviderDiagnostic: exactDiagnostic,
+        errorMessage: exactDiagnostic,
       });
     },
   );
@@ -1326,8 +1319,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
 
     expect(reportInputs).toEqual([]);
     expect(output[0]?.error).toMatchObject({
-      errorMessage: 'Provider request failed without a safe automatic continuation.',
-      happierRequestAuthProviderDiagnostic: exactDiagnostic,
+      errorMessage: exactDiagnostic,
     });
   });
 
@@ -1372,12 +1364,11 @@ describe('buildPiRequestAuthExtensionSource', () => {
 
     expect(reportInputs).toEqual([]);
     expect(output[0]?.error).toMatchObject({
-      errorMessage: 'Provider request failed without a safe automatic continuation.',
-      happierRequestAuthProviderDiagnostic: exactDiagnostic,
+      errorMessage: exactDiagnostic,
     });
   });
 
-  it('leaf-replays exact version-pinned Anthropic account exhaustion with fresh auth', async () => {
+  it('leaf-replays exact Anthropic account exhaustion with fresh auth', async () => {
     let lookupCount = 0;
     let attemptCount = 0;
     const reportInputs: Readonly<Record<string, unknown>>[] = [];
@@ -1413,7 +1404,7 @@ describe('buildPiRequestAuthExtensionSource', () => {
             credentialContext: {
               account: {
                 service: { pluginId: 'happier.connected-accounts', localId: 'anthropic' },
-                profileId: `profile-${lookupCount}`,
+                accountId: `profile-${lookupCount}`,
               },
               credentialRevision: `revision-${lookupCount}`,
             },
@@ -1478,12 +1469,11 @@ describe('buildPiRequestAuthExtensionSource', () => {
     expect(lookupCount).toBe(1);
     expect(reportCount).toBe(0);
     expect(output[0]?.error).toMatchObject({
-      errorMessage: 'Provider request failed without a safe automatic continuation.',
-      happierRequestAuthProviderDiagnostic: '401 invalid bearer',
+      errorMessage: '401 invalid bearer',
     });
   });
 
-  it('suppresses Pi replay for ambiguous retry-looking terminal text from a supported version', async () => {
+  it('passes ambiguous terminal text through without reporting account evidence', async () => {
     const reportInputs: Readonly<Record<string, unknown>>[] = [];
     const base = provider('anthropic', events('anthropic', [{
       type: 'error',
@@ -1497,7 +1487,6 @@ describe('buildPiRequestAuthExtensionSource', () => {
     const registered = await loadExtension({
       providers: [base],
       purposes: { anthropic: PURPOSES.anthropic },
-      producerVersion: '0.82.0',
       requestAuth: defaultRequestAuth({
         reportAuth: async (input) => {
           reportInputs.push(input);
@@ -1517,117 +1506,13 @@ describe('buildPiRequestAuthExtensionSource', () => {
 
     expect(reportInputs).toEqual([]);
     expect(output[0]?.error).toMatchObject({
-      errorMessage: 'Provider request failed without a safe automatic continuation.',
-      happierRequestAuthProviderDiagnostic:
+      errorMessage:
         '400 {"type":"error","error":{"type":"invalid_request_error","message":"rate limit maybe; contact support"}}',
     });
   });
 
-  it.each(['0.83.0', '0.82.1+fork.7'])(
-    'retains structured Level-A evidence but keeps replay closed for unpinned producer %s',
-    async (producerVersion) => {
-      let attemptCount = 0;
-      const reportInputs: Readonly<Record<string, unknown>>[] = [];
-      const exactDiagnostic =
-        '429 {"type":"error","error":{"type":"insufficient_quota","message":"future provider wording"}}';
-      const base = provider(
-        'anthropic',
-        (_model, _context, options) => (async function* structuredEvents() {
-          attemptCount += 1;
-          await options?.onPayload?.({ stable: true }, { provider: 'anthropic' });
-          await options?.onResponse?.(
-            { status: 429, headers: {} },
-            { provider: 'anthropic' },
-          );
-          yield {
-            type: 'error',
-            reason: 'error',
-            error: message('anthropic', 'error', exactDiagnostic),
-          };
-        }()),
-      );
-      const registered = await loadExtension({
-        providers: [base],
-        purposes: { anthropic: PURPOSES.anthropic },
-        producerVersion,
-        requestAuth: defaultRequestAuth({
-          reportQuota: async (input) => {
-            reportInputs.push(input);
-            return { status: 'current_changed' };
-          },
-        }),
-      });
 
-      const output = await collect(registered[0].stream(
-        testModel('anthropic'),
-        { messages: [] },
-      ));
-
-      expect(attemptCount).toBe(1);
-      expect(reportInputs).toEqual([expect.objectContaining({
-        normalizedFailure: {
-          class: 'quota',
-          evidence: {
-            httpStatus: 429,
-            providerCode: 'insufficient_quota',
-            limitCategory: 'usage_limit',
-            quotaScope: 'account',
-            evidenceSource: { kind: 'structured' },
-          },
-        },
-      })]);
-      expect(output[0]?.error).toMatchObject({
-        errorMessage: 'Provider request failed without a safe automatic continuation.',
-        happierRequestAuthProviderDiagnostic: exactDiagnostic,
-      });
-    },
-  );
-
-  it.each(['0.82.2', '0.82.1+fork.7'])(
-    'fails reporting and Pi replay ownership closed for unpinned Anthropic producer %s',
-    async (producerVersion) => {
-      let attemptCount = 0;
-      const reportInputs: Readonly<Record<string, unknown>>[] = [];
-      const exactDiagnostic =
-        '429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limit exceeded"}}';
-      const base = provider('anthropic', (_model, _context, options) => {
-        attemptCount += 1;
-        return (async function* rateLimitEvents() {
-          await options?.onPayload?.({ stable: true }, { provider: 'anthropic' });
-          yield {
-            type: 'error',
-            reason: 'error',
-            error: message('anthropic', 'error', exactDiagnostic),
-          };
-        }());
-      });
-      const registered = await loadExtension({
-        providers: [base],
-        purposes: { anthropic: PURPOSES.anthropic },
-        producerVersion,
-        requestAuth: defaultRequestAuth({
-          reportQuota: async (input) => {
-            reportInputs.push(input);
-            return { status: 'current_unchanged' };
-          },
-        }),
-      });
-
-      const output = await collect(registered[0].stream(
-        testModel('anthropic'),
-        { messages: [] },
-      ));
-
-      expect(attemptCount).toBe(1);
-      expect(reportInputs).toHaveLength(0);
-      expect(output[0]?.error).toMatchObject({
-        errorMessage: 'Provider request failed without a safe automatic continuation.',
-        happierRequestAuthProviderDiagnostic: exactDiagnostic,
-      });
-    },
-  );
-
-  it('suppresses Pi replay when output escaped before an otherwise retryable terminal failure', async () => {
+  it('passes the original terminal error through after partial output', async () => {
     const reportInputs: Readonly<Record<string, unknown>>[] = [];
     const base = provider('anthropic', events('anthropic', [
       { type: 'start', partial: message('anthropic', 'stop') },
@@ -1666,13 +1551,12 @@ describe('buildPiRequestAuthExtensionSource', () => {
     expect(output.map((event) => event.type)).toEqual(['start', 'text_delta', 'error']);
     expect(reportInputs).toEqual([]);
     expect(output[2]?.error).toMatchObject({
-      errorMessage: 'Provider request failed without a safe automatic continuation.',
-      happierRequestAuthProviderDiagnostic:
+      errorMessage:
         '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
     });
   });
 
-  it('does not hand an admitted Pi retry back to AgentSession after cancellation during reporting', async () => {
+  it('preserves the message and emits cancellation after Stop during reporting', async () => {
     const controller = new AbortController();
     let upstreamCalls = 0;
     let reportStarted!: () => void;
@@ -1724,11 +1608,10 @@ describe('buildPiRequestAuthExtensionSource', () => {
     expect(upstreamCalls).toBe(1);
     expect(output).toEqual([expect.objectContaining({
       type: 'error',
-      reason: 'error',
+      reason: 'aborted',
       error: expect.objectContaining({
-        stopReason: 'error',
-        errorMessage: 'Provider request failed without a safe automatic continuation.',
-        happierRequestAuthProviderDiagnostic:
+        stopReason: 'aborted',
+        errorMessage:
           '429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limit exceeded"}}',
       }),
     })]);

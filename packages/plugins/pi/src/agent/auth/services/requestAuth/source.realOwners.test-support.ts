@@ -95,6 +95,7 @@ type Scenario = Readonly<{
     lookups: number;
     reports: number;
     accountIds: readonly string[];
+    lookupAccountIds?: readonly string[];
     materializedAccountIds?: readonly string[];
     switchCalls?: number;
     switchEffects: number;
@@ -727,8 +728,6 @@ async function waitForScenarioTerminal(
   try {
     await vi.waitFor(() => {
       expect(state.upstreamAttempts).toHaveLength(expected.attempts);
-      expect(state.lookupAccounts).toHaveLength(expected.attempts);
-      expect(state.controlRouteLookupStatuses).toHaveLength(expected.attempts);
       const terminal = terminalEvent(events);
       expect(terminal?.kind).toBe(expected.terminalKind);
       if (expected.exactTerminalDiagnostic) {
@@ -1302,7 +1301,7 @@ async function runRealOwnerScenario(
   // credential makes refresh unavailable and exercises the real group fallback.
   app.get('/v4/connect/qualified/credential', async (_request, reply) => {
     state.refreshCredentialReads += 1;
-    return reply.code(404).send({ error: 'not_found' });
+    return reply.code(404).send({ error: 'connect_credential_not_found' });
   });
   const address = await app.listen({
     host: '127.0.0.1',
@@ -1325,12 +1324,9 @@ async function runRealOwnerScenario(
     agentDir: process.env.PI_CODING_AGENT_DIR,
     capabilityPath:
       process.env[PI_REQUEST_AUTH_CAPABILITY_PATH_ENV],
-    producerVersion:
-      process.env.HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION,
   };
   process.env.PI_CODING_AGENT_DIR = agentDir;
   process.env[PI_REQUEST_AUTH_CAPABILITY_PATH_ENV] = capability.path;
-  process.env.HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION = version;
 
   const settings = modules.coding.SettingsManager.inMemory({
     retry: {
@@ -1558,7 +1554,7 @@ async function runRealOwnerScenario(
       kind: 'jsonStream',
       launch: {
         env: {
-          HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION: version,
+          [PI_REQUEST_AUTH_CAPABILITY_PATH_ENV]: capability.path,
         },
       },
     });
@@ -1618,7 +1614,9 @@ async function runRealOwnerScenario(
         expect(serializedReports).not.toContain(providerDiagnostic);
       }
     }
-    expect(state.lookupAccounts).toEqual(scenario.expected.accountIds);
+    expect(state.lookupAccounts).toEqual(
+      scenario.expected.lookupAccountIds ?? scenario.expected.accountIds,
+    );
     expect(state.materializedAccounts).toEqual(
       scenario.expected.materializedAccountIds
         ?? [...new Set(scenario.expected.accountIds)],
@@ -1753,10 +1751,6 @@ async function runRealOwnerScenario(
       [
         PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
         previousRequestAuthEnv.capabilityPath,
-      ],
-      [
-        'HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION',
-        previousRequestAuthEnv.producerVersion,
       ],
     ] as const) {
       if (value === undefined) delete process.env[name];
@@ -1951,7 +1945,7 @@ function recoveredScenarios(): readonly Scenario[] {
     {
       id: 'uncertain-http-408-non-rejection',
       providerId: 'anthropic',
-      retryEnabled: true,
+      retryEnabled: false,
       responses: [
         () => jsonError(
           408,
@@ -1978,18 +1972,19 @@ function recoveredScenarios(): readonly Scenario[] {
       retryEnabled: true,
       responses: [
         (model) => anthropicLateCapacity(model.id),
+        (model) => anthropicSuccess(model.id, 'Recovered after Pi retry'),
       ],
       expected: {
-        attempts: 1,
-        lookups: 1,
+        attempts: 2,
+        lookups: 2,
         reports: 0,
-        accountIds: ['primary'],
+        accountIds: ['primary', 'primary'],
         switchEffects: 0,
         refreshReads: 0,
         quotaBackoffs: 0,
-        agentSessionRetries: 0,
-        terminalKind: 'turn-failed',
-        exactTerminalDiagnostic: 'Overloaded',
+        agentSessionRetries: 1,
+        terminalKind: 'turn-complete',
+        absentDiagnostic: 'Overloaded',
         visibleText: 'partial output',
       },
     },
@@ -1999,18 +1994,19 @@ function recoveredScenarios(): readonly Scenario[] {
       retryEnabled: true,
       responses: [
         (model) => anthropicToolCallThenCapacity(model.id),
+        (model) => anthropicSuccess(model.id, 'Recovered after Pi retry'),
       ],
       expected: {
-        attempts: 1,
-        lookups: 1,
+        attempts: 2,
+        lookups: 2,
         reports: 0,
-        accountIds: ['primary'],
+        accountIds: ['primary', 'primary'],
         switchEffects: 0,
         refreshReads: 0,
         quotaBackoffs: 0,
-        agentSessionRetries: 0,
-        terminalKind: 'turn-failed',
-        exactTerminalDiagnostic: 'Overloaded after tool call',
+        agentSessionRetries: 1,
+        terminalKind: 'turn-complete',
+        absentDiagnostic: 'Overloaded after tool call',
         rawAgentSessionText: 'must-not-replay.txt',
       },
     },
@@ -2100,7 +2096,7 @@ function recoveredScenarios(): readonly Scenario[] {
         reports: 2,
         accountIds: ['primary', 'backup'],
         switchCalls: 2,
-        switchEffects: 2,
+        switchEffects: 1,
         refreshReads: 0,
         quotaBackoffs: 0,
         agentSessionRetries: 0,
@@ -2109,27 +2105,26 @@ function recoveredScenarios(): readonly Scenario[] {
       },
     },
     {
-      id: 'stale-account-exhaustion-reacquires',
+      id: 'stale-account-exhaustion-without-alternate-account',
       providerId: 'anthropic',
       retryEnabled: false,
       staleCredentialBeforeFirstReport: true,
       responses: [
         () => jsonError(429, 'insufficient_quota', 'quota exceeded'),
-        (model) => anthropicSuccess(model.id, 'fresh revision success'),
       ],
       expected: {
-        attempts: 2,
+        attempts: 1,
         lookups: 2,
         reports: 1,
-        accountIds: ['primary', 'primary'],
+        accountIds: ['primary'],
+        lookupAccountIds: ['primary', 'primary'],
         materializedAccountIds: ['primary', 'primary'],
         switchEffects: 0,
         refreshReads: 0,
         quotaBackoffs: 0,
         agentSessionRetries: 0,
-        terminalKind: 'turn-complete',
-        visibleText: 'fresh revision success',
-        absentDiagnostic: 'quota exceeded',
+        terminalKind: 'turn-failed',
+        exactTerminalDiagnostic: 'quota exceeded',
       },
     },
     {
@@ -2273,7 +2268,7 @@ function recoveredScenarios(): readonly Scenario[] {
     {
       id: 'unretained-terminal-prose',
       providerId: 'anthropic',
-      retryEnabled: true,
+      retryEnabled: false,
       responses: [
         () => jsonError(
           418,

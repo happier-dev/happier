@@ -606,7 +606,6 @@ describe('Pi request-auth strict spawned real-owner composition', () => {
           'PATH',
           'PI_CODING_AGENT_DIR',
           PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-          'HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION',
           'XDG_CONFIG_HOME',
         ],
         environment: {
@@ -1337,7 +1336,6 @@ describe('Pi request-auth strict spawned real-owner composition', () => {
           'PI_CODING_AGENT_DIR',
           PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
           'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON',
-          'HAPPIER_PI_REQUEST_AUTH_PRODUCER_VERSION',
           'XDG_CONFIG_HOME',
         ],
         environment: { PATH: '' },

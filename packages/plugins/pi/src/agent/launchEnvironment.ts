@@ -4,7 +4,6 @@ import { PI_NATIVE_PROVIDER_AUTH_ENV_KEYS } from './auth/nativeProviderAuthEnv.g
 import { PI_THINKING_LEVEL_ENV } from '../protocol/thinking.js';
 import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-  PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
 } from './auth/services/requestAuth/index.js';
 import { resolveSessionFileStoreLaunchEnvironment } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from './sessionFileStoreDescriptor.js';
@@ -29,7 +28,6 @@ const PI_INTERNAL_LAUNCH_ENV_KEYS = Object.freeze([
   PI_THINKING_LEVEL_ENV,
   'PI_OFFLINE',
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-  PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
   'NODE_ENV',
   'DEBUG',
   'CI',

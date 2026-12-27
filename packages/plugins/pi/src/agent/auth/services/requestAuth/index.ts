@@ -7,7 +7,6 @@ export {
 } from './assets.js';
 export {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-  PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
   readPiRequestAuthMaterialization,
   type PiRequestAuthMaterialization,
 } from './env.js';
