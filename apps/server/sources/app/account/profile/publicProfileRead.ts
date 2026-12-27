@@ -173,6 +173,7 @@ async function resolvePublicProfileInTx(tx: Tx, handle: string, env: NodeJS.Proc
 
 /** The creator's live listings through the Store's own card projection: its byline, adoption counts and selected cover. */
 async function readStorePublishedInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, pageUrl: string): Promise<PublicProfileStorePublished> {
+    if (!isServerFeatureEnabledForRequest('communityIndex', env)) return { items: [] };
     const cards = await readLiveListingCards(tx, { publisherAccountId: accountId });
     const isCloudIndex = isHappierCloudDeployment(env);
     // Covers are served by this Home beside the page: resolved against the page's base, as its fonts are.

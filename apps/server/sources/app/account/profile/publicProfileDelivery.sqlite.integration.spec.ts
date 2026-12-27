@@ -350,6 +350,13 @@ describe('anonymous public-profile delivery', () => {
                     size: 'wide',
                     frameStyle: 'card',
                     presentation: { kind: 'store_published', widgetId: 'store_published', inputs: {} },
+                }, {
+                    kind: 'widget',
+                    id: 'activity',
+                    title: 'Account Activity',
+                    size: 'wide',
+                    frameStyle: 'card',
+                    presentation: { kind: 'usage', widgetId: 'usage_period_summary', inputs: {} },
                 }],
             },
         });
@@ -417,6 +424,28 @@ describe('anonymous public-profile delivery', () => {
 
             const unchanged = await app.inject({ method: 'GET', url: '/@store_owner', headers: { 'if-none-match': etag1 } });
             expect(unchanged.statusCode).toBe(304);
+
+            process.env.HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED = 'false';
+            expect((await app.inject(coverPath)).statusCode).toBe(404);
+            const disabled = await app.inject({ method: 'GET', url: '/@store_owner', headers: { 'if-none-match': etag1 } });
+            expect(disabled.statusCode).toBe(200);
+            expect(disabled.body).not.toContain('Triage Bot Workflow');
+            expect(disabled.body).not.toContain(coverSrc);
+            expect(disabled.body).toContain('Account Activity');
+            const disabledOwner = PublicProfileOwnerReadV1Schema.parse(
+                (await app.inject({ url: '/v1/account/public-profile', headers })).json(),
+            );
+            expect(disabledOwner.storePublished).toEqual([]);
+
+            process.env.HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED = 'true';
+            const restored = await app.inject({ method: 'GET', url: '/@store_owner',
+                headers: { 'if-none-match': String(disabled.headers.etag) } });
+            expect(restored.statusCode).toBe(200);
+            expect(restored.body).toContain('Triage Bot Workflow');
+            expect(restored.body).toContain(coverSrc);
+            expect(restored.body).toContain('Account Activity');
+            expect(restored.body).not.toContain('Restricted Listing');
+            expect((await app.inject(coverPath)).statusCode).toBe(200);
 
             await db.communityIndexListing.update({
                 where: { slug: listingSlug },
