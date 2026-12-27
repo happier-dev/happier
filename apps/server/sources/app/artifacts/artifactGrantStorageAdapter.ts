@@ -20,7 +20,7 @@ import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactCl
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
 import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
-import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, readArtifactSharedFolderPathsInTx, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
+import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, readArtifactSharedFolderPathsInTx, withoutRefusedFolderGrants, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
 
 export function artifactAccessFactsSelect(actorAccountId?: string | readonly string[]) {
@@ -236,10 +236,8 @@ export function resolveArtifactProvenanceRecipientAccountIdsFromFacts(
 function withoutRefusedArtifactGrants(row: ArtifactAccessFacts): ArtifactAccessFacts {
     const refused = row.teamCredentialsRefused;
     if (!refused) return row;
-    const openFolder = (folder: ArtifactSharedFolderPath[number]) => ({ ...folder, grants: withoutRefusedTeamGrants(folder.grants, refused) });
-    const [folder, ...ancestors] = row.folderPath ?? [];
     return { ...row, grants: withoutRefusedTeamGrants(row.grants, refused),
-        ...(folder ? { folderPath: [openFolder(folder), ...ancestors.map(openFolder)] } : {}) };
+        ...(row.folderPath ? { folderPath: withoutRefusedFolderGrants(row.folderPath, refused) } : {}) };
 }
 
 /** One owner decision for every Artifact reader; generic resource grants remain content-only. */

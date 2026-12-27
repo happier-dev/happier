@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readAutomationActionIndex } from "./automationSharedWorkflowSummaries";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Socket } from "socket.io";
 
 import { automationRoutes } from "@/app/api/routes/automations/automationRoutes";
 import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
@@ -37,6 +38,7 @@ import { migrateArtifactAccountEncryptionInTx } from '@/app/artifacts/artifactWr
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { resolveAutomationActionReachInTx } from './automationActionReachAdmission';
 import { listWorkflowRuns } from '@/app/workflows/workflowRunService';
+import { eventRouter, type ClientConnection, type UpdatePayload } from '@/app/events/eventRouter';
 
 describe("Action occurrence admission through the real router", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -62,6 +64,10 @@ describe("Action occurrence admission through the real router", () => {
                 directory: '/tmp/shared-check', prompt: 'Check' })) } });
         const app = createAuthenticatedTestApp();
         automationRoutes(app);
+        const pushed = new Map<string, UpdatePayload['body'][]>([[owner.id, []], [reader.id, []]]);
+        const connections = [...pushed].map(([userId, bodies]): ClientConnection => ({ connectionType: 'user-scoped', userId,
+            socket: { emit(event: string, payload: UpdatePayload) { if (event === 'update') bodies.push(payload.body); } } as unknown as Socket }));
+        for (const connection of connections) eventRouter.addConnection(connection.userId, connection);
         try {
             const triggerId = randomUUID();
             const written = await app.inject({ method: 'POST', url: `/v3/automations/${automationId}/triggers`,
@@ -75,7 +81,16 @@ describe("Action occurrence admission through the real router", () => {
             const index = await app.inject({ method: 'GET', url: '/v1/automations/actions/index', headers: { 'x-test-user-id': reader.id } });
             expect(index.json()).toMatchObject({ rows: [{ triggerId, sharedDefinitionEnvelope: { t: 'plain',
                 v: { definition: { filter: { v: 1, all: [{ field: '/input/reason', op: 'eq', value: 'archive' }] } } } } }] });
-        } finally { await app.close(); }
+            // The open connection tells a reader what changed. The check's content is read with their own request.
+            const pushedRow = (accountId: string) => pushed.get(accountId)!.flatMap(body =>
+                body.t === 'automation-upsert' ? body.actionIndex?.rows ?? [] : []).find(row => row.triggerId === triggerId);
+            expect(pushedRow(reader.id)).toMatchObject({ automationId, workflowId, reachesOthers: true });
+            expect(pushedRow(reader.id)).not.toHaveProperty('sharedDefinitionEnvelope');
+            expect(pushedRow(owner.id)).toHaveProperty('sharedDefinitionEnvelope');
+        } finally {
+            for (const connection of connections) eventRouter.removeConnection(connection.userId, connection);
+            await app.close();
+        }
     });
 
     it('rejects an Action write prepared before Workflow key rotation and admits a freshly prepared write', async () => {

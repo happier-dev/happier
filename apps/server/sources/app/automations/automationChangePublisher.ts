@@ -136,6 +136,15 @@ export async function markAutomationRunSummariesChangedTx(tx: Tx, params: Readon
     );
 }
 
+/** A connection stays open longer than one request, so it carries no content of another Account's check. Reading that asks for the Team's sign-in. */
+function withoutSharedDefinitions(change: ActionAutomationIndexChangeV1, accountId: string): ActionAutomationIndexChangeV1 {
+    return { ...change, rows: change.rows.map(row => {
+        if (row.ownerAccountId === accountId || !('sharedDefinitionEnvelope' in row)) return row;
+        const { sharedDefinitionEnvelope: _content, ...reference } = row;
+        return reference;
+    }) };
+}
+
 export function emitAutomationUpsert(params: {
     accountId: string;
     automation: Pick<AutomationListItem, "id" | "templateVersion" | "enabled" | "updatedAt">;
@@ -153,7 +162,7 @@ export function emitAutomationUpsert(params: {
                 version: params.automation.templateVersion,
                 enabled: params.automation.enabled,
                 updatedAt: params.automation.updatedAt.getTime(),
-                ...(params.actionIndex ? { actionIndex: params.actionIndex } : {}),
+                ...(params.actionIndex ? { actionIndex: withoutSharedDefinitions(params.actionIndex, params.accountId) } : {}),
             },
             createdAt: Date.now(),
         },

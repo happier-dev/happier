@@ -2,7 +2,7 @@ import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from 
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
-import { projectResourceGrantRows, resourceGrantReceivedIdsSql, resolveResourceGrantAccessFromFacts,
+import { projectResourceGrantRows, resourceGrantReceivedIdsSql, resolveResourceGrantAccessFromFacts, withoutRefusedTeamGrants,
     type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
 import { artifactFolderKindSqlPredicate } from './artifactFolderKindPolicy';
@@ -77,6 +77,13 @@ export function artifactFolderInheritedGrants(path: readonly ArtifactSharedFolde
         teamGrants: grants.teamGrants.map(withCap),
         groupGrants: grants.groupGrants.map(withCap),
     };
+}
+
+/** The caller's own view of a folder and its parents: a Team that refuses their credential opens none of them. */
+export function withoutRefusedFolderGrants(path: ArtifactSharedFolderPath, refused: Pick<ReadonlyMap<string, unknown>, 'has'>): ArtifactSharedFolderPath {
+    const open = (folder: ArtifactSharedFolderFactsRow) => ({ ...folder, grants: withoutRefusedTeamGrants(folder.grants, refused) });
+    const [folder, ...ancestors] = path;
+    return [open(folder), ...ancestors.map(open)];
 }
 
 export function artifactSharedFolderGrantFacts(path: ArtifactSharedFolderPath): ResourceGrantAccessFacts {

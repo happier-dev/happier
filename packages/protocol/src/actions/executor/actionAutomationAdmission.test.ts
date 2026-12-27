@@ -675,13 +675,13 @@ it('keeps Action selection work proportional to matching subjects across many un
     }));
     rows.push(instrumentUnrelatedRow({
       automationId: `shared-machine-${index}`, triggerId: `shared-machine-trig-${index}`, triggerRevision: 1,
-      workflowId: 'shared-wf-1', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true,
+      workflowId: 'shared-wf-1', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true, sharedDefinitionEnvelope: { t: 'plain' as const, v: null },
       actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse',
       subjectKind: unrelatedMachine.kind, subjectKey: automationSubjectKeyV1(unrelatedMachine, 'shared-wf-1'),
     }));
     rows.push(instrumentUnrelatedRow({
       automationId: `shared-env-${index}`, triggerId: `shared-env-trig-${index}`, triggerRevision: 1,
-      workflowId: 'shared-wf-env', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true,
+      workflowId: 'shared-wf-env', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true, sharedDefinitionEnvelope: { t: 'plain' as const, v: null },
       actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse',
       subjectKind: unrelatedEnv.kind, subjectKey: automationSubjectKeyV1(unrelatedEnv, 'shared-wf-env'),
     }));
@@ -700,7 +700,7 @@ it('keeps Action selection work proportional to matching subjects across many un
   };
   const sharedMatch = {
     automationId: 'shared-match', triggerId: 'shared-match-trig', triggerRevision: 1,
-    workflowId: 'shared-wf-1', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true,
+    workflowId: 'shared-wf-1', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true, sharedDefinitionEnvelope: { t: 'plain' as const, v: null },
     actionIds: [actionId], phase: 'before' as const, mode: 'wait' as const, onFailure: 'refuse' as const,
     subjectKind: targetSubject.kind, subjectKey: automationSubjectKeyV1(targetSubject, 'shared-wf-1'),
   };
@@ -749,6 +749,35 @@ it('answers whether a Before trigger applies to an Action until the trigger is t
   expect(await port.hasBeforeActions(['session.stop'])).toBe(false);
   port.apply({ automationId: 'own', rows: [] });
   expect(await port.hasBeforeActions([actionId])).toBe(false);
+});
+
+it.each(['apply', 'subscription'] as const)('reads the content of a shared check itself when a push (%s) only names the change', async route => {
+  const actionId = 'notifications.notify_me';
+  const subject = { kind: 'machine' as const, serverId: 'home', machineId: 'subject-machine' };
+  const row = { automationId: 'shared', triggerId: 'trigger', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+    ownerAccountId: 'author', actionIds: [actionId], phase: 'after' as const, reachesOthers: true, subjectKind: subject.kind,
+    subjectKey: automationSubjectKeyV1(subject, 'workflow') };
+  const content = (value: string) => ({ t: 'plain' as const, v: value });
+  const selections: unknown[] = [];
+  let push: ((change: { automationId: string; rows: readonly (typeof row)[] }) => void) | undefined;
+  const port = createActionAutomationPortV1({
+    accountId: 'actor',
+    seed: async () => ({ v: 1, rows: [{ ...row, sharedDefinitionEnvelope: content('first') }] }),
+    refresh: async selection => {
+      selections.push(selection);
+      return { v: 1, rows: [{ ...row, triggerRevision: 2, sharedDefinitionEnvelope: content('second') }] };
+    },
+    subscribe: apply => { push = apply; return () => {}; },
+    settle: async () => {},
+  });
+  const read = async () => (await port.select({ actionId, input: {}, context: { defaultSessionMachineId: 'machine' },
+    subjects: [{ role: 'context' as const, subject }] })).after;
+  expect(await read()).toMatchObject([{ triggerRevision: 1, sharedDefinitionEnvelope: content('first') }]);
+
+  (route === 'apply' ? port.apply : push!)({ automationId: 'shared', rows: [{ ...row, triggerRevision: 2 }] });
+  expect(await read()).toMatchObject([{ triggerRevision: 2, sharedDefinitionEnvelope: content('second') }]);
+  await read();
+  expect(selections).toEqual([{ automationIds: ['shared'], workflowDefinitionIds: [] }]);
 });
 
 it('keeps selected refresh work proportional to matching automations and affected Account only', async () => {

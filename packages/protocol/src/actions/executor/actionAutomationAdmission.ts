@@ -445,6 +445,14 @@ export function createActionAutomationPortV1(options: Readonly<{
       if ('actionIds' in row) indexTriggerRow(row);
     }
   };
+  const applyPushed = (change: ActionAutomationIndexChangeV1) => {
+    // A Home's push leaves out the content of somebody else's check. The next admission reads it with its own credential.
+    const withoutContent = change.rows.some(row => 'actionIds' in row && row.ownerAccountId !== options.accountId
+      && row.reachesOthers === true && row.sharedDefinitionEnvelope === undefined);
+    if (!withoutContent && (state === 'unloaded' || state === 'loading')) changedWhileSeeding.add(change.automationId);
+    apply(change);
+    if (withoutContent) invalidate({ automationIds: [change.automationId], workflowDefinitionIds: [] });
+  };
   let unsubscribe: (() => void) | undefined;
   const readRows = async (
     read: () => Promise<unknown>,
@@ -490,10 +498,7 @@ export function createActionAutomationPortV1(options: Readonly<{
     } finally { changedWhileSeeding.clear(); }
   };
   const load = () => loading ??= readRows(async () => {
-    unsubscribe ??= options.subscribe?.(change => {
-      if (state === 'unloaded' || state === 'loading') changedWhileSeeding.add(change.automationId);
-      apply(change);
-    }, invalidate);
+    unsubscribe ??= options.subscribe?.(applyPushed, invalidate);
     return await options.seed();
   }, undefined, true);
   const resetIndex = () => {
@@ -689,7 +694,7 @@ export function createActionAutomationPortV1(options: Readonly<{
     async settle(args) { if (args.selection.after.length > 0) return await options.settle(args); },
     ...(options.start ? { start: options.start } : {}),
     ...(options.allowConsent ? { allowConsent: options.allowConsent } : {}),
-    apply(change) { if (state === 'unloaded' || state === 'loading') changedWhileSeeding.add(change.automationId); apply(change); },
+    apply: applyPushed,
     async refreshChanges(changes) {
       const refresh = options.refresh;
       if (!refresh || state === 'unloaded' || state === 'unavailable' || state === 'ready' && loading === undefined) return;

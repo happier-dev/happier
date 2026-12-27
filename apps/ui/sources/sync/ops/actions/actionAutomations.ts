@@ -127,7 +127,7 @@ export async function readOwnSessionStartRulesInContext(account: LazyActionAccou
   return own.length === 0 ? [] : await createUiWorkflowAction({ account }).openOwnActionTriggers(own);
 }
 
-/** Existing synced structural upserts are sufficient; no fetch is made for a push. */
+/** Existing synced structural upserts are sufficient; only the content of somebody else's check is read at the next Action. */
 export function applyUiActionAutomationUpdateV1(input: Readonly<{
   serverId: string; accountId: string; body: unknown;
 }>): void {
