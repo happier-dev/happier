@@ -4,6 +4,7 @@ import { createActionExecutorBoundaryFixture } from '../../../tests/src/testkit/
 import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from './executeConfigurationActionV1.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1, reorderConnectedServicePoolMembersV1 } from './configurationActionsV1.js';
 import { buildAgentDefaultChoices } from './agentDefaultChoices.js';
+import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '../account/settings/connectedServicesSettings.js';
 import { accountSettingsParse } from '../account/settings/accountSettings.js';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupRefSchema } from './qualifiedConnectedAccountsV4.js';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
@@ -29,11 +30,13 @@ const target = { kind: 'group' as const, service, groupId: 'work' };
 
 function purposeCatalogBoundary() {
     let value: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [] };
-    return { get value() { return value; },
+    let revision = 0;
+    return { get value() { return value; }, get revision() { return revision; },
         async mutatePurposeBindings(mutate: Parameters<ConnectedServiceConfigurationActionHostV1['mutatePurposeBindings']>[0]) {
             const next = mutate(value);
             if (!next) return;
             value = next.purposeBindings;
+            revision++;
         },
     };
 }
@@ -1240,6 +1243,77 @@ describe('connected-service configuration Action owner', () => {
                 .toMatchObject({ ok: false, errorCode });
         }
     });
+    const personalAccount = { service, accountId: 'personal' };
+    const workAccount = { service, accountId: 'work' };
+    const personalPool = { service, groupId: 'personal' };
+    const workPool = { service, groupId: 'work' };
+
+    it.each([
+        { name: 'another account', work: { account: workAccount }, personal: { account: personalAccount },
+            expected: { source: 'connected', selection: 'profile', profileId: 'work' } },
+        { name: 'another pool', work: { group: workPool }, personal: { group: personalPool },
+            expected: { source: 'connected', selection: 'group', groupId: 'work' } },
+        { name: 'an account with the same ID as the pool', work: { group: workPool }, personal: { account: workAccount },
+            expected: { source: 'connected', selection: 'group', groupId: 'work' } },
+    ])('keeps the next launch selection when clearing $name', async ({ work, personal, expected }) => {
+        const catalog = purposeCatalogBoundary();
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request() { throw new Error('unexpected_network'); },
+            mutatePurposeBindings: catalog.mutatePurposeBindings,
+            async resolveAgent() { return agent; },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        }));
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const launchSelection = () => Object.values(projectAgentConnectedAccountPurposeDefaultsToSessionBindings(
+            resolveAgentConnectedAccountPurposeDefaults({ purposeBindings: catalog.value, consumer: agent.identity, declarations: agent.connectedAccounts }),
+        )?.bindingsByServiceId ?? {});
+        expect(await executor.execute('account' in work ? 'connectedServices.accounts.default.set' : 'connectedServices.pools.default.set',
+            { ...work, agentId: agent.agentId, makeDefault: true }, context)).toMatchObject({ ok: true });
+        expect(launchSelection()).toEqual([expected]);
+        const revisionBeforeClear = catalog.revision;
+        expect(await executor.execute('account' in personal ? 'connectedServices.accounts.default.set' : 'connectedServices.pools.default.set',
+            { ...personal, agentId: agent.agentId, makeDefault: false }, context)).toMatchObject({ ok: true });
+        expect(launchSelection()).toEqual([expected]);
+        expect(catalog.revision).toBe(revisionBeforeClear);
+    });
+
+    it('clears only the matching personal target among Agent purposes', async () => {
+        const catalog = purposeCatalogBoundary();
+        const mixedAgent = { ...agent, connectedAccounts: [...agent.connectedAccounts, { purpose: 'review', service }] };
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request() { throw new Error('unexpected_network'); },
+            mutatePurposeBindings: catalog.mutatePurposeBindings,
+            async resolveAgent() { return mixedAgent; },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        }));
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const defaults = () => resolveAgentConnectedAccountPurposeDefaults({
+            purposeBindings: catalog.value, consumer: mixedAgent.identity, declarations: mixedAgent.connectedAccounts,
+        });
+        expect(await executor.execute('connectedServices.pools.default.set',
+            { group: workPool, agentId: mixedAgent.agentId, makeDefault: true }, context)).toMatchObject({ ok: true });
+        expect(await executor.execute('connectedServices.accounts.purposeDefault.set', {
+            service, agentId: mixedAgent.agentId, purpose: 'review',
+            selection: { source: 'connected', selection: 'profile', profileId: personalAccount.accountId },
+        }, context)).toMatchObject({ ok: true });
+        expect(defaults().map(({ target }) => target)).toEqual([
+            { kind: 'group', ...workPool }, { kind: 'account', account: personalAccount },
+        ]);
+        expect(await executor.execute('connectedServices.accounts.default.set',
+            { account: personalAccount, agentId: mixedAgent.agentId, makeDefault: false }, context)).toMatchObject({ ok: true });
+        expect(defaults().map(({ target }) => target)).toEqual([{ kind: 'group', ...workPool }, null]);
+        expect(Object.values(projectAgentConnectedAccountPurposeDefaultsToSessionBindings(defaults())?.bindingsByServiceId ?? {}))
+            .toEqual([{ source: 'connected', selection: 'group', groupId: workPool.groupId }]);
+    });
+
     it('sets account defaults and applies pool CRUD and member edits through the existing fenced endpoints', async () => {
         let settings: Record<string, unknown> = { other: 'retained' };
         const catalog = purposeCatalogBoundary();

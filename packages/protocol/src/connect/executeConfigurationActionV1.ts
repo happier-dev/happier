@@ -799,7 +799,7 @@ export async function executeConnectedServiceConfigurationActionV1(
           purposeBindings, target: 'account' in args ? { kind: 'account', account: args.account } : { kind: 'group', ...args.group } });
         if (!written) throw Object.assign(new Error('agent_connected_service_unavailable'), { code: 'agent_connected_service_unavailable' });
         const { connectedAccountPurposeBindingsV1 } = written;
-        return { purposeBindings: connectedAccountPurposeBindingsV1 };
+        return connectedAccountPurposeBindingsV1 === purposeBindings ? null : { purposeBindings: connectedAccountPurposeBindingsV1 };
       });
       // Only this content-free acknowledgement survives caller retirement.
       // Private reads and group-response projections retain their currentness checks.

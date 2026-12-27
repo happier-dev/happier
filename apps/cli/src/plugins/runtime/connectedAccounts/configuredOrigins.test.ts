@@ -30,9 +30,16 @@ describe('connected-account endpoint routing projection', () => {
             .toEqual([{ origin: new URL(base).origin, base }]);
     });
     it.each([
+        'https://DEV.azure.test/tfs/DefaultCollection',
+        'https://dev.azure.test:443/tfs/DefaultCollection',
+    ])('preserves the path while normalizing the authority of %s', endpoint => {
+        expect(projectConnectedAccountConfiguredEndpoints({ configuration: configuration('connectedAccountBase'), values: { endpoint } }))
+            .toEqual([{ origin: 'https://dev.azure.test', base: 'https://dev.azure.test/tfs/DefaultCollection' }]);
+    });
+    it.each([
         'https://user:secret@dev.azure.test/acme', 'ftp://dev.azure.test/acme',
         'https://dev.azure.test/acme?project=secret', 'https://dev.azure.test/acme#fragment',
-        'https://dev.azure.test/acme/../elsewhere', 'https://DEV.azure.test/acme', 'dev.azure.test/acme',
+        'https://dev.azure.test/acme/../elsewhere', 'dev.azure.test/acme',
     ])('rejects malformed configured routing data (%s)', endpoint => {
         expect(() => projectConnectedAccountConfiguredEndpoints({ configuration: configuration('connectedAccountBase'), values: { endpoint } })).toThrow();
     });
