@@ -723,7 +723,7 @@ describe('private provision broker arm route', () => {
                     expect(holdAtCreate).toMatchObject({ status: 'reserved', resourceTier: 'large_4vcpu_8gb', expiresAt: held?.expiresAt });
                     const provisionRequest = { ...request, leaseExpiresAt: held?.expiresAt.getTime() };
                     const allocation = await store.readOperation(operationId);
-                    expect(allocation?.expiresAt).toBe(provisionRequest.leaseExpiresAt);
+                    expect(allocation?.expiresAt).toBe(scheduledFor + arm.maxLeaseSeconds * 1_000);
                     expect(homeRequests[0]).toEqual(provisionRequest);
                     if (homeLapse) {
                         expect(errors).toEqual([]);

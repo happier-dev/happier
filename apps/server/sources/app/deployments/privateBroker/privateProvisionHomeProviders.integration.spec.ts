@@ -143,6 +143,9 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
     const errors: unknown[] = [];
     const row = () => db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    const askBrokerToProvision = (scheduledFor: number, leaseExpiresAt: number) => ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({
+        v: 1, operation: 'managed.provision', brokerId, armId: arm.armId, scheduledFor, provider: 'first', leaseExpiresAt,
+    }));
     return {
         web, vendor, brokerEnv, managedId, row, transport, automation: { accountId, automationId },
         async restartBroker() {
@@ -187,8 +190,8 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
             expect(response.statusCode, response.body).toBe(200);
         },
         /** A Home that asks for a computer of any due time. */
-        askBrokerAt: async (scheduledFor: number, leaseExpiresAt: number) => (await ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({ v: 1,
-            operation: 'managed.provision', brokerId, armId: arm.armId, scheduledFor, provider: 'first', leaseExpiresAt }))).statusCode,
+        askBrokerToProvision,
+        askBrokerAt: async (scheduledFor: number, leaseExpiresAt: number) => (await askBrokerToProvision(scheduledFor, leaseExpiresAt)).statusCode,
         managedIdAt: (scheduledFor: number) => derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).managedId,
         /** A Home that asks for another entry than the one the Broker recorded. */
         askBrokerFor: async (provider: string) => (await ask(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, JSON.stringify({ v: 1, operation: 'managed.provision',
@@ -355,6 +358,49 @@ it('makes one computer for each due time of a repeating Workflow and none for an
     for (const at of [first, first, first + everyMs]) expect(await askBrokerAt(at, leaseExpiresAt)).toBe(200);
     expect([...web.sandboxes.values()].map(({ managedId }) => managedId)).toEqual([managedIdAt(first), managedIdAt(first + everyMs)]);
     expect(web.state.created).toBe(2);
+}, 120_000);
+
+it('ends a late scheduled computer at the occurrence deadline even when its first hold runs longer', async () => {
+    const minute = 60_000;
+    const due = Date.now() - 20 * minute;
+    const maxLeaseSeconds = 40 * 60;
+    const deadline = due + maxLeaseSeconds * 1_000;
+    const { web, vendor, lease, endsAt, askBrokerToProvision, keptByBroker, start, why } = await openHomeAndBroker(
+        { home: ['first'], broker: ['first'] }, undefined, undefined, undefined, due, { maxLeaseSeconds });
+    const worker = start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running' }); }, soon);
+    await worker.stop();
+
+    const heldUntil = (await lease())!.expiresAt.getTime();
+    expect(heldUntil).toBeGreaterThan(deadline);
+    expect(await endsAt()).toBe(deadline);
+    const [stored] = await keptByBroker();
+    const callsBeforeReplay = vendor.calls.length;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(deadline);
+    try {
+        const replay = await askBrokerToProvision(due, heldUntil);
+        expect(replay.statusCode).toBe(200);
+        expect(replay.json()).toEqual(stored?.result);
+        expect(vendor.calls).toHaveLength(callsBeforeReplay);
+    } finally {
+        clock.mockRestore();
+    }
+
+    start(() => new Date(deadline));
+    await vi.waitFor(async () => {
+        expect(web.sandboxes.size, why()).toBe(0);
+        expect(await lease()).toMatchObject({ status: 'settled' });
+    }, soon);
+}, 120_000);
+
+it('makes no new computer for a valid scheduled occurrence whose signed time has elapsed', async () => {
+    const maxLeaseSeconds = 300;
+    const due = Date.now() - 2 * maxLeaseSeconds * 1_000;
+    const { vendor, askBrokerAt, keptByBroker } = await openHomeAndBroker(
+        { home: ['first'], broker: ['first'] }, undefined, undefined, undefined, due, { maxLeaseSeconds });
+    expect(await askBrokerAt(due, Date.now() + maxLeaseSeconds * 1_000)).toBe(403);
+    expect(vendor.calls).toEqual([]);
+    expect(await keptByBroker()).toEqual([]);
 }, 120_000);
 
 it('gives a computer whose Run goes on its next hours, up to the signed longest time, and says so when that ends the Run', async () => {

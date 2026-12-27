@@ -161,13 +161,14 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
          */
         async consumeProvision(input: Readonly<{
             brokerId: string; armId: string; operationId: string; scheduledFor: number; leaseExpiresAt: number; maxLeaseSeconds: number;
+            occurrenceExpiresAt?: number;
             /** The provider entry the Home named, and what the Broker's own list makes with it; null when it makes nothing new there. */
             provider: string; launch: HomeComputerLaunch | null;
         }>): Promise<Readonly<{ kind: 'admitted'; operation: PrivateProvisionOperation; nativeResult?: AcquireResultV1 }>
             | Readonly<{ kind: 'refused'; code: string }> | Readonly<{ kind: 'replay'; result: unknown }> | null> {
             const { brokerId, armId, operationId, scheduledFor, leaseExpiresAt, provider, launch } = input;
             const admittedAt = now();
-            const expiresAt = Math.min(leaseExpiresAt, admittedAt + input.maxLeaseSeconds * 1_000);
+            const expiresAt = Math.min(leaseExpiresAt, admittedAt + input.maxLeaseSeconds * 1_000, input.occurrenceExpiresAt ?? Infinity);
             if (expiresAt > admittedAt) {
                 // Only the fresh admission can record that an unavailable entry never reached a provider.
                 const refusal = launch === null ? { kind: 'rejected', code: 'provider_unavailable' } satisfies AcquireResultV1 : null;

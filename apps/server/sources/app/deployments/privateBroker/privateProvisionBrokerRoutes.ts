@@ -16,6 +16,7 @@ import {
     openPrivateProvisionBrokerArmV1,
     readPrivateProvisionBrokerArmDelegateV1,
     readPrivateProvisionBrokerArmForStartV1,
+    readPrivateProvisionLatestEndV1,
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
@@ -247,9 +248,8 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const arm = readPinnedArm(current.form.serializedArm);
         if (!arm || current.withdrawn) return reply.code(403).send(brokerUnavailable());
         // A press is the person's own signed start. Its time only names it: the device's clock may differ from this one.
-        const authorized = isPrivateBrokerDueOccurrence({ schedule: arm.trigger.schedule, startsAt: arm.startsAt }, scheduledFor, Date.now())
-            || (operation.press && await verifyPrivateProvisionBrokerPressV1(operation.press, arm, scheduledFor));
-        if (!authorized) {
+        const scheduled = isPrivateBrokerDueOccurrence({ schedule: arm.trigger.schedule, startsAt: arm.startsAt }, scheduledFor, Date.now());
+        if (!scheduled && !(operation.press && await verifyPrivateProvisionBrokerPressV1(operation.press, arm, scheduledFor))) {
             return reply.code(409).send(brokerUnavailable());
         }
         const key = keyOf(arm);
@@ -261,11 +261,13 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         // The Home only names the entry. What it stands for comes from the Broker's own list.
         const entry = compute.providers.find(item => item.entry.id === operation.provider);
         const launch = entry ? readHomeComputerLaunch(entry, arm.funding.size) : null;
+        const occurrence = { arm, scheduledFor };
         const consumed = await store.consumeProvision({ brokerId, armId, operationId, scheduledFor, launch,
-            leaseExpiresAt: operation.leaseExpiresAt, maxLeaseSeconds: arm.maxLeaseSeconds, provider: operation.provider }).catch(() => undefined);
+            leaseExpiresAt: operation.leaseExpiresAt, maxLeaseSeconds: arm.maxLeaseSeconds,
+            occurrenceExpiresAt: scheduled ? readPrivateProvisionLatestEndV1(occurrence) : undefined,
+            provider: operation.provider }).catch(() => undefined);
         if (consumed === undefined) return reply.code(503).send(brokerUncertain());
         if (!consumed) return launch ? reply.code(403).send(brokerUnavailable()) : reply.code(409).send(brokerFailure('provider_unavailable'));
-        const occurrence = { arm, scheduledFor };
         if (consumed.kind === 'replay') {
             return await verifyStoredProvisionReceipt(consumed.result, occurrence) ?? reply.code(503).send(brokerUncertain());
         }
