@@ -2,7 +2,7 @@ import {
     createDaemonDatabaseWorkerWireCodec,
     decodeLineFrames as decodeDaemonDatabaseWorkerLineFrames,
     encodeLine as encodeDaemonDatabaseWorkerLine,
-    encodeDatabaseValue as encodeDaemonDatabaseWorkerValue,
+    encodeDatabaseResultValue as encodeDaemonDatabaseWorkerValue,
     type DaemonDatabaseWorkerResultLimits,
     type WorkerRequest as DaemonDatabaseWorkerRequest,
     type WorkerResponse as DaemonDatabaseWorkerResponse,

@@ -426,6 +426,28 @@ describe('plugin daemon database owner', () => {
         }
     }, sequentialWorkerTestTimeoutMs);
 
+    it('preserves exact SQLite integers in rows and insert results', async () => {
+        const happyHomeDir = await makeHappyHome();
+        const worker = createDaemonDatabaseWorkerClient(join(happyHomeDir, 'exact-integers.sqlite'));
+        try {
+            const lease = await worker.acquire();
+            await lease.exec('CREATE TABLE records (id INTEGER PRIMARY KEY, score REAL NOT NULL)');
+            expect(await lease.run('INSERT INTO records VALUES (?, ?)', [1, 1.5]))
+                .toEqual({ changes: 1, lastInsertRowId: 1 });
+            const largeId = 9_007_199_254_740_993n;
+            await expect.soft(lease.run('INSERT INTO records VALUES (?, ?)', [largeId, 2.5]))
+                .resolves.toEqual({ changes: 1, lastInsertRowId: largeId });
+            await expect.soft(lease.get('SELECT id, score FROM records WHERE id = ?', [largeId]))
+                .resolves.toEqual({ id: largeId, score: 2.5 });
+            await expect(lease.all('SELECT id, score FROM records ORDER BY id', [],
+                { resultLimits: { maximumResultRows: 100, maximumResultBytes: 1024 } }))
+                .resolves.toEqual([{ id: 1, score: 1.5 }, { id: largeId, score: 2.5 }]);
+        } finally {
+            await worker.close();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    });
+
     it('stops at row and encoded-byte result overages before evaluating later SQLite rows', async () => {
         const happyHomeDir = await makeHappyHome();
         const worker = createDaemonDatabaseWorkerClient(join(happyHomeDir, 'bounded-results.sqlite'));

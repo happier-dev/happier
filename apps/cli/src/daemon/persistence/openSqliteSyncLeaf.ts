@@ -60,6 +60,9 @@ export function openSqliteDatabaseSyncLeaf(
         close: () => native.close(),
         prepare(sql, prepareOptions) {
             const statement = native.prepare(sql);
+            // The worker projects safe integers back to numbers after SQLite has read them exactly.
+            if (isBunRuntime) statement.safeIntegers!(true);
+            else statement.setReadBigInts!(true);
             const nodeNamedParameters = isBunRuntime ? undefined : prepareOptions?.namedParameters;
             if (nodeNamedParameters) statement.setAllowBareNamedParameters!(false);
             const bind = (params: readonly unknown[]) => {
@@ -82,15 +85,10 @@ export function openSqliteDatabaseSyncLeaf(
                     ? statement.columnNames!.map((name, index) => ({ name, type: statement.declaredTypes![index] ?? null }))
                     : statement.columns!().map(({ name, type }) => ({ name, type })),
                 values(...params) {
-                    if (isBunRuntime) {
-                        statement.safeIntegers!(true);
-                        try { return statement.values!(...params); }
-                        finally { statement.safeIntegers!(false); }
-                    }
-                    statement.setReadBigInts!(true);
+                    if (isBunRuntime) return statement.values!(...params);
                     statement.setReturnArrays!(true);
                     try { return statement.all(...bind(params)) as unknown[][]; }
-                    finally { statement.setReadBigInts!(false); statement.setReturnArrays!(false); }
+                    finally { statement.setReturnArrays!(false); }
                 },
             };
         },

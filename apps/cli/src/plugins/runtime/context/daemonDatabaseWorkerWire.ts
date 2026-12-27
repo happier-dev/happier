@@ -56,6 +56,14 @@ export function encodeDatabaseValue(value: DaemonDatabaseValue): WireDatabaseVal
     return { type: 'bytes', base64: Buffer.from(value).toString('base64') };
 }
 
+export function encodeDatabaseResultValue(value: DaemonDatabaseValue): WireDatabaseValue {
+    if (typeof value === 'bigint') {
+        const numeric = Number(value);
+        if (Number.isSafeInteger(numeric)) return numeric;
+    }
+    return encodeDatabaseValue(value);
+}
+
 export function createDaemonDatabaseWorkerWireCodec<TError extends Error>(
     createError: (code: string, message: string) => TError,
 ) {
@@ -94,7 +102,7 @@ export function createDaemonDatabaseWorkerWireCodec<TError extends Error>(
         }
         const row: Record<string, WireDatabaseValue> = Object.create(null);
         for (const [key, field] of Object.entries(value)) {
-            row[key] = encodeDatabaseValue(assertDatabaseValue(field));
+            row[key] = encodeDatabaseResultValue(assertDatabaseValue(field));
         }
         return row;
     };
