@@ -149,7 +149,7 @@ describe('native email/password failure copy', () => {
 
     it('reports the local credential save failure after password sign-in', () => {
         expect(describeEmailPasswordFailure(new Error('Failed to save credentials')))
-            .toEqual({ field: 'form', messageKey: 'accountServiceOAuth.errors.storage.title' });
+            .toEqual({ field: 'form', messageKey: 'settingsAccount.accountServiceOAuth.errors.storage.title' });
     });
 
     it('keeps Action approval and credential-race failures typed for recovery', () => {

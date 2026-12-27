@@ -226,7 +226,7 @@ export function describeEmailPasswordFailure(
         return { field: context.credentialField ?? 'password', messageKey: 'settingsAccount.nativePassword.signInFailed' };
     }
     if (error instanceof Error && error.message === 'Failed to save credentials') {
-        return { field: 'form', messageKey: 'accountServiceOAuth.errors.storage.title' };
+        return { field: 'form', messageKey: 'settingsAccount.accountServiceOAuth.errors.storage.title' };
     }
     // Only the transport's typed settlement establishes an unknown outcome.
     if (status === null && !(error instanceof HappyError)) {
