@@ -61,6 +61,8 @@ export function HomeChannelAppProgress(props: Readonly<{
       tone="warning"
       title={t('plugins.channels.surface.homeAppFailedTitle', '{provider} isn’t connected yet', values)}
       description={reason}
+      action={progress.retry ? <Button testID="channels-home-app-retry" variant="secondary"
+        title={t('plugins.channels.surface.tryAgain', 'Try again')} onPress={progress.retry} /> : undefined}
     />
   );
 }

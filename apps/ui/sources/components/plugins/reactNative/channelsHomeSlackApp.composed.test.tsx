@@ -268,6 +268,34 @@ describe('connecting Slack with the app this Home runs', () => {
         expect(creations[1]).toMatchObject({ credentialRef: ACCOUNT, installationAuthorizationRef: APPROVAL });
     });
 
+    it.each(['Home', 'computer'] as const)('finishes the same Slack approval after a temporary %s failure', async failure => {
+        answerFeatures([SLACK]);
+        const complete = '/v1/plugins/webhooks/slack/complete';
+        const completed = { body: { botToken: 'token-value', installationAuthorizationRef: APPROVAL } };
+        home.answer(serverId, complete, failure === 'Home' ? { status: 503, body: { error: 'request_failed' } } : completed);
+        home.answer(serverId, 'GET /v2/connect/connected-account-attempt-transactions/attempt', { body: {
+            kind: 'manual', revision: 1, content: { t: 'plain', v: {} }, expiresAtMs: Date.now() + 60_000,
+            scope: { machineId: 'computer', service: ACCOUNT.service, modeId: 'events-api-bot-token', intent: 'connect', phase: 'awaitingManual', createdAtMs: Date.now() },
+        } });
+        let online = failure !== 'computer';
+        machineRpc.mockImplementation(async ({ payload }) => {
+            if (!online) throw new Error('Computer temporarily unavailable');
+            const { command } = payload as { command: { operation: string } };
+            return command.operation === 'beginConnect' ? { status: 'awaitingManual', attemptId: 'attempt' }
+                : { status: 'connected', attemptId: 'attempt', account: ACCOUNT };
+        });
+        const { screen, selections } = await mountPage();
+        recordHomeChannelAppReturn({ pluginId: SLACK, installation: 'pending-approval' });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('channels-home-app-failed')).not.toBeNull());
+
+        online = true;
+        home.answer(serverId, complete, failure === 'Home' ? completed : { status: 409, body: { error: 'installation_conflict' } });
+        await screen.pressByTestIdAsync('channels-home-app-retry');
+        await waitForHomeGovernance(() => expect(selections).toEqual([{ credentialRef: ACCOUNT, transport: 'durablePush' }]));
+        expect(home.requestsFor(complete)).toHaveLength(failure === 'Home' ? 2 : 1);
+        expect(openExternalUrl).not.toHaveBeenCalled();
+    });
+
     it('says why it is not connected yet when the approval was refused, and keeps the own-app way', async () => {
         answerFeatures([SLACK]);
         const { screen } = await mountPage();

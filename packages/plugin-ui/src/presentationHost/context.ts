@@ -287,7 +287,7 @@ export type PluginUiHomeChannelApps = Readonly<{
     | { kind: 'idle' }
     | { kind: 'opening' | 'approving' | 'finishing'; pluginId: string }
     /** `reason` is the app's own words for a failure that isn't the provider's or the Home's. */
-    | { kind: 'failed'; pluginId: string; code: string; reason?: string }
+    | { kind: 'failed'; pluginId: string; code: string; reason?: string; retry?: () => void }
     /** Approved: all the provider's setup needs, and the approval creating a connection uses once. */
     | { kind: 'added'; pluginId: string; setupInput: Readonly<Record<string, JsonValue>>; installationAuthorizationRef: string }>;
   /** Opens the provider's approval; the person comes back to this page. */

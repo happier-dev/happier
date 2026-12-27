@@ -33,20 +33,20 @@ const PLACE_PLUGIN_IDS: readonly string[] = Object.freeze([DISCORD]);
 const WEBHOOK_CHOICE_PLUGIN_IDS: readonly string[] = Object.freeze(['happier.channel.telegram']);
 /** What Discord's own "Copy link" gives for a channel, or for a message in it. */
 const DISCORD_CHANNEL_LINK = /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/channels\/([1-9]\d*)\/([1-9]\d*)(?:\/\d*)?$/u;
+type SlackInstallation = ReturnType<typeof SlackHomeAppInstallationCompletedV1Schema.parse>;
 const IDLE: Progress = Object.freeze({ kind: 'idle' });
 const NONE: readonly string[] = Object.freeze([]);
 
-function failed(pluginId: string, cause: unknown): Progress {
+function failed(pluginId: string, cause: unknown): Extract<Progress, { kind: 'failed' }> {
     // The computer refused or couldn't be reached: the reason every Action shows.
     const reason = cause && typeof cause === 'object' && 'errorCode' in cause
         ? resolveActionExecutionFailureMessage(cause, t('common.requestFailed')) : null;
     return { kind: 'failed', pluginId, code: readHomeAppRefusalCode(cause), ...(reason ? { reason } : {}) };
 }
 
-/** The bot token becomes this person's own connected account; the app keeps no copy. */
-async function finishSlackInstallation(lifetime: ServerAccountScopeLifetime, machineId: string, pending: string) {
-    const { botToken, installationAuthorizationRef } = SlackHomeAppInstallationCompletedV1Schema.parse(
-        await postToHome(lifetime, SLACK_HOME_APP_INSTALLATION_V1.completePath, { pending }));
+/** The bot token becomes this person's own connected account. */
+async function finishSlackInstallation(lifetime: ServerAccountScopeLifetime, machineId: string,
+    { botToken, installationAuthorizationRef }: SlackInstallation) {
     const { localId, modeId, tokenFieldId } = SLACK_HOME_APP_INSTALLATION_V1.account;
     const authenticate = (command: Parameters<typeof runConnectedAccountAuthenticationAction>[0]['command']) =>
         runConnectedAccountAuthenticationAction({
@@ -86,10 +86,13 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
     const attempt = React.useRef(0);
     const returned = React.useSyncExternalStore(subscribeHomeChannelAppReturn, readHomeChannelAppReturn, readHomeChannelAppReturn);
 
-    const run = React.useCallback((pluginId: string, steps: (show: (next: Progress) => void) => Promise<void>) => {
+    const run = React.useCallback((pluginId: string, steps: (show: (next: Progress) => void) => Promise<void>, retry?: () => void) => {
         const current = ++attempt.current;
         const show = (next: Progress) => { if (attempt.current === current) setProgress(next); };
-        void steps(show).catch((cause: unknown) => show(failed(pluginId, cause)));
+        void steps(show).catch((cause: unknown) => show({
+            ...failed(pluginId, cause),
+            ...(retry ? { retry: () => { if (attempt.current === current) retry(); } } : {}),
+        }));
     }, []);
     React.useEffect(() => () => { attempt.current += 1; }, []);
 
@@ -98,12 +101,23 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
         if (!returned || (pluginId !== SLACK && pluginId !== DISCORD) || !lifetime?.isCurrent() || !machineId
             || !isHomeChannelAppReturnFor(returned, lifetime.scope)) return;
         recordHomeChannelAppReturn(null);
-        run(pluginId, async (show) => {
-            if ('error' in returned) throw homeAppRefusal(returned.error);
-            show({ kind: 'finishing', pluginId });
-            show({ kind: 'added', pluginId, ...pluginId === DISCORD ? finishDiscordInstallation(returned.installation)
-                : await finishSlackInstallation(lifetime, machineId, returned.installation) });
-        });
+        let installation: SlackInstallation | undefined;
+        const finish = () => {
+            if (!lifetime.isCurrent()) return;
+            run(pluginId, async (show) => {
+                if ('error' in returned) throw homeAppRefusal(returned.error);
+                show({ kind: 'finishing', pluginId });
+                if (pluginId === DISCORD) {
+                    show({ kind: 'added', pluginId, ...finishDiscordInstallation(returned.installation) });
+                    return;
+                }
+                // The Home issues this result once. A failed computer step resumes with these bytes.
+                installation ??= SlackHomeAppInstallationCompletedV1Schema.parse(
+                    await postToHome(lifetime, SLACK_HOME_APP_INSTALLATION_V1.completePath, { pending: returned.installation }));
+                show({ kind: 'added', pluginId, ...await finishSlackInstallation(lifetime, machineId, installation) });
+            }, pluginId === SLACK && !('error' in returned) ? finish : undefined);
+        };
+        finish();
     }, [lifetime, machineId, returned, run]);
 
     const add = React.useCallback<PluginUiHomeChannelApps['add']>((pluginId, place) => {
