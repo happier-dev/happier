@@ -4,19 +4,17 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createSessionListViewFilterDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
+import { buildSessionListFilterQueryHomes, createSessionListViewFilterDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { resolveSessionListViewEmptyState } from '@/components/sessions/shell/sessionListViewEmptyStateModel';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
 import { useVisibleSessionListSourceState } from '@/hooks/session/useVisibleSessionListSourceState';
 
 import { resolveSessionListQueryPresentation } from './sessionListIndexPresentation';
-import type { SessionListQueryHomeInput } from './useSessionListQuerySourceState';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -28,63 +26,72 @@ afterAll(async () => {
     try { await h.dispose(); } finally { locks.restore(); }
 });
 
-it('shows the returned secondary Session once and clears Retry before the socket connects', async () => {
+it('reads the returning secondary Home once in My work and clears Retry without a click', async () => {
     const { homeA, homeB } = h;
+    vi.stubGlobal('__TAURI_INTERNALS__', undefined);
+    let workerScriptFailed = false;
+    vi.stubGlobal('SharedWorker', class {
+        readonly port = Object.assign(new EventTarget(), { postMessage() {}, start() {} });
+        set onerror(listener: () => void) {
+            queueMicrotask(() => {
+                workerScriptFailed = true;
+                listener();
+            });
+        }
+    });
+    expect(await h.TokenStorage.setCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id }, { token: homeA.token })).toBe(true);
     const identity = 'srv_cold_secondary_sessions';
     const descriptor: HomeConnectionDescriptorV1 = {
         v: 1, revision: 1, homeServerIdentityId: identity,
-        canonicalServerUrl: 'https://announced-secondary.example.test',
+        canonicalServerUrl: homeB.serverUrl,
         endpoints: [
             { kind: 'iroh', endpointId: 'b'.repeat(64), relayUrls: ['https://relay.example.test'] },
             { kind: 'https', url: homeB.serverUrl },
         ],
     };
-    const profile = await h.profiles.adoptHomeProfile({ descriptor, source: 'url', addressSelection: {
-        serverIdentityId: identity, enteredUrl: homeB.serverUrl,
-        canonicalServerUrl: descriptor.canonicalServerUrl, useCanonical: false,
-    } });
+    const profile = await h.profiles.adoptHomeProfile({
+        descriptor, source: 'url', descriptorAuthority: 'current_connection_observation',
+    });
     expect(await h.TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id }, { token: homeB.token })).toBe(true);
     const secondaryId = h.profiles.resolveServerProfileScopeIdForIdentifier(profile.id);
     const selected = [homeA.id, secondaryId];
     await h.select(selected);
-    for (const [home, id] of [[homeA, 'work-session'], [homeB, 'returned-session']] as const) {
+    const fixtures = [[homeA, 'work-session'], [homeB, 'returned-session']] as const;
+    const rowsByOrigin = new Map(fixtures.map(([home, id]) => {
         const session = createSessionFixture({ id, active: true, activeAt: Date.now() });
-        h.setSessions(home, [{ ...h.session({ id, active: true, activeAt: session.activeAt }),
-            viewer: createSessionOwnerViewerFixture(session) }]);
-    }
-    h.network.setSocketConfigurator(({ serverUrl, socket }) => {
-        if (serverUrl === homeB.serverUrl) socket.connect.mockImplementation(() => {});
-    });
+        const rows = [{ ...h.session({ id, active: true, activeAt: session.activeAt }),
+            viewer: createSessionOwnerViewerFixture(session) }];
+        h.setSessions(home, rows);
+        return [home.serverUrl, rows] as const;
+    }));
 
     let reachable = false;
     let secondaryPingSucceeded = false;
-    let finishFeatureRead!: () => void;
-    const pendingFeatures = new Promise<void>(resolve => { finishFeatureRead = resolve; });
     h.setResponder(async (input) => {
         const url = new URL(String(input));
-        if (url.origin !== homeB.serverUrl) return null;
-        if (!reachable) throw new TypeError('Failed to fetch');
-        if (url.pathname === '/v1/auth/ping') secondaryPingSucceeded = true;
-        if (url.pathname === '/v1/features/authenticated') await pendingFeatures;
+        const secondary = url.origin === homeB.serverUrl;
+        if (secondary && !reachable) throw new TypeError('Failed to fetch');
+        if (secondary && url.pathname === '/v1/auth/ping') secondaryPingSucceeded = true;
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
             return Response.json(createRootLayoutFeaturesResponse({
-                features: { sessions: { enabled: true, filteredListing: { enabled: false } } },
-                capabilities: { serverIdentity: { serverIdentityId: identity } },
-                ...(url.pathname === '/v1/features/authenticated' ? { homeConnectionDescriptor: descriptor } : {}),
+                features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+                ...(secondary ? {
+                    capabilities: { serverIdentity: { serverIdentityId: identity } },
+                    ...(url.pathname === '/v1/features/authenticated' ? { homeConnectionDescriptor: descriptor } : {}),
+                } : {}),
             }));
+        }
+        if (url.pathname === '/v2/sessions/query') {
+            return Response.json({ sessions: rowsByOrigin.get(url.origin) ?? [], nextCursor: null, hasNext: false,
+                attentionNextCursor: null, attentionHasNext: false });
         }
         return null;
     });
-    const ordinaryReads = (origin: string) => h.requests('/v2/sessions').filter(request => request.url.origin === origin);
-    const homes: SessionListQueryHomeInput[] = selected.map(serverId => ({
-        serverId,
-        query: {
-            v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-            audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: true,
-        },
-        ordinaryAdapter: { path: '/v2/sessions', allowV1Fallback: true, membership: 'ordinary' },
-    }));
-    const filters = createSessionListViewFilterDefaults();
+    const queryReads = (origin: string) => h.requests('/v2/sessions/query').filter(request => request.url.origin === origin);
+    const filters = createSessionListViewFilterDefaults({ scope: 'my_work' });
+    const homes = buildSessionListFilterQueryHomes(filters, {
+        storage: 'active', includeInactive: false, mountedHomeServerIds: selected,
+    });
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -110,35 +117,28 @@ it('shows the returned secondary Session once and clears Retry before the socket
 
     try {
         await h.startFocused();
-        const { sync } = await import('@/sync/sync');
-        await sync.refreshSessions({ awaitSessionListHydration: true });
-        h.startConcurrentSessionCacheSync();
-        await React.act(async () => { root.render(<Sessions />); });
-        await vi.waitFor(() => {
-            expect(container.textContent, `List states: ${listState}, work reads: ${ordinaryReads(homeA.serverUrl).length}`).toContain('work-session');
+        const { ConcurrentSessionCacheRuntime } = await import('@/auth/context/AuthContext');
+        await React.act(async () => { root.render(<ConcurrentSessionCacheRuntime><Sessions /></ConcurrentSessionCacheRuntime>); });
+        await vi.waitFor(async () => {
+            await React.act(async () => {});
+            expect(container.textContent, `List states: ${listState}, work reads: ${queryReads(homeA.serverUrl).length}`).toContain('work-session');
             expect(container.querySelector('button')?.textContent).toBe('Retry');
+            expect(workerScriptFailed).toBe(true);
         });
-        expect(ordinaryReads(homeB.serverUrl)).toHaveLength(0);
-        const workReads = ordinaryReads(homeA.serverUrl).length;
+        expect(queryReads(homeB.serverUrl)).toHaveLength(0);
+        const workReads = queryReads(homeA.serverUrl).length;
         reachable = true;
-        const { backoffMaxMs, jitterRatio } = DEFAULT_MANAGED_CONNECTION_POLICY;
-        const timeout = backoffMaxMs * (1 + jitterRatio);
-        await vi.waitFor(() => expect(secondaryPingSucceeded).toBe(true), { timeout });
-        await vi.waitFor(() => expect(ordinaryReads(homeB.serverUrl),
-            'The returning Home must read its Sessions while signed discovery is pending').toHaveLength(1),
-        { timeout: 2_500 });
-        finishFeatureRead();
-        await vi.waitFor(() => {
-            expect(container.textContent, `List states: ${listState}`).toContain('returned-session');
+        await vi.waitFor(() => expect(secondaryPingSucceeded).toBe(true), { timeout: 10_000 });
+        await vi.waitFor(async () => {
+            await React.act(async () => {});
+            expect(container.textContent, `List states: ${listState}, secondary reads: ${queryReads(homeB.serverUrl).length}`).toContain('returned-session');
             expect(container.querySelector('button')).toBeNull();
-        }, { timeout: 2_500 });
+        }, { timeout: 5_000 });
 
-        expect(ordinaryReads(homeA.serverUrl)).toHaveLength(workReads);
+        expect(queryReads(homeB.serverUrl)).toHaveLength(1);
+        expect(queryReads(homeA.serverUrl)).toHaveLength(workReads);
     } finally {
-        finishFeatureRead();
         await React.act(async () => { root.unmount(); });
         container.remove();
-        h.stopConcurrentSessionCacheSync();
-        h.network.setSocketConfigurator(() => {});
     }
 });

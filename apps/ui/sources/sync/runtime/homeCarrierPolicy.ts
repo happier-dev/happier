@@ -53,8 +53,10 @@ export type AcquiredHomeCarrier =
     | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean; certificateRepair?: HomeClientCertificateRepair }>;
 
 export function isTransientHomeCarrierFailure(verdict: AcquiredHomeCarrier): boolean {
-    if (verdict.kind !== 'unavailable') return false;
-    const { error } = verdict;
+    return verdict.kind === 'unavailable' && isTransientHomeCarrierError(verdict.error);
+}
+
+function isTransientHomeCarrierError(error: unknown): boolean {
     if (error instanceof LoopbackTunnelPostAcquisitionError) return error.transient;
     return error instanceof IrohError
         && (error.code === 'home_unreachable' || error.code === 'transport_timeout'
@@ -228,6 +230,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         return { kind: 'https', runtimeOrigin: selected.runtimeOrigin };
     }
     let certificateRefusal: { error: unknown; repair: HomeClientCertificateRepair } | undefined;
+    let applicationOriginFailure: unknown;
     let verifiedApplication: Readonly<{ origin: string; certificateBindingId: string | null }> | null = null;
     let verifiedLease: ServerReachabilityLease | null = null;
     let verifiedLeaseOrigin: string | null = null;
@@ -277,6 +280,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
             });
             verifiedApplication = { origin: runtimeOrigin, certificateBindingId: certificateEndpoint?.bindingId ?? null };
         } catch (error) {
+            applicationOriginFailure = error;
             const failure = readHomeClientCertificateFailure(error);
             if (failure && resolveHomeClientCertificateOrigin(runtimeOrigin)) {
                 certificateRefusal = { error, repair: { address: runtimeOrigin, failure } };
@@ -395,7 +399,14 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
             ...(certificateRefusal && certificateRefusal.error === result.error ? { certificateRepair: certificateRefusal.repair } : {}),
         };
     }
-    if (result.kind === 'unavailable') return result;
+    if (result.kind === 'unavailable') {
+        // A missing Iroh carrier must not hide a temporary failure on the verified-origin path.
+        if (result.error instanceof IrohError && result.error.code === 'unavailable'
+            && isTransientHomeCarrierError(applicationOriginFailure)) {
+            return { kind: 'unavailable', error: applicationOriginFailure };
+        }
+        return result;
+    }
     if (result.carrier.value.kind === 'browser') {
         const carrier = { ...result.carrier.value.carrier, release: result.release };
         return { kind: 'browser_iroh', carrier, release: result.release };
