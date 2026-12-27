@@ -15,7 +15,8 @@ import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messag
 import { WorkflowDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWidgetMentionReferences, type WidgetMentionReference, type WidgetMentionResolution } from './resolveWidgetMentionReferences';
 import type { SessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
-import { browserMediaToStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { browserMediaToStructuredImageInput, resolveSessionAttachmentImagesForNativeDispatch } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { logger } from '@/ui/logger';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type RunnerDaemonPluginServicesPreparationCauseV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -819,6 +820,7 @@ function projectUploadReferences(uploads: readonly SessionAttachmentDescriptorV1
 export async function resolveStructuredInputProviderDispatchContext(params: Readonly<{
   structuredInput: HappierStructuredInputV1 | null | undefined;
   attachments?: readonly SessionAttachmentDescriptorV1[];
+  discussionAttachments?: readonly SessionAttachmentDescriptorV1[];
   uploadWorkspace?: string;
   /** Exact durable items read from the canonical SessionMedia message envelope. */
   sessionMedia?: readonly SessionMediaItemV1[];
@@ -837,7 +839,10 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   onDiagnostic?: (diagnostic: StructuredInputResolutionDiagnostic) => void;
 }>): Promise<StructuredInputProviderDispatchContext> {
   const envelope = params.structuredInput;
-  const uploadedAttachments = params.attachments ?? [];
+  const originalAttachments = params.attachments ?? [];
+  const uploadedAttachments = params.discussionAttachments?.length
+    ? [...originalAttachments, ...params.discussionAttachments]
+    : originalAttachments;
   if (!envelope) {
     return Object.freeze({
       structuredInput: envelope,
@@ -938,6 +943,13 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   }
   const browserImageInputs = [...browserMedia.values()].map(browserMediaToStructuredImageInput);
   const projectedImages = [...sessionMediaInputs.images, ...browserImageInputs];
+  const imageInputs = await resolveSessionAttachmentImagesForNativeDispatch({
+    cwd: sessionWorkingDirectory(),
+    images: envelope.imageInputs,
+    attachments: originalAttachments,
+    signal: params.signal,
+  });
+  if (imageInputs !== envelope.imageInputs) resolvedEnvelope.imageInputs = imageInputs;
   if (projectedImages.length > 0) {
     const existingImageIds = new Set((envelope.imageInputs ?? []).map((image) => image.id));
     if (projectedImages.some((image) => existingImageIds.has(image.id as string))) {
@@ -946,7 +958,7 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
         'Composer SessionMedia image projection conflicts with an existing image input',
       );
     }
-    resolvedEnvelope.imageInputs = [...(envelope.imageInputs ?? []), ...projectedImages];
+    resolvedEnvelope.imageInputs = [...(imageInputs ?? []), ...projectedImages];
   }
   const structuredInput = AgentDispatchStructuredInputV1Schema.parse(resolvedEnvelope);
   const references = Object.freeze({

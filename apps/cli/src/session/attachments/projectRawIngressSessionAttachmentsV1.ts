@@ -1,5 +1,5 @@
 import { RawIngressStructuredInputV1Schema, HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, normalizeSessionAttachmentUploadPath, sanitizeHappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { buildAttachmentMessageMeta, buildUploadedAttachment, type UploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { buildAttachmentMessageMeta, buildUploadedAttachment, readSessionAttachmentDescriptorsV1, type UploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import type { TransferSessionStore } from '@happier-dev/transfers/node';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol';
 import { SessionStructuredInputAdmissionError } from '../services/admitSessionStructuredInputV1';
@@ -25,7 +25,17 @@ export function projectRawIngressSessionAttachmentsV1(params: Readonly<{
   resolveSessionAttachment: (handle: SessionAttachmentHandleV1) => ReturnType<TransferSessionStore['getIssuedAttachment']>;
 }>): Readonly<{ text: string; meta: Record<string, unknown>; allowedLocalImagePaths?: ReadonlySet<string> }> {
   const raw = asRecord(params.meta[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]);
-  if (!raw || !Object.hasOwn(raw, 'sessionAttachments')) return { text: params.text, meta: params.meta };
+  if (!raw || !Object.hasOwn(raw, 'sessionAttachments')) {
+    if (!Array.isArray(raw?.imageInputs)) return { text: params.text, meta: params.meta };
+    // Preserve Pending image candidates so dispatch can verify the kept descriptors.
+    // Default paths still follow the existing transcript verifier.
+    const allowedLocalImagePaths = new Set(readSessionAttachmentDescriptorsV1(params.meta).flatMap(attachment => {
+      if (!attachment.sha256 || normalizeSessionAttachmentUploadPath(attachment.path)) return [];
+      const path = normalizeSessionAttachmentUploadPath(attachment.path, { allowNonDefault: true });
+      return path ? [path] : [];
+    }));
+    return { text: params.text, meta: params.meta, allowedLocalImagePaths };
+  }
   const parsed = RawIngressStructuredInputV1Schema.safeParse(raw);
   if (!parsed.success) throw new SessionStructuredInputAdmissionError('session_structured_input_session_attachment_invalid');
   const seen = new Set<string>();
@@ -68,7 +78,9 @@ export function projectSessionAttachmentInputV1(params: Readonly<{
     throw new SessionStructuredInputAdmissionError('session_structured_input_session_attachment_invalid');
   }
   const allowedLocalImagePaths = new Set(uploaded.flatMap(attachment => {
-    const path = attachment.structuredInput ? normalizeSessionAttachmentUploadPath(attachment.path) : null;
+    const path = attachment.structuredInput
+      ? normalizeSessionAttachmentUploadPath(attachment.path, { allowNonDefault: Boolean(attachment.sha256) })
+      : null;
     return path ? [path] : [];
   }));
   const images = sanitizeHappierStructuredInputV1(attachmentMeta[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1], {

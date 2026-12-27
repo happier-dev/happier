@@ -63,14 +63,18 @@ function hasUploadedAttachmentProvenance(value: unknown): boolean {
   return asRecord(value)?.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND;
 }
 
-export function normalizeSessionAttachmentUploadPath(value: unknown): string | null {
+export function normalizeSessionAttachmentUploadPath(
+  value: unknown,
+  options?: Readonly<{ allowNonDefault?: boolean }>,
+): string | null {
   const rawPath = readString(value);
   if (!rawPath || rawPath.includes('\0')) return null;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawPath)) return null;
 
   const normalizedPath = rawPath.replace(/[\\]+/g, '/');
   const segments = normalizedPath.split('/').filter((segment) => segment.length > 0);
-  if (segments.some((segment) => segment === '.' || segment === '..')) return null;
+  if (segments.length === 0 || segments.some((segment) => segment === '.' || segment === '..')) return null;
+  if (options?.allowNonDefault) return normalizedPath;
 
   if (
     segments.length >= 5
@@ -235,7 +239,7 @@ function normalizeImageInput(
     if (options.requireUploadedAttachmentProvenance && !hasUploadedAttachmentProvenance(value.provenance)) {
       return null;
     }
-    const normalizedPath = normalizeSessionAttachmentUploadPath(localPath);
+    const normalizedPath = normalizeSessionAttachmentUploadPath(localPath, { allowNonDefault: true });
     if (!normalizedPath) return null;
     if (!options.allowedLocalImagePaths?.has(normalizedPath)) return null;
     return parseMentionElement(StructuredImageInputV1Schema, {

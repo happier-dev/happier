@@ -5,6 +5,8 @@ import path from 'node:path';
 import { readAttachmentEnvelopeLocalImagePaths } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionAttachmentEnvelopeRecordsV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { BrowserScreenshotMediaReferenceV1, SessionImageMediaReferenceV1, PluginSessionAccessScope } from '@happier-dev/protocol';
+import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND, type StructuredImageInputV1 } from '@happier-dev/protocol/runtime/input/imageInputV1';
+import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { hasPluginSessionAccess } from '@happier-dev/protocol/sessions/pluginAccess';
 import { normalizeSessionAttachmentUploadPath } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
@@ -162,27 +164,80 @@ export async function verifySessionStructuredImageInput(params: Readonly<{
     const sha256 = readSha256(params.image.sha256);
     const sizeBytes = readSizeBytes(params.image.sizeBytes);
     if (!uploadPath || !sha256 || sizeBytes === null) return { status: 'untrusted' };
-    const bytes = await readVerifiedSessionAttachmentLocalImage({
-        cwd,
-        uploadPath,
-        sha256,
-        sizeBytes,
-        maxBytes: params.maxBytes,
+    return await verifyLocalImageBytes({
+        cwd, uploadPath, sha256, sizeBytes, maxBytes: params.maxBytes, declaredMimeType: params.image.mimeType,
     });
+}
+
+async function verifyLocalImageBytes(params: Readonly<{
+    cwd: string;
+    uploadPath: string;
+    sha256: string;
+    sizeBytes: number;
+    maxBytes: number;
+    declaredMimeType?: unknown;
+}>): Promise<SessionStructuredImageInputVerification> {
+    const bytes = await readVerifiedSessionAttachmentLocalImage(params);
     if (!bytes) return { status: 'untrusted' };
     const mimeType = sniffSessionMediaMimeType(bytes);
     if (!mimeType?.startsWith('image/')) return { status: 'invalid' };
-    const declaredMimeType = normalizeSessionMediaMimeType(params.image.mimeType);
-    if (params.image.mimeType !== undefined && declaredMimeType !== mimeType) return { status: 'invalid' };
+    if (params.declaredMimeType !== undefined && normalizeSessionMediaMimeType(params.declaredMimeType) !== mimeType) {
+        return { status: 'invalid' };
+    }
     return Object.freeze({
         status: 'verified' as const,
         bytes,
         mimeType,
-        filename: path.posix.basename(uploadPath),
+        filename: path.posix.basename(params.uploadPath),
     });
 }
 
 const SESSION_ATTACHMENT_LOCAL_IMAGE_VERIFY_CONCURRENCY = 8;
+
+/** Resolve non-default upload paths from this message's kept descriptors and hand off the checked pixels. */
+export async function resolveSessionAttachmentImagesForNativeDispatch(params: Readonly<{
+    cwd: string;
+    images: StructuredImageInputV1[] | undefined;
+    attachments: readonly SessionAttachmentDescriptorV1[];
+    signal?: AbortSignal;
+}>): Promise<StructuredImageInputV1[] | undefined> {
+    const { images } = params;
+    const needsDescriptor = (image: StructuredImageInputV1) => image.kind === 'localImage'
+        && image.provenance?.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND
+        && !normalizeSessionAttachmentUploadPath(image.path);
+    if (!images?.some(needsDescriptor)) return images;
+
+    const byPath = new Map(params.attachments.flatMap(attachment => {
+        const uploadPath = normalizeSessionAttachmentUploadPath(attachment.path, { allowNonDefault: true });
+        return uploadPath && attachment.sha256 ? [[uploadPath, attachment] as const] : [];
+    }));
+    const resolved = await mapWithConcurrency(images, SESSION_ATTACHMENT_LOCAL_IMAGE_VERIFY_CONCURRENCY, async (image) => {
+        if (!needsDescriptor(image)) return image;
+        params.signal?.throwIfAborted();
+        const uploadPath = normalizeSessionAttachmentUploadPath(image.path, { allowNonDefault: true });
+        const descriptor = uploadPath ? byPath.get(uploadPath) : undefined;
+        const sha256 = readSha256(descriptor?.sha256);
+        if (!uploadPath || !descriptor || !sha256) return null;
+        const verified = await verifyLocalImageBytes({
+            cwd: params.cwd,
+            uploadPath,
+            sha256,
+            sizeBytes: descriptor.sizeBytes,
+            maxBytes: configuration.filesUploadMaxFileBytes,
+            declaredMimeType: descriptor.mimeType,
+        });
+        params.signal?.throwIfAborted();
+        if (verified.status !== 'verified') return null;
+        return {
+            id: image.id,
+            kind: 'image' as const,
+            url: `data:${verified.mimeType};base64,${verified.bytes.toString('base64')}`,
+            mimeType: verified.mimeType,
+            provenance: { kind: SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND },
+        };
+    });
+    return resolved.filter(image => image !== null);
+}
 
 export async function resolveTrustedSessionAttachmentLocalImagePaths(params: Readonly<{
     cwd: string;

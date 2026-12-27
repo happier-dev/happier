@@ -4,6 +4,7 @@ import { RunnerDaemonPluginServicesPreparationCauseV1Schema, type RunnerDaemonPl
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
+import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import type { ComposerAttachmentValueV1, ComposerAttachmentResolveRequestV1, ComposerAttachmentResolveResultV1, PluginContributionIdentityV1, ProviderBoundModelRef } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
@@ -104,7 +105,7 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
   const sessionId = services?.sessionId;
   const attachmentResolver = services?.resolveComposerAttachmentForDispatch;
   let structuredInput = input.prompt.structuredInput;
-  let attachments = input.prompt.attachments;
+  let discussionAttachments: readonly SessionAttachmentDescriptorV1[] | undefined;
   if (input.prompt.discussionAddressing) {
     const materialize = services?.materializeDiscussionAttachmentsForDispatch;
     if (!materialize || !input.localId || sessionId !== input.prompt.discussionAddressing.participantSessionId) {
@@ -114,7 +115,7 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
       const materialized = await materialize({ addressing: input.prompt.discussionAddressing,
         localId: input.localId, signal: input.signal });
       if (materialized) {
-        attachments = [...attachments ?? [], ...materialized.attachments];
+        discussionAttachments = materialized.attachments;
         const images = materialized.structuredInput?.imageInputs;
         if (images?.length) structuredInput = { ...structuredInput, v: 1,
           imageInputs: [...structuredInput?.imageInputs ?? [], ...images] };
@@ -127,7 +128,8 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
   }
   return await resolveStructuredInputProviderDispatchContext({
     structuredInput,
-    attachments,
+    attachments: input.prompt.attachments,
+    discussionAttachments,
     uploadWorkspace: services?.uploadWorkspace,
     sessionMedia: input.prompt.sessionMedia,
     catalogs: services?.catalogs,
