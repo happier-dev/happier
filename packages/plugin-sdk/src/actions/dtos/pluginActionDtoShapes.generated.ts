@@ -12698,21 +12698,6 @@ export type ActionDtoShape_32d631af69377b7e = [
         current: number;
     }
 ][0];
-export type ActionDtoShape_32dd39da3a00df8f = [
-    {
-        kind: 'opened';
-        workspace: ActionDtoShape_c561bd412a4a6873;
-        directory: string;
-        setup: 'approvalRequired' | 'failed' | 'notRequired' | 'prepared';
-        facts?: ActionDtoShape_59b59e62026f6905;
-        cloneSource?: ActionDtoShape_52497b8749771394;
-        noRepository?: true | undefined;
-        copyOnceBaseline?: ActionDtoShape_4efca47fa0e3c0e2;
-        copyOnceExcludedPaths?: readonly string[] | undefined;
-        copyCleanupFailure?: ActionFailureCauseV1 | undefined;
-        accountRows?: ActionDtoShape_13a9b03ff3e2caa2;
-    }
-][0];
 export type ActionDtoShape_32e46d089e6f6511 = [
     {
         kind: 'automation';
@@ -13231,6 +13216,18 @@ export type ActionDtoShape_354b4e3959417116 = [
         session: ActionDtoShape_b94402cca63f462f;
         captureRef: string;
         note?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_354c98dfd35068d0 = [
+    {
+        serverId: string;
+        machineId: string;
+        source: ActionDtoShape_90226f7ea96b5baf;
+        materialization: ActionDtoShape_f1aa7eaddd50cc33;
+        ref?: string | undefined;
+        subdir?: string | undefined;
+        cloneSource?: true | undefined;
+        includeWorktreeSummary?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_3551cc02002e434e = [
@@ -24750,17 +24747,6 @@ export type ActionDtoShape_648ff6f2ecf7d55e = [
     {
         settingId: ActionDtoShape_00b81d00b5097fcf;
         allowedValues: string[];
-    }
-][0];
-export type ActionDtoShape_64959250783361bd = [
-    {
-        serverId: string;
-        machineId: string;
-        source: ActionDtoShape_90226f7ea96b5baf;
-        materialization: ActionDtoShape_f1aa7eaddd50cc33;
-        ref?: string | undefined;
-        subdir?: string | undefined;
-        cloneSource?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_64acfd252831667e = [
@@ -44761,6 +44747,22 @@ export type ActionDtoShape_b7002da74436fe27 = [
         forges: ActionDtoShape_b12bc11e41136b9c[];
         connectedAccounts?: ActionDtoShape_1724f3f01418dac2;
         issues?: ActionDtoShape_ba4b825c87a6ba3a;
+    }
+][0];
+export type ActionDtoShape_b704b83c1afb2b46 = [
+    {
+        kind: 'opened';
+        workspace: ActionDtoShape_c561bd412a4a6873;
+        directory: string;
+        setup: 'approvalRequired' | 'failed' | 'notRequired' | 'prepared';
+        facts?: ActionDtoShape_59b59e62026f6905;
+        cloneSource?: ActionDtoShape_52497b8749771394;
+        worktreeInclude?: ActionDtoShape_6d1ff831058125d6;
+        noRepository?: true | undefined;
+        copyOnceBaseline?: ActionDtoShape_4efca47fa0e3c0e2;
+        copyOnceExcludedPaths?: readonly string[] | undefined;
+        copyCleanupFailure?: ActionFailureCauseV1 | undefined;
+        accountRows?: ActionDtoShape_13a9b03ff3e2caa2;
     }
 ][0];
 export type ActionDtoShape_b708a05826a632a8 = [
