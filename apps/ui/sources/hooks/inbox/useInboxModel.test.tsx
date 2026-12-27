@@ -3415,15 +3415,18 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         ]);
     });
 
-    it('shows incomplete Updates when the current Session window is empty and the Home reports more', async () => {
+    it.each([
+        { more: 'unread Sessions', hasNext: false, attentionHasNext: true, incomplete: true },
+        { more: 'older read Sessions only', hasNext: true, attentionHasNext: false, incomplete: false },
+    ])('says whether Updates is complete when the Home holds more: $more', async ({ hasNext, attentionHasNext, incomplete }) => {
         listRuns.mockResolvedValue(page([]));
         tryWriteServerEnabledBitInPlace(inboxHomeFeatures, 'sessions.filteredListing', true);
         primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: inboxHomeFeatures } });
         const { useActivityPersonalSessionMembership } = await import('@/activity/source/activityPersonalSessionMembership');
         const serverId = appliedSnapshot().serverId;
         readPersonalSessions = async () => Response.json({
-            sessions: [], hasNext: false, nextCursor: null,
-            attentionHasNext: true, attentionNextCursor: 'older-session-attention',
+            sessions: [], hasNext, nextCursor: hasNext ? 'older-session' : null,
+            attentionHasNext, attentionNextCursor: attentionHasNext ? 'older-session-attention' : null,
         });
         let answered = false;
         function Read() {
@@ -3437,9 +3440,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         try {
             await vi.waitFor(() => expect(answered && model?.isLoading === false).toBe(true));
             expect(model?.sessionPresentation.markAllReadTargets).toEqual([]);
-            expect(screen.findByTestId('inbox.empty')).toBeNull();
-            expect(screen.findByTestId('inbox.sessions_incomplete')).not.toBeNull();
-            expect(model?.showCaughtUp).toBe(false);
+            expect(screen.findByTestId('inbox.sessions_incomplete') !== null).toBe(incomplete);
+            expect(screen.findByTestId('inbox.empty') === null).toBe(incomplete);
+            expect(model?.isComplete).toBe(!incomplete);
         } finally {
             await screen.unmount();
         }

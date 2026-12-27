@@ -5,7 +5,6 @@ import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeatu
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import { readSessionListHomeObservationForServerId } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { isOrdinarySessionListFrontierExhausted } from '@/sync/engine/sessions/ordinarySessionListFrontier';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { retryActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
@@ -18,7 +17,8 @@ export function useInboxSessionSource() {
     const sessionListHasMore = React.useMemo(() => Object.values(statesByServerId).some(state =>
         state?.appliedSourceKind === 'query'
         && state.appliedQueryKey === state.requestedQueryKey
-        && !isOrdinarySessionListFrontierExhausted(state)), [statesByServerId]);
+        // Every unread Session travels in the attention part; older read Sessions leave nothing out here.
+        && state.attentionHasNext), [statesByServerId]);
     const legacy = active?.failureReason === 'unsupported' || active?.failureReason === 'invalid_query';
     const ordinary = useStorage(state => legacy && server
         ? readSessionListHomeObservationForServerId(state.concurrentSessionListCacheByServerId, server.serverId)
