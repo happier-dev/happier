@@ -289,15 +289,18 @@ describe('template update composition', () => {
     expect(result).toMatchObject({ ok: false, errorCode: failure === 'refused' ? 'conflict' : 'session_metadata_unavailable' });
     expect(f.state().instance.acceptedVersion).toBe('1.0.0');
     expect(f.docs.size).toBe(2);
-    if (failure === 'refused') {
-      if (result.ok) throw new Error('Expected inclusion refusal');
-      const retained = BotTemplateUpdateFailureDetailsV1Schema.parse(result.details);
-      f.failCapability(false);
-      expect(await f.apply(await f.diff(), { skills: { guide: { choice: 'take' } },
-        recovery: { skillIds: retained.skillIds ?? {}, mcpServerIds: retained.mcpServerIds ?? {} } }))
-        .toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
-      expect(f.docs.size).toBe(2);
-    }
+    if (result.ok) throw new Error('Expected inclusion refusal');
+    const skillId = [...f.docs.keys()].find(id => id !== f.memory.artifactId);
+    if (!skillId) throw new Error('Expected one saved Skill before the inclusion refusal');
+    const retained = BotTemplateUpdateFailureDetailsV1Schema.parse(result.details);
+    expect(retained.skillIds).toEqual({ guide: skillId });
+    f.failCapability(false);
+    expect(await f.apply(await f.diff(), { skills: { guide: { choice: 'take' } },
+      recovery: { skillIds: retained.skillIds ?? {}, mcpServerIds: retained.mcpServerIds ?? {} } }))
+      .toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
+    expect(f.docs.size).toBe(2);
+    expect(f.state().instance.skillIds.guide).toBe(skillId);
+    expect(readSessionCapabilityOverrideV1(readSessionCapabilitySelectionFromMetadataV1(f.metadata()), 'skill', skillId)).toBe('on');
   });
   it.each(['machines.setup.plan', 'machines.setup.apply'] as const)('refuses software Update before content or identity changes when its token lacks %s', async missing => {
     let plans = 0;

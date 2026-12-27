@@ -12,7 +12,7 @@ import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessionCapabilityMetadataV1.js';
 import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
-import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/skillActionSchemasV1.js';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillInstallAcknowledgedEffectsV1Schema } from '../../prompts/library/skills/skillActionSchemasV1.js';
 import { compareSkillUpdateFilesV1 } from '../../prompts/library/skills/skillUpdateFilesV1.js';
 import { decodeBase64 } from '../../crypto/base64.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
@@ -332,7 +332,17 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
               if (!createdSkillIds[skill.key]) {
                 const entry = next!.entries.find(file => file.path === 'SKILL.md')!;
                 const name = readSkillFrontmatterV1(new TextDecoder().decode(decodeBase64(entry.contentBase64, 'base64'))).name ?? fail('invalid_skill_name');
-                const result = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(await invoke('skills.create', key, { name, files: next!.entries }, { templateSkillSessionId: input.sessionRef.sessionId }));
+                const output = await invoke('skills.create', key, { name, files: next!.entries },
+                  { templateSkillSessionId: input.sessionRef.sessionId }).catch(error => {
+                  const effects = SkillInstallAcknowledgedEffectsV1Schema.safeParse(readActionFailureEnvelope(error)?.details);
+                  const acknowledgedId = effects.success ? effects.data.skillIds[0] : undefined;
+                  if (acknowledgedId) {
+                    createdSkillIds[skill.key] = acknowledgedId;
+                    resourceIds.push(acknowledgedId);
+                  }
+                  throw error;
+                });
+                const result = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(output);
                 skillIds[skill.key] = result.skillId; createdSkillIds[skill.key] = result.skillId; resourceIds.push(result.skillId);
                 if (result.inclusion?.ok === false) return fail(result.inclusion.code);
                 if (result.incomplete || result.includedInSessionId !== input.sessionRef.sessionId) return fail('invalid_action_output');
