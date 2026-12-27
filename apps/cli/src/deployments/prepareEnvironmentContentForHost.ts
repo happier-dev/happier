@@ -32,6 +32,9 @@ import { createDeploymentEnvironmentContentArtifactIdV1,
 import { readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildV1, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_ADOPT_CREATE_ROLE_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { createSecretRecipientProof } from './secrets/proveSecretRecipient';
 
 type LoadedEnvironment = Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>;
 export type PreparedEnvironmentBindingContent = Readonly<{
@@ -292,6 +295,25 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     || !isDeepStrictEqual(desiredBackup, candidate.content.backup)
                     || !isDeepStrictEqual(desiredBindings, candidate.content.bindings))
                     return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                if (previewTemplate?.enabled && previewTemplate.bindingBlueprints.some(blueprint => blueprint.source.kind === 'secret')) {
+                    const runtime = loaded.targetLinks.find(link => link.id === previewTemplate.runtimeTargetLinkId
+                        && link.role === 'runtime' && link.source.kind === 'host');
+                    const authorization = request.context.externalActionExecutionAuthorization;
+                    const credentials = authorization ? readRequesterAccountActionTransportContext(authorization)?.credentials : host.credentials;
+                    if (runtime && credentials) {
+                        const proof = createSecretRecipientProof({
+                            credentials, installedCredentials: host.credentials,
+                            accountId: authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token),
+                            serverId: request.input.serverId, homeId: authorization?.binding.serverIdentityId,
+                            serverHttpBaseUrl: host.serverHttpBaseUrl, selectedInstallations: runtime.members,
+                            environment: { id: loaded.environment.id, content: candidate.content },
+                            context: request.context, signal: request.context.signal,
+                        });
+                        const confirmed = await proof.confirmed();
+                        if (confirmed !== undefined && confirmed !== candidate.content.confirmedSecretRecipients)
+                            candidate = { ...candidate, content: { ...candidate.content, confirmedSecretRecipients: confirmed } };
+                    }
+                }
                 // Signed private authoring must publish its invocation's Artifact,
                 // including when the selected content is already current.
                 if (request.context.externalActionExecutionAuthorization && hasPrivatePatch) {

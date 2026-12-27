@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
-import { readEnvironmentMachineSecretGrantsInTx, readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
+import { machineSecretGrantStorageKey, readEnvironmentMachineSecretGrantsInTx, readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi, beforeEach } from 'vitest';
 import * as serverLog from '@/utils/logging/log';
 import nacl from 'tweetnacl';
@@ -352,6 +352,29 @@ describe('private installed Environment secret launch transport', () => {
             }
             expect(await readRevisions()).toEqual(change === 'withdraw' ? [] : exact);
         });
+    });
+
+    it('drops a withdrawn secret in the Environments of the Team that lost it and of a member who left the Team, and nowhere else', async () => {
+        const f = await admittedTeamDelivery();
+        const bindInOwnProject = async (accountId: string) => {
+            const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+                serverId, requestKey: crypto.randomUUID(), name: 'Own project', audience: [] }));
+            if (!source.ok) throw new Error(source.error);
+            const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id, createdByAccountId: accountId,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', contentHeaderVersion: 1, contentBodyVersion: 1 } });
+            const grant = { ...f.grant, environmentId: environment.id };
+            await db.machineSecretGrant.create({ data: { subjectKey: machineSecretGrantStorageKey(grant), kind: 'secret',
+                machineId: grant.machineId, installationId: grant.installationId, environmentId: environment.id, resourceId: f.resourceId,
+                resourceRevision: f.resourceRevision, contentEnvelope: storedSeal(accountId, 'own-project-ciphertext') } });
+            return environment;
+        };
+        const own = await bindInOwnProject(f.owner.id);
+        await bindInOwnProject(f.requester.id);
+        await db.teamMembership.delete({ where: { teamId_accountId: { teamId: f.team.id, accountId: f.requester.id } } });
+        expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: f.owner.id, resourceId: f.resourceId,
+            expectedRevision: f.resourceRevision, accountGrants: [], teamGrants: [], groupGrants: [] }))).toMatchObject({ ok: true });
+        expect(await db.machineSecretGrant.findMany({ where: { resourceId: f.resourceId }, select: { environmentId: true } }))
+            .toEqual([{ environmentId: own.id }]);
     });
 
     it.each([

@@ -2,14 +2,15 @@ import axios from 'axios';
 import { ed25519 } from '@noble/curves/ed25519';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext, DeploymentBindingsSetInputV1 } from '@happier-dev/protocol';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { accountSettingsParse, DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -27,6 +28,9 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { openMachineSecretGrant } from './machineSecretGrant';
 import { machineSecretGrantTestKeys, publishedMachineInstallationRow, readMachineSecretGrantTestSeedForIdentity, serveHomeIdentity } from './machineSecretGrant.testkit';
+import { resolveEnvironmentCreatePreviewForHost } from '../prepareEnvironmentCreateForHost';
+import { requireLiveDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
+import { createPrepareEnvironmentContentForHost } from '../prepareEnvironmentContentForHost';
 import { createPrepareDeploymentBindingsForHost } from './prepareDeploymentBindingsForHost';
 import { bindMachineConnectorSecretsForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
 
@@ -56,7 +60,7 @@ const testComputer = async (name: string, fill: number) => {
 async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBindingV1[]; environmentId?: string;
     /** A Team Environment: its other members, and the Home, can write content for this person. */
     team?: true; confirmed?: DeploymentEnvironmentContentV1['confirmedSecretRecipients'];
-    previewOf?: string }> = {}) {
+    previewOf?: string; runtime?: { machineId: string; installationId: string } }> = {}) {
     const mine = await testComputer('my-computer', 61);
     const machineKey = new Uint8Array(32).fill(62);
     const contentRoot = deriveAccountContentRootV2(machineKey);
@@ -70,6 +74,7 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
         ...(options.team ? { owner: { kind: 'team' as const, teamId: 'team' } } : {}) };
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
     const content = { ...detail.content, bindings: options.bindings ?? [],
+        ...(options.runtime ? { definition: { kind: 'repository' as const, ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } } } : {}),
         ...(options.confirmed ? { confirmedSecretRecipients: options.confirmed } : {}),
         ...(options.previewOf ? { previewProvenance: { v: 1 as const, templateEnvironmentId: options.previewOf, runtimeTargetLinkId: 'link',
             repository, headRepository: repository, pullRequestId: 'pr', pullRequestNumber: 1, author: { id: 'person', login: 'person' } } } : {}) };
@@ -81,10 +86,14 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
         ownerAccountId: me.accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
         dataEncryptionKey: document.dataEncryptionKey, header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging', environmentId: environment.id }),
         body: encode({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }]]);
+    const { runtime } = options;
+    const links = detail.targetLinks.map(item => runtime && item.targetLink.role === 'runtime'
+        ? { ...item.targetLink, environmentId: environment.id, machines: [runtime.machineId], members: item.targetLink.members.map(member => ({ ...member, machineId: runtime.machineId, installationId: runtime.installationId })) }
+        : item.targetLink);
     const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
     const state = {
         preparation: { runtimeInstallations: [mine.wire] } as Record<string, unknown>,
-        rows: new Map<string, ReturnType<typeof publishedMachineInstallationRow>>([[mine.wire.machineId,
+        rows: new Map<string, ReturnType<typeof publishedMachineInstallationRow> & { installationXWingPublicKey?: string }>([[mine.wire.machineId,
             publishedMachineInstallationRow({ installation: mine.wire, owner: me, boundBy: { homeId, accountId: me.accountId, contentRoot } })]]),
         machineReads: 0, artifactWrites: 0, connectorWrites: 0,
     };
@@ -107,13 +116,16 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
         const id = decodeURIComponent(path.split('/').at(-1)!);
         return documents.has(id) ? { status: 200, data: documents.get(id) } : { status: 404, data: {} };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
         if (new URL(url).pathname === '/v1/machines/read-batch') {
             state.machineReads++;
             const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
             return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results: machineIds.map(machineId => {
                 const machine = state.rows.get(machineId);
-                return machine ? { machineId, status: 'found', machine } : { machineId, status: 'not_found' };
+                if (!machine) return { machineId, status: 'not_found' };
+                const { installationXWingPublicKey, ...row } = machine;
+                return { machineId, status: 'found', machine: config?.headers?.Accept === MACHINE_PREPARED_BIRTH_PROJECTION_V1
+                    ? { ...row, installationXWingPublicKey } : row };
             }) }) };
         }
         expect(new URL(url).pathname).toBe('/v1/artifacts');
@@ -130,7 +142,7 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
             state.connectorWrites++;
             return { status: 200, data: { ok: true, grant: (config.data as { grant: unknown }).grant } };
         }
-        return { status: 200, data: { ok: true, environment, targetLinks: detail.targetLinks.map(item => item.targetLink) } };
+        return { status: 200, data: { ok: true, environment, targetLinks: links } };
     });
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, async isCurrent() { return true; },
         snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
@@ -140,7 +152,30 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
         accountArtifacts, savedSecretOperationContext: operation,
         resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) });
     const scope = { serverId: homeId, environmentId: environment.id, expectedRevision: environment.revision };
-    return { ...state, state, mine, credentials, contentRoot, scope,
+    const prepareContent = createPrepareEnvironmentContentForHost({ credentials, serverHttpBaseUrl, accountArtifacts,
+        resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+    return { ...state, state, mine, credentials, contentRoot, scope, environment, repository,
+        async readPreviewTemplate() {
+            const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => accountArtifacts.read(environment.contentArtifactId,
+                { prepareRecipients: false, includeSharedAudience: false }));
+            const opened = readDeploymentEnvironmentArtifactV1(environment, artifact);
+            if (!opened.ok) throw new Error(opened.error);
+            return { environment: requireLiveDeploymentEnvironmentForHost(environment), content: opened.content, targetLinks: links };
+        },
+        async savePreviewBlueprint() {
+            const runtime = links.find(link => link.role === 'runtime')!;
+            const prepared = await prepareContent({ actionId: 'deployments.environments.update',
+                context: { surface: 'cli', authority: 'present_user' }, input: { ...scope, contentArtifactId: environment.contentArtifactId,
+                    contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
+                    patch: { previewTemplate: {
+                    v: 1, enabled: true, forkPreviews: 'off', repository, runtimeTargetLinkId: runtime.id,
+                    domain: null, data: [], bindingBlueprints: [{ purpose: 'variable', name: 'SECRET', phase: 'runtime', source: secret }],
+                } } } });
+            expect(prepared).toMatchObject({ input: { contentArtifactId: expect.any(String) } });
+            if (prepared && 'input' in prepared && prepared.input.contentArtifactId) {
+                environment.contentArtifactId = prepared.input.contentArtifactId;
+            }
+        },
         /** The Home commits the prepared content, so the next save reads it back. */
         commit(prepared: Awaited<ReturnType<typeof prepare>>) {
             if (!('contentArtifactId' in prepared)) throw new Error(JSON.stringify(prepared));
@@ -270,6 +305,58 @@ it('takes a list only for the Environment it was saved in, and for that Environm
     expect(prepared).toMatchObject({ grants: [{ machineId: 'team-server' }] });
     preview.commit(prepared);
     expect(await preview.remembered()).toEqual(confirmed);
+});
+
+it('lets a Workflow seal to the teammate chosen by a blueprint-only Preview save until its key changes', async () => {
+    const theirs = await testComputer('team-server', 65);
+    const template = await home({ environmentId: 'template', runtime: theirs.wire });
+    const row = { ...publishedMachineInstallationRow({ installation: theirs.wire, owner: teammate }),
+        installationXWingPublicKey: theirs.wire.xWingPublicKey };
+    template.state.rows.set(theirs.wire.machineId, row);
+    await template.savePreviewBlueprint();
+
+    const { environment, repository } = template;
+    const runtimeTargetLinkId = environment.runtimeTargetLinkId!;
+    const provenance = { v: 1 as const, templateEnvironmentId: environment.id, runtimeTargetLinkId,
+        repository, headRepository: repository, pullRequestId: 'pr', pullRequestNumber: 1, author: { id: 'person', login: 'person' } };
+    const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: environment.serverId, projectSourceId: environment.projectSourceId,
+        requestKey: 'create-preview', mode: 'apply', name: 'pr-1', protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
+        preview: { templateEnvironmentId: environment.id, expectedTemplateRevision: environment.revision,
+            runtimeTargetLinkId, pullRequestId: 'pr', headSha: 'a'.repeat(40), provenance } });
+    const admitted = await resolveEnvironmentCreatePreviewForHost({ input, context: workflowStep }, {
+        credentials: template.credentials, serverHttpBaseUrl, readPreviewTemplate: template.readPreviewTemplate,
+        async assertCurrent() {}, resolveRequestHeaders: () => ({}),
+    });
+    if ('errorCode' in admitted) throw new Error(admitted.errorCode);
+    const preview = await home({ environmentId: 'preview', previewOf: environment.id, confirmed: admitted.confirmedSecretRecipients });
+    preview.state.rows.set(theirs.wire.machineId, row);
+    preview.state.preparation = { runtimeInstallations: [theirs.wire] };
+    expect(await preview.save(workflowStep)).toMatchObject({ grants: [{ machineId: theirs.wire.machineId }] });
+    const swapped = await testComputer('team-server', 69);
+    preview.state.preparation = { runtimeInstallations: [swapped.wire] };
+    expect(await preview.save(workflowStep)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required' });
+});
+
+it.each(['reinstalled', 'without a key', 'not visible'] as const)('saves preview blueprints for a teammate’s computer that is %s, and remembers nothing', async state => {
+    const theirs = await testComputer('team-server', 65);
+    const template = await home({ environmentId: 'template', runtime: theirs.wire });
+    const row = publishedMachineInstallationRow({ installation: theirs.wire, owner: teammate });
+    if (state === 'reinstalled') template.state.rows.set('team-server', { ...row, installationId: 'new-installation',
+        installationXWingPublicKey: theirs.wire.xWingPublicKey });
+    if (state === 'without a key') template.state.rows.set('team-server', row);
+    await template.savePreviewBlueprint();
+    expect(await template.remembered()).toBeUndefined();
+});
+
+it('still remembers the build computer after a Preview blueprint save', async () => {
+    const [theirs, builder] = await Promise.all([testComputer('team-server', 65), testComputer('build-server', 66)]);
+    const template = await home({ environmentId: 'template', runtime: theirs.wire });
+    for (const { wire } of [theirs, builder]) template.state.rows.set(wire.machineId, {
+        ...publishedMachineInstallationRow({ installation: wire, owner: teammate }), installationXWingPublicKey: wire.xWingPublicKey });
+    template.state.preparation = { runtimeInstallations: [theirs.wire, builder.wire] };
+    template.commit(await template.save());
+    await template.savePreviewBlueprint();
+    expect(await template.save(workflowStep)).toMatchObject({ grants: [{ machineId: 'team-server' }, { machineId: 'build-server' }] });
 });
 
 it('keeps another member’s list when the person saves', async () => {

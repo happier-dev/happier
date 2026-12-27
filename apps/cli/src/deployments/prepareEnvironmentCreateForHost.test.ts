@@ -310,6 +310,7 @@ it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without templa
             parentBranchRef: { providerProjectId: 'project', branchId: 'production' } }] };
     template.content.bindings = [createDeploymentSecretVariableBindingV1({ name: 'PRODUCTION_SECRET', phase: 'runtime',
         resourceId: 'production-secret', resourceRevision: 1 })];
+    template.content.confirmedSecretRecipients = [{ accountId: 'owner', c: 'sealed-list' }];
     const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: template.environment.serverId,
         projectSourceId: template.environment.projectSourceId, requestKey: 'fork-create', mode: 'apply', name: 'pr-17',
         purpose: 'preview', protection: 'nonProduction', deployerMode: 'managers', preview: {
@@ -340,6 +341,7 @@ it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without templa
     expect(opened).toMatchObject({ ok: true, content: { bindings: [], definition: { ref: 'a'.repeat(40) } } });
     if (!opened.ok) throw new Error(opened.error);
     expect(opened.content.template).toBeUndefined();
+    expect(opened.content.confirmedSecretRecipients).toBeUndefined();
     expect(prepared.previewDataTargetLinks).toBeUndefined();
 });
 

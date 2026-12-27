@@ -624,7 +624,7 @@ async function markResourceChangedForAccounts(
     resourceId: string,
     revision: number,
     accountIds: readonly string[],
-    options?: Readonly<{ dropEnvironmentGrants: boolean }>,
+    options?: Pick<Parameters<typeof retireObsoleteSavedSecretGrantsInTx>[1], 'dropEnvironmentGrants'>,
 ): Promise<void> {
     await retireObsoleteSavedSecretGrantsInTx(tx, { resourceId, revision,
         dropEnvironmentGrants: options?.dropEnvironmentGrants ?? false });
@@ -2615,12 +2615,16 @@ export async function setSavedSecretResourceGrantsInTx(
         });
     }
     await upsertSavedSecretResourceKeyEnvelopesInTx(tx, input.resourceId, envelopes);
+    const retainedAudience = new Set(after);
+    const withdrawnAccountIds = new Set(before.filter(id => !retainedAudience.has(id)));
     await markResourceChangedForAccounts(
         tx,
         input.resourceId,
         input.expectedRevision + 1,
         [...new Set([...before, ...after])],
-        { dropEnvironmentGrants: removedAccounts.length > 0 || removedTeams.length > 0 || removedGroups.length > 0 },
+        { dropEnvironmentGrants: (removedAccounts.length > 0 || removedTeams.length > 0 || removedGroups.length > 0) && {
+            accountIds: withdrawnAccountIds, teamIds: new Set(removedTeams), retainedAccountIds: retainedAudience,
+        } },
     );
     return { ok: true, value: { resourceId: input.resourceId, revision: input.expectedRevision + 1 } };
 }

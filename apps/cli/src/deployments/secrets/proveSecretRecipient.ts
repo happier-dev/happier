@@ -10,7 +10,7 @@ import { DEPLOYMENT_SECRET_RECIPIENTS_ACCOUNT_SCOPED_BLOB_KIND_V1 as RECIPIENTS_
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
-import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema,
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema,
     type MachineReadBatchResultV1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -65,15 +65,17 @@ export function createSecretRecipientProof(input: Readonly<{
     serverId: string;
     homeId?: string;
     serverHttpBaseUrl: string;
-    machineIds: readonly string[];
     /** The Home admits only the person's own computer here, so any other answer is refused. */
     ownOnly?: true;
     /** The Environment whose content remembers the computers a person already sent to. */
     environment?: Readonly<{ id: string; content: Pick<DeploymentEnvironmentContentV1, 'confirmedSecretRecipients' | 'previewProvenance'> }>;
     context: SecretDeliveryContext;
     signal?: AbortSignal;
-}>): SecretRecipientProof {
+}> & (Readonly<{ machineIds: readonly string[]; selectedInstallations?: never }>
+    | Readonly<{ machineIds?: never; selectedInstallations: readonly Pick<SecretRecipientInstallation, 'machineId' | 'installationId'>[] }>)
+): SecretRecipientProof {
     const { accountId, serverId, serverHttpBaseUrl, signal } = input;
+    const machineIds = input.machineIds ?? input.selectedInstallations.map(item => item.machineId);
     const sealed = new Map<string, DeploymentSecretRecipientV1>();
     const sentToOthers = new Map<string, ConfirmedSecretRecipient>();
     const load = async () => {
@@ -86,8 +88,8 @@ export function createSecretRecipientProof(input: Readonly<{
         const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` };
         const [response, homeId] = await Promise.all([
             axios.post<unknown>(`${serverHttpBaseUrl}/v1/machines/read-batch`,
-                MachineReadBatchRequestV1Schema.parse({ machineIds: [...new Set(input.machineIds)] }),
-                { headers: { ...headers, Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 }, ...(signal ? { signal } : {}) }),
+                MachineReadBatchRequestV1Schema.parse({ machineIds: [...new Set(machineIds)] }),
+                { headers: { ...headers, Accept: input.selectedInstallations ? MACHINE_PREPARED_BIRTH_PROJECTION_V1 : MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 }, ...(signal ? { signal } : {}) }),
             input.homeId ?? resolveServerProfileHomeIdentityId(serverId).then(known => known
                 ?? readAuthenticatedHomeServerIdentityId({ serverUrl: serverHttpBaseUrl, token: credentials.token, signal })),
         ]);
@@ -131,7 +133,7 @@ export function createSecretRecipientProof(input: Readonly<{
         throw createActionExecuteFailureError({ ok: false, errorCode: 'installation_key_unbound', error: 'installation_key_unbound',
             effectAttempted: false, details: projectDeploymentFailureRecoveryV1({ secretRecipient: machineName }, 'installation_key_unbound') });
     };
-    return {
+    const proof: SecretRecipientProof = {
         async prove(recipient) {
             const facts = await (loaded ??= load());
             if (!facts) return;
@@ -169,13 +171,27 @@ export function createSecretRecipientProof(input: Readonly<{
             const saved = input.environment?.content.confirmedSecretRecipients;
             const caller = readInitiatingActionCallerV1(context.actionCaller);
             // An approval doesn't list the computers, and an Agent can hold the person's sign-in: neither chose this one.
-            if (!sentToOthers.size || resolveHostStampedAuthority(context) !== 'present_user' || caller && caller.kind !== 'host'
+            if (resolveHostStampedAuthority(context) !== 'present_user' || caller && caller.kind !== 'host'
                 || context.approvedActionReplay || context.presentUserApproval) return saved;
+            if (input.selectedInstallations && !input.environment?.content.previewProvenance) {
+                const facts = await (loaded ??= load());
+                if (facts) for (const { machineId, installationId } of input.selectedInstallations) {
+                    const read = facts.machines.get(machineId);
+                    const machine = read?.status === 'found' ? read.machine : undefined;
+                    if (machine && (!machine.access?.custodian || machine.access.custodian.accountId === accountId)) continue;
+                    // Nothing is sent here, so an unconfirmed computer is only not remembered. The delivery refuses it.
+                    if (!machine?.installationXWingPublicKey || machine.installationId !== installationId) continue;
+                    await proof.prove({ machineId, installationId, xWingPublicKey: decodeBase64(machine.installationXWingPublicKey, 'base64url') });
+                }
+            }
+            if (!sentToOthers.size) return saved;
             const own = await (remembered ??= readRemembered());
             if (!own || !accountId) return saved;
             return [...(saved ?? []).filter(item => item.accountId !== accountId), { accountId, c: own.seal([
-                ...own.recipients.filter(item => input.machineIds.includes(item.machineId) && !sentToOthers.has(item.machineId)),
+                // A save that sends nothing names only some of the computers, so it forgets none.
+                ...own.recipients.filter(item => (input.selectedInstallations || machineIds.includes(item.machineId)) && !sentToOthers.has(item.machineId)),
                 ...sentToOthers.values()]) }];
         },
     };
+    return proof;
 }

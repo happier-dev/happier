@@ -10,6 +10,7 @@ import { projectEnvironmentSecretBindingRequiredUsesV1, selectEnvironmentSecretC
 import type { Tx } from '@/storage/inTx';
 import { deploymentInProgressStates, readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { ProjectSourceOwnerV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { storageSql } from '@/storage/storageSql';
 import { deploymentFailure, type DeploymentFailure } from './deploymentAdmission';
 
@@ -322,10 +323,36 @@ export async function readEnvironmentsMachineSecretGrantsInTx(
 export async function retireObsoleteSavedSecretGrantsInTx(tx: Tx, input: Readonly<{
     resourceId: string;
     revision: number;
-    dropEnvironmentGrants: boolean;
+    /** All of them, or only those whose access came through an Account or Team that just lost the secret. */
+    dropEnvironmentGrants: boolean | Readonly<{
+        accountIds: ReadonlySet<string>;
+        teamIds: ReadonlySet<string>;
+        /** Everybody who may still use the secret. Whoever left the Team earlier is in none of these sets. */
+        retainedAccountIds: ReadonlySet<string>;
+    }>;
 }>): Promise<void> {
     const obsolete = { resourceId: input.resourceId, resourceRevision: { lt: input.revision } };
-    if (input.dropEnvironmentGrants) await tx.machineSecretGrant.deleteMany({ where: { kind: 'secret', ...obsolete } });
+    const withdrawal = input.dropEnvironmentGrants;
+    const secretGrants = { kind: 'secret' as const, ...obsolete };
+    if (withdrawal === true) {
+        await tx.machineSecretGrant.deleteMany({ where: secretGrants });
+    } else if (withdrawal) {
+        const rows = await tx.machineSecretGrant.findMany({ where: secretGrants,
+            select: { subjectKey: true, contentEnvelope: true, environment: { select: { projectSource: { select: { owner: true } } } } },
+        });
+        const revoked = rows.filter(row => {
+            const issuer = readEnvironmentMachineSecretGrantEnvelope(row.contentEnvelope)?.issuer.accountId;
+            if (issuer && withdrawal.accountIds.has(issuer)) return true;
+            const source = ProjectSourceOwnerV1Schema.safeParse(row.environment?.projectSource.owner).data;
+            // A Team keeps its seals when the person who bound them leaves; a person's own Project has only that person's access.
+            return source?.kind === 'team' ? withdrawal.teamIds.has(source.teamId)
+                : source?.kind === 'account' && (withdrawal.accountIds.has(source.accountId)
+                    || issuer !== undefined && !withdrawal.retainedAccountIds.has(issuer));
+        }).map(row => row.subjectKey);
+        for (const chunk of portableQueryChunks({ values: revoked, bindingsPerValue: 1 })) {
+            await tx.machineSecretGrant.deleteMany({ where: { subjectKey: { in: [...chunk] } } });
+        }
+    }
     await tx.machineSecretGrant.updateMany({ where: { kind: 'session', ...obsolete }, data: { contentEnvelope: '' } });
 }
 
