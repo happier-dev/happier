@@ -17,6 +17,7 @@ import { ManagedMachinePublicFullV1Schema } from '@happier-dev/protocol/machines
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -892,6 +893,7 @@ describe('preset collection and history through Actions', () => {
             const ownerSecret = new Uint8Array(32).fill(24);
             const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
             const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+            serveItemShareRecord(harness, serverId, 'machine_preset');
             // Current writers seal to the Account's signed X-Wing recipient, which the Home reports in currentness and in the census.
             harness.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
                 secret: ownerSecret, homeId: preset.homeId, accountId: 'owner' }) });
