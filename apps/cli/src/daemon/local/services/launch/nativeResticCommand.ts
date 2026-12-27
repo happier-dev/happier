@@ -1,5 +1,6 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { combineDeploymentBackupAttachmentsForHost } from '@/deployments/secrets/deploymentExecEnvPort';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { posix, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { access, mkdir, realpath, stat } from 'node:fs/promises';
@@ -349,7 +350,9 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
             input.prepareDestination(signal),
         ]);
         if (runtimeImageOutcome.status === 'rejected') {
-            if (destinationOutcome.status === 'fulfilled') await destinationOutcome.value.release?.();
+            if (destinationOutcome.status === 'fulfilled') {
+                await settleDeploymentCleanup('repository_destination', () => destinationOutcome.value.release?.());
+            }
             throw runtimeImageOutcome.reason;
         }
         if (destinationOutcome.status === 'rejected') throw destinationOutcome.reason;
@@ -388,14 +391,11 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
                     executeAdmittedServiceCommand(await admitRestic(request))),
             });
         } finally {
-            try { await input.runtime.settleNative(); }
-            finally {
-                try { attachment?.dispose(); } finally {
-                    try { successorAttachment?.dispose(); } finally {
-                        try { await successor?.release?.(); } finally { await destination.release?.(); }
-                    }
-                }
-            }
+            await settleDeploymentCleanup('repository_native_processes', () => input.runtime.settleNative());
+            await settleDeploymentCleanup('repository_attachment', () => attachment?.dispose());
+            await settleDeploymentCleanup('repository_successor_attachment', () => successorAttachment?.dispose());
+            await settleDeploymentCleanup('repository_successor_destination', () => successor?.release?.());
+            await settleDeploymentCleanup('repository_destination', () => destination.release?.());
         }
     });
 }
