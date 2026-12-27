@@ -37,7 +37,7 @@ export function readWorkflowRunWorkStatusFacts(
     // interrupted Runs keep the outcome word, even when there is still a decision.
     const needsYou = state === 'waiting_for_review' || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
         && state !== 'interrupted' && state !== 'paused' && state !== 'pause_requested');
-    const attentionWord = needsYou ? (summary.heldStep?.kind === 'child_session_permission' ? t('status.permissionRequired')
+    const attentionWord = needsYou ? (summary.heldStep?.kind === 'child_session_permission' ? t('workStatus.buckets.needs_you')
         : context.approvalOnly ? t('approvals.waitingForYou')
         : state === 'waiting_for_review' || summary.heldStep
             ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you')) : undefined;

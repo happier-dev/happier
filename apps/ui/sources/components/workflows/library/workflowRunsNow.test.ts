@@ -52,6 +52,19 @@ function row(summary: WorkflowRunSummaryV1): WorkflowRunCollectionRow {
 }
 
 describe('projectWorkflowRunsNow', () => {
+  it('keeps the Run in Needs you when the child approval detail arrives', () => {
+    const summary = createWorkflowRunSummaryFixture({
+      id: 'approval-run', state: 'running', attentionRequired: true, invocationAttentionRequired: true,
+    });
+    const reopened = row(summary).status;
+    const open = row({
+      ...summary, heldStep: { kind: 'child_session_permission', invocationId: 'inv-a', label: 'Review', sessionId: 'child-a' },
+    }).status;
+
+    expect(reopened).toMatchObject({ bucket: 'needs_you', word: 'workStatus.buckets.needs_you' });
+    expect(open).toEqual(reopened);
+  });
+
   it('leads with the runs that need the person and counts working runs per Machine, parked runs apart', () => {
     const asks = row(
       createWorkflowRunSummaryFixture({
