@@ -989,6 +989,14 @@ async function mountCurrentEncryptionHome(params: Readonly<{
             const bootstrapResponse = createEmptyAccountMigrationCensusHttpResponse(path, init)
                 ?? createEmptyAccountBootstrapHttpResponse(path, init);
             if (bootstrapResponse) return bootstrapResponse;
+            if (path === '/v2/account/session-drafts/list' && method === 'POST') {
+                const { SessionDraftListResponseV2StoredContentSchema } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
+                return Response.json(SessionDraftListResponseV2StoredContentSchema.parse({ items: [] }));
+            }
+            if (path === '/v2/teams/label-envelopes' && method === 'GET') {
+                const { TeamLabelEnvelopeWorkV1Schema } = await import('@happier-dev/protocol/teams');
+                return Response.json(TeamLabelEnvelopeWorkV1Schema.parse({ teams: [], usageNames: [] }));
+            }
             if (path === '/v1/account/encryption/migrate/review-comments/inventory') return Response.json({ v: 1, items: [] });
             if (path === '/v1/account/encryption/migrate/session-organization/inventory') return Response.json({ version: 0, folders: [], tags: [], labels: [] });
             if (path === '/v1/account/encryption/migrate/automations/inventory') return Response.json({ templates: [], runs: [] });
@@ -1163,11 +1171,11 @@ describe('Account encryption current Home authority', () => {
         const home = await mountCurrentEncryptionHome({ mode: 'e2ee', ownerMaterialUnavailable: true });
         try {
             await act(async () => { await home.screen.findByTestId('settings-account-encryption-mode-switch')?.props.onValueChange(false); });
-            await vi.waitFor(() => expect(home.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionUpdateFailed errors.tryAgain'));
+            await vi.waitFor(() => expect(home.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionSessionOwnerUnavailable(name=session-locked)'));
             expect(home.requests.some(row => row.path === '/v2/sessions/archived')).toBe(true);
             expect(home.migrations).toEqual([]);
             expect(home.mode).toBe('e2ee');
-            expect(home.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionUpdateFailed errors.tryAgain');
+            expect(home.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionSessionOwnerUnavailable(name=session-locked)');
         } finally { await home.dispose(); }
     });
 
