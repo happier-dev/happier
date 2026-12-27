@@ -64,6 +64,7 @@
   "plugins.database.readSetup.openProvider": "Obre la pàgina del proveïdor",
   "plugins.database.readSetup.confirmAttach": "Fes servir aquestes credencials",
   "plugins.database.readSetup.create": "Crea unes credencials de només lectura",
+  "plugins.database.readSetup.omittedSchemas": "En configurar el nou usuari de només lectura, s’han omès aquests esquemes ({schemas}).",
   "plugins.database.readSetup.description": "Tria unes credencials de només lectura per poder explorar les taules d’aquesta base de dades.",
   "plugins.database.readSetup.pending": "S’està esperant l’aprovació.",
   "plugins.database.readSetup.savedSecret": "Tria l’URL de connexió d’unes credencials de només lectura per a {database}. Si no apareix a la llista, desa-la primer a «Secrets desats».",

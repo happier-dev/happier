@@ -19,7 +19,7 @@ export type DatabaseReadRoleFailure = Readonly<{
 }>;
 
 /** The password is returned only to the binding owner for private storage. */
-export type DatabaseReadRoleSetupResult = Readonly<{ ok: true; password: string }> | DatabaseReadRoleFailure;
+export type DatabaseReadRoleSetupResult = Readonly<{ ok: true; password: string; omittedSchemas?: readonly string[] }> | DatabaseReadRoleFailure;
 export type DatabaseReadRoleVerificationResult = Readonly<{ ok: true }> | DatabaseReadRoleFailure;
 
 export type DatabaseReadRoleConnection = Readonly<{

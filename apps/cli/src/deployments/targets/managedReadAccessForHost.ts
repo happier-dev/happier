@@ -121,7 +121,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
             if (!login) return refuse(bindingRequired('write'));
             const writer = await open(selected, parseManagedConnectionUrl(login, 'database_connection_unavailable'), 'write', 'binding');
             const role = 'role' in request ? request.role : generateDatabaseReadRoleName();
-            let password: string;
+            let setup: Extract<DatabaseReadRoleSetupResult, { ok: true }>;
             try {
                 const plan = 'role' in request
                     ? { engine: ports.engine, database: ports.database, role, statements: request.statements }
@@ -129,9 +129,9 @@ export function createManagedReadAccessForHost(ports: Ports) {
                 if (request.mode === 'preview') {
                     return { ok: true, status: 'review', role: plan.role, statements: plan.statements, ...selected.reported };
                 }
-                const setup = await writer.setupReadRole(plan, ports.signal);
-                if (!setup.ok) return refuse(setup.code);
-                password = setup.password;
+                const result = await writer.setupReadRole(plan, ports.signal);
+                if (!result.ok) return refuse(result.code);
+                setup = result;
             } catch (error) {
                 ports.signal.throwIfAborted();
                 if (isPluginError(error)) throw error;
@@ -143,7 +143,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
             let saved: Secret | undefined;
             try {
                 const username = role + (selected.loginUsernameSuffix ?? '');
-                saved = await ports.saveSecret(withDatabaseConnectionLogin(selected.connectionString, username, password), role);
+                saved = await ports.saveSecret(withDatabaseConnectionLogin(selected.connectionString, username, setup.password), role);
                 await ports.setBinding(saved);
             } catch (error) {
                 ports.signal.throwIfAborted();
@@ -157,7 +157,8 @@ export function createManagedReadAccessForHost(ports: Ports) {
                             errorCode: inner.code, httpStatus: null } } : {}),
                     message: 'The read-only login was created, but Workbench could not finish setting it up.', effectAttempted: true });
             }
-            return { ok: true, status: 'configured', ...selected.reported };
+            return { ok: true, status: 'configured', ...selected.reported,
+                ...(setup.omittedSchemas ? { omittedSchemas: setup.omittedSchemas } : {}) };
         },
     };
 }

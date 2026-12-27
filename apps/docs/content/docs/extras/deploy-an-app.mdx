@@ -781,7 +781,8 @@ To open a database hosted on your own Machine, select it in **Data** and open
 Workbench. If it asks for a read-only login, an Environment manager can choose
 **Set up read-only login**. Workbench retries the read when setup finishes.
 The PostgreSQL setup review lists the schemas where the writer can grant read
-access to every table.
+access to every table. After setup, Workbench names any readable schemas that the
+writer could not fully grant and setup skipped.
 
 For a linked Supabase database, Workbench can list schemas and run restricted
 reads before a read-only login is bound. To browse typed Structure and Rows,

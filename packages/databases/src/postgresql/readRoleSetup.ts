@@ -22,9 +22,10 @@ export const postgresqlReadRoleScope: PostgresqlCompiledStatement = {
         )
         SELECT pg_catalog.current_database() AS database, s.nspname,
             (SELECT COALESCE(pg_catalog.bool_or(u.readable), false)
-                AND NOT COALESCE(pg_catalog.bool_or(u.present AND u.grantable), false) FROM user_schema u) AS nothing_to_share
+                AND NOT COALESCE(pg_catalog.bool_or(u.present AND u.grantable), false) FROM user_schema u) AS nothing_to_share,
+            NOT s.grantable AS omitted
         FROM (VALUES (1)) AS database_scope(present)
-        LEFT JOIN user_schema s ON s.grantable`),
+        LEFT JOIN user_schema s ON s.grantable OR s.readable`),
     values: [],
 };
 

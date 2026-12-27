@@ -43,6 +43,8 @@ it('creates an effective read-only login for grantable schemas beside managed sc
             INSERT INTO vendor.control VALUES (23);
             GRANT USAGE ON SCHEMA vendor TO scope_writer WITH GRANT OPTION;
             GRANT SELECT ON vendor.control TO scope_writer;
+            CREATE TABLE vendor.shareable AS SELECT 37 AS id;
+            GRANT SELECT ON vendor.shareable TO scope_writer WITH GRANT OPTION;
             CREATE SCHEMA reserved;
             CREATE TABLE reserved.control(id int);
             GRANT USAGE ON SCHEMA reserved TO scope_writer;
@@ -52,7 +54,7 @@ it('creates an effective read-only login for grantable schemas beside managed sc
         writer = await openPostgresqlConnection(address('scope_writer'));
         const role = 'happier_ro_0123456789abcdef';
         const plan = await writer.prepareReadRole(role);
-        expect(await writer.setupReadRole(plan)).toMatchObject({ ok: true });
+        expect(await writer.setupReadRole(plan)).toMatchObject({ ok: true, omittedSchemas: ['reserved', 'vendor'] });
 
         reader = new Client({ host: socket, user: role, database: 'postgres' });
         await reader.connect();
@@ -60,6 +62,7 @@ it('creates an effective read-only login for grantable schemas beside managed sc
         // The writer owns its tables in public, not the schema everybody may already use.
         expect((await reader.query('SELECT id FROM public.customers')).rows).toEqual([{ id: 17 }]);
         await expect(reader.query('SELECT id FROM vendor.control')).rejects.toMatchObject({ code: '42501' });
+        await expect(reader.query('SELECT id FROM vendor.shareable')).rejects.toMatchObject({ code: '42501' });
         await expect(reader.query('SELECT id FROM reserved.control')).rejects.toMatchObject({ code: '42501' });
         await admin.query('SET ROLE scope_writer; CREATE TABLE app.later AS SELECT 29 AS id; RESET ROLE');
         await expect(reader.query('SELECT id FROM app.later')).resolves.toMatchObject({ rows: [{ id: 29 }] });

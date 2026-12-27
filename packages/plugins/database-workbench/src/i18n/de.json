@@ -64,6 +64,7 @@
   "plugins.database.readSetup.openProvider": "Seite des Anbieters öffnen",
   "plugins.database.readSetup.confirmAttach": "Diesen Zugang verwenden",
   "plugins.database.readSetup.create": "Nur-Lese-Zugang erstellen",
+  "plugins.database.readSetup.omittedSchemas": "Bei der Einrichtung des neuen Lesezugangs wurden diese Schemas übersprungen ({schemas}).",
   "plugins.database.readSetup.description": "Wähle einen Nur-Lese-Zugang, damit du die Tabellen dieser Datenbank durchsuchen kannst.",
   "plugins.database.readSetup.pending": "Warten auf Genehmigung.",
   "plugins.database.readSetup.savedSecret": "Wähle die Verbindungs-URL für einen Nur-Lese-Zugang zu {database}. Falls sie in der Liste fehlt, speichere sie zuerst unter „Gespeicherte Secrets“.",

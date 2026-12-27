@@ -66,7 +66,10 @@ describe('PostgreSQL read-role review', () => {
             }
             if (sql.includes('pg_catalog.pg_namespace')) {
                 nativeRequests.push('scope');
-                return frame(['database', 'nspname'], schemas.map(schema => [database, schema]));
+                return frame(['database', 'nspname', 'nothing_to_share', 'omitted'], [
+                    ...schemas.map(schema => [database, schema, 'f', 'f']),
+                    [database, 'vendor', 'f', 't'],
+                ]);
             }
             if (/^(CREATE ROLE|GRANT|ALTER ROLE)\b/u.test(sql)) {
                 nativeRequests.push('ddl');
@@ -80,7 +83,8 @@ describe('PostgreSQL read-role review', () => {
             const reviewed = await connection.prepareReadRole(role);
             nativeRequests.length = 0;
             const setup = await connection.setupReadRole(reviewed);
-            expect(setup.ok).toBe(true);
+            expect(setup).toMatchObject({ ok: true, omittedSchemas: ['vendor'] });
+            expect(reviewed.statements.join('\n')).not.toContain('"vendor"');
             expect(nativeRequests).toEqual(['scope', 'BEGIN', 'ddl', 'proof', 'COMMIT']);
         } finally { await connection.close(); }
     });

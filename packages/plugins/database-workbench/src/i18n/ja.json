@@ -64,6 +64,7 @@
   "plugins.database.readSetup.openProvider": "プロバイダーのページを開く",
   "plugins.database.readSetup.confirmAttach": "このログインを使う",
   "plugins.database.readSetup.create": "読み取り専用ログインを作成",
+  "plugins.database.readSetup.omittedSchemas": "新しい読み取り専用ログインの設定では、次のスキーマが除外されました（{schemas}）。",
   "plugins.database.readSetup.description": "このデータベースのテーブルを閲覧するための読み取り専用ログインを選択してください。",
   "plugins.database.readSetup.pending": "承認を待っています。",
   "plugins.database.readSetup.savedSecret": "{database} の読み取り専用ログインに使う接続 URL を選択してください。一覧にない場合は、先に「保存済みシークレット」に保存してください。",

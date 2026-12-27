@@ -28,6 +28,8 @@ operations. Check the operations shown for your selected database and login.
   Workbench asks for a read login, an Environment manager can set it up where
   supported. See [deployment database setup](/extras/deploy-an-app#4-add-postgresql-and-configure-backups)
   and [Railway connection requirements](/extras/deploy-an-app#link-a-railway-managed-database).
+  When PostgreSQL setup skips a schema because the setup login cannot pass on all
+  its read privileges, Workbench names that schema after setup.
 
 Open a `.sqlite`, `.db`, or `.sqlite3` file from a worktree’s **Files** list
 to browse its tables and run read-only SQL in Database Workbench. You can
@@ -118,6 +120,7 @@ what the Team gets:
 
 - **A read-only login**: the database creates a new login that can only read,
   also from tables your login creates later. Your own login stays private.
+  For PostgreSQL, Workbench names any schemas the new login skips.
 - **My own login**: the Team can only look in Workbench, but it holds your login
   and can do everything that login can do in the database outside Workbench.
   The Team keeps this login after you stop sharing. To end that, change its

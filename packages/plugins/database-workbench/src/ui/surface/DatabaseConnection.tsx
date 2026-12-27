@@ -14,6 +14,7 @@ import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
   usePluginUiEphemeralSharedScope,
 } from '@happier-dev/plugin-ui/hostApi';
+import { DatabaseConnectionShareReadOnlyResultSchema } from '../../databaseConnectionShareResult.js';
 import { mintOneTimeConnectionId } from '../../targetIdentity.js';
 import { holdOneTimeConnection } from './oneTimeConnection.js';
 import {
@@ -26,6 +27,7 @@ import { useSomebodyElsesComputer } from '../hooks.js';
 import { WorkbenchOperationError } from '../operationError.js';
 import type { WorkbenchLaunchInput } from './mount.js';
 import { openWorkbenchPage } from './openWorkbenchPage.js';
+import { useReadAccessNotice } from './readAccessNotice.js';
 import { TeamField, useSavedQueryTeams } from './SavedQueries.js';
 
 const connectAction = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
@@ -308,6 +310,7 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
   const [retired, setRetired] = React.useState<{ sharedSecretRef: string; stillAccepted: boolean } | null>(null);
   const ref = React.useMemo(() => ({ ownerAccountId: target.ownerAccountId, connectionId: target.connectionId }),
     [target.ownerAccountId, target.connectionId]);
+  const showReadAccessNotice = useReadAccessNotice();
   // What is already shared, read each time the form opens.
   const [shared, setShared] = React.useState<Readonly<{ teamIds: readonly string[]; readOnly: boolean }>>();
   React.useEffect(() => {
@@ -376,7 +379,11 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
       title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} disabled={!input}
       {...(input ? { reviewedInput: input } : {})}
       controller={{ prepare: () => input ? { input } : null, onSettled: result => {
-        if (settle(result) !== undefined) setPresenting(false);
+        const value = settle(result);
+        if (value === undefined) return;
+        const parsed = DatabaseConnectionShareReadOnlyResultSchema.safeParse(value);
+        if (parsed.success) showReadAccessNotice(parsed.data.omittedSchemas);
+        setPresenting(false);
       } }} /> : null}
     {/* Also offered when what is shared could not be read. */}
     {(shared ? shared.teamIds.length > 0 || shared.readOnly : execution.status !== 'idle') ? <Action.Control action={DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1} variant="secondary"

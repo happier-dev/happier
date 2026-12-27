@@ -65,6 +65,7 @@
   "plugins.database.readSetup.openProvider": "Open provider page",
   "plugins.database.readSetup.confirmAttach": "Use this login",
   "plugins.database.readSetup.create": "Create read-only login",
+  "plugins.database.readSetup.omittedSchemas": "Setup skipped these schemas for the new read-only login ({schemas}).",
   "plugins.database.readSetup.description": "Choose a read-only login so you can browse this database’s tables.",
   "plugins.database.readSetup.pending": "Waiting for approval.",
   "plugins.database.readSetup.savedSecret": "Choose the connection URL for a read-only login to {database}. If it isn’t listed, save it in Saved Secrets first.",

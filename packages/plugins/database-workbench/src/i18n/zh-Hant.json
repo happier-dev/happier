@@ -64,6 +64,7 @@
   "plugins.database.readSetup.openProvider": "開啟供應商頁面",
   "plugins.database.readSetup.confirmAttach": "使用此帳號",
   "plugins.database.readSetup.create": "建立唯讀登入帳號",
+  "plugins.database.readSetup.omittedSchemas": "設定新的唯讀帳號時略過了以下結構描述（{schemas}）。",
   "plugins.database.readSetup.description": "請選擇一個唯讀帳號，以便瀏覽此資料庫中的資料表。",
   "plugins.database.readSetup.pending": "正在等待核准。",
   "plugins.database.readSetup.savedSecret": "請選擇用來以唯讀帳號登入 {database} 的連線 URL。如果清單中沒有該 URL，請先將它儲存到「已儲存的密鑰」。",

@@ -64,6 +64,7 @@
   "plugins.database.readSetup.openProvider": "Abrir a página do provedor",
   "plugins.database.readSetup.confirmAttach": "Usar este utilizador",
   "plugins.database.readSetup.create": "Criar um utilizador com acesso só de leitura",
+  "plugins.database.readSetup.omittedSchemas": "A configuração da nova conta de somente leitura ignorou estes esquemas ({schemas}).",
   "plugins.database.readSetup.description": "Escolha um utilizador com acesso só de leitura para consultar as tabelas desta base de dados.",
   "plugins.database.readSetup.pending": "A aguardar aprovação.",
   "plugins.database.readSetup.savedSecret": "Escolha o URL de ligação de um utilizador com acesso só de leitura a {database}. Se não estiver na lista, guarde-o primeiro em «Segredos salvos».",

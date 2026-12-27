@@ -320,14 +320,15 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         const database = result.rows[0]?.[0];
         if (typeof database !== 'string') throw new Error('PostgreSQL omitted the read role database');
         const schemas: string[] = [];
-        for (const [, name] of result.rows) {
+        const omittedSchemas: string[] = [];
+        for (const [, name, , omitted] of result.rows) {
             if (name === null) continue;
             if (typeof name !== 'string') throw new Error('PostgreSQL omitted schema metadata');
-            schemas.push(name);
+            (omitted === 't' ? omittedSchemas : schemas).push(name);
         }
         // The login's owner reads tables here, but may pass none of them on.
         if (result.rows[0]?.[2] === 't') throw new DatabaseReadRoleError(readRoleFailure('database_read_role_setup_failed'));
-        return { schemas, plan: planDatabaseReadRoleSetup({ engine: 'postgresql', database, role, schemas }) };
+        return { schemas, omittedSchemas, plan: planDatabaseReadRoleSetup({ engine: 'postgresql', database, role, schemas }) };
     };
     const verify = async (role: string | null, schemas: readonly string[] | null, nativeQuery: typeof query): Promise<DatabaseReadRoleVerificationResult> => {
         const result = await nativeQuery(postgresqlReadRoleProof(role, schemas));
@@ -343,7 +344,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         async setupReadRole(reviewed, operationSignal) {
             try {
                 return await readRoleOperation(operationSignal, async nativeQuery => {
-                    const { plan, schemas } = await prepare(reviewed.role, nativeQuery);
+                    const { plan, schemas, omittedSchemas } = await prepare(reviewed.role, nativeQuery);
                     if (!matchesDatabaseReadRolePlan(reviewed, plan)) return readRoleFailure('database_read_role_plan_changed');
                     const credential = await postgresqlReadRolePassword(tls?.verify === true);
                     const control = (text: string) => nativeQuery({ text, values: [] });
@@ -361,7 +362,8 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                         operationSignal?.throwIfAborted();
                         committing = true;
                         await control('COMMIT');
-                        return { ok: true, password: credential.password };
+                        return { ok: true, password: credential.password,
+                            ...(omittedSchemas.length ? { omittedSchemas: omittedSchemas.sort() } : {}) };
                     } catch (error) {
                         const cause = postgresqlFailureCause(error);
                         if (!closed) {

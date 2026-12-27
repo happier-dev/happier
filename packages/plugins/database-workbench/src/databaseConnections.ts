@@ -21,6 +21,7 @@ import { isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-d
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE } from './actionIdsDatabaseConnections.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { DatabaseConnectionShareReadOnlyResultSchema } from './databaseConnectionShareResult.js';
 
 export * from './connectionRecords.js';
 
@@ -107,6 +108,7 @@ function requireNoTeamReadLogin(connection: DatabaseConnectionV1): void {
 }
 
 type OwnedConnection = Awaited<ReturnType<typeof ownedConnection>>;
+type ShareableLogin = Readonly<{ connectionString: string; omittedSchemas?: readonly string[] }>;
 
 /**
  * Save one login for every Team of the connection, then let the new Teams see it. A share that leaves out a Team
@@ -114,7 +116,7 @@ type OwnedConnection = Awaited<ReturnType<typeof ownedConnection>>;
  */
 async function shareLoginWithTeams({ collection, row }: OwnedConnection, input: ReturnType<typeof connectionTeamInput.parse>,
     context: PluginInvocationContext, login: Readonly<{
-        field: 'savedSecretRef' | 'teamReadSecretRef'; read(): Promise<string>; onSaveFailure?(error: unknown): never;
+        field: 'savedSecretRef' | 'teamReadSecretRef'; read(): Promise<ShareableLogin>; onSaveFailure?(error: unknown): never;
     }>) {
     const { signal, services: { secrets } } = context;
     const { teamGrants } = input.audience;
@@ -125,7 +127,8 @@ async function shareLoginWithTeams({ collection, row }: OwnedConnection, input: 
         throw new PluginError({ code: 'database_connection_already_shared', details: { teamIds },
             message: 'This connection is already shared. Name every Team it is shared with, together with the new one.' });
     }
-    const bytes = new TextEncoder().encode(await login.read());
+    const { connectionString, omittedSchemas } = await login.read();
+    const bytes = new TextEncoder().encode(connectionString);
     try {
         const saving = secrets.saveShared(input.id, { bytes, label: row.value.label, audience: { teamGrants: [...teamGrants] } }, { signal });
         const shared = await (login.onSaveFailure ? saving.catch(login.onSaveFailure) : saving);
@@ -133,7 +136,7 @@ async function shareLoginWithTeams({ collection, row }: OwnedConnection, input: 
         for (const teamId of teamGrants.filter(id => !teamIds.includes(id))) {
             await collection.sharing.setGrant(row.rowId, { principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: updated.revision }, { signal });
         }
-        return { ok: true as const };
+        return { ok: true as const, ...(omittedSchemas ? { omittedSchemas } : {}) };
     } finally {
         bytes.fill(0);
     }
@@ -156,7 +159,10 @@ export const saveDatabaseConnectionForTeamAction = {
         const { savedSecretRef } = owned.row.value;
         requireNoTeamReadLogin(owned.row.value);
         return shareLoginWithTeams(owned, input, context, { field: 'savedSecretRef',
-            read: () => context.services.secrets.readSavedSecret(savedSecretRef, { signal: context.signal }) });
+            async read() {
+                const connectionString = await context.services.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
+                return { connectionString };
+            } });
     },
 } satisfies PluginActionDefinition;
 
@@ -202,8 +208,7 @@ async function retireTeamReadLogin(record: DatabaseConnectionV1, teamReadSecretR
     }
 }
 
-/** The existing read-role owner creates the role through the owner's login and returns the new login only. */
-async function createTeamReadLogin(record: DatabaseConnectionV1, context: PluginInvocationContext): Promise<string> {
+async function createTeamReadLogin(record: DatabaseConnectionV1, context: PluginInvocationContext): Promise<ShareableLogin> {
     const { signal, services } = context;
     const { providerEndpoint } = record;
     const ownerLogin = await services.secrets.readSavedSecret(record.savedSecretRef, { signal });
@@ -216,7 +221,10 @@ async function createTeamReadLogin(record: DatabaseConnectionV1, context: Plugin
         const setup = await admin.setupReadRole(plan, signal);
         if (!setup.ok) throw new PluginError({ code: setup.code });
         const username = plan.role + (providerEndpoint?.loginUsernameSuffix ?? '');
-        return withDatabaseConnectionLogin(providerEndpoint?.connectionString ?? ownerLogin, username, setup.password);
+        return {
+            connectionString: withDatabaseConnectionLogin(providerEndpoint?.connectionString ?? ownerLogin, username, setup.password),
+            ...(setup.omittedSchemas ? { omittedSchemas: setup.omittedSchemas } : {}),
+        };
     } catch (error) {
         signal.throwIfAborted();
         if (isPluginError(error)) throw error;
@@ -237,7 +245,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
         inputFields: [{ path: 'audience.teamGrants.[]', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
     },
     inputSchema: connectionTeamInput,
-    resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
+    resultSchema: DatabaseConnectionShareReadOnlyResultSchema,
     async run(raw: JsonValue, context: PluginInvocationContext) {
         const input = raw as ReturnType<typeof connectionTeamInput.parse>;
         const owned = await ownedConnection(input.target, context);
@@ -246,7 +254,10 @@ export const shareDatabaseConnectionReadOnlyAction = {
         // Another Team reads with the login the first one has, so Stop sharing still turns off one login for all of them.
         if (teamReadSecretRef) {
             return shareLoginWithTeams(owned, input, context, { field: 'teamReadSecretRef',
-                read: () => secrets.readSavedSecret(teamReadSecretRef, { signal }) });
+                async read() {
+                    const connectionString = await secrets.readSavedSecret(teamReadSecretRef, { signal });
+                    return { connectionString };
+                } });
         }
         return shareLoginWithTeams(owned, input, context, { field: 'teamReadSecretRef',
             read: () => createTeamReadLogin(owned.row.value, context),

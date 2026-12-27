@@ -2699,12 +2699,13 @@ describe('Database workbench surfaces', () => {
     const create = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
     const rows = databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1);
     const allowRows = createDeferred<void>();
+    const notify = vi.fn(async () => {});
     let configured = false;
     const staleSubscriptions = new Set<string>();
     const control = createPluginUiActionControlTestHost(async ({ action }) => {
       expect(action).toBe(create);
       configured = true;
-      return { ok: true, result: { ok: true, status: 'configured' } };
+      return { ok: true, result: { ok: true, status: 'configured', omittedSchemas: ['vendor'] } };
     });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'read-setup-mounted-rows', mountNonce: 'read-setup-mounted-rows' },
@@ -2723,7 +2724,7 @@ describe('Database workbench surfaces', () => {
             renderActionControl: ({ control: bound, presentation }) => <Button title={presentation.title}
               disabled={!bound || presentation.disabled} onPress={() => control.press(presentation.title)} />,
           }}>
-          {renderPage({ ...context, hostApi: { ...hostApi, watchResource } })}
+          {renderPage({ ...context, hostApi: { ...hostApi, watchResource, notify } })}
         </PluginUiHostPresentationScope>;
       },
       subPath: encodeWorkbenchSubPath({ mode: 'data', relation: invoices }, target),
@@ -2746,6 +2747,7 @@ describe('Database workbench surfaces', () => {
     try {
       await fixture.press(await fixture.findByRole('button', { name: 'Create read-only login' }));
       expect(configured).toBe(true);
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining('vendor'), { severity: 'warning' });
       expect(await fixture.queryByRole('button', { name: 'Create read-only login' })).toBeUndefined();
       allowRows.resolve();
       await fixture.findByRole('button', { name: '48212' });
@@ -3263,18 +3265,21 @@ describe('Database workbench surfaces', () => {
     const ref = { ownerAccountId: target.ownerAccountId, connectionId: target.connectionId };
     const shown = { ...descriptor, target };
     const teamLogin = 'happier:shared-secret:v1:team-read-login';
+    const notify = vi.fn(async () => {});
     let shared = false;
     let leftLogin = false;
     const openResource = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['openResource']>>();
     const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+      const created = !shared && request.action === DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1;
       shared = request.action !== DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1;
-      return shared ? { ok: true, result: { ok: true } }
+      return shared ? { ok: true, result: { ok: true, ...(created ? { omittedSchemas: ['vendor'] } : {}) } }
         : { ok: true, result: { ok: true, sharedSecretRef: teamLogin, teamLogin: { status: 'disabled' } } };
     });
     const control = createPluginUiActionControlTestHost(write);
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'page-team-read-only', mountNonce: 'page-team-read-only' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => renderPage({ ...context, hostApi: { ...context.hostApi, notify } }),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: shown }), subPath: 'overview',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
@@ -3309,6 +3314,7 @@ describe('Database workbench surfaces', () => {
       expect(write.mock.calls.map(([request]) => [request.action, request.input])).toEqual([[DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, {
         target: ref, id: DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, audience: { teamGrants: ['analytics'] },
       }]]);
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining('vendor'), { severity: 'warning' });
       // Remove names the Team login it leaves behind so the owner can retire it.
       await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
       expect(await fixture.getByText('Delete the Team’s read-only login in Saved Secrets to retire it.')).toBeTruthy();

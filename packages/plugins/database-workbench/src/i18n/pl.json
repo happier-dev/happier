@@ -64,6 +64,7 @@
   "plugins.database.readSetup.openProvider": "Otwórz stronę dostawcy",
   "plugins.database.readSetup.confirmAttach": "Użyj tego konta",
   "plugins.database.readSetup.create": "Utwórz konto tylko do odczytu",
+  "plugins.database.readSetup.omittedSchemas": "Podczas konfiguracji nowego konta tylko do odczytu pominięto te schematy ({schemas}).",
   "plugins.database.readSetup.description": "Wybierz konto z dostępem tylko do odczytu, aby przeglądać tabele tej bazy danych.",
   "plugins.database.readSetup.pending": "Oczekiwanie na zatwierdzenie.",
   "plugins.database.readSetup.savedSecret": "Wybierz adres URL połączenia z bazą {database} dla konta tylko do odczytu. Jeśli nie ma go na liście, najpierw zapisz go w sekcji „Zapisane sekrety”.",

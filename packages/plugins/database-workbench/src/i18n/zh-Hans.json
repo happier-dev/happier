@@ -64,6 +64,7 @@
   "plugins.database.readSetup.openProvider": "打开提供商页面",
   "plugins.database.readSetup.confirmAttach": "使用此账号",
   "plugins.database.readSetup.create": "创建只读登录账号",
+  "plugins.database.readSetup.omittedSchemas": "设置新的只读账号时跳过了以下架构（{schemas}）。",
   "plugins.database.readSetup.description": "请选择一个只读账号，以便浏览此数据库中的表。",
   "plugins.database.readSetup.pending": "正在等待批准。",
   "plugins.database.readSetup.savedSecret": "请选择用于以只读账号登录 {database} 的连接 URL。如果列表中没有该 URL，请先将其保存到「已保存的密钥」。",

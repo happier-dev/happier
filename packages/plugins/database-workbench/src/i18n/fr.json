@@ -64,6 +64,7 @@
   "plugins.database.readSetup.openProvider": "Ouvrir la page du fournisseur",
   "plugins.database.readSetup.confirmAttach": "Utiliser ce compte",
   "plugins.database.readSetup.create": "Créer un compte de connexion en lecture seule",
+  "plugins.database.readSetup.omittedSchemas": "Ces schémas ont été ignorés lors de la configuration du nouveau compte en lecture seule ({schemas}).",
   "plugins.database.readSetup.description": "Choisissez un compte de connexion en lecture seule pour parcourir les tables de cette base de données.",
   "plugins.database.readSetup.pending": "En attente d’approbation.",
   "plugins.database.readSetup.savedSecret": "Choisissez l’URL de connexion d’un compte en lecture seule pour {database}. Si elle ne figure pas dans la liste, enregistrez-la d’abord dans « Secrets enregistrés ».",
