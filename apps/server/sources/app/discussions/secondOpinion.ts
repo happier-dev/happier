@@ -14,9 +14,8 @@ import { createSessionDataKeyEnvelopeViewerSelect, resolveViewerSessionContentRe
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
-import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextInjection';
-import { readArtifactForCallerInTx, resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
-import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect,
+import { readArtifactForCallerInTx, resolveArtifactAccessInTx, resolveArtifactAudienceInTx } from '@/app/artifacts/artifactAccessService';
+import { resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect,
     validateResourceGrantAccountPrincipalsInTx, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -99,12 +98,12 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         })
         : new Map();
 
-    let sourceArtifactFacts: ResourceGrantAccessFacts | null = null;
+    let artifactAudience: readonly string[] | null = null;
     let sourceSessionRow: (CurrentSessionRecipientSessionRow & Readonly<{
         archivedAt: Date | null;
         publicShare: Readonly<{ expiresAt: Date | null }> | null;
     }>) | null = null;
-    let sourceOwnerAccountId = '';
+    let sourceOwnerAccountId: string | null;
     let sourceReady = false;
     let canGrant = false;
     let sourceAudience: readonly string[] = [];
@@ -112,17 +111,16 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
 
     if (request.source.kind === 'doc_passage') {
         const artifactId = request.source.doc.ref.artifactId;
-        const artifactFacts = await artifactContextStorageAdapter.readAccessFactsInTx(tx, artifactId);
         const caller = { actorAccountId: input.actorAccountId, authentication: input.authentication, artifactId };
         const content = await readArtifactForCallerInTx(tx, caller);
         if (!content.ok && content.signInTeamId) return discussionFailure('team_authentication_required', content.signInTeamId);
-        const level = content.ok ? content.artifact.access : (await resolveArtifactAccessInTx(tx, caller))?.level;
-        if (!artifactFacts || !level) return discussionFailure('discussion_content_unavailable');
-        sourceArtifactFacts = artifactFacts;
-        sourceOwnerAccountId = artifactFacts.ownerAccountId;
+        const access = content.ok ? content.artifact : await resolveArtifactAccessInTx(tx, caller);
+        if (!access) return discussionFailure('discussion_content_unavailable');
+        artifactAudience = await resolveArtifactAudienceInTx(tx, artifactId);
+        sourceOwnerAccountId = access.ownerAccountId;
         sourceReady = content.ok;
-        canGrant = level === 'owner' || level === 'admin';
-        sourceAudience = canGrant ? resolveResourceGrantAudienceFromFacts(artifactFacts) : [];
+        canGrant = access.canManageGrants;
+        sourceAudience = canGrant ? artifactAudience : [];
     } else {
         const sourceAccess = accessBySession.get(sourceSessionId!);
         if (!sourceAccess?.capabilities.readTranscript) return discussionFailure('discussion_content_unavailable');
@@ -236,10 +234,8 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
     let readableAccountIds: Set<string>;
     if (allCheckedAccountIds.length === 0) {
         readableAccountIds = new Set<string>();
-    } else if (sourceArtifactFacts !== null) {
-        readableAccountIds = new Set(
-            allCheckedAccountIds.filter(accountId => resolveResourceGrantAccessFromFacts(sourceArtifactFacts, accountId) !== null),
-        );
+    } else if (artifactAudience !== null) {
+        readableAccountIds = new Set(artifactAudience);
     } else {
         const structuralAccess = await resolveStructuralSessionAccessForAccountsInTx(tx, {
             sessionId: sourceSessionId!,

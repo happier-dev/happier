@@ -168,6 +168,34 @@ describe('Second opinion source admission (SQLite)', () => {
             sessionId: source.id, messageId: answer.id }))).toMatchObject({ row: null });
         const ask = { ...request, intent: 'ask', confirmedPreview: preview.result.preview };
         if (relationship === 'friend') {
+            const publisher = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            const publisherReader = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.sessionGrant.createMany({ data: [publisher.id, source.id].map(sessionId => ({
+                principalKind: 'account', sessionId, createdByAccountId: owner.id, accountId: publisherReader.id, accessLevel: 'view',
+            })) });
+            const publication = { ...request, publisherSessionId: publisher.id,
+                retry: { creationLocalId: crypto.randomUUID(), quoteLocalId: crypto.randomUUID(), questionLocalId: crypto.randomUUID() } };
+            const publicationContext = { ...context, bypassApprovals: true, actionCaller: {
+                kind: 'session' as const, sessionId: publisher.id, starterDepth: 0, turnDepth: 0,
+            } };
+            const publicationPreview = await executor.execute('discussion.second_opinion.start', publication, publicationContext);
+            expect(publicationPreview).toMatchObject({ ok: true, result: { status: 'preview', sourceText: 'Private answer',
+                preview: { discussionAudienceAccountIds: [owner.id, reader.id].sort(),
+                    publisher: { audienceAccountIds: [owner.id, publisherReader.id].sort(), disclosure: { ok: true } } },
+            } });
+            if (!publicationPreview.ok) throw new Error(publicationPreview.errorCode);
+            const publicationFacts = DiscussionSecondOpinionStartResultV1Schema.parse(publicationPreview.result);
+            if (publicationFacts.status !== 'preview') throw new Error('Expected the source preview');
+            expect.soft(await executor.execute('discussion.second_opinion.start',
+                { ...publication, intent: 'ask', confirmedPreview: publicationFacts.preview }, publicationContext))
+                .toMatchObject({ ok: false, errorCode: 'discussion_access_forbidden' });
+            expect.soft(await db.sessionGrant.count({ where: { sessionId: source.id, accountId: reader.id } })).toBe(0);
+            expect.soft(await db.discussion.count({ where: { creationLocalId: publication.retry.creationLocalId } })).toBe(0);
+            expect.soft(await db.discussionMessage.count({
+                where: { localId: { in: [publication.retry.quoteLocalId, publication.retry.questionLocalId] } },
+            })).toBe(0);
+            await db.sessionGrant.deleteMany({ where: { sessionId: source.id, accountId: publisherReader.id } });
             // Losing eligibility after confirmation must not spend a stale promise or leave Ask pending.
             await db.userRelationship.deleteMany({ where: { fromUserId: owner.id, toUserId: reader.id, status: 'friend' } });
             expect(await executor.execute('discussion.second_opinion.start', ask, context))

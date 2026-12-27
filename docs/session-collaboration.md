@@ -1169,7 +1169,9 @@ In unreleased 0.3 source, Get a second opinion and Discuss open the shared
 [Start pane or sheet](app-shell-panes.md), including in transcript hosts without
 pane columns. The inline participant, recipe and Where controls prepare the
 existing opinion request. Ask retains the source-disclosure preview and pending
-approval; only an accepted result replaces Start with the Discussion. The source
+approval; only an accepted result replaces Start with the Discussion. A Team
+Doc passage uses the Artifact owner's credential-qualified read decision and
+offers a source grant only to a person who can manage its sharing. The source
 marker reopens that result. Quoted source and the request controller remain
 memory-only while their pane lives: after a reload, reopen from the source
 answer if the retained request is unavailable.

@@ -546,7 +546,7 @@ export async function validateResourceGrantPrincipalsInTx(tx: Tx, input: Readonl
 
 /** Batched Account form of the one share-eligibility rule, for grant previews. */
 export async function validateResourceGrantAccountPrincipalsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; ownerAccountId: string; accountIds: readonly string[];
+    actorAccountId: string; ownerAccountId: string | null; accountIds: readonly string[];
 }>): Promise<ReadonlyMap<string, ResourceGrantPrincipalError | null>> {
     const resolutions = await resolveShareAccountSubjectsInTx(tx, { actorAccountId: input.actorAccountId,
         resourceOwnerAccountId: input.ownerAccountId, subjectAccountIds: input.accountIds, hasExistingGrant: false });

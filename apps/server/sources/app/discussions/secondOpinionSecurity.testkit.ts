@@ -94,6 +94,53 @@ export function discussionSecondOpinionSecurityContracts() {
         expect(await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request }))
             .toMatchObject({ ok: true, value: { sourceAudienceAccountIds: expect.arrayContaining([owner.id, reader.id, other.id]) } });
     });
+    it('previews a Team Doc for qualified members and offers its grant to a sharing manager', async () => {
+        const { owner: manager, reader } = await fixture();
+        await db.account.update({ where: { id: manager.id }, data: { publicKey: crypto.randomUUID() } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain', publicKey: crypto.randomUUID() } });
+        await makeShareEligibleForTest(member.id, reader.id);
+        const team = await db.team.create({ data: { name: 'Team Handbook', authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }],
+        } } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: manager.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+        ] });
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), ownerTeamId: team.id,
+            teamEncryptionMode: 'plain', headerVersion: 1, bodyVersion: 1,
+            header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Team Handbook' })),
+            body: decodeBase64(encodePlainArtifactStoredContent({ body: 'Private quote' })),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        } });
+        const source = { kind: 'doc_passage' as const, doc: {
+            ref: { kind: 'doc' as const, serverId: 'home', artifactId: artifact.id },
+            revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+        } };
+        const qualified = createPresentUserSessionAccessAuthentication({
+            authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+        });
+        expect(await previewDiscussionSecondOpinion({ authentication, actorAccountId: member.id,
+            request: { source, reviewers: [] } })).toMatchObject({ ok: false, error: 'team_authentication_required' });
+
+        const participants = [{ kind: 'account' as const, accountId: reader.id }];
+        for (const [actorAccountId, canGrantSource] of [[member.id, false], [manager.id, true]] as const) {
+            const reviewer = await db.session.create({ data: { accountId: actorAccountId, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            const reviewers = [{ selection: { kind: 'session' as const, session: { serverId: 'home', sessionId: reviewer.id } } }];
+            const preview = (people?: typeof participants) => previewDiscussionSecondOpinion({
+                authentication: qualified, actorAccountId, request: { source, reviewers, participants: people },
+            });
+            expect.soft(await preview()).toMatchObject({ ok: true, value: {
+                sourceContentReady: true, discussionDisclosure: { ok: true },
+                reviewers: [{ disclosure: { ok: true } }],
+                sourceAudienceAccountIds: canGrantSource ? expect.arrayContaining([manager.id, member.id]) : [],
+            } });
+            expect.soft(await preview(participants)).toMatchObject({ ok: true, value: {
+                missingDiscussionSourceAccountIds: [reader.id], canGrantSource,
+            } });
+        }
+        expect(await db.artifactGrant.count({ where: { artifactId: artifact.id } })).toBe(0);
+    });
     it('uses Artifact grant eligibility for the reviewer runtime, including an inactive owner', async () => {
         const { owner, reader } = await fixture();
         const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
