@@ -342,7 +342,7 @@ describe('TeamInvitationCreateScreen', () => {
         expect(screen.getTextContent()).not.toContain('teams.invitations.linkNotice');
     });
 
-    it('says there is no shareable link at all, before and after creating, when this Home publishes no join target', async () => {
+    it('explains why creating a link is unavailable and sends no create request', async () => {
         const serverId = await addManagedHome('unavailable', 'unavailable');
         harness.answer(serverId, INVITATION_CREATE_PATH, {
             body: { invitation: teamInvitationRowFixture(), joinUrl: null },
@@ -357,15 +357,7 @@ describe('TeamInvitationCreateScreen', () => {
         expect(screen.getTextContent()).toContain('teams.invitations.linkUnavailableBody');
 
         await screen.pressByTestIdAsync('team-invite-submit');
-        await waitForTestId(screen, 'team-invite-link-unavailable');
-
-        const ids = collectRenderedTestIds(screen.tree.toJSON());
-        // Reissuing cannot produce a link this Home is unable to render, so the
-        // "shown once, create a new one" story is not told here.
-        expect(ids).not.toContain('team-invite-bearer-unavailable:action');
-        expect(ids).not.toContain('team-invite-bearer-unavailable');
-        expect(screen.getTextContent()).not.toContain('teams.invitations.bearerUnavailable');
-        expect(screen.getTextContent()).toContain('teams.invitations.linkUnavailableBody');
+        expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(0);
     });
 
     it('says why Email is absent when this Home answered that it cannot mail', async () => {

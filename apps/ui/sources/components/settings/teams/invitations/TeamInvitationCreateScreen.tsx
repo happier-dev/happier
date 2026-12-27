@@ -177,7 +177,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const canSubmit = !submitting
         && !readingSeatPrice
         && context.canMutate
-        && (effectiveDelivery === 'link' || trimmedEmail.length >= 3);
+        && (effectiveDelivery === 'link' ? !linkUnavailable : trimmedEmail.length >= 3);
 
     const submit = React.useCallback(async () => {
         if (submitInFlightRef.current) return;

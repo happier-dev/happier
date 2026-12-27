@@ -810,7 +810,7 @@ describe("Team seats and checkout (database integration)", () => {
             expect(initial.json()).not.toHaveProperty('members');
             const createInvite = (requestKey: string) => inTx(tx => createTeamInvitationForActorInTx(tx, {
                 teamId: team.id, actorAccountId: owner.id, role: "member", historyAccess: "from_membership",
-                recipientEmailNormalized: null, emailDeliveryAvailable: true, requestKey,
+                recipientEmailNormalized: null, emailDeliveryAvailable: true, linkDeliveryAvailable: true, requestKey,
             }));
             await expect(createInvite(randomUUID())).resolves.toMatchObject({ ok: true });
             const requestKey = randomUUID();

@@ -67,6 +67,7 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
     viewerAccountId: string;
     canMutate: boolean;
     emailDelivery: TeamInvitationEmailDeliveryAvailabilityV1 | null;
+    linkDelivery: TeamInvitationEmailDeliveryAvailabilityV1 | null;
     /** Invalidate the memoized row when the App language changes. */
     language: string;
     busy: boolean;
@@ -77,8 +78,10 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
     const { row, waiting } = props;
     const presentation = resolveTeamInvitationPresentation(row, props.now, props.viewerAccountId);
     const canRevoke = presentation.canRevoke && props.canMutate;
-    const canReissue = presentation.reissueMode !== 'none' && props.canMutate
-        && (presentation.reissueMode !== 'email' || props.emailDelivery === 'available');
+    const canReissue = props.canMutate && (
+        presentation.reissueMode === 'link' && props.linkDelivery === 'available'
+        || presentation.reissueMode === 'email' && props.emailDelivery === 'available'
+    );
     const canChangeEmail = presentation.reissueMode === 'email' && props.canMutate && props.emailDelivery === 'available';
     const target = { id: row.id, title: presentation.title, canRevoke, canReissue, canChangeEmail };
     const actionable = canRevoke || canReissue;
@@ -248,18 +251,16 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
         if (rowActionInFlightRef.current) return;
         rowActionInFlightRef.current = true;
         try {
-            // One press offers the actions this row
-            // actually has, as explicit choices. The
-            // chooser's body describes reissuing
-            // whenever reissue is offered. The selected
-            // Action owns confirmation. "Send again" on an undelivered email is
-            // that same retry, asked for directly.
+            // Choosing Revoke here confirms the stated consequence.
+            // "Send again" starts the regular retry flow directly.
             // Widened on purpose: the chooser's callbacks assign it, which control flow cannot see.
             let chosen = preset as 'revoke' | 'retry' | 'change_email' | null;
             if (chosen === null) {
                 await Modal.alertAsync(
                     target.title,
-                    canReissue ? t('teams.invitations.reissueNotice') : t('teams.invitations.revokeBody'),
+                    canReissue
+                        ? [t('teams.invitations.revokeBody'), t('teams.invitations.reissueNotice')].join('\n\n')
+                        : t('teams.invitations.revokeBody'),
                     [
                         ...(canReissue ? [{
                             text: t('teams.invitations.reissue'),
@@ -289,6 +290,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                         scope: context.scope,
                         address: context.address,
                         invitationId: target.id,
+                        approval: 'surface_confirmed',
                         onApprovalSucceeded: settleRevoke,
                         onApprovalFailed: (code) =>
                             publishNotice(teamMutationFailureLabel({ kind: 'unknown', code, retryable: false })),
@@ -490,6 +492,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                             viewerAccountId={context.scope.accountId}
                             canMutate={context.canMutate}
                             emailDelivery={invitations.emailDelivery}
+                            linkDelivery={invitations.linkDelivery}
                             language={language}
                             busy={busy}
                             onAction={act}

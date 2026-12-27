@@ -145,7 +145,7 @@ describe.skipIf(provider === 'mysql')(`Team Discussion publication costs (${prov
     function createInvitation(teamId: string, actorAccountId: string) {
         return inTx(tx => createTeamInvitationForActorInTx(tx, {
             teamId, actorAccountId, role: 'member', historyAccess: 'from_membership',
-            recipientEmailNormalized: null, emailDeliveryAvailable: true, requestKey: randomUUID(),
+            recipientEmailNormalized: null, emailDeliveryAvailable: true, linkDeliveryAvailable: true, requestKey: randomUUID(),
         }));
     }
 

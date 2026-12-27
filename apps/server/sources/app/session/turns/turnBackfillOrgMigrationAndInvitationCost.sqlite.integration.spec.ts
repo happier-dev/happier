@@ -305,7 +305,7 @@ describe('SessionTurn backfill, SessionOrganization migration & TeamInvitation p
                 role: 'member',
                 historyAccess: 'from_membership',
                 recipientEmailNormalized: `invitee${i}@example.com`,
-                emailDeliveryAvailable: true,
+                emailDeliveryAvailable: true, linkDeliveryAvailable: true,
                 requestKey: randomUUID(),
             }));
             expect(created.ok).toBe(true);

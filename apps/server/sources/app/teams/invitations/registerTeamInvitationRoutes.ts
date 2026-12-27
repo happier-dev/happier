@@ -206,7 +206,8 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         if (rawRecipient !== null && recipient === null) return sendTeamError(reply, "invalid_team_input");
         const joinLinkTarget = await deps.resolveJoinLinkTarget();
         const homeName = recipient === null ? null : await resolveDeliverableInvitationHomeName(joinLinkTarget);
-        const emailDeliveryAvailable = recipient === null || homeName !== null;
+        const emailDeliveryAvailable = homeName !== null;
+        const linkDeliveryAvailable = canRenderJoinUrl(joinLinkTarget);
 
         const result = await inTx(async (tx) => createTeamInvitationForActorInTx(tx, {
             teamId: request.body.teamId,
@@ -216,6 +217,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
             approveSeat: request.body.approveSeat,
             recipientEmailNormalized: recipient?.normalizedEmail ?? null,
             emailDeliveryAvailable,
+            linkDeliveryAvailable,
             requestKey: request.body.requestKey,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }), { isolationLevel: "ReadCommitted" /* Complete Account admission and the Team guard precede fresh authority and replay reads. */ });

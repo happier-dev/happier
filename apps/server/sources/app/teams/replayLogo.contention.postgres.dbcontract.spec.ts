@@ -103,7 +103,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
         const mutate = () => inTx(async tx => kind === "group"
             ? createTeamGroupForActorInTx(tx, groupInput)
             : createTeamInvitationForActorInTx(tx, { ...input, role: "member", historyAccess: "from_membership",
-                recipientEmailNormalized: null, emailDeliveryAvailable: true }), { isolationLevel: "ReadCommitted" });
+                recipientEmailNormalized: null, emailDeliveryAvailable: true, linkDeliveryAvailable: true }), { isolationLevel: "ReadCommitted" });
         let mutation: ReturnType<typeof mutate> | undefined;
         let mutationOutcome: Promise<PromiseSettledResult<Awaited<ReturnType<typeof mutate>>>[]> | undefined;
         try {
@@ -138,7 +138,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
         const groupInput = { ...input, groupId: randomUUID(), name: plainPrivateLabel("Exactly one group") };
         const initialInvitation = kind === "reissue" ? await inTx(tx => createTeamInvitationForActorInTx(tx, {
             ...input, requestKey: randomUUID(), role: "member", historyAccess: "from_membership",
-            recipientEmailNormalized: null, emailDeliveryAvailable: true,
+            recipientEmailNormalized: null, emailDeliveryAvailable: true, linkDeliveryAvailable: true,
         })) : null;
         if (initialInvitation && !initialInvitation.ok) throw new Error(`Initial invitation refused: ${initialInvitation.error}`);
         const original = db.$transaction;
@@ -154,7 +154,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
                 ? reissueTeamInvitationForActorInTx(tx, { ...input, invitationId: initialInvitation.value.invitation.id,
                     replacementRecipientEmailNormalized: null, emailDeliveryAvailable: true, linkDeliveryAvailable: true })
                 : createTeamInvitationForActorInTx(tx, { ...input, role: "member", historyAccess: "from_membership",
-                    recipientEmailNormalized: null, emailDeliveryAvailable: true }), { isolationLevel: "ReadCommitted" });
+                    recipientEmailNormalized: null, emailDeliveryAvailable: true, linkDeliveryAvailable: true }), { isolationLevel: "ReadCommitted" });
 
         // Observe the real database boundary only. The complete owner path,
         // Account admission, replay codec and PostgreSQL locks remain real.

@@ -707,7 +707,7 @@ describe("native password public-owner provider contract", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: inviter.id, role: "owner" } });
         const invitation = await inTx(tx => createTeamInvitationForActorInTx(tx, {
             teamId: team.id, actorAccountId: inviter.id, role: "member", historyAccess: "from_membership",
-            recipientEmailNormalized: null, emailDeliveryAvailable: false, requestKey: randomUUID(),
+            recipientEmailNormalized: null, emailDeliveryAvailable: false, linkDeliveryAvailable: true, requestKey: randomUUID(),
         }));
         if (!invitation.ok || !invitation.value.token) throw new Error("Invitation setup failed");
         const signing = tweetnacl.sign.keyPair();
@@ -761,7 +761,7 @@ describe("native password public-owner provider contract", () => {
             role: "member",
             historyAccess: "from_membership",
             recipientEmailNormalized: invitedEmail,
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             requestKey: randomUUID(),
         }));
         if (!invitation.ok || !invitation.value.token) throw new Error("Invitation setup failed");

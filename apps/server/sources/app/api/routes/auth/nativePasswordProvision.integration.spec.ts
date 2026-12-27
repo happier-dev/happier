@@ -100,7 +100,7 @@ describe("native fresh Account admission through the registered method", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: inviter.id, role: "owner" } });
         const result = await inTx((tx) => createTeamInvitationForActorInTx(tx, {
             teamId: team.id, actorAccountId: inviter.id, role: "member", historyAccess: "from_membership",
-            recipientEmailNormalized, emailDeliveryAvailable: true, requestKey: crypto.randomUUID(),
+            recipientEmailNormalized, emailDeliveryAvailable: true, linkDeliveryAvailable: true, requestKey: crypto.randomUUID(),
         }));
         if (!result.ok || !result.value.token) throw new Error("invitation issuance failed");
         return { team, token: result.value.token, invitation: result.value.invitation };

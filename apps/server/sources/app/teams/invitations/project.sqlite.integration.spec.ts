@@ -32,7 +32,7 @@ beforeAll(async () => {
     await db.teamMembership.create({ data: { teamId: team.id, accountId: creator.id, role: "owner" } });
     const created = await inTx(tx => createTeamInvitationForActorInTx(tx, {
         teamId: team.id, actorAccountId: creator.id, role: "member", historyAccess: "from_membership",
-        recipientEmailNormalized: null, emailDeliveryAvailable: true, requestKey: crypto.randomUUID(),
+        recipientEmailNormalized: null, emailDeliveryAvailable: true, linkDeliveryAvailable: true, requestKey: crypto.randomUUID(),
     }));
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error(created.error);

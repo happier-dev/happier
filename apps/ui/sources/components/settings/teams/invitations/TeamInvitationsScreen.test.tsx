@@ -367,7 +367,7 @@ describe('TeamInvitationsScreen', () => {
         await vi.waitFor(() => expect(harness.requestsFor(INVITATION_REISSUE_PATH)).toHaveLength(1));
     });
 
-    it('runs exactly one shared Action confirmation before revoking an invitation', async () => {
+    it('revokes an invitation from the chooser without asking again', async () => {
         modalChoice.press = 'teams.invitations.revoke';
         const serverId = await addManagedHome();
         harness.answer(serverId, INVITATIONS_LIST_PATH, {
@@ -382,7 +382,8 @@ describe('TeamInvitationsScreen', () => {
         await screen.pressByTestIdAsync('team-invitations-row:invitation-1');
 
         await vi.waitFor(() => expect(harness.requestsFor(INVITATION_REVOKE_PATH)).toHaveLength(1));
-        expect(modalBoundary.confirmations).toHaveLength(1);
+        expect(modalBoundary.calls).toBe(1);
+        expect(modalBoundary.confirmations).toHaveLength(0);
     });
 
     it('announces the accepted state when acceptance won the race with revocation', async () => {
@@ -441,9 +442,8 @@ describe('TeamInvitationsScreen', () => {
         expect(screen.getTextContent()).toContain('teams.invitations.waitingDescription');
     });
 
-    it('leaves the invitation live when the revoke confirmation is declined', async () => {
-        modalChoice.press = 'teams.invitations.revoke';
-        modalBoundary.confirmed = false;
+    it('leaves the invitation live when the chooser is cancelled', async () => {
+        modalChoice.press = 'common.cancel';
         const serverId = await addManagedHome();
         harness.answer(serverId, INVITATIONS_LIST_PATH, {
             body: { items: [teamInvitationRowFixture()], nextCursor: null, emailDelivery: 'available', linkDelivery: 'available' },
@@ -453,11 +453,10 @@ describe('TeamInvitationsScreen', () => {
         await waitForTestId(screen, 'team-invitations-row:invitation-1');
         await screen.pressByTestIdAsync('team-invitations-row:invitation-1');
 
-        expect(modalBoundary.confirmations).toHaveLength(1);
+        expect(modalBoundary.calls).toBe(1);
         expect(harness.requestsFor(INVITATION_REVOKE_PATH)).toHaveLength(0);
-        // A declined confirmation must not strand the row's action guard.
         await screen.pressByTestIdAsync('team-invitations-row:invitation-1');
-        expect(modalBoundary.confirmations).toHaveLength(2);
+        expect(modalBoundary.calls).toBe(2);
     });
 
     it('groups invitations still waiting apart from finished ones, with an undelivered email offering Send again', async () => {
@@ -600,6 +599,26 @@ describe('TeamInvitationsScreen', () => {
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids).toContain('team-invitations-fresh-share-link');
         expect(ids).toContain('team-invitations-fresh-qr');
+    });
+
+    it('offers Revoke when this Home cannot issue a replacement link', async () => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, INVITATIONS_LIST_PATH, {
+            body: { items: [teamInvitationRowFixture()], nextCursor: null, emailDelivery: 'unavailable', linkDelivery: 'unavailable' },
+        });
+        harness.answer(serverId, INVITATION_REVOKE_PATH, {
+            body: teamInvitationRowFixture({ state: 'revoked' }),
+        });
+
+        const screen = await renderInvitations(serverId);
+        await waitForTestId(screen, 'team-invitations-row:invitation-1');
+        modalChoice.press = 'teams.invitations.reissue';
+        await screen.pressByTestIdAsync('team-invitations-row:invitation-1');
+        expect(harness.requestsFor(INVITATION_REISSUE_PATH)).toHaveLength(0);
+
+        modalChoice.press = 'teams.invitations.revoke';
+        await screen.pressByTestIdAsync('team-invitations-row:invitation-1');
+        await vi.waitFor(() => expect(harness.requestsFor(INVITATION_REVOKE_PATH)).toHaveLength(1));
     });
 
     it('withholds Change email when this Home can no longer mail one', async () => {

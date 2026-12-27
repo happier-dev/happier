@@ -144,6 +144,7 @@ export async function revokeTeamInvitation(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     invitationId: string;
+    approval: 'surface_confirmed';
     /** Receives the terminal row once a deferred approval executes. */
     onApprovalSucceeded?: (value: TeamInvitationRowV1) => void | Promise<void>;
     /** Receives the approval's or the Home's own typed refusal code. */
@@ -152,6 +153,7 @@ export async function revokeTeamInvitation(params: Readonly<{
     const outcome = await runTeamAction({
         scope: params.scope,
         actionId: 'teams.invitations.revoke',
+        approval: params.approval,
         input: { v: 1, teamId: params.address.teamId, invitationId: params.invitationId },
         parse: (value) => TeamInvitationRevokeResultV1Schema.parse(value),
         ...(params.onApprovalSucceeded ? { onApprovalSucceeded: params.onApprovalSucceeded } : {}),

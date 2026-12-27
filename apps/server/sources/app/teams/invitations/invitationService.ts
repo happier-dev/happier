@@ -197,9 +197,19 @@ export type CreateTeamInvitationResult = Readonly<{
     teamName: string;
 }>;
 
+type InvitationDeliveryReadiness = Readonly<{
+    emailDeliveryAvailable: boolean;
+    linkDeliveryAvailable: boolean;
+}>;
+
+function readInvitationDeliveryRefusal(recipient: string | null, readiness: InvitationDeliveryReadiness) {
+    if (recipient !== null) return readiness.emailDeliveryAvailable ? null : "email_delivery_unavailable";
+    return readiness.linkDeliveryAvailable ? null : "link_delivery_unavailable";
+}
+
 export type CreateTeamInvitationError = TeamInvitationAuthorityError
     | "request_conflict"
-    | "email_delivery_unavailable"
+    | NonNullable<ReturnType<typeof readInvitationDeliveryRefusal>>
     | TeamGrowthRefusal["error"];
 
 export async function createTeamInvitationForActorInTx(
@@ -212,12 +222,10 @@ export async function createTeamInvitationForActorInTx(
         /** The actor agrees to the seat's charge at acceptance; it counts only from someone who may decide the Team's seats. */
         approveSeat?: boolean;
         recipientEmailNormalized: string | null;
-        /** Whether a newly minted email-bound bearer can be delivered now. */
-        emailDeliveryAvailable: boolean;
         /** The caller's retry identity, so a lost response cannot mint two bearers. */
         requestKey: string;
         authentication?: TeamOperationAuthenticationContext;
-    }>,
+    }> & InvitationDeliveryReadiness,
 ): Promise<TeamInvitationServiceResult<CreateTeamInvitationResult, CreateTeamInvitationError>> {
     const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
         teamId: input.teamId, accountIds: [input.actorAccountId], discussions: 'unchanged',
@@ -259,9 +267,8 @@ export async function createTeamInvitationForActorInTx(
         };
     }
 
-    if (input.recipientEmailNormalized !== null && !input.emailDeliveryAvailable) {
-        return denied("email_delivery_unavailable");
-    }
+    const deliveryRefusal = readInvitationDeliveryRefusal(input.recipientEmailNormalized, input);
+    if (deliveryRefusal) return denied(deliveryRefusal);
 
     const refusal = await assertTeamCanGrowInTx(tx, {
         teamId: input.teamId, env: await readHomeEffectiveEnv({ tx }), now, countPending: true, role: input.role,
@@ -446,8 +453,7 @@ export type ReissueTeamInvitationResultValue = Readonly<{
 export type ReissueTeamInvitationError =
     | TeamInvitationServiceError
     | "request_conflict"
-    | "link_delivery_unavailable"
-    | "email_delivery_unavailable";
+    | NonNullable<ReturnType<typeof readInvitationDeliveryRefusal>>;
 
 /**
  * Retry and Change email are the same operation: the old bearer stops working and a
@@ -526,10 +532,8 @@ export async function reissueTeamInvitationForActorInTx(
     // before the replay lookup would turn response loss plus a later mail outage
     // into a false failure even though the replacement already exists. Exact
     // replay returns only safe metadata and never attempts delivery again.
-    if (recipientEmailNormalized !== null && !input.emailDeliveryAvailable) {
-        return denied("email_delivery_unavailable");
-    }
-    if (recipientEmailNormalized === null && !input.linkDeliveryAvailable) return denied("link_delivery_unavailable");
+    const deliveryRefusal = readInvitationDeliveryRefusal(recipientEmailNormalized, input);
+    if (deliveryRefusal) return denied(deliveryRefusal);
 
     const token = mintTeamInvitationToken();
     const outcome = await reissueTeamInvitationInTx(tx, {

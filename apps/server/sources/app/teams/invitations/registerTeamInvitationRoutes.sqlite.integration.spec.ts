@@ -175,15 +175,30 @@ describe("Team invitation routes (SQLite integration)", () => {
         }
     });
 
-    it("never returns a non-portable transferable link when the Home target is unavailable", async () => {
+    it("refuses a new transferable invitation without a Home target and still answers a replay", async () => {
         const f = await teamWithOwner();
+        const target = homeTarget;
         homeTarget = null;
         const app = createApp();
         await app.ready();
         try {
-            const response = await post(app, "/v1/teams/invitations/create", createBody(f.team.id, null), f.actor.id);
-            expect(response.statusCode, response.body).toBe(200);
-            expect(response.json().joinUrl).toBeNull();
+            const body = createBody(f.team.id, null);
+            const create = (input: typeof body) => post(app, "/v1/teams/invitations/create", input, f.actor.id);
+            const refused = await create(body);
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ error: "invitation_link_unavailable" });
+            expect(await db.teamInvitation.count({ where: { teamId: f.team.id } })).toBe(0);
+
+            homeTarget = target;
+            const committed = await create(body);
+            expect(committed.statusCode, committed.body).toBe(200);
+            expect(committed.json().joinUrl).toEqual(expect.any(String));
+
+            homeTarget = null;
+            const replayed = await create(body);
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(replayed.json()).toMatchObject({ invitation: { id: committed.json().invitation.id }, joinUrl: null });
+            expect(await db.teamInvitation.count({ where: { teamId: f.team.id } })).toBe(1);
         } finally { await app.close(); }
     });
 

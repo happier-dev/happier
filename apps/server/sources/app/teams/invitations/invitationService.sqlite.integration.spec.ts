@@ -59,7 +59,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
             recipientEmailNormalized: null,
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             requestKey: crypto.randomUUID(),
         }));
     }
@@ -136,7 +136,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
             role: "guest",
             historyAccess: "all_existing",
             recipientEmailNormalized: null,
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             requestKey: crypto.randomUUID(),
         }));
         expect(result.ok).toBe(true);
@@ -156,7 +156,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
             recipientEmailNormalized: null,
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             requestKey,
         }));
         expect(created.ok).toBe(true);
@@ -170,7 +170,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
             recipientEmailNormalized: null,
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             requestKey,
         }));
         expect((await db.account.findUniqueOrThrow({ where: { id: f.actor.id }, select: { seq: true } })).seq)
@@ -212,7 +212,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
                 role,
                 historyAccess: "from_membership",
                 recipientEmailNormalized: null,
-                emailDeliveryAvailable: true,
+                emailDeliveryAvailable: true, linkDeliveryAvailable: true,
                 requestKey,
             }));
             const first = await invoke("member");
@@ -397,7 +397,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
             role: "guest",
             historyAccess: "all_existing",
             recipientEmailNormalized: "person@example.test",
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             requestKey: crypto.randomUUID(),
         }));
         if (!created.ok) throw new Error("expected success");
@@ -436,7 +436,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
         const reissue = async (actorAccountId: string, address: string) => {
             const created = await inTx((tx) => createTeamInvitationForActorInTx(tx, {
                 teamId: f.team.id, actorAccountId: f.actor.id, role: "member", historyAccess: "from_membership", approveSeat: true,
-                recipientEmailNormalized: "person@example.test", emailDeliveryAvailable: true, requestKey: crypto.randomUUID(),
+                recipientEmailNormalized: "person@example.test", emailDeliveryAvailable: true, linkDeliveryAvailable: true, requestKey: crypto.randomUUID(),
             }));
             if (!created.ok) throw new Error(created.error);
             const reissued = await inTx((tx) => reissueTeamInvitationForActorInTx(tx, {
@@ -459,7 +459,7 @@ describe("Team invitation service authority (SQLite integration)", () => {
             role: "guest",
             historyAccess: "from_membership",
             recipientEmailNormalized: "person@example.test",
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             requestKey: crypto.randomUUID(),
         }));
         if (!created.ok) throw new Error("expected success");

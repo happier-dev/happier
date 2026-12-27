@@ -40,7 +40,7 @@ describe("Team invitation acceptance (SQLite integration)", () => {
             role: options.role ?? "member",
             historyAccess: options.historyAccess ?? "from_membership",
             recipientEmailNormalized: options.recipientEmailNormalized ?? null,
-            emailDeliveryAvailable: true,
+            emailDeliveryAvailable: true, linkDeliveryAvailable: true,
             requestKey: crypto.randomUUID(),
         }));
         if (!created.ok) throw new Error(`invitation setup failed: ${created.error}`);
@@ -93,7 +93,7 @@ describe("Team invitation acceptance (SQLite integration)", () => {
             const second = await inTx(tx => createTeamInvitationForActorInTx(tx, {
                 teamId: f.team.id, actorAccountId: f.owner.id, role: "admin",
                 historyAccess: "from_membership", recipientEmailNormalized: null,
-                emailDeliveryAvailable: true, requestKey: crypto.randomUUID(),
+                emailDeliveryAvailable: true, linkDeliveryAvailable: true, requestKey: crypto.randomUUID(),
             }));
             expect(second.ok).toBe(true);
             if (!second.ok) return;
