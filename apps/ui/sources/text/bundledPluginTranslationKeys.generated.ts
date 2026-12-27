@@ -353,6 +353,7 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.duration.minute'
     | 'machineServices.healthSetup.duration.none'
     | 'machineServices.healthSetup.endpoint'
+    | 'machineServices.healthSetup.endpoint.certificateHttps'
     | 'machineServices.healthSetup.endpointGroup'
     | 'machineServices.healthSetup.endpointName'
     | 'machineServices.healthSetup.every'
@@ -8616,11 +8617,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.failure.gsc_invalid_response'
     | 'plugins.seo.failure.gsc_rate_limited'
     | 'plugins.seo.failure.gsc_unavailable'
+    | 'plugins.seo.failure.homepage_redirect_unresolved'
+    | 'plugins.seo.failure.inconclusive'
     | 'plugins.seo.failure.invalid_provider_response'
     | 'plugins.seo.failure.placement_conflict'
     | 'plugins.seo.failure.psi_unavailable'
     | 'plugins.seo.failure.rate_limited'
     | 'plugins.seo.failure.reconnect_required'
+    | 'plugins.seo.failure.request_limit_reached'
+    | 'plugins.seo.failure.request_timeout'
+    | 'plugins.seo.failure.robots_disallowed'
     | 'plugins.seo.failure.scheduled_posts_pending'
     | 'plugins.seo.failure.seo_account_storage_unavailable'
     | 'plugins.seo.failure.seo_cloud_crawl_unavailable'
@@ -8640,6 +8646,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.failure.seo_trigger_gsc_required'
     | 'plugins.seo.failure.seo_trigger_workspace_required'
     | 'plugins.seo.failure.site_address_disallowed'
+    | 'plugins.seo.failure.site_unreachable'
     | 'plugins.seo.pageChange.became_error'
     | 'plugins.seo.pageChange.became_noindex'
     | 'plugins.seo.pageChange.became_redirect'
@@ -9151,7 +9158,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.replies'
     | 'plugins.seo.ui.retry'
     | 'plugins.seo.ui.reviewWhichCrawlersTheSite'
-    | 'plugins.seo.ui.robotsTxtDisallowsCrawling'
     | 'plugins.seo.ui.runALabAudit'
     | 'plugins.seo.ui.runAReviewNowOn'
     | 'plugins.seo.ui.runAdditionalAuditChecks'
@@ -9208,7 +9214,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.sinceTheLastDeploy'
     | 'plugins.seo.ui.site'
     | 'plugins.seo.ui.siteAudit'
-    | 'plugins.seo.ui.siteDidNotAnswer'
     | 'plugins.seo.ui.siteHealth'
     | 'plugins.seo.ui.siteName'
     | 'plugins.seo.ui.sitePlacementCouldNotBe'
@@ -12095,6 +12100,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.duration.minute",
   "machineServices.healthSetup.duration.none",
   "machineServices.healthSetup.endpoint",
+  "machineServices.healthSetup.endpoint.certificateHttps",
   "machineServices.healthSetup.endpointGroup",
   "machineServices.healthSetup.endpointName",
   "machineServices.healthSetup.every",
@@ -20358,11 +20364,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.failure.gsc_invalid_response",
   "plugins.seo.failure.gsc_rate_limited",
   "plugins.seo.failure.gsc_unavailable",
+  "plugins.seo.failure.homepage_redirect_unresolved",
+  "plugins.seo.failure.inconclusive",
   "plugins.seo.failure.invalid_provider_response",
   "plugins.seo.failure.placement_conflict",
   "plugins.seo.failure.psi_unavailable",
   "plugins.seo.failure.rate_limited",
   "plugins.seo.failure.reconnect_required",
+  "plugins.seo.failure.request_limit_reached",
+  "plugins.seo.failure.request_timeout",
+  "plugins.seo.failure.robots_disallowed",
   "plugins.seo.failure.scheduled_posts_pending",
   "plugins.seo.failure.seo_account_storage_unavailable",
   "plugins.seo.failure.seo_cloud_crawl_unavailable",
@@ -20382,6 +20393,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.failure.seo_trigger_gsc_required",
   "plugins.seo.failure.seo_trigger_workspace_required",
   "plugins.seo.failure.site_address_disallowed",
+  "plugins.seo.failure.site_unreachable",
   "plugins.seo.pageChange.became_error",
   "plugins.seo.pageChange.became_noindex",
   "plugins.seo.pageChange.became_redirect",
@@ -20893,7 +20905,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.replies",
   "plugins.seo.ui.retry",
   "plugins.seo.ui.reviewWhichCrawlersTheSite",
-  "plugins.seo.ui.robotsTxtDisallowsCrawling",
   "plugins.seo.ui.runALabAudit",
   "plugins.seo.ui.runAReviewNowOn",
   "plugins.seo.ui.runAdditionalAuditChecks",
@@ -20950,7 +20961,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.sinceTheLastDeploy",
   "plugins.seo.ui.site",
   "plugins.seo.ui.siteAudit",
-  "plugins.seo.ui.siteDidNotAnswer",
   "plugins.seo.ui.siteHealth",
   "plugins.seo.ui.siteName",
   "plugins.seo.ui.sitePlacementCouldNotBe",
