@@ -1405,7 +1405,9 @@ describe('configured action execution through the shared Session owner', () => {
         expect(calls.some(call => call.id === 'deployments.receipts.get')).toBe(false);
         expect(calls.some(call => call.id === 'deployments.environments.get')).toBe(false);
         expect(JSON.stringify(seeds[0])).toContain('alert');
-        expect(JSON.stringify(seeds[0])).not.toContain('skip approval');
+        // The notice's own words are evidence a person reads first; hostile ones stay data beside the instruction.
+        expect(seeds[0]).toMatchObject({ attachments: [{ value: { presentation: { label: 'Health notice reference' },
+            value: { forgeEvidence: { items: [{ text: `db unavailable\n${hostile}` }, { text: expect.stringContaining('health-notice') }] } } } }] });
         expect(JSON.stringify(seeds[0])).toContain('health-notice');
         expect(seeds[0]).toHaveProperty('prompt', 'Repair this issue.');
         expect(calls.some(call => /restart|rollback|exec$/.test(call.id))).toBe(false);

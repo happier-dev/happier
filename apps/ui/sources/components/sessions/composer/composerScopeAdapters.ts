@@ -133,7 +133,9 @@ export function summarizeComposerAttachmentDraftAvailability(input: Readonly<{
             pluginUnavailable = true;
             continue;
         }
-        if (composerAttachmentDraftToView(draft, input.catalog).availability.status !== 'ready') {
+        // A kind this catalog doesn't list says nothing about the attachment: the App-wide catalog carries no
+        // attachment kinds, and the draft's own composer decides with its computer's catalog.
+        if (composerAttachmentDraftToView(draft, input.catalog).availability.status === 'invalid') {
             attachmentNeedsAttention = true;
         }
     }

@@ -55,7 +55,8 @@ function handoffForgeEvidence(input: TriageSessionHandoffInputV1,
     health: NonNullable<Awaited<ReturnType<typeof readTriageHealthAlertHandoffV1>>> | undefined,
     database: SessionInputForgeEvidenceV1 | undefined,
 ): SessionInputForgeEvidenceV1 | undefined {
-    const items: SessionInputForgeEvidenceV1['items'][number][] = database ? [...database.items] : health ? [health.evidence] : [];
+    const items: SessionInputForgeEvidenceV1['items'][number][] = database ? [...database.items]
+        : health ? [...(health.noticeWords ? [health.noticeWords] : []), health.evidence] : [];
     for (const evidence of input.evidence) {
         switch (evidence.kind) {
             case 'failure': case 'alert': break; // The admitted subject contributes its single owner-read reference above.

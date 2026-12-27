@@ -287,8 +287,9 @@ describe('Triage activation', () => {
       const authored = sent.attachments?.[0]?.value;
       const value = authored !== null && typeof authored === 'object' && 'value' in authored ? authored.value : undefined;
       const evidence = readTriageComposerForgeEvidenceV1(value);
-      expect(evidence?.items).toHaveLength(1);
-      expect(JSON.parse(evidence!.items[0]!.text)).toEqual({ notice, recordedAt: 1,
+      expect(evidence?.items).toHaveLength(2);
+      expect(evidence!.items[0]!.text).toBe('Busy CPU');
+      expect(JSON.parse(evidence!.items[1]!.text)).toEqual({ notice, recordedAt: 1,
         artifactRevision: { headerVersion: 1, bodyVersion: 1 },
         read: { actionId: 'artifact.get', input: { artifactId: 'resource-notice' } } });
       expect(JSON.stringify(sent)).not.toContain('cpu_busy');

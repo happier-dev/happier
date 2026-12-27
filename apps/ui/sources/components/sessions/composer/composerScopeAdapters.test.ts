@@ -138,6 +138,12 @@ describe('composer scope adapters', () => {
             catalog: { entriesById: {} },
             installedPluginIds: new Set(),
         })).toEqual({ pluginUnavailable: true, attachmentNeedsAttention: false });
+        // The App-wide catalog a drafts list reads carries no attachment kinds: that says nothing about this one.
+        expect(summarizeComposerAttachmentDraftAvailability({
+            values: [readyDraft],
+            catalog: { entriesById: {} },
+            installedPluginIds: new Set(['acme.issues']),
+        })).toEqual({ pluginUnavailable: false, attachmentNeedsAttention: false });
         expect(summarizeComposerAttachmentDraftAvailability({
             values: [{ privateRuntimeResource: '/private/daemon/socket' }],
             catalog: composerAttachmentCatalog(issueAttachmentCatalogEntry),

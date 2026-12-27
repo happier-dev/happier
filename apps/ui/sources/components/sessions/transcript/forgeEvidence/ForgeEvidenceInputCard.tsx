@@ -132,6 +132,13 @@ const EvidenceItem = React.memo(function EvidenceItem(
   );
 });
 
+type ForgeEvidenceProps = Readonly<{
+  evidence: SessionInputForgeEvidenceV1;
+  testID: string;
+  sessionId?: string;
+  serverId?: string | null;
+}>;
+
 /**
  * An input that delivered outside evidence to the agent (lab forge-ci c3: a PR update, a CI failure): what it is,
  * where it came from, who wrote it and the evidence itself, as data. It reads only the structured
@@ -139,14 +146,18 @@ const EvidenceItem = React.memo(function EvidenceItem(
  * evidence grants nothing.
  */
 export const ForgeEvidenceInputCard = React.memo(
-  function ForgeEvidenceInputCard(
-    props: Readonly<{
-      evidence: SessionInputForgeEvidenceV1;
-      testID: string;
-      sessionId?: string;
-      serverId?: string | null;
-    }>,
-  ) {
+  function ForgeEvidenceInputCard(props: ForgeEvidenceProps) {
+    return (
+      <SurfaceCard padding="sm" testID={props.testID}>
+        <ForgeEvidenceContent {...props} />
+      </SurfaceCard>
+    );
+  },
+);
+
+/** The evidence without a frame, for a surface that already has its own (the composer's attachment preview). */
+export const ForgeEvidenceContent = React.memo(
+  function ForgeEvidenceContent(props: ForgeEvidenceProps) {
     const { theme } = useUnistyles();
     const { openResourceUrl } = useOpenResource({ sessionId: props.sessionId, serverId: props.serverId ?? undefined });
     const first = props.evidence.items[0]!;
@@ -157,7 +168,7 @@ export const ForgeEvidenceInputCard = React.memo(
     );
     const url = first.source.url;
     return (
-      <SurfaceCard padding="sm" testID={props.testID}>
+      <>
         <View style={styles.header}>
           <Icon
             name={SOURCE_GLYPH[first.source.kind]}
@@ -200,7 +211,7 @@ export const ForgeEvidenceInputCard = React.memo(
             />
           ))}
         </View>
-      </SurfaceCard>
+      </>
     );
   },
 );

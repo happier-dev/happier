@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { useDaemonProjectionPluginSlices } from '@/agents/backendCatalog/useDaemonProjectionPluginSlices';
 import { useMountedClientActionDemand } from '@/components/appShell/plugins/mountedClientActionDemand';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type {
     ComposerAttachmentViewV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -17,6 +18,7 @@ import type {
 import type {
     PluginResourceContextV1,
 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 
@@ -70,6 +72,7 @@ import {
     ComposerPluginSurface,
     type ComposerPluginSurfaceMountRequest,
 } from '@/components/sessions/presentation/ComposerPluginSurface';
+import { ForgeEvidenceContent } from '@/components/sessions/transcript/forgeEvidence/ForgeEvidenceInputCard';
 import { Modal } from '@/modal';
 import { ComposerScopePluginSurfaceDialog } from './ComposerScopePluginSurfaceDialog';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
@@ -699,6 +702,27 @@ export function useComposerScopePluginPresentation(
         input: ComposerAttachmentPresentationRequest,
     ): ComposerAttachmentRowInteractionPresentation | undefined => {
         if (surfaceLifetime?.isCurrent() !== true) return undefined;
+        // Evidence travels in another attachment's kind: that kind's picker or preview is about something else.
+        const evidence = readSessionInputForgeEvidenceAttachmentV1(input.attachment.value);
+        if (evidence) {
+            return {
+                renderPreviewPopover: ({ open, anchorRef, onRequestClose }) => (
+                    <AgentInputContentPopover
+                        open={open}
+                        anchorRef={anchorRef}
+                        phonePresentation="sheet"
+                        header={{ title: input.attachment.presentation.label, placement: 'label' }}
+                        onRequestClose={onRequestClose}
+                        testID="composer-evidence-preview"
+                        content={(
+                            <View style={styles.evidence}>
+                                <ForgeEvidenceContent evidence={evidence} testID="composer-evidence-preview.content" />
+                            </View>
+                        )}
+                    />
+                ),
+            };
+        }
         const preview = input.catalog.preview;
         if (preview?.kind === 'surface') {
             if (preview.presentation === 'popover' || (preview.presentation === 'auto' && Platform.OS === 'web')) {
@@ -955,3 +979,7 @@ export function useComposerScopePluginPresentation(
         statusRegions,
     ]);
 }
+
+const styles = StyleSheet.create((theme) => ({
+    evidence: { paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s16 },
+}));

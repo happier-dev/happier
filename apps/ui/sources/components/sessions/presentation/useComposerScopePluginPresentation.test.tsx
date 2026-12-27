@@ -714,6 +714,40 @@ describe('useComposerScopePluginPresentation', () => {
         },
     );
 
+    it('opens attached evidence as the evidence itself, not as the picker of the kind that carries it', async () => {
+        const projection = createProjection();
+        const inputs = publishDaemonMergedProjectionInputs({
+            projection, composerSurfaceCatalog: [{ ...createCatalogEntry(), role: 'attachmentPicker' }],
+        });
+        const hook = await renderHook(() => useComposerScopePluginPresentation({
+            composer: { kind: 'session', sessionId: 'session-1' },
+            physicalTarget: { kind: 'session', sessionId: 'session-1' },
+            resourceContext: { kind: 'session', sessionId: 'session-1' },
+            machineId: 'machine-1', serverId: 'server-1', projectionPhase: 'ready',
+            projectionInputs: { ...inputs, pluginProjectionById: {}, pluginProjectionV2: projection },
+            accountLifetime, isScopeCurrent: () => true, attachmentsEnabled: true, includeSessionActions: false,
+        }));
+        const interaction = hook.getCurrent().resolveAttachmentInteraction({
+            attachment: {
+                v: 1, instanceId: 'notice-1', attachment: region.identity, key: 'notice-1',
+                value: { v: 1, forgeEvidence: { v: 1, items: [{ source: { kind: 'alert', label: 'Health notice reference' },
+                    author: { kind: 'process' }, text: 'relay: Homepage needs attention\nThe check failed.' }] } },
+                presentation: { typeLabel: 'Entry', label: 'Health notice reference' }, availability: { status: 'ready' },
+            },
+            catalog: { identity: region.identity, occurrenceId: 'generation-1', picker: { renderer: 'summary-renderer' } },
+        });
+        expect(interaction?.onPress).toBeUndefined();
+        const screen = await renderScreen(<>{interaction?.renderPreviewPopover?.({
+            open: true, anchorRef: { current: null }, onRequestClose: () => {},
+        })}</>);
+        expect(screen.findAllByType('PluginSurfaceHost')).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('Health notice reference');
+        expect(screen.getTextContent()).toContain('relay: Homepage needs attention');
+        expect(screen.getTextContent()).toContain('The check failed.');
+        await screen.unmount();
+        await hook.unmount();
+    });
+
     // Factual absence is preserved: a Composer scope with no enclosing
     // destination binding must not advertise a navigation handler the host
     // cannot honour.
