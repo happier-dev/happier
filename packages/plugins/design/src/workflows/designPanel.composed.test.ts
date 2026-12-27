@@ -816,7 +816,7 @@ it.each([
                 expect(JSON.parse(JSON.parse(requestLine!).text)).toEqual(expectedRequest);
             }
             launches.push({ target: params.execution.agentTarget, modelSelection: params.execution.modelSelection,
-                placement: params.executionTarget.kind });
+                placement: params.executionTarget.kind, tools: params.execution.allowedTools, unlisted: params.execution.unlistedTools });
             if (launches.length === engines.length || oversizedParts) bothStarted();
             await parallel;
             if (arriving && params.item!.index > 0) await remaining;
@@ -1497,7 +1497,7 @@ it.each([
         expect(saved.size).toBe(1);
     }
     expect(launches).toEqual(expect.arrayContaining(engines.map(({ agentTarget, modelSelection }) =>
-        ({ target: agentTarget, modelSelection, placement: 'detached_run' }))));
+        ({ target: agentTarget, modelSelection, placement: 'detached_run', tools: [], unlisted: 'deny' }))));
     const candidates = [...saved.keys()].map(candidate);
     const expectedCount = allFailed || refOnly || saveFails ? 0 : rendered ? 2 : 1;
     const summary = DesignPanelSummarySchema.parse(outcome && typeof outcome === 'object' && 'finalOutput' in outcome

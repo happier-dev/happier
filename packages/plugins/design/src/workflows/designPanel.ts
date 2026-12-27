@@ -145,7 +145,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         input: [input('request'), input('mode'), input('target'), result('seed', ['work'], { kind: 'outer', levels: 1 }),
                             input('system'), input('evidence'), { kind: 'item', field: 'index' }, { kind: 'item', field: 'count' }],
                         execution: { engine: { kind: 'item', field: 'value' }, executionTarget: { kind: 'detached_run' },
-                            conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
+                            conversation: { kind: 'fresh' }, permissionMode: 'read-only', allowedTools: [], unlistedTools: 'deny' },
                         result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelVariantDraftSchema) },
                     },
                     {
