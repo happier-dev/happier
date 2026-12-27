@@ -213,6 +213,26 @@ describe('MachineActivityWidget', () => {
     },
   );
 
+  it('uses the single Activity read for the online Machine after an offline one', async () => {
+    const offline = { ...machine('m1', 'Away'), active: false, activeAt: Date.now() - 86_400_000 };
+    const online = machine('m2', 'Working');
+    const { screen } = await mount({
+      bound: false, size: 'small', machines: [offline, online],
+      rpc: method => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([entry({ id: 'later-online' })]) : undefined,
+    });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-activity-later-online')).toBeTruthy());
+    const baselines = transport.rpc.mock.calls.filter(([call]) =>
+      call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && call.payload.since === undefined);
+    expect(baselines.map(([call]) => call.payload.machineId)).toEqual([online.id]);
+  });
+
+  it('shows Offline for a fleet with no online Machine and no retained Activity', async () => {
+    const offline = { ...machine('m1', 'Away'), active: false, activeAt: Date.now() - 86_400_000 };
+    const { screen } = await mount({ bound: false, size: 'small', machines: [offline], rpc: () => undefined });
+    await vi.waitFor(() => expect(screen.findByTestId('activity-widget.offline')).toBeTruthy());
+    expect(transport.rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)).toHaveLength(0);
+  });
+
   it.each([true, false])('dates retained receipts after a failed refresh (bound: %s)', async (bound) => {
     const watch = createDeferred<never>();
     const current = machine('m1', 'leeroy-mbp');

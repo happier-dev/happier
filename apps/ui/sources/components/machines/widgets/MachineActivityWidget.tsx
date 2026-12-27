@@ -15,6 +15,8 @@ import { Text } from '@/components/ui/text/Text';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Typography } from '@/constants/Typography';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
+import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
+import { useMachinePresenceRows } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { isMachineGuardOn, useMachinesGuardActivity } from '@/sync/domains/machines/guard/useMachineGuardView';
 import { readSyncedMachineResourcesPolicy } from '@/sync/domains/machines/resources/machineResourcesPolicy';
@@ -74,7 +76,7 @@ type ActivityReceipt = Readonly<{
 export function MachineActivityWidget(props: MachineWidgetBodyProps) {
   const target = useMachineWidgetTarget(props.input);
   const size = useMachineWidgetSize();
-  const { machineIds, hasMoreMachines } = useActivityMachineDemand(target, props.serverId, ROWS[size]);
+  const { machineIds, hasMoreMachines, allOffline } = useActivityMachineDemand(target, props.serverId, ROWS[size]);
   const serverId = target?.serverId ?? props.serverId;
   // Plan 50's Activity read, composed per machine at its owner (one read per machine; no aggregate).
   const activities = useMachinesGuardActivity({ serverId, machineIds, ...WEEK });
@@ -100,26 +102,42 @@ export function MachineActivityWidget(props: MachineWidgetBodyProps) {
       serverId={serverId}
       machineIds={machineIds}
       hasMoreMachines={hasMoreMachines}
+      allOffline={allOffline}
       readings={readings}
       testID={props.testID}
     />
   );
 }
 
+type ActivityMachinePresence = Readonly<{ machine: Machine; serverId: string; online: boolean | null }>;
+const selectActivityFleet = (machines: readonly Machine[]) => selectMachineFleet(machines);
+const readActivityMachine = (row: ActivityMachinePresence) => row.machine;
+const readActivityServer = (row: ActivityMachinePresence) => row.serverId;
+const readActivityKey = (row: ActivityMachinePresence) => row.machine.id;
+const readActivityPresence = (row: ActivityMachinePresence, nowMs: number): ActivityMachinePresence => {
+  const online = isMachineOnline(row.machine, nowMs);
+  return row.online === online ? row : { ...row, online };
+};
+
 function useActivityMachineDemand(target: MachineWidgetTarget | null, serverId: string, visibleRows: number) {
   const targetId = target?.machineId;
-  const select = React.useCallback((machines: readonly Machine[]) => {
-    if (targetId) return JSON.stringify({ machineIds: [targetId], hasMoreMachines: false });
-    const fleet = selectMachineFleet(machines);
+  const fleet = useMachineListForServerSelection(targetId ? null : serverId, selectActivityFleet);
+  const rows = React.useMemo<readonly ActivityMachinePresence[]>(() => fleet.map(machine => ({ machine, serverId, online: null })), [fleet, serverId]);
+  const presence = useMachinePresenceRows(rows, readActivityMachine, readActivityServer, readActivityKey, readActivityPresence);
+  const signature = React.useMemo(() => {
+    if (targetId) return JSON.stringify({ machineIds: [targetId], hasMoreMachines: false, allOffline: false });
+    const online = presence.filter(row => row.online === true);
+    const ordered = online.length > 0 ? online.concat(presence.filter(row => row.online !== true)) : presence;
     return JSON.stringify({
-      machineIds: fleet.slice(0, visibleRows).map((machine) => machine.id),
-      hasMoreMachines: fleet.length > visibleRows,
+      machineIds: ordered.slice(0, visibleRows).map(readActivityKey),
+      hasMoreMachines: presence.length > visibleRows,
+      allOffline: presence.length > 0 && presence.every(row => row.online === false),
     });
-  }, [targetId, visibleRows]);
-  const signature = useMachineListForServerSelection(targetId ? '' : serverId, select);
+  }, [presence, targetId, visibleRows]);
   return React.useMemo(() => JSON.parse(signature) as Readonly<{
     machineIds: readonly string[];
     hasMoreMachines: boolean;
+    allOffline: boolean;
   }>, [signature]);
 }
 
@@ -177,6 +195,7 @@ function ActivityContent(
     serverId: string;
     machineIds: readonly string[];
     hasMoreMachines: boolean;
+    allOffline: boolean;
     readings: Readonly<Record<string, MachineActivityReading>>;
     testID: string;
   }>,
@@ -200,7 +219,7 @@ function ActivityContent(
   const heldTimes = known.flatMap(({ freshness }) =>
     freshness.kind === 'stale' || freshness.kind === 'offline' ? [freshness.at] : []);
   const heldAt = heldTimes.length > 0 ? Math.min(...heldTimes) : null;
-  const freshness: MachineWidgetFreshness = single?.offline
+  const freshness: MachineWidgetFreshness = single?.offline || props.allOffline
     ? { kind: 'offline', ...(heldAt !== null ? { heldAt } : {}) }
     : heldAt !== null ? { kind: 'stale', at: heldAt } : { kind: 'live' };
   useMachineWidgetFreshness(freshness, props.testID,
@@ -234,6 +253,8 @@ function ActivityContent(
       />
     );
   if (answered.length === 0) {
+    if (props.allOffline)
+      return <MachineWidgetState kind="offline" machineName={t('machines.widgets.body.activity.allMachines')} lastSeenAt={null} testID={props.testID} />;
     if (single?.offline)
       return (
         <OfflineActivityState
