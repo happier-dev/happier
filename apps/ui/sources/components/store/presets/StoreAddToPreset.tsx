@@ -36,6 +36,7 @@ const LazyStorePresetEditorHandoff = retryableLazy(() =>
 
 const NO_SERVERS: readonly string[] = [];
 const NEW_PRESET = 'store.preset.new';
+const LOAD_MORE = 'store.preset.more';
 const RUN_ON_MACHINE = 'store.preset.runOn:';
 const NO_CHOSEN_MACHINES: ReadonlySet<string> = new Set();
 const NO_RECIPE_COMMANDS: readonly CurrentUiContextLocalCommand[] = [];
@@ -92,10 +93,13 @@ export function StoreAddToPresetButton(
     () => (demanded && props.serverId ? [props.serverId] : NO_SERVERS),
     [demanded, props.serverId],
   );
-  const presets = useStorePresets(serverIds);
+  const presets = useStorePresets(serverIds, { paged: true });
+  const { loadMore } = presets;
   const state = props.serverId
     ? presets.statesByServerId[props.serverId]
     : undefined;
+  const hasMore = state?.nextCursor !== undefined;
+  const loadingMore = hasMore && state?.loading === true;
   const choices = React.useMemo(
     () =>
       props.item ? projectAddToPresetChoices(presets.rows, props.item) : [],
@@ -137,6 +141,16 @@ export function StoreAddToPresetButton(
         disabled: choice.contains,
         category: 'presets',
       })),
+      ...(hasMore ? [{
+        id: LOAD_MORE,
+        testID: `${props.testID}.more`,
+        title: t('common.loadMore'),
+        disabled: loadingMore || !!state?.error,
+        loading: loadingMore,
+        keepMenuOpen: true,
+        keepWhileSearching: true as const,
+        category: 'presets',
+      }] : []),
       {
         id: NEW_PRESET,
         testID: `${props.testID}.new`,
@@ -151,7 +165,7 @@ export function StoreAddToPresetButton(
         category: 'new',
       },
     ],
-    [choices, machineItems, props.testID, theme.colors.text.secondary],
+    [choices, hasMore, loadingMore, machineItems, props.testID, state?.error, theme.colors.text.secondary],
   );
   const categoryTitles = React.useMemo(
     () => runOn ? { machines: runOn.machinesTitle, presets: runOn.presetsTitle } : undefined,
@@ -159,7 +173,7 @@ export function StoreAddToPresetButton(
   );
   const waiting =
     demanded && (!state || (state.loading && state.value == null));
-  const presetsUnavailable = waiting || !!state?.error;
+  const presetsUnavailable = waiting || (!!state?.error && !hasMore);
   const visibleItems = React.useMemo(() => presetsUnavailable
     ? items.filter((entry) => entry.id === NEW_PRESET || entry.category === 'machines')
     : items, [items, presetsUnavailable]);
@@ -172,7 +186,9 @@ export function StoreAddToPresetButton(
   const newPreset = React.useMemo<StorePresetChoice | null>(() => serverId
     ? { serverId, preset: null, itemName: name }
     : null, [name, serverId]);
+  const nextPage = React.useCallback(() => { if (serverId) loadMore(serverId); }, [serverId, loadMore]);
   const onSelect = React.useCallback((id: string) => {
+    if (id === LOAD_MORE) return nextPage();
     setOpen(false);
     if (runOn && id.startsWith(RUN_ON_MACHINE)) return runOn.onRun(id.slice(RUN_ON_MACHINE.length));
     if (id === NEW_PRESET) {
@@ -181,7 +197,7 @@ export function StoreAddToPresetButton(
     }
     const choice = choices.find((entry) => entry.preset.id === id);
     if (choice && !choice.contains) onChoose({ serverId: choice.serverId, preset: choice.preset, itemName: name });
-  }, [choices, name, newPreset, onChoose, runOn]);
+  }, [choices, name, newPreset, nextPage, onChoose, runOn]);
   const recipeCommands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => {
     if (!runOn || disabled) return NO_RECIPE_COMMANDS;
     const { commandScope } = runOn;
@@ -198,6 +214,7 @@ export function StoreAddToPresetButton(
         title: `${runOn.machinesTitle}: ${entry.title}`,
         invoke,
       };
+      if (entry.id === LOAD_MORE) return { key: `plugin.setup.morePresets:${commandScope}`, title: entry.title, invoke };
       if (entry.id === NEW_PRESET) return { key: `plugin.setup.newPreset:${commandScope}`, title: entry.title, invoke };
       return {
         key: `plugin.setup.addToPreset:${commandScope}:${entry.id}`,
@@ -216,7 +233,7 @@ export function StoreAddToPresetButton(
       {...(categoryTitles ? { categoryTitles } : {})}
       emptyLabel={null}
       // While presets load, the menu says so: "New preset" alone would read as having none (and invite a duplicate).
-      header={state?.error ? <StorePresetsReadFailure testID={`${props.testID}.state`} error={state.error} onRetry={presets.refresh} />
+      header={state?.error ? <StorePresetsReadFailure testID={`${props.testID}.state`} error={state.error} onRetry={hasMore ? nextPage : presets.refresh} />
         : waiting ? <SurfaceStateCard testID={`${props.testID}.loading`} size="line" kind="loading" title={t('machinePresets.loading')} />
           : undefined}
       separateCategories

@@ -3,8 +3,8 @@ import * as React from 'react';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 
 /** A held collection projection; native pagination, Account scope and push recovery stay with P20. */
-export function useStorePresets(serverIds: readonly string[]) {
-    const collection = useMachinePresets(serverIds);
+export function useStorePresets(serverIds: readonly string[], options?: Readonly<{ paged?: boolean }>) {
+    const collection = useMachinePresets(serverIds, undefined, options);
     const rows = React.useMemo(() => Object.entries(collection.presetsByServerId).flatMap(([serverId, presets]) =>
         presets.filter(isOpenedManagedMachinePresetV1).filter(preset => preset.archivedAt == null).map(preset => ({ serverId, preset, counts: {
             apps: preset.setup?.items?.filter(item => item.kind === 'app').length ?? 0,

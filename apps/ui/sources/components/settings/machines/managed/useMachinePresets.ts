@@ -19,7 +19,7 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
-import { invalidateMachinePresets, isMachinePresetAccessLost, readMachinePresetCountSnapshot, readMachinePresetsSnapshot, retainMachinePresets, subscribeMachinePresets, type MachinePresetQueryState, type MachinePresetResourceFilter } from '@/sync/engine/machines/machinePresetsResource';
+import { invalidateMachinePresets, isMachinePresetAccessLost, loadNextMachinePresetsPage, readMachinePresetCountSnapshot, readMachinePresetsSnapshot, retainMachinePresets, subscribeMachinePresets, type MachinePresetContentSnapshot, type MachinePresetQueryState, type MachinePresetResourceFilter } from '@/sync/engine/machines/machinePresetsResource';
 export { isMachinePresetAccessLost, type MachinePresetQueryState } from '@/sync/engine/machines/machinePresetsResource';
 import { createMachinePresetCollectionClient, type MachinePresetHistoryData, type MachinePresetCollectionResult, type MachinePresetCollectionSettledResult, type MachinePresetCollectionOptions } from './machinePresetCollectionClient';
 import { buildManagedPresetHistory } from './managedPresetHistory';
@@ -386,26 +386,27 @@ export function useMachinePresetConfiguration(input: Readonly<{
 
 /** Every collection surface projects the one Account-owned machines-sync resource. */
 export function useMachinePresets(serverIds: readonly string[], onApprovalPending?: (approval: ActionApprovalRegistration, serverId: string) => void,
-    filter?: MachinePresetResourceFilter & Readonly<{ demandContent?: boolean }>) {
+    filter?: MachinePresetResourceFilter & Readonly<{ demandContent?: boolean; paged?: boolean }>) {
     const sharedWithTeamId = filter?.sharedWithTeamId;
     // An inert demand (no preset, no Home) costs no serialization on every render of its host.
     const presetIdsKey = filter?.presetIds === undefined ? undefined : filter.presetIds.length === 0 ? '[]' : JSON.stringify(filter.presetIds);
     const presetIds = React.useMemo(() => presetIdsKey === undefined ? undefined : JSON.parse(presetIdsKey) as string[], [presetIdsKey]);
     const demandContent = filter?.demandContent !== false;
+    const paged = filter?.paged === true && filter.presetIds === undefined;
     const presented = useLayoutPresentationActive();
     const accountScopes = useServerCredentialAccountScopeStates(serverIds);
     const requestedIdsKey = serverIds.length === 0 ? '[]' : JSON.stringify(serverIds);
     const requestedIds = React.useMemo(() => JSON.parse(requestedIdsKey) as string[], [requestedIdsKey]);
     const approvalRef = React.useRef(onApprovalPending);
     approvalRef.current = onApprovalPending;
-    const snapshots = React.useRef<Readonly<Record<string, MachinePresetQueryState<readonly ManagedMachinePresetListEntryV1[]>>>>({});
+    const snapshots = React.useRef<Readonly<Record<string, MachinePresetContentSnapshot>>>({});
     const readSnapshot = React.useCallback(() => {
-        const next: Record<string, MachinePresetQueryState<readonly ManagedMachinePresetListEntryV1[]>> = {};
+        const next: Record<string, MachinePresetContentSnapshot> = {};
         for (const serverId of requestedIds) {
             const homeId = getServerProfileById(serverId)?.serverIdentityId;
             const scope = accountScopes.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId);
             const resolution = scope?.resolution;
-            let entry: MachinePresetQueryState<readonly ManagedMachinePresetListEntryV1[]>;
+            let entry: MachinePresetContentSnapshot;
             if (!homeId) entry = { value: null, loading: false, error: 'server_identity_unavailable' };
             else if (resolution && resolution.kind !== 'bound' && resolution.kind !== 'resolving') {
                 entry = { value: null, loading: false, error: resolution.kind };
@@ -425,21 +426,28 @@ export function useMachinePresets(serverIds: readonly string[], onApprovalPendin
         for (const [serverId, scope] of accountScopes) {
             const homeId = getServerProfileById(serverId)?.serverIdentityId;
             if (scope.binding?.isCurrent() && homeId) {
-                releases.push(retainMachinePresets(scope.binding, homeId, approval => approvalRef.current?.(approval, serverId), { sharedWithTeamId, presetIds }));
+                releases.push(retainMachinePresets(scope.binding, homeId, approval => approvalRef.current?.(approval, serverId),
+                    { sharedWithTeamId, presetIds, projection: paged ? 'page' : 'content' }));
             }
         }
         return () => { for (const release of releases) release(); };
-    }, [presented, demandContent, accountScopes, sharedWithTeamId, presetIds]);
+    }, [presented, demandContent, paged, accountScopes, sharedWithTeamId, presetIds]);
     const refresh = React.useCallback(() => {
         for (const serverId of requestedIds) invalidateMachinePresets(serverId);
     }, [requestedIds]);
+    const loadMore = React.useCallback((serverId: string) => {
+        if (!presented || !demandContent || !paged) return;
+        const homeId = getServerProfileById(serverId)?.serverIdentityId;
+        const binding = accountScopes.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId)?.binding;
+        if (homeId && binding?.isCurrent()) loadNextMachinePresetsPage(binding, homeId, { sharedWithTeamId, presetIds });
+    }, [accountScopes, demandContent, paged, presented, sharedWithTeamId, presetIds]);
     const projection = React.useRef<Readonly<Record<string, readonly ManagedMachinePresetListEntryV1[]>>>({});
     return React.useMemo(() => {
         const next: Record<string, readonly ManagedMachinePresetListEntryV1[]> = {};
         for (const [serverId, state] of Object.entries(statesByServerId)) if (state.value) next[serverId] = state.value;
         projection.current = retainShallow(projection.current, next);
-        return { presetsByServerId: projection.current, statesByServerId, refresh };
-    }, [statesByServerId, refresh]);
+        return { presetsByServerId: projection.current, statesByServerId, refresh, loadMore };
+    }, [statesByServerId, refresh, loadMore]);
 }
 
 /** Navigation consumes the active total from each visible Account collection. */

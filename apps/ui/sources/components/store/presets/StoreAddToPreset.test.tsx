@@ -195,6 +195,48 @@ it.each(['press', 'command'] as const)('opens the setup row and both recipe choi
     });
 });
 
+it('reads one of two preset pages on open and keeps both pages after Load more', async () => {
+    const homeId = 'srv_picker_pages';
+    const accountId = 'owner';
+    const serverId = await home.addHome({ name: 'Presets', serverUrl: 'https://picker-pages.test',
+        serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    const presets = Array.from({ length: 51 }, (_, index) => createPlainManagedMachinePresetFixture({
+        id: 'preset-' + index, homeId, owner: { kind: 'account', accountId }, name: 'Preset ' + index, revision: 1,
+        setup: { scripts: [{ body: 'echo ready' }] },
+    }));
+    home.answer(serverId, '/v1/machines/presets/list', { select: raw => {
+        const { cursor } = raw as { cursor?: string };
+        return { body: cursor === 'next'
+            ? { kind: 'listed', presets: presets.slice(50) }
+            : { kind: 'listed', presets: presets.slice(0, 50), cursor: 'next' } };
+    } });
+    const onChoose = vi.fn();
+    const screen = await renderScreen(<StoreAddToPresetButton serverId={serverId} item={item} name="Google Chrome"
+        onChoose={onChoose} testID="paged-door" />);
+    const menu = () => screen.tree.findAll(node => node.props.testID === 'paged-door.menu' && typeof node.props.onSelect === 'function')[0]!;
+    const items = () => menu().props.items as readonly { id: string; testID?: string; keepMenuOpen?: boolean }[];
+    const requests = () => home.requestsFor('/v1/machines/presets/list');
+    expect(requests()).toHaveLength(0);
+    await act(async () => menu().props.onOpenChange(true));
+    await waitForHomeGovernance(() => expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-49' })));
+    expect(requests()).toHaveLength(1);
+    expect(items().some(entry => entry.id === 'preset-50')).toBe(false);
+    // Select the menu item through the same callback used when its virtualized row is visible.
+    const more = items().find(entry => entry.testID === 'paged-door.more');
+    expect(more).toMatchObject({ keepMenuOpen: true });
+    await act(async () => menu().props.onSelect(more!.id));
+    await waitForHomeGovernance(() => expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-50' })));
+    expect(requests()).toHaveLength(2);
+    expect(requests()[1]?.input).toMatchObject({ cursor: 'next' });
+    expect(menu().props.open).toBe(true);
+    expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-0' }));
+    expect(onChoose).not.toHaveBeenCalled();
+    await act(async () => menu().props.onOpenChange(false));
+    await act(async () => menu().props.onOpenChange(true));
+    expect(requests()).toHaveLength(2);
+    expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-50' }));
+});
+
 it('says why its presets could not be read, with Retry, instead of an empty menu', async () => {
     const door = await renderScreen(<StoreAddToPresetButton serverId="srv" item={item} name="Google Chrome"
         onChoose={() => {}} testID="door" />);
