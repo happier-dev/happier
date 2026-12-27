@@ -2,7 +2,7 @@ import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePr
 import type { MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { RegistryAppMappingV1, RegistryItemV1 } from '@happier-dev/protocol/registries';
-import { containsMachineSetupItem } from '@/components/settings/machines/managed/machineSetupItems';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 /** One item carried from a Store listing into the preset editor’s Setup. */
 export type StorePresetDoorItem = MachinePresetItemV1;
@@ -36,5 +36,5 @@ export function storeAppPresetItem(
 export function projectAddToPresetChoices<Row extends Readonly<{ serverId: string; preset: OpenedManagedMachinePresetV1 }>>(
     rows: readonly Row[], item: StorePresetDoorItem,
 ): readonly (Row & Readonly<{ contains: boolean }>)[] {
-    return rows.map(row => ({ ...row, contains: containsMachineSetupItem(row.preset.setup, item) }));
+    return rows.map(row => ({ ...row, contains: row.preset.setup?.items?.some(entry => sameStrictJsonValue(entry, item)) ?? false }));
 }
