@@ -158,13 +158,14 @@ export function WorkflowInvocationReview(props: Readonly<{
     }> | null>(null);
     const baseRun = basePlanRun?.id === basePlanRunId ? basePlanRun : null;
     const [proposalPlanRun, setProposalPlanRun] = React.useState<Readonly<{
-        id: string; baseId: string; proposal: WorkflowDefinitionV1;
+        id: string; baseId: string; proposal: WorkflowDefinitionV1; matchesProposal: boolean;
     }> | null>(null);
     const matchesBaseProposal = React.useMemo(() => proposal !== null && baseRun !== null
         && matchesWorkflowAcceptedDefinitionV1(baseRun.authoredDefinition, proposal), [proposal, baseRun]);
-    const startedPlanRunId = matchesBaseProposal ? baseRun!.id
-        : proposal !== null && proposalPlanRun?.baseId === basePlanRunId && proposalPlanRun.proposal === proposal ? proposalPlanRun.id : null;
-    const earlierPlanRunId = baseRun && !startedPlanRunId ? baseRun.id : null;
+    const alternateRun = proposal !== null && proposalPlanRun?.baseId === basePlanRunId && proposalPlanRun.proposal === proposal
+        ? proposalPlanRun : null;
+    const startedPlanRunId = matchesBaseProposal ? baseRun!.id : alternateRun?.matchesProposal ? alternateRun.id : null;
+    const earlierPlanRunId = startedPlanRunId ? null : alternateRun?.id ?? baseRun?.id ?? null;
     const [pending, setPending] = React.useState(false);
     const busy = React.useRef(false);
     // An accepted answer stays busy until the hold itself moves on (its lifecycle or content changes),
@@ -266,11 +267,12 @@ export function WorkflowInvocationReview(props: Readonly<{
         if (!canReadPlanRun || !baseRun || !proposal || matchesBaseProposal) return;
         const controller = new AbortController();
         let current = true;
-        // A changed proposal has its own admission id, including after a lost reply.
+        // The composer reserves this id from the displayed proposal and can edit the definition before admission.
         const id = deriveWorkflowPlanRunId(props.run.id, invocation.id, proposal);
         void workflowRunDetailActions.getRun(id, controller.signal).then(({ run, authoredDefinition }) => {
-            if (current && props.current() && matchesWorkflowAcceptedDefinitionV1(authoredDefinition, proposal)) {
-                setProposalPlanRun({ id: run.id, baseId: baseRun.id, proposal });
+            if (current && props.current()) {
+                setProposalPlanRun({ id: run.id, baseId: baseRun.id, proposal,
+                    matchesProposal: matchesWorkflowAcceptedDefinitionV1(authoredDefinition, proposal) });
             }
         }).catch(() => { /* The base Run remains available to open. */ });
         return () => { current = false; controller.abort(); };

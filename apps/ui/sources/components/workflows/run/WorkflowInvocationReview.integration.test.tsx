@@ -53,6 +53,7 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { deriveWorkflowPlanRunId } from '@/sync/domains/workflows/workflowPlanReview';
 import type { AccountActionTransport } from '@/sync/ops/actions/accountActionTransport';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from './WorkflowInvocationReview';
+import { WorkflowReviewCard } from './WorkflowReviewCard';
 import { WorkflowEditorHostScreen } from '../screens/WorkflowEditorHostScreen';
 import { WorkflowRunScreen } from '../screens/WorkflowRunScreen';
 import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
@@ -457,7 +458,13 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
         },
         refresh: () => screen.update(<ModalProvider><ObserveModals /><Host /></ModalProvider>),
         leaveRoute: () => screen.update(<ModalProvider><ObserveModals /></ModalProvider>),
-        reopen: () => screen.update(<ModalProvider><ObserveModals /><Host key={++mount} /></ModalProvider>) };
+        reopen: ({ cold = false } = {}) => {
+            if (cold) {
+                buffers.readings.clear();
+                buffers.drafts.clear();
+            }
+            return screen.update(<ModalProvider><ObserveModals /><Host key={++mount} /></ModalProvider>);
+        } };
 }
 async function change(screen: Awaited<ReturnType<typeof renderScreen>>, id: string, value: string) {
     await act(async () => { screen.changeTextByTestId(id, value); });
@@ -960,6 +967,58 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).toBeNull());
             expect(admissions()).toHaveLength(1);
         }
+        if (outcome === 'completion refused') {
+            await h.reopen({ cold: true });
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-earlier-plan-run')).not.toBeNull());
+            await h.screen.pressByTestIdAsync('workflow-review-open-plan-run');
+            expect(h.onOpenRun).toHaveBeenLastCalledWith(h.planRunId);
+            expect(admissions()).toHaveLength(1);
+        }
+    });
+    it('opens the edited Plan Run after reopening the refused review with a prior Run', async () => {
+        const h = await harness({ plan: true, planProposal: true });
+        h.admitPlan(WorkflowRunStartRequestV1Schema.parse({ runId: h.planRunId, source: {
+            kind: 'inline', definition: { ...h.proposal, blocks: [{ ...h.proposal.blocks[0],
+                document: { text: 'Implement the earlier proposal', references: [], attachments: [] } }] },
+        } }));
+        await h.reopen();
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-earlier-plan-run')).not.toBeNull());
+        h.boundary.refuse = true;
+        startPlan.mockImplementation(async raw => {
+            const input = WorkflowRunStartRequestV1Schema.parse(raw);
+            h.admitPlan(input);
+            return WorkflowRunStartResultV1Schema.parse({ run: { ...h.run, id: input.runId, state: 'queued' }, admission: 'created' });
+        });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-plan-run')).not.toBeNull());
+        await openPlanRunComposer(h.screen);
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+        await dismissRunComposer(h.screen);
+        await h.screen.pressByTestIdAsync('workflow-editor-step-implement-summary-prompt');
+        await act(async () => changeTextTestInstance(editorPromptInput(h.screen), 'Implement the edited proposal', 'Workflow prompt input'));
+        await h.screen.pressByTestIdAsync('workflow-editor-run-now');
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        const result = () => h.readModals().find(modal => modal.type === 'alert' && modal.title === t('workflows.review.planStarted'));
+        await vi.waitFor(() => expect(result()).toBeDefined());
+        expect(admissions()).toHaveLength(1);
+        const admitted = WorkflowRunStartRequestV1Schema.parse(admissions()[0]![0]);
+        expect(admitted.source).toMatchObject({ kind: 'inline', definition: {
+            blocks: [{ document: { text: 'Implement the edited proposal' } }],
+        } });
+        expect(admitted.runId).toBe(deriveWorkflowPlanRunId(runId, heldId, h.proposal));
+        expect(h.rows.get(heldId)?.index.contentRevision).toBe('7');
+        expect(h.readProgress().result).toMatchObject({ proposal: h.proposal });
+
+        await h.reopen({ cold: true });
+        await vi.waitFor(() => expect(h.screen.findByType(WorkflowReviewCard).props.earlierPlanRunId).toBe(admitted.runId));
+        await h.screen.pressByTestIdAsync('workflow-review-open-plan-run');
+        expect(h.onOpenRun).toHaveBeenLastCalledWith(admitted.runId);
+        const opened = await workflowRunDetailActions.getRun(admitted.runId);
+        expect(opened.authoredDefinition.blocks).toMatchObject([{ document: { text: 'Implement the edited proposal' } }]);
+
+        h.boundary.refuse = false;
+        await h.screen.pressByTestIdAsync('workflow-review-use');
+        await vi.waitFor(() => expect(h.readProgress().review?.decision).toEqual({ kind: 'use_result', requestedFromContentRevision: '7' }));
+        expect(admissions()).toHaveLength(1);
     });
     it('keeps paused acceptance feedback after the Run removes its completed review card', async () => {
         routerMock.module.router.setParams({ invocationId: heldId });
