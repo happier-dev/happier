@@ -182,48 +182,15 @@ function eventOption<A extends HomeAdministrationActionV1>(action: A) {
   return z.strictObject({ ...EventBaseShape, action: z.literal(action), summary: DETAIL_SHAPES[action] });
 }
 
-export const HomeAdministrationEventV1Schema = lazyZodSchema(() => z.discriminatedUnion('action', [
-  eventOption('home.owner.claim'),
-  eventOption('home.policy.set'),
-  eventOption('home.settings.set'),
-  eventOption('home.settings.discard'),
-  eventOption('hosted_worker.secret_used'),
-  eventOption('machine.infrastructure_action'),
-  eventOption('account.role.set'),
-  eventOption('account.status.set'),
-  eventOption('account.delete'),
-  eventOption('account.sign_out_everywhere'),
-  eventOption('public_profile.restricted'),
-  eventOption('public_profile.restored'),
-  eventOption('public_profile.handle_reclaimed'),
-  eventOption('community_index.listing.restricted'),
-  eventOption('community_index.listing.restored'),
-  eventOption('community_index.listing.verification.granted'),
-  eventOption('community_index.listing.verification.revoked'),
-  eventOption('community_index.listing.purged'),
-  eventOption('community_index.report.dismissed'),
-  eventOption('billing.plan.set'),
-  eventOption('billing.plan.cancel'),
-  eventOption('billing.credits.adjust'),
-  eventOption('billing.resync'),
-  eventOption('billing.reset.grant'),
-  eventOption('billing.reset.token.issue'),
-  eventOption('billing.bulk.apply'),
-  eventOption('economics.rates.apply'),
-  eventOption('economics.fixedCosts.apply'),
-  eventOption('teams.members.remove'),
-  eventOption('identity_provider.create'),
-  eventOption('identity_provider.update'),
-  eventOption('identity_provider.secret.replace'),
-  eventOption('identity_provider.enable'),
-  eventOption('identity_provider.disable'),
-  eventOption('identity_provider.remove'),
-  eventOption('github_app.create'),
-  eventOption('github_app.update'),
-  eventOption('github_app.installation.verify'),
-  eventOption('github_app.installation.remove'),
-  eventOption('github_app.installation.token_issue'),
-]));
+type EventOption = {
+  [A in HomeAdministrationActionV1]: ReturnType<typeof eventOption<A>>;
+}[HomeAdministrationActionV1];
+
+export const HomeAdministrationEventV1Schema = lazyZodSchema(() => z.discriminatedUnion(
+  'action',
+  // The detail table is nonempty, and each variant keeps its own action and summary together.
+  HOME_ADMINISTRATION_ACTIONS_V1.map(eventOption) as [EventOption, ...EventOption[]],
+));
 
 export type HomeAdministrationEventV1 = z.infer<typeof HomeAdministrationEventV1Schema>;
 

@@ -448,7 +448,6 @@ import {
 } from './executor/sessionListAccess.js';
 import { resolveActionWorkflowSessionScopeV1 } from './executor/workflowSessionScope.js';
 import { parseSessionFollowActionResponse } from '../sessions/follow/actionTransport.js';
-import { parseSessionReadStateActionResponse } from '../sessions/readState/actionTransport.js';
 import {
   ActionCatalogUnavailableError,
   findActionInputFieldHint,
