@@ -1,3 +1,4 @@
+import { getActionSpec } from '../actionSpecs.js';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
@@ -70,7 +71,7 @@ describe('Team member approval identity', () => {
           reads.push({ actionId: request.actionId, input: request.input, serverId: request.context.serverId });
           if (request.actionId === 'teams.get') {
             if (scenario === 'transport-failed') throw new Error('home-unavailable');
-            return team;
+            return getActionSpec('teams.get').inputSchema?.safeParse(request.input).success ? team : null;
           }
           if (request.actionId === 'home.accounts.search') return scenario === 'unavailable'
             ? { ok: false, errorCode: 'home_governance_forbidden', error: 'home_governance_forbidden' }
@@ -98,7 +99,7 @@ describe('Team member approval identity', () => {
       }
       // One exact Team read and one exact Account picker read, with no mutation before consent.
       expect(reads).toEqual([
-        { actionId: 'teams.get', input: { teamId: input.teamId }, serverId: 'exact-home' },
+        { actionId: 'teams.get', input: { v: 1, teamId: input.teamId }, serverId: 'exact-home' },
         { actionId: 'home.accounts.search', input: { query: input.accountId,
           scope: { kind: 'team', teamId: input.teamId } }, serverId: 'exact-home' },
       ]);

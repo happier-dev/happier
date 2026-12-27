@@ -5,6 +5,7 @@ import { TeamInvitationCreateInputV1Schema } from '../../teams/invitation.js';
 import { TeamMemberAddInputV1Schema, TeamMemberReactivateInputV1Schema, TeamMemberRoleSetInputV1Schema } from '../../teams/membership.js';
 import { TEAM_SEATS_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamSummaryV1Schema } from '../../teams/projections.js';
+import type { TeamRefInputV1 } from '../../teams/team.js';
 import { readNextTeamSeatChargeV1, TeamSeatRequestDecisionInputV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 
@@ -102,7 +103,7 @@ export async function prepareTeamMemberApprovalPresentation(params: Readonly<{
   if (!input.success || !read) return null;
   try {
     const [teamValue, accountsValue] = await Promise.all([
-      read({ actionId: 'teams.get', input: { teamId: input.data.teamId }, context: params.context, signal: params.context.signal }),
+      read({ actionId: 'teams.get', input: { v: 1, teamId: input.data.teamId } satisfies TeamRefInputV1, context: params.context, signal: params.context.signal }),
       read({ actionId: 'home.accounts.search', input: { query: input.data.accountId,
         scope: { kind: 'team', teamId: input.data.teamId } }, context: params.context, signal: params.context.signal }),
     ]);

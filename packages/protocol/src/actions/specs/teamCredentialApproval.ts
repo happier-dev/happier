@@ -2,6 +2,7 @@ import { formatGovernanceApprovalSummary, type ApprovalPresentationContext } fro
 import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1, type TeamCredentialHomeActionIdV1 } from '../../teams/credentials/actionsV1.js';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, type TeamCredentialResourceCatalogEntryV1, type TeamCredentialResourceAudienceInputV1 } from '../../teams/credentials/resourceV1.js';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '../../teams/projections.js';
+import type { TeamRefInputV1 } from '../../teams/team.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -83,7 +84,7 @@ export async function prepareTeamCredentialSources(params: Readonly<{ deps: Pick
   };
   const readTeam = async (teamId: string): Promise<TeamSummaryV1 | null> => {
     if (!teams.has(teamId)) {
-      const team = TeamSummaryV1Schema.safeParse(await read('teams.get', { teamId }));
+      const team = TeamSummaryV1Schema.safeParse(await read('teams.get', { v: 1, teamId } satisfies TeamRefInputV1));
       teams.set(teamId, team.success && team.data.id === teamId ? team.data : null);
     }
     return teams.get(teamId) ?? null;
