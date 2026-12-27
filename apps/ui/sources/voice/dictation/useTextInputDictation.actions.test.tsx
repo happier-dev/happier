@@ -15,6 +15,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { applyDictationToComposer } from '@/components/sessions/agentInput/applyDictationToComposer';
+import { createBrowserAudioRecorderMediaDevices, createBrowserAudioRecorderStream, installBrowserAudioRecorderBoundary } from '@/dev/testkit/harness/browserAudioRecorder';
 
 const recording = vi.hoisted(() => ({ starts: 0, stops: 0 }));
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -26,19 +27,15 @@ vi.mock('@/utils/web/reactDomCjs', () => ({ requireReactDOM: () => ({ createPort
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: '/session/words', segments: ['(app)', 'session', '[id]'], params: { id: 'words' },
 }).module);
-// Substitute Expo's recorder SDK; microphone permission, audio-mode leases,
-// artifact cleanup, capture admission and field delivery run through their owners.
-vi.mock('expo-audio', () => {
-    class AudioRecorderWeb {
-        uri: string | null = null;
-        async prepareToRecordAsync() {}
-        pause() {}
-        record() { recording.starts += 1; }
-        async stop() { recording.stops += 1; this.uri = 'blob:dictation-action'; }
-    }
-    return { AudioModule: { AudioRecorderWeb, setAudioModeAsync: async () => {} },
-        RecordingPresets: { HIGH_QUALITY: { web: { mimeType: 'audio/webm' } } } };
+vi.mock('expo-audio', async () => {
+    const { loadExpoWebAudioRecorder } = await import('@/dev/testkit/harness/browserAudioRecorder');
+    return {
+        AudioModule: { AudioRecorderWeb: await loadExpoWebAudioRecorder(), setAudioModeAsync: async () => {} },
+        RecordingPresets: { HIGH_QUALITY: { web: { mimeType: 'audio/webm' } } },
+    };
 });
+
+let restoreRecorderObjectURL: (() => void) | undefined;
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -89,6 +86,7 @@ function ActionPort() {
 
 afterEach(async () => {
     await voiceDictationController.cancel();
+    restoreRecorderObjectURL?.(); restoreRecorderObjectURL = undefined;
     await restoredConnection?.dispose(); restoredConnection = undefined;
     unregister?.(); unregister = undefined;
     await standardCleanup(); resetRuntimeFetch(); resetServerFeaturesClientForTests(); vi.unstubAllGlobals();
@@ -152,11 +150,16 @@ describe('mounted field Dictation Actions', () => {
             ? new Response(blob) : home.request(url, init));
         let permission: 'prompt' | 'granted' = 'prompt';
         let microphoneRefused = false;
+        ({ restoreObjectURL: restoreRecorderObjectURL } = installBrowserAudioRecorderBoundary({
+            onStart: () => { recording.starts += 1; },
+            onStop: () => { recording.stops += 1; },
+            uri: 'blob:dictation-action',
+        }));
         vi.stubGlobal('navigator', { permissions: { query: async () => ({ state: permission }) },
-            mediaDevices: { getUserMedia: async () => {
+            mediaDevices: createBrowserAudioRecorderMediaDevices(async () => {
                 if (microphoneRefused) throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
-                return { getTracks: () => [{ stop() {} }] };
-            } } });
+                return createBrowserAudioRecorderStream();
+            }) });
 
         let transcriptionFails = true;
         machineRpc.mockImplementation(async ({ method }: { method: string }) => {

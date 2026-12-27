@@ -91,6 +91,8 @@ function resolveDictationTranscriptionFailureReason(
         case 'stt_credential_unavailable':
             return 'transcription_credentials_required';
         case 'stt_machine_unavailable':
+        case 'stt_machine_offline':
+        case 'stt_target_unavailable':
         case 'stt_machine_unreachable':
         case 'stt_runtime_unavailable':
             return 'transcription_machine_unavailable';
@@ -98,6 +100,8 @@ function resolveDictationTranscriptionFailureReason(
             return 'transcription_model_not_installed';
         case 'stt_transfer_failed':
             return 'transcription_transfer_failed';
+        case SERVER_UNREACHABLE_ERROR_CODE:
+            return reason;
         default:
             return 'transcription_failed';
     }

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import Module, { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { installBrowserAudioRecorderBoundary } from '@/dev/testkit/harness/browserAudioRecorder';
 const network = await installSessionOpsNetworkBoundary();
 import { Platform } from 'react-native';
 import type {
@@ -51,7 +52,9 @@ vi.mock('expo-modules-core', async importOriginal => {
 });
 vi.mock('expo-audio', async importOriginal => {
     const actual = await importOriginal<typeof import('expo-audio')>();
-    return { ...actual, AudioModule: { ...actual.AudioModule,
+    const { loadExpoWebAudioRecorder } = await import('@/dev/testkit/harness/browserAudioRecorder');
+    return { ...actual, RecordingPresets: { HIGH_QUALITY: { web: { mimeType: 'audio/webm' } } }, AudioModule: { ...actual.AudioModule,
+        AudioRecorderWeb: await loadExpoWebAudioRecorder(),
         requestRecordingPermissionsAsync: sdk.permission, setAudioModeAsync: vi.fn(async () => {}),
     } };
 });
@@ -1097,6 +1100,40 @@ describe('createLocalVoiceCaptureOwner', () => {
         await expect(outcome).resolves.toMatchObject({ message: 'file_recording_resume_failed' });
         expect(recording.isMuted()).toBe(true);
         await owner.stopSession();
+    });
+
+    it('retires ended browser input and admits a fresh recording through Expo AudioRecorderWeb', async () => {
+        const browser = installVoiceWebRtcBrowserBoundary();
+        (Platform as { OS: string }).OS = 'web';
+        const first = browser.allocateCapture();
+        const second = browser.allocateCapture();
+        const getUserMedia = vi.mocked(navigator.mediaDevices.getUserMedia);
+        getUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream);
+        const stopRecorder = vi.fn();
+        installBrowserAudioRecorderBoundary({ onStop: stopRecorder });
+        const onCaptureError = vi.fn();
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError });
+        const capture = { handsFree: false, provider: 'recorded_audio', sessionId: 'session-web-recorded' } as const;
+        await owner.startCapture(capture);
+        expect(owner.isCaptureActive(capture.sessionId)).toBe(true);
+
+        first.track.dispatchEvent(new Event('ended'));
+        await vi.waitFor(() => {
+            expect(onCaptureError).toHaveBeenCalledExactlyOnceWith({
+                controlSessionId: capture.sessionId, kind: 'mic_ended', reason: 'web_mic_track_ended',
+            });
+        });
+        expect(owner.isCaptureActive(capture.sessionId)).toBe(false);
+        expect(first.track.stop).toHaveBeenCalledOnce();
+        await expect(owner.stopSession(capture.sessionId)).resolves.toBeUndefined();
+        expect(stopRecorder).not.toHaveBeenCalled();
+        await owner.startCapture(capture);
+        expect(owner.isCaptureActive(capture.sessionId)).toBe(true);
+        const result = await owner.stopCapture(capture);
+        expect(result).toMatchObject({ uri: expect.stringMatching(/^blob:/) });
+        if (result?.provider === 'recorded_audio' && result.uri) URL.revokeObjectURL(result.uri);
+        expect(second.track.stop).toHaveBeenCalledOnce();
+        expect(onCaptureError).toHaveBeenCalledOnce();
     });
 
     it('surfaces live web mic failures through the runtime capture owner instead of leaving browser track loss local-only', async () => {

@@ -1,5 +1,9 @@
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import { VoiceProviderOperationErrorCodeSchema } from '@happier-dev/protocol/voice/providerOperations';
+import { readMachineRequestReachabilityFailureCodeV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
 import { prepareDaemonVoiceInferenceSttSource } from '@/voice/input/prepareDaemonVoiceInferenceSttSource';
 import {
@@ -27,9 +31,10 @@ export class MissingBundledSpeechCredentialError extends Error {
 const RECORDED_AUDIO_STT_FAILURE_CODES: ReadonlySet<string> = new Set([
   ...VoiceProviderOperationErrorCodeSchema.options,
   ...DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES,
-  'machine_unavailable',
   'invalid_response',
   'transfer_failed',
+  RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
+  MACHINE_RPC_UNREACHABLE_ERROR_CODE,
 ]);
 
 /**
@@ -39,10 +44,15 @@ const RECORDED_AUDIO_STT_FAILURE_CODES: ReadonlySet<string> = new Set([
  * remain observable to the runtime, UI recovery projection, and QA.
  */
 export function resolveRecordedAudioTranscriptionFailureReason(error: unknown): string {
-  const code = error && typeof error === 'object' && 'code' in error
-    ? String((error as { code?: unknown }).code ?? '')
-    : '';
-  return RECORDED_AUDIO_STT_FAILURE_CODES.has(code) ? `stt_${code}` : 'stt_failed';
+  const machineCode = readMachineRequestReachabilityFailureCodeV1(error);
+  if (machineCode) return `stt_${machineCode}`;
+  const code = readSafeVoiceRuntimeFailureCode(error);
+  if (code && RECORDED_AUDIO_STT_FAILURE_CODES.has(code)) return `stt_${code.toLowerCase()}`;
+  if (code === SERVER_UNREACHABLE_ERROR_CODE
+    || readSafeVoiceRuntimeFailureFacts(error).failureCause?.errorCode === SERVER_UNREACHABLE_ERROR_CODE) {
+    return SERVER_UNREACHABLE_ERROR_CODE;
+  }
+  return 'stt_failed';
 }
 
 export type RecordedAudioTranscriptionRequest = Readonly<{

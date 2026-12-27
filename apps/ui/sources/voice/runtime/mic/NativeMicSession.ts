@@ -57,7 +57,7 @@ type CreateExpoAudioRecordingMicSessionOptions = Readonly<{
     acquireAudioMode?: () => Promise<VoiceAudioModeLease>;
     createNativeFileRecording?: () => VoiceFileRecording | null;
     deleteRecordedAudio?: (uri: string) => Promise<void>;
-}>;
+}> & Pick<CreateMicSessionOptions, 'onFailure'>;
 
 export function createNativeMicSession(options: CreateNativeMicSessionOptions = {}): MicSession {
     let muted = false;
@@ -194,9 +194,6 @@ export function createExpoAudioRecordingMicSession(
     let muted = false;
     const requestPermission = options.requestPermission ?? requestMicrophonePermission;
     const showPermissionDenied = options.showPermissionDenied;
-    const createRecorder =
-        options.createRecorder
-        ?? createExpoAudioRecorder;
     const acquireAudioMode = options.acquireAudioMode
         ?? (() => acquireVoiceForegroundRecordingAudioMode(
             Platform.OS === 'ios' ? 'native-file-recorder' : 'expo-audio-recorder',
@@ -335,7 +332,11 @@ export function createExpoAudioRecordingMicSession(
                     nativeFileRecording = nextNativeRecording;
                     return;
                 }
-                const nextRecorder = createRecorder();
+                const nextRecorder: ExpoAudioRecorderLike = options.createRecorder?.() ?? createExpoAudioRecorder({
+                    onFailure: failure => {
+                        if (recorder === nextRecorder) options.onFailure?.(failure);
+                    },
+                });
                 await nextRecorder.prepareToRecordAsync();
                 if (signal?.aborted || audioModeLease !== nextAudioModeLease) {
                     try {

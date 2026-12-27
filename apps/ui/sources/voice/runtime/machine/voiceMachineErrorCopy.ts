@@ -78,6 +78,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     scoped_session_encryption_unavailable: 'session.sharing.failedToDecrypt',
     session_encryption_not_found: 'session.sharing.failedToDecrypt',
     daemon_streaming_stt_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
+    daemon_voice_inference_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
     voice_previous_session_stop_failed: 'settingsVoice.local.machineErrors.previous_session_stop_failed',
     too_many_sessions: 'settingsVoice.local.machineErrors.voice_in_use',
     rate_limited: 'settingsAccount.nativePassword.rateLimited',
@@ -88,6 +89,12 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     voice_agent_startup_instructions_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     execution_run_protocol_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     [SERVER_UNREACHABLE_ERROR_CODE]: 'settingsPlugins.targetSelection.unreachableThisHome',
+    stt_provider_unavailable: 'settingsProviders.errors.unreachableDescription',
+    stt_machine_offline: 'settingsProviders.errors.machineUnavailableDescription',
+    stt_machine_unavailable: 'settingsProviders.errors.machineUnavailableDescription',
+    stt_target_unavailable: 'settingsProviders.errors.machineUnavailableDescription',
+    stt_rpc_transport_unavailable: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.transport_disconnect,
+    stt_machine_rpc_unreachable: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.transport_disconnect,
     provider_response_invalid: 'settingsVoice.local.machineErrors.provider_response_invalid',
     voice_response_incomplete: 'settingsVoice.local.machineErrors.voice_response_incomplete',
     plugin_voice_provider_operation_failed: 'settingsVoice.local.machineErrors.provider_response_invalid',
@@ -116,8 +123,12 @@ export function resolveVoiceMachineErrorTranslationKey(
     if ((kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')
-        || (kind === 'provider_error' && (copyReason === 'empty_transcript' || copyReason === 'daemon_streaming_stt_runtime_unavailable' || copyReason === 'usage_limit' || copyReason === 'too_many_sessions' || copyReason === 'rate_limited'
+        || (kind === 'provider_error' && (copyReason === 'empty_transcript'
+            || copyReason === 'daemon_streaming_stt_runtime_unavailable'
+            || copyReason === 'daemon_voice_inference_runtime_unavailable'
+            || copyReason === 'usage_limit' || copyReason === 'too_many_sessions' || copyReason === 'rate_limited'
             || copyReason === SERVER_UNREACHABLE_ERROR_CODE
+            || copyReason?.startsWith('stt_')
             || copyReason === 'voice_response_incomplete'
             || copyReason === 'provider_response_invalid' || copyReason === 'plugin_voice_provider_operation_failed'
             || copyReason === 'source_runtime_reload_required'

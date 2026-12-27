@@ -22,7 +22,7 @@ import {
     createDefaultDaemonVoiceInferenceClient,
     type DaemonStreamingSttController,
 } from '@/voice/runtime/daemonInference/DaemonStreamingSttController';
-import type { MicSession, MicSessionFailure } from '@/voice/runtime/mic/MicSession';
+import type { CreateMicSessionOptions, MicSession, MicSessionFailure } from '@/voice/runtime/mic/MicSession';
 import type { RecordingMicSession } from '@/voice/runtime/mic/NativeMicSession';
 import { createLiveMicSession } from '@/voice/runtime/mic/createLiveMicSession';
 import {
@@ -144,7 +144,7 @@ type LocalVoiceCaptureOwnerDeps = Readonly<{
 
 type LocalVoiceCaptureOwnerOptions = Readonly<{
     createLiveMicSession?: (options?: Parameters<typeof createLiveMicSession>[0]) => MicSession;
-    createRecordingMicSession?: () => RecordingMicSession;
+    createRecordingMicSession?: (options: RecordingMicSessionOptions) => RecordingMicSession;
     createDeviceSttController?: (deps: DeviceSttControllerDeps) => DeviceSttController;
     createSherpaSttController?: (deps: SherpaStreamingSttControllerDeps) => SherpaStreamingSttController;
     createDaemonStreamingSttController?: (
@@ -183,10 +183,12 @@ function createDefaultDaemonStreamingSttController(
     return createDaemonStreamingSttController(deps);
 }
 
-function createDefaultRecordingMicSession(): RecordingMicSession {
+type RecordingMicSessionOptions = Pick<CreateMicSessionOptions, 'onFailure'>;
+
+function createDefaultRecordingMicSession(options: RecordingMicSessionOptions): RecordingMicSession {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const mod = require('../mic/NativeMicSession.ts') as typeof import('../mic/NativeMicSession');
-    return mod.createExpoAudioRecordingMicSession();
+    return mod.createExpoAudioRecordingMicSession(options);
 }
 
 export function createLocalVoiceCaptureOwner(
@@ -305,7 +307,7 @@ export function createLocalVoiceCaptureOwner(
     const failActiveCapture = (failure: MicSessionFailure): Promise<void> => {
         const activeSessionId = activeCaptureSessionId;
         const activeProvider = activeCaptureProvider;
-        if (!activeSessionId || (activeProvider !== 'device' && activeProvider !== 'local_neural')) {
+        if (!activeSessionId || !activeProvider) {
             return Promise.resolve();
         }
 
@@ -319,12 +321,16 @@ export function createLocalVoiceCaptureOwner(
         const failedCaptureAbortController = activeAbortController;
         activeAbortController = null;
         failedCaptureAbortController?.abort();
-        runtimeTurnPolicyController.clearHandsFreeCaptureSession({
-            provider: activeProvider,
-            sessionId: activeSessionId,
-        });
+        if (activeProvider !== 'recorded_audio') {
+            runtimeTurnPolicyController.clearHandsFreeCaptureSession({
+                provider: activeProvider,
+                sessionId: activeSessionId,
+            });
+        }
 
-        const activeLiveMicSession = liveMicSession;
+        const activeLiveMicSession = activeProvider !== 'recorded_audio' ? liveMicSession : null;
+        const failedRecordingMicSession = activeProvider === 'recorded_audio' ? recordingMicSession : null;
+        if (failedRecordingMicSession) recordingMicSession = null;
         const failedLocalNeuralExecution = activeLocalNeuralExecution;
         const cleanup = (async () => {
             // Physical input is local custody. Never retain it behind an STT
@@ -332,6 +338,7 @@ export function createLocalVoiceCaptureOwner(
             if (activeLiveMicSession) {
                 await teardownMicSessionOnce(activeLiveMicSession);
             }
+            if (failedRecordingMicSession) await teardownMicSessionOnce(failedRecordingMicSession);
             if (liveMicSession === activeLiveMicSession) liveMicSession = null;
             if (activeProvider === 'local_neural' && nativeVadController) {
                 await nativeVadController.stopSession(activeSessionId).catch(() => {});
@@ -451,7 +458,6 @@ export function createLocalVoiceCaptureOwner(
         unlinkExternalAbort: () => void;
     }> => {
         clearMicPlateauWatchdog();
-        activeCaptureErrored = false;
         clearPartialTranscript();
         let audioStarted = false;
         const abortController = new AbortController();
@@ -554,7 +560,7 @@ export function createLocalVoiceCaptureOwner(
         const generation = ++liveMicGeneration;
         const micSessionOptions = {
             onFailure: (failure: MicSessionFailure) => {
-                if (generation !== liveMicGeneration || !liveMicSession) {
+                if (generation !== liveMicGeneration || !liveMicSession || activeCaptureProvider === 'recorded_audio') {
                     return;
                 }
                 handleLiveMicFailure(failure);
@@ -567,11 +573,18 @@ export function createLocalVoiceCaptureOwner(
         return liveMicSession;
     };
     const getRecordingMicSession = (): RecordingMicSession => {
-        recordingMicSession ??=
-            options.createRecordingMicSession?.()
-            ?? createDefaultRecordingMicSession();
-        unretiredRecordingSessions.add(recordingMicSession);
-        return recordingMicSession;
+        if (recordingMicSession) return recordingMicSession;
+        const factory = options.createRecordingMicSession ?? createDefaultRecordingMicSession;
+        const session = factory({
+            onFailure: failure => {
+                if (recordingMicSession === session && activeCaptureProvider === 'recorded_audio') {
+                    void failActiveCapture(failure);
+                }
+            },
+        });
+        recordingMicSession = session;
+        unretiredRecordingSessions.add(session);
+        return session;
     };
     const createEndpointController = (): TurnEndpointController => createTurnEndpointController({
         onSignal: forwardEndpointSignal,
@@ -843,6 +856,7 @@ export function createLocalVoiceCaptureOwner(
                 activeCaptureProvider = provider;
                 activeCaptureSettings = settings ?? null;
                 activeCaptureStarted = false;
+                activeCaptureErrored = false;
                 switch (provider) {
                 case 'device': {
                     const micSession = getLiveMicSession();
@@ -975,7 +989,7 @@ export function createLocalVoiceCaptureOwner(
                             await teardownMicSessionOnce(micSession);
                         }
                     } else {
-                        activeCaptureStarted = true;
+                        activeCaptureStarted = !activeCaptureErrored;
                     }
                 }
                 }

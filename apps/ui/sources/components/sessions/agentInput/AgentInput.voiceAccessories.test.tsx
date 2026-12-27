@@ -14,6 +14,7 @@ import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
+import { createBrowserAudioRecorderMediaDevices, installBrowserAudioRecorderBoundary } from '@/dev/testkit/harness/browserAudioRecorder';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import {
@@ -49,7 +50,7 @@ afterAll(() => browserDom.window.close());
 function installBrowserMicrophoneBoundary() {
     vi.stubGlobal('navigator', { maxTouchPoints: 1, userAgent: 'Composer touch browser', language: 'en-US', languages: ['en-US'],
         permissions: { query: async () => ({ state: 'granted' }) },
-        mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+        mediaDevices: createBrowserAudioRecorderMediaDevices(),
     });
 }
 installBrowserMicrophoneBoundary();
@@ -117,19 +118,16 @@ vi.mock('expo-image', () => ({
 }));
 
 
-// Expo's recorder is the native/browser SDK boundary. The host microphone,
-// audio-mode lease, artifact custody, capture and Dictation owners stay real.
-vi.mock('expo-audio', () => {
-    class AudioRecorderWeb {
-        uri: string | null = null;
-        async prepareToRecordAsync() { recording.prepares += 1; }
-        pause() {}
-        record() { recording.starts += 1; }
-        async stop() { recording.stops += 1; this.uri = 'blob:agentinput-dictation'; }
-    }
-    return { AudioModule: { AudioRecorderWeb, setAudioModeAsync: async () => { recording.audioModes += 1; },
-        requestRecordingPermissionsAsync: async () => ({ granted: true, canAskAgain: true }),
-    }, RecordingPresets: { HIGH_QUALITY: { web: { mimeType: 'audio/webm' } } } };
+vi.mock('expo-audio', async () => {
+    const { loadExpoWebAudioRecorder } = await import('@/dev/testkit/harness/browserAudioRecorder');
+    return {
+        AudioModule: {
+            AudioRecorderWeb: await loadExpoWebAudioRecorder(),
+            setAudioModeAsync: async () => { recording.audioModes += 1; },
+            requestRecordingPermissionsAsync: async () => ({ granted: true, canAskAgain: true }),
+        },
+        RecordingPresets: { HIGH_QUALITY: { web: { mimeType: 'audio/webm' } } },
+    };
 });
 
 const home = createHomeGovernanceHarness();
@@ -312,10 +310,17 @@ let restoredConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> 
 let composerServerId = '';
 let stopObservingDictation: (() => void) | undefined;
 let disposeBrowserStorageLocks: (() => void) | undefined;
+let restoreRecorderObjectURL: (() => void) | undefined;
 beforeEach(async () => {
     platformState.os = 'web';
     installBrowserDomBoundary();
     installBrowserMicrophoneBoundary();
+    ({ restoreObjectURL: restoreRecorderObjectURL } = installBrowserAudioRecorderBoundary({
+        onPrepare: () => { recording.prepares += 1; },
+        onStart: () => { recording.starts += 1; },
+        onStop: () => { recording.stops += 1; },
+        uri: 'blob:agentinput-dictation',
+    }));
     disposeBrowserStorageLocks = installBrowserStorageLockBoundary();
     await home.reset();
     recording.starts = 0;
@@ -370,6 +375,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
     await voiceDictationController.cancel();
+    restoreRecorderObjectURL?.();
     stopObservingDictation?.(); stopObservingDictation = undefined;
     const { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
     await getVoiceSessionLifecycleController()?.dispose();

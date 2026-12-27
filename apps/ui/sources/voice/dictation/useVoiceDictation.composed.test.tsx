@@ -27,11 +27,12 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { voiceSettingsDefaults } from '@/sync/domains/settings/voiceSettings';
 import { useVoiceProviderLocalAvailability } from '@/voice/settings/voiceProviderLocalAvailability';
+import { createBrowserAudioRecorderMediaDevices, installBrowserAudioRecorderBoundary } from '@/dev/testkit/harness/browserAudioRecorder';
 
 import { resolveVoiceDictationReadiness } from './voiceDictationReadiness';
 
 const machineRpcWithServerScopeSpy = vi.hoisted(() => vi.fn());
-const stopRecording = vi.hoisted(() => vi.fn(async () => 'blob:dictation-composed-recording'));
+const stopRecording = vi.fn();
 const recognition = vi.hoisted(() => ({ listeners: new Map<string, (event: unknown) => void>() }));
 let account: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>>;
 let credentials: Awaited<ReturnType<typeof TokenStorage.getCredentialsForServerUrl>>;
@@ -53,17 +54,12 @@ vi.mock('expo-speech-recognition', () => ({ ExpoSpeechRecognitionModule: {
     },
 } }));
 
-// Expo is the SDK leaf. NativeMicSession, audio-mode custody and capture stay real.
-vi.mock('expo-audio', () => {
-    class AudioRecorderWeb {
-        uri: string | null = null;
-        async prepareToRecordAsync() {}
-        pause() {}
-        record() {}
-        async stop() { this.uri = await stopRecording(); }
-    }
-    return { AudioModule: { AudioRecorderWeb, setAudioModeAsync: async () => {} },
-        RecordingPresets: { HIGH_QUALITY: { web: { mimeType: 'audio/webm' } } } };
+vi.mock('expo-audio', async () => {
+    const { loadExpoWebAudioRecorder } = await import('@/dev/testkit/harness/browserAudioRecorder');
+    return {
+        AudioModule: { AudioRecorderWeb: await loadExpoWebAudioRecorder(), setAudioModeAsync: async () => {} },
+        RecordingPresets: { HIGH_QUALITY: { web: { mimeType: 'audio/webm' } } },
+    };
 });
 
 function AuthenticatedHookBoundary({ children }: PropsWithChildren) {
@@ -160,8 +156,9 @@ describe('useVoiceDictation composed daemon readiness', () => {
             : await homeHttpBoundary(input, init));
         credentials = await TokenStorage.getCredentialsForServerUrl('https://dictation-readiness.test');
         stopRecording.mockClear();
+        installBrowserAudioRecorderBoundary({ onStop: stopRecording, uri: 'blob:dictation-composed-recording' });
         vi.stubGlobal('navigator', {
-            mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+            mediaDevices: createBrowserAudioRecorderMediaDevices(),
         });
         storage.setState({
             ...storage.getState(),

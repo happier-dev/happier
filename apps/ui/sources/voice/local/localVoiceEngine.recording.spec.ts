@@ -2,12 +2,15 @@ import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings } from
 import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import { describe, expect, it, vi } from 'vitest';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { assertMachineNotReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { DaemonVoiceSpeechTranscribeRequestSchema, DaemonVoiceSpeechTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
 import { createDeferred } from '@/dev/testkit';
 import { createElement } from 'react';
 import { renderScreen } from '@/dev/testkit';
 import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 
 import {
     getStorage,
@@ -31,6 +34,14 @@ afterAll(() => restoreHarnessModuleLoader());
 
 describe('local voice engine recording lifecycle', () => {
     registerLocalVoiceEngineHarnessHooks();
+
+    async function readRecordedFailureCopy() {
+        const { getVoiceConversationRuntimeSnapshot } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
+        const { resolveVoiceMachineErrorTranslationKey } = await import('@/voice/runtime/machine/voiceMachineErrorCopy');
+        const failure = getVoiceConversationRuntimeSnapshot().error;
+        if (!failure) throw new Error('Expected the recorded turn to expose a recovery reason');
+        return resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason);
+    }
 
     it('suspends a recording for private entry and restores the existing microphone choice', async () => {
         const { toggleLocalVoiceTurn, setLocalVoiceMuted } = await loadLocalVoiceEngineWithCompatState();
@@ -97,6 +108,31 @@ describe('local voice engine recording lifecycle', () => {
         expect(localVoiceSpeechTranscription).toHaveBeenCalledTimes(0);
         expect(getLocalVoiceState().status).toBe('idle');
         expect(getLocalVoiceState().error).toBe('stt_provider_unavailable');
+        expect(await readRecordedFailureCopy()).toBe('settingsProviders.errors.unreachableDescription');
+    });
+
+    it.each([
+        ['daemon RPC transport', () => createRpcCallError({
+            error: 'Socket disconnected', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
+        }), 'settingsVoice.local.machineErrors.transport_disconnect'],
+        ['Home transport', () => new ServerScopedTransportUnavailableError(), 'settingsPlugins.targetSelection.unreachableThisHome'],
+    ] as const)('shows connection recovery when the browser loses %s', async (_transport, failure, copy) => {
+        const { toggleLocalVoiceTurn } = await loadLocalVoiceEngineWithCompatState();
+        await toggleLocalVoiceTurn('s1');
+        machineRpcWithServerScope.mockRejectedValueOnce(failure());
+        await toggleLocalVoiceTurn('s1');
+        expect(await readRecordedFailureCopy()).toBe(copy);
+    });
+
+    it('shows the existing machine recovery when the selected computer goes offline', async () => {
+        const { toggleLocalVoiceTurn } = await loadLocalVoiceEngineWithCompatState();
+        await toggleLocalVoiceTurn('s1');
+        machineRpcWithServerScope.mockImplementationOnce(async () => {
+            assertMachineNotReportedOfflineV1({ active: false, presenceProtocolVersion: 1 });
+            throw new Error('Expected the Home presence verdict to refuse the RPC');
+        });
+        await toggleLocalVoiceTurn('s1');
+        expect(await readRecordedFailureCopy()).toBe('settingsProviders.errors.machineUnavailableDescription');
     });
 
     it('resets to idle when STT request throws (network error)', async () => {

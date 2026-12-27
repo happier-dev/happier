@@ -1,4 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import {
+    createBrowserAudioRecorderMediaDevices,
+    createBrowserAudioRecorderStream,
+    installBrowserAudioRecorderBoundary,
+    loadExpoWebAudioRecorder,
+} from '@/dev/testkit/harness/browserAudioRecorder';
 
 import { createExpoAudioRecorder } from './createExpoAudioRecorder';
 
@@ -22,48 +28,38 @@ function createRecorderConstructor() {
 }
 
 describe('createExpoAudioRecorder', () => {
-    it('uses Expo AudioRecorderWeb with the web preset in browser runtimes', () => {
-        const native = createRecorderConstructor();
-        const web = createRecorderConstructor();
-        const webPreset = { mimeType: 'audio/webm' };
-
-        const recorder = createExpoAudioRecorder({
-            audioModule: { AudioRecorder: native.Recorder, AudioRecorderWeb: web.Recorder },
-            nativePreset: { extension: '.m4a' },
-            platformOS: 'web',
-            webPreset,
-        });
-
-        expect(web.calls).toEqual([webPreset]);
-        expect(native.calls).toEqual([]);
-        expect(recorder).toBeInstanceOf(web.Recorder);
-    });
-
     it('uses Expo AudioRecorder with the native preset outside browser runtimes', () => {
         const native = createRecorderConstructor();
-        const web = createRecorderConstructor();
         const nativePreset = { extension: '.m4a' };
 
         const recorder = createExpoAudioRecorder({
-            audioModule: { AudioRecorder: native.Recorder, AudioRecorderWeb: web.Recorder },
+            audioModule: { AudioRecorder: native.Recorder },
             nativePreset,
             platformOS: 'ios',
-            webPreset: { mimeType: 'audio/webm' },
         });
 
         expect(native.calls).toEqual([nativePreset]);
-        expect(web.calls).toEqual([]);
         expect(recorder).toBeInstanceOf(native.Recorder);
     });
 
-    it('fails explicitly when the selected Expo recorder constructor is absent', () => {
+    it('releases the Expo stream when capture is canceled after preparation', async () => {
         const native = createRecorderConstructor();
-
-        expect(() => createExpoAudioRecorder({
-            audioModule: { AudioRecorder: native.Recorder },
-            nativePreset: { extension: '.m4a' },
+        const stream = createBrowserAudioRecorderStream();
+        vi.stubGlobal('navigator', { mediaDevices: createBrowserAudioRecorderMediaDevices(async () => stream) });
+        const onStart = vi.fn();
+        const onFailure = vi.fn();
+        installBrowserAudioRecorderBoundary({ onStart });
+        const recorder = createExpoAudioRecorder({
+            audioModule: { AudioRecorder: native.Recorder, AudioRecorderWeb: await loadExpoWebAudioRecorder() },
             platformOS: 'web',
             webPreset: { mimeType: 'audio/webm' },
-        })).toThrow('expo_audio_recorder_unavailable:web');
+            onFailure,
+        });
+
+        await recorder.prepareToRecordAsync();
+        await recorder.stop();
+        expect(stream.getTracks()[0].stop).toHaveBeenCalledOnce();
+        expect(onStart).not.toHaveBeenCalled();
+        expect(onFailure).not.toHaveBeenCalled();
     });
 });

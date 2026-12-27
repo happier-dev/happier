@@ -1,5 +1,7 @@
-import { AudioModule, RecordingPresets } from 'expo-audio';
+import { AudioModule, RecordingPresets, type RecordingOptions, type RecordingOptionsWeb } from 'expo-audio';
 import { Platform } from 'react-native';
+import { resolveEndedMicrophoneKind } from '@/utils/platform/microphonePermissions';
+import type { CreateMicSessionOptions } from './MicSession';
 
 export type ExpoAudioRecorderLike = Readonly<{
     uri: string | null;
@@ -13,42 +15,62 @@ type ExpoAudioRecorderConstructor = new (options: unknown) => ExpoAudioRecorderL
 
 type ExpoAudioRecorderModule = Readonly<{
     AudioRecorder: ExpoAudioRecorderConstructor;
-    /** Expo 55's web module exports this constructor instead of AudioRecorder. */
-    AudioRecorderWeb?: ExpoAudioRecorderConstructor;
+    AudioRecorderWeb?: new (options: Partial<RecordingOptions> & RecordingOptionsWeb) => ExpoAudioRecorderLike;
 }>;
 
 type CreateExpoAudioRecorderParams = Readonly<{
     audioModule?: ExpoAudioRecorderModule;
     nativePreset?: unknown;
     platformOS?: string;
-    webPreset?: unknown;
-}>;
+    webPreset?: RecordingOptionsWeb;
+}> & Pick<CreateMicSessionOptions, 'onFailure'>;
 
-/**
- * Resolve Expo's platform-specific recorder at the package boundary.
- *
- * The native module exposes `AudioRecorder`, while Expo 55's web module exposes
- * `AudioRecorderWeb`; treating them as one runtime export makes browser capture
- * fail before the recorder can acquire its stream. Keep that vendor distinction
- * here so the rest of the voice runtime remains platform-neutral.
- */
+function wrapWebRecorder(recorder: ExpoAudioRecorderLike, onFailure: CreateMicSessionOptions['onFailure']): ExpoAudioRecorderLike {
+    let mediaRecorder: MediaRecorder | undefined;
+    let started = false;
+    let requestedStop = false;
+    return {
+        get uri() { return recorder.uri; },
+        async prepareToRecordAsync() {
+            await recorder.prepareToRecordAsync();
+            // Expo exposes this private field on its web class after preparation.
+            mediaRecorder = (recorder as ExpoAudioRecorderLike & { mediaRecorder: MediaRecorder }).mediaRecorder;
+            mediaRecorder.addEventListener('stop', async () => {
+                if (!requestedStop && onFailure) onFailure({ kind: await resolveEndedMicrophoneKind(), reason: 'web_mic_track_ended' });
+            }, { once: true });
+        },
+        pause: () => recorder.pause(),
+        record: () => {
+            recorder.record();
+            started = true;
+        },
+        async stop() {
+            if (!mediaRecorder || requestedStop) return;
+            if (mediaRecorder.state === 'inactive' && started) return;
+            requestedStop = true;
+            // A canceled preparation has tracks but no recording to emit stop. Run Expo's cleanup listener.
+            if (!started) mediaRecorder.dispatchEvent(new Event('stop'));
+            else await recorder.stop();
+        },
+    };
+}
+
 export function createExpoAudioRecorder(
     params: CreateExpoAudioRecorderParams = {},
 ): ExpoAudioRecorderLike {
-    // Expo's published TypeScript surface describes the native module even when
-    // Metro resolves its web namespace. This narrow boundary cast reflects the
-    // two concrete exports shipped by the pinned Expo package.
+    const platformOS = params.platformOS ?? Platform.OS;
     const audioModule = params.audioModule
         ?? (AudioModule as unknown as ExpoAudioRecorderModule);
-    const platformOS = params.platformOS ?? Platform.OS;
-    const isWeb = platformOS === 'web';
-    const Recorder = isWeb ? audioModule.AudioRecorderWeb : audioModule.AudioRecorder;
+    if (platformOS === 'web') {
+        const Recorder = audioModule.AudioRecorderWeb;
+        if (typeof Recorder !== 'function') throw new Error(`expo_audio_recorder_unavailable:${platformOS}`);
+        return wrapWebRecorder(new Recorder(params.webPreset ?? RecordingPresets.HIGH_QUALITY.web), params.onFailure);
+    }
+
+    const Recorder = audioModule.AudioRecorder;
     if (typeof Recorder !== 'function') {
         throw new Error(`expo_audio_recorder_unavailable:${platformOS}`);
     }
 
-    const options = isWeb
-        ? (params.webPreset ?? RecordingPresets.HIGH_QUALITY.web)
-        : (params.nativePreset ?? RecordingPresets.HIGH_QUALITY);
-    return new Recorder(options);
+    return new Recorder(params.nativePreset ?? RecordingPresets.HIGH_QUALITY);
 }
