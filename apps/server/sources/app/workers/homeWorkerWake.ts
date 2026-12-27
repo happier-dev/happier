@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { publishWorkerWake } from '@/app/automations/automationScheduleWake';
 import { getRedisClient } from '@/storage/redis/redis';
 import { warn } from '@/utils/logging/log';
 
@@ -44,9 +45,7 @@ export function publishHomeWorkerWake(topic: Topic, runId?: string): void {
     for (const listener of listeners.get(channel) ?? []) listener.wake(hint);
     if (process.env.REDIS_URL?.trim()) {
         const payload = hint ? JSON.stringify({ origin: publisherId, runId: hint }) : publisherId;
-        void getRedisClient().publish(channel, payload).catch(() => warn(
-            { module: 'home-workers', topic }, 'Could not publish Home worker wake',
-        ));
+        publishWorkerWake(channel, payload);
     }
 }
 

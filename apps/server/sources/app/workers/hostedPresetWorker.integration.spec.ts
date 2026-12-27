@@ -94,7 +94,7 @@ it('does no idle database reads with an acknowledged Redis subscription and drai
     const connection = Object.assign(new EventEmitter(), {
         status: 'ready', subscribe: vi.fn(async () => 1), disconnect: vi.fn(),
     });
-    const redisClient = { publish: vi.fn(async () => 1), duplicate: () => connection } as unknown as
+    const redisClient = Object.assign(new EventEmitter(), { status: 'ready', options: {}, publish: vi.fn(async () => 1), duplicate: () => connection }) as unknown as
         NonNullable<NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient']>;
     const reads = vi.spyOn(transactions, 'inReadSnapshot');
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
@@ -197,7 +197,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         const connection = Object.assign(new EventEmitter(), {
             status: 'ready', subscribe: vi.fn(async () => 1), disconnect: vi.fn(),
         });
-        const redisClient = { publish: vi.fn(async () => 1), duplicate: () => connection } as unknown as
+        const redisClient = Object.assign(new EventEmitter(), { status: 'ready', options: {}, publish: vi.fn(async () => 1), duplicate: () => connection }) as unknown as
             NonNullable<NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient']>;
         const fallbackWorker = startHostedPresetWorker({ serverRole: 'worker', redisEnabled: true,
             redisClient, fallbackPollMs: 25, provisionSandbox });
@@ -1660,7 +1660,7 @@ it('delivers remote Redis wakes once and ignores this process publisher', async 
         status: 'ready', subscribe: vi.fn(async () => 1), disconnect: vi.fn(),
     });
     const publish = vi.fn(async (_channel: string, _message: string) => 1);
-    const redisClient = { publish, duplicate: () => connection } as unknown as
+    const redisClient = Object.assign(new EventEmitter(), { status: 'ready', options: {}, publish, duplicate: () => connection }) as unknown as
         NonNullable<NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient']>;
     const wake = vi.fn();
     const unsubscribe = subscribeHostedPresetWake(wake, { redisEnabled: true, redisClient });
@@ -1669,6 +1669,7 @@ it('delivers remote Redis wakes once and ignores this process publisher', async 
         wake.mockClear();
         emitHostedPresetWake();
         expect(wake).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
         const origin = publish.mock.calls[0]?.[1];
         if (!origin) throw new Error('Expected published origin');
         connection.emit('message', 'happier:hosted-preset:wake', origin);
@@ -1678,6 +1679,7 @@ it('delivers remote Redis wakes once and ignores this process publisher', async 
         const machineHint = { kind: 'machine' as const, machineId: randomUUID() };
         emitHostedPresetWake(machineHint);
         expect(wake).toHaveBeenLastCalledWith(machineHint);
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
         const hintedOrigin = publish.mock.calls.at(-1)?.[1];
         if (!hintedOrigin) throw new Error('Expected hinted publication');
         connection.emit('message', 'happier:hosted-preset:wake', hintedOrigin);

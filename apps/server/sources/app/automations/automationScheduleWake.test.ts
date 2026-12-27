@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedVoiceMintWake, startSplitRoleWakes,
+import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedPresetWake, emitHostedVoiceMintWake, startSplitRoleWakes,
     subscribeAutomationReplyHandoffWake, subscribeAutomationScheduleWake } from './automationScheduleWake';
+
+import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 
 const { getRedisClient } = vi.hoisted(() => ({ getRedisClient: vi.fn() }));
 vi.mock('@/storage/redis/redis', () => ({ getRedisClient }));
@@ -11,6 +13,7 @@ let stop: (() => Promise<void>) | undefined;
 afterEach(async () => {
     await stop?.();
     vi.useRealTimers();
+    vi.unstubAllEnvs();
 });
 
 function startPublisher() {
@@ -126,6 +129,32 @@ it('retries rejected publishes with backoff while the Redis connection stays rea
     expect(redis.publish.mock.calls.at(-1)).toEqual(['test-deployment#due-work', 'voice']);
     await vi.advanceTimersByTimeAsync(50);
     expect(redis.publish).toHaveBeenCalledTimes(5);
+});
+
+it.each([
+    { channel: 'happier:hosted-preset:wake',
+        emit: () => emitHostedPresetWake({ kind: 'machine', machineId: 'new-computer', acceptedWork: true }),
+        hint: { hint: { kind: 'machine', machineId: 'new-computer', acceptedWork: true } } },
+    { channel: 'happier:home-growth:changed',
+        emit: () => publishHomeWorkerWake('growth', 'new-run'), hint: { runId: 'new-run' } },
+])('repeats a refused first publication to $channel without a reconnect', async ({ channel, emit, hint }) => {
+    vi.stubEnv('REDIS_URL', 'redis://fixture.invalid');
+    vi.useFakeTimers();
+    const redis = startPublisher();
+    const received = vi.fn();
+    redis.publish.mockRejectedValueOnce(new Error('Redis temporarily refused PUBLISH'));
+    redis.publish.mockImplementation(async (name, message) => {
+        received(name, JSON.parse(message));
+        return 1;
+    });
+    emit();
+    await vi.advanceTimersByTimeAsync(49);
+    expect(redis.publish).toHaveBeenCalledTimes(1);
+    expect(received).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received).toHaveBeenCalledExactlyOnceWith(channel, expect.objectContaining(hint));
+    expect(redis.publish.mock.calls[1]).toEqual(redis.publish.mock.calls[0]);
 });
 
 it('recovers a wake rejected during disconnect without carrying it into a stopped API lifecycle', async () => {

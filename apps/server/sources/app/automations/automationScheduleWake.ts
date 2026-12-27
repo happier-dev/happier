@@ -39,7 +39,7 @@ const hostedPresetListeners = new Set<HostedPresetWakeListener>();
 const hostedPresetRedisListeners = new Map<HostedPresetWakeListener, ((available: boolean) => void) | undefined>();
 const hostedPresetChannel = 'happier:hosted-preset:wake';
 const publisherId = randomUUID();
-type HostedPresetRedisClient = Pick<ReturnType<typeof getRedisClient>, 'publish' | 'duplicate'>;
+type HostedPresetRedisClient = Pick<ReturnType<typeof getRedisClient>, 'publish' | 'duplicate' | 'status' | 'on' | 'off' | 'options'>;
 let hostedPresetPublisher: HostedPresetRedisClient | undefined;
 let hostedPresetSubscriber: ReturnType<HostedPresetRedisClient['duplicate']> | null = null;
 let hostedPresetSubscribed = false;
@@ -104,9 +104,7 @@ export function emitHostedPresetWake(hint?: HostedPresetWakeHint): void {
     for (const listener of hostedPresetListeners) listener(hint);
     if (process.env.REDIS_URL?.trim() || hostedPresetPublisher) {
         const message = hint ? JSON.stringify({ publisherId, hint }) : publisherId;
-        void (hostedPresetPublisher ?? getRedisClient()).publish(hostedPresetChannel, message).catch(() => warn(
-            { module: 'hosted-preset-wake' }, 'Could not publish hosted preset wake',
-        ));
+        publishWorkerWake(hostedPresetChannel, message);
     }
 }
 
@@ -153,53 +151,66 @@ function deliverDueWake(kind: DueWake, deadlineMs?: number): void {
     for (const listener of kind === 'schedule' ? listeners : replyHandoffListeners) listener();
 }
 
-function startDueWakePublisher(channel: string) {
-    const pending = new Map<DueWake, number | null>();
-    let client: ReturnType<typeof getRedisClient> | undefined;
+let wakePublisher: ReturnType<typeof startDueWakePublisher> | undefined;
+
+export function publishWorkerWake(channel: string, message: string): void {
+    (wakePublisher ??= startDueWakePublisher()).publish(`${channel}\n${message}`);
+}
+
+function startDueWakePublisher() {
+    const pending = new Map<string, number | null>();
+    let client: HostedPresetRedisClient | undefined;
     let flushScheduled = false;
-    let publishing: Promise<void> | undefined;
+    let publishing: Promise<boolean> | undefined;
     let consecutiveFailures = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
 
-    function mergePending(kind: DueWake, deadlineMs: number | null): void {
+    function mergePending(kind: string, deadlineMs: number | null): void {
         const previous = pending.get(kind);
         pending.set(kind, previous === null || deadlineMs === null ? null : Math.min(previous ?? deadlineMs, deadlineMs));
     }
 
-    function flush(): Promise<void> | undefined {
-        if (!client) {
-            client = getRedisClient();
+    function flush(): Promise<boolean> | undefined {
+        const redis = hostedPresetPublisher ?? client ?? getRedisClient();
+        if (client !== redis) {
+            client?.off('ready', scheduleFlush);
+            client = redis;
             if (!stopped) client.on('ready', scheduleFlush);
         }
-        const redis = client;
-        // Retain one pending wake per kind across a publisher-only outage.
         if (redis.status !== 'ready' || pending.size === 0) return;
-        const batch = [...pending];
-        pending.clear();
-        // Keep the bare kind so old subscribers still reconcile the committed work.
-        const message = batch.map(([kind, deadlineMs]) => deadlineMs === null ? kind : `${kind},${kind}:${deadlineMs}`).join(',');
+        const first = pending.keys().next().value!;
+        const separator = first.indexOf('\n');
+        const channel = separator < 0 ? dueWake?.channel : first.slice(0, separator);
+        const batch = separator < 0 ? [...pending].filter(([key]) => !key.includes('\n')) : [[first, null] as const];
+        for (const [key] of batch) pending.delete(key);
+        if (!channel) return;
+        // Due work keeps the bare kind for old readers. Other channels repeat the exact original payload.
+        const message = separator >= 0 ? first.slice(separator + 1)
+            : batch.map(([kind, deadlineMs]) => deadlineMs === null ? kind : `${kind},${kind}:${deadlineMs}`).join(',');
         return redis.publish(channel, message).then(() => {
             publishing = undefined;
             consecutiveFailures = 0;
             scheduleFlush();
+            return true;
         }, () => {
             publishing = undefined;
             for (const [kind, deadlineMs] of batch) mergePending(kind, deadlineMs);
             consecutiveFailures += 1;
             if (consecutiveFailures === 1) {
-                warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake');
+                warn({ module: 'worker-wake', channel }, 'Could not publish committed worker wake');
             }
-            if (stopped || redis.status !== 'ready') return;
+            if (stopped || redis.status !== 'ready') return false;
 
             // A failed command on a ready link may never trigger another ready event.
             const delay = redis.options.retryStrategy?.(consecutiveFailures);
-            if (typeof delay !== 'number') return;
+            if (typeof delay !== 'number') return false;
             retryTimer = setTimeout(() => {
                 retryTimer = undefined;
                 scheduleFlush();
             }, delay);
             retryTimer.unref();
+            return false;
         });
     }
 
@@ -213,7 +224,7 @@ function startDueWakePublisher(channel: string) {
     }
 
     return {
-        publish(kind: DueWake, deadlineMs: number | null = null) {
+        publish(kind: string, deadlineMs: number | null = null) {
             mergePending(kind, deadlineMs);
             scheduleFlush();
         },
@@ -222,7 +233,7 @@ function startDueWakePublisher(channel: string) {
             client?.off('ready', scheduleFlush);
             clearTimeout(retryTimer);
             if (publishing) await publishing;
-            if (pending.size > 0) await flush();
+            while (pending.size > 0 && await flush()) { /* drain ready publications */ }
             pending.clear();
         },
     };
@@ -343,7 +354,7 @@ export function startSplitRoleWakes(channelPrefix: string, voiceWake?: (deadline
         },
     };
     const channel = `${channelPrefix}#due-work`;
-    const publisher = worker ? undefined : startDueWakePublisher(channel);
+    const publisher = worker ? undefined : (wakePublisher ??= startDueWakePublisher());
     const current = { channel, publisher, worker };
     dueWake = current;
     if (worker) {
@@ -358,12 +369,15 @@ export function startSplitRoleWakes(channelPrefix: string, voiceWake?: (deadline
             if (dueWake !== current) return;
             cancelSubscriptionRetry(channel);
             worker?.initial(false);
-            dueWake = undefined;
             if (worker && hostedPresetRedisListeners.size && hostedPresetSubscriber?.status === 'ready') {
                 void hostedPresetSubscriber.unsubscribe(current.channel).catch(() => undefined);
             }
+            if (publisher && wakePublisher === publisher) {
+                wakePublisher = undefined;
+                await publisher.stop();
+            }
+            if (dueWake === current) dueWake = undefined;
             closeWakeSubscriberIfIdle();
-            await publisher?.stop();
         },
     };
 }
