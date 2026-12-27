@@ -1,15 +1,11 @@
-import { readBuiltInLegacyConnectedAccountServiceKeyIngress, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { resolveTrackedSessionCatalogAgentId } from '../../sessions/resolveTrackedSessionCatalogAgentId';
-import type { TrackedSession } from '../../types';
 import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { hasTrackedConnectedServiceGroupBinding, resolveTrackedConnectedServiceBindingsRaw } from '../trackedSessionConnectedServiceBindings';
 import { parseConnectedServicesBindings } from '../parseConnectedServicesBindings';
-import {
-  ConnectedServiceGroupHomeCleanupScheduler,
-  type ConnectedServiceGroupDeletionAuthority,
-} from './ConnectedServiceGroupHomeCleanupScheduler';
+import { ConnectedServiceGroupHomeCleanupScheduler } from './ConnectedServiceGroupHomeCleanupScheduler';
 import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 export function createConnectedServiceGroupHomeCleanupScheduler(params: Readonly<{
@@ -17,15 +13,11 @@ export function createConnectedServiceGroupHomeCleanupScheduler(params: Readonly
   additionalAccountHomeRoots?: readonly string[];
   runtimeRegistry?: ConnectedServiceRuntimeRegistry;
   trackedSessionsByKey: ReadonlyTrackedSessionMap;
-  groupExists?: (target: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>) => Promise<boolean>;
-  resolveGroupDeletionAuthority?: (target: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>) => Promise<ConnectedServiceGroupDeletionAuthority>;
 }>): ConnectedServiceGroupHomeCleanupScheduler {
   return new ConnectedServiceGroupHomeCleanupScheduler({
     activeServerDir: params.activeServerDir,
     additionalAccountHomeRoots: params.additionalAccountHomeRoots,
     runtimeRegistry: params.runtimeRegistry,
-    groupExists: params.groupExists,
-    resolveGroupDeletionAuthority: params.resolveGroupDeletionAuthority,
     hasLiveAccountTarget: account => {
       const serviceKey = buildQualifiedPluginContributionKey(account.service);
       return [...params.trackedSessionsByKey.values()].some(tracked =>

@@ -39,7 +39,6 @@ import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/ma
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './startup/managedMachinePolicyRuntime';
 import { createRecoveredSessionMachineControlReconciler } from './sessions/reconcileRecoveredSessionMachineControl';
 import { settleRequesterPendingSessionPreparationRefusal } from './sessions/pendingSessionActivationRecovery';
-import { readHttpStatus } from '@/api/client/httpStatusError';
 import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { installDaemonMachineAdmissionTransport } from './machineAdmissionTransport';
@@ -200,7 +199,6 @@ import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/release
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import type { ConnectedServiceId } from '@happier-dev/protocol';
 import { trimCliProcessAllocator } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import { releaseDaemonAllocatorEnvironment } from './runtime/daemonAllocatorEnvironment';
 import { resolveDaemonServiceIrohRelayConfig } from './service/resolveDaemonServiceIrohRelayConfig';
@@ -342,9 +340,6 @@ import { readTrackedSessionRequester } from './sessionEncryption/requesterSessio
 import { withTrackedSessionRpc, withTrackedSessionRpcContext } from './sessionEncryption/withTrackedSessionRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
-import {
-  resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId,
-} from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from './connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { createConnectedAccountActionTeamResourceCatalogReader } from './connectedServices/purposeBindings/actionTeamResourceCatalog';
 import { createTeamCredentialBrokerActionExecutor } from '@/providers/broker/teamCredentialActionExecution';
@@ -1565,36 +1560,6 @@ export async function startDaemon(
       resolveLiveRunnerSnapshotFingerprints(trackedSessionsByKey.values()),
     );
 
-    const resolveGroupDeletionAuthority = async ({
-      serviceId,
-      groupId,
-    }: Readonly<{
-      serviceId: ConnectedServiceId;
-      groupId: string;
-    }>) => {
-      if (
-        resolveQualifiedConnectedAccountAtomicV4Negotiation(
-          serverFeaturesSnapshotStore.getSnapshot(),
-        ) !== 'advertised'
-      ) {
-        return { status: 'unknown' as const };
-      }
-      const service =
-        resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId(
-          serviceId,
-        );
-      if (!service) return { status: 'unknown' as const };
-      try {
-        const group = await readQualifiedConnectedAccountGroupV4({
-          token: credentials.token,
-          group: { service, groupId },
-        });
-        return { status: group === null ? 'deleted' as const : 'exists' as const };
-      } catch (error) {
-        if (readHttpStatus(error) === 404) return { status: 'unknown' as const };
-        throw error;
-      }
-    };
     const connectedServiceGroupHomeCleanupScheduler = createConnectedServiceGroupHomeCleanupScheduler({
       activeServerDir: configuration.activeServerDir,
       additionalAccountHomeRoots: externalActionAccountId ? [resolveRequesterSessionRuntimeDirectories({
@@ -1603,12 +1568,6 @@ export async function startDaemon(
       }).activeServerDir] : [],
       runtimeRegistry: connectedServiceRuntimeRegistry,
       trackedSessionsByKey,
-      resolveGroupDeletionAuthority,
-    });
-    void connectedServiceGroupHomeCleanupScheduler.reconcileDeletedGroupHomes({
-      resolveGroupDeletionAuthority,
-    }).catch((error) => {
-      logger.debug('[DAEMON RUN] Connected-service group home startup reconciliation failed (non-fatal)', error);
     });
     const connectedServiceMaterializedHomeCleanupScheduler = createConnectedServiceMaterializedHomeCleanupScheduler({
       baseDir: connectedServicesMaterializationBaseDir,
