@@ -339,6 +339,8 @@ export function describeWorkflowRunState(
         // catches up. A running parent may still own concurrent work.
         marker: facts.inAttentionWindow === true && (state === 'queued' || state === 'claimed' || context?.approvalOnly === true)
             ? WORKFLOW_RUN_STATE_SHAPES.waiting_for_review.marker
+            // A Run that finished with failed steps isn't a success, and didn't fail as a whole either.
+            : facts.outcome === 'completed_with_failures' ? icon('warning-circle')
             : markerOnMachine(shape.marker, facts.machineStatus),
         terminal: isTerminalWorkflowRunState(state) && !isWorkflowRunStopPending(facts),
         attentionLabel: state === 'waiting_for_review' ? t('workflows.review.waitTitle')

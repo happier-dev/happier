@@ -64,6 +64,11 @@ describe('describeWorkflowInvocationLifecycle', () => {
         expect(describeWorkflowRunState({ ...acknowledged, attentionRequired: true, invocationAttentionRequired: true }))
             .toMatchObject({ label: 'workflows.runState.failed', variant: 'attention', terminal: true });
     });
+    it('never marks a Run that finished with failed steps as a success', () => {
+        expect(describeWorkflowRunState('succeeded', { outcome: 'completed_with_failures' })).toMatchObject({
+            variant: 'danger', terminal: true, marker: { kind: 'icon', icon: 'warning-circle' } });
+        expect(describeWorkflowRunState('succeeded').marker).toEqual({ kind: 'icon', icon: 'check-circle' });
+    });
     it('presents every canonical Run state, including an unsettled review wait', () => {
         for (const state of WORKFLOW_RUN_STATES_V1) {
             expect(describeWorkflowRunState(state)).toMatchObject({ state, label: `workflows.runState.${state}` });
