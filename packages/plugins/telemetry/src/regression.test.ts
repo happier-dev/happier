@@ -2,6 +2,7 @@ import { Session } from 'node:inspector/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
@@ -29,7 +30,19 @@ const liveLabel = { kind: 'repository', sha: 'b'.repeat(40) } as const;
 describe('retained regression Actions', () => {
     it('can pass the retained comparison to incident settlement in both branches', () => {
         expect(validateWorkflowDefinition(TELEMETRY_REGRESSION_WORKFLOW_V1.definition))
-            .toMatchObject({ valid: true, issues: [] });
+            .toMatchObject({ valid: true, issues: [
+                { severity: 'warning', code: 'referenced_step_did_not_run', blockId: 'diagnose' },
+            ] });
+    });
+
+    it('passes settlement to diagnosis when available alongside the retained comparison', () => {
+        const diagnose = [...walkWorkflowBlocks(TELEMETRY_REGRESSION_WORKFLOW_V1.definition.blocks)]
+            .find(block => block.id === 'diagnose');
+        expect(diagnose).toMatchObject({ input: [
+            { kind: 'result', producer: { blockId: 'compare' }, path: [] },
+            { kind: 'result', producer: { blockId: 'settle-incidents-regression', scope: { kind: 'current' } },
+                path: [], optional: true },
+        ] });
     });
 
     it.each(['definition', 'run'] as const)('prepares the deployment comparison %s without Sentry', async phase => {
@@ -130,9 +143,8 @@ describe('retained regression Actions', () => {
                 expect(input).toEqual({ v: 1, issueId: '53', status: 'unresolved' });
                 throw new PluginError({ code: outcome });
             }
-            if (id === 'tasks.internal.list') return { status: 'ok', todos: [
-                { id: 'unlinked', ownerAccountId: 'owner', version: 4 }, incident,
-            ] };
+            if (id === 'tasks.internal.list') return { status: 'ok', todos: (input as { state: string }).state === 'ready_for_review'
+                ? [{ id: 'unlinked', ownerAccountId: 'owner', version: 4 }, incident] : [] };
             if (id === 'tasks.internal.transition') {
                 expect(input).toEqual({ taskId: 'incident', ownerAccountId: 'owner', expectedVersion: 7,
                     state: 'unstarted', claim: { kind: 'deployment', deploymentId: 'live', comparison: 'regression' } });
@@ -151,13 +163,75 @@ describe('retained regression Actions', () => {
                 environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'regression',
             });
             if (outcome === 'version conflict') {
-                await expect(result).rejects.toMatchObject({ code: 'task_version_conflict' });
+                await expect(result).rejects.toMatchObject({ code: 'task_version_conflict', retryable: true,
+                    details: { incidents: [], unsettled: [{ taskId: 'incident', reason: 'task_version_conflict' }] } });
             } else {
                 await expect(result).resolves.toEqual({ incidents: canSettle
                     ? [{ taskId: 'incident', sentryIssueId: '53', prRef,
                         sentry: { kind: 'not_connected', summary: expect.any(String) } }] : [],
                     ...(outcome === 'other deployment' ? { unsettled: [{ taskId: 'incident', reason: 'task_deployment_mismatch' }] } : {}) });
             }
+        } finally { await host.dispose(); }
+    });
+
+    it.each(['clean', 'regression'] as const)('retries the Sentry side of %s settlement after a sibling conflicts', async comparison => {
+        const prRef = { url: 'https://github.com/journey/app/pull/53' };
+        const target = comparison === 'clean' ? 'completed' : 'unstarted';
+        const issueStatus = comparison === 'clean' ? 'resolved' : 'unresolved';
+        const applied = TriageTaskWriteResultV1Schema.parse({ kind: 'applied', observation: {
+            kind: 'present', localRef: { kindId: 'error-issue', collisionScope: 'sentry:example.test:1', entryId: '53' },
+            locator: { v: 1 }, viewer: { involvement: [] },
+            snapshot: { v: 1, title: 'Linked incident', scopeLabel: 'Example project', state: {
+                presentation: comparison === 'clean' ? 'resolved' : 'active', nativeLabel: issueStatus,
+            }, facts: [] },
+        } });
+        const handoff: { sentryIssueId: string; prRef: typeof prRef; deployTo: { environmentId: string; projectSourceId: string };
+            deploymentId?: string } = { sentryIssueId: '53', prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' } };
+        let stale = { id: 'stale', ownerAccountId: 'owner', version: 7, state: 'ready_for_review', handoff };
+        let healthy = { ...stale, id: 'healthy' };
+        let sentryAttempts = 0;
+        const execute = async (id: string | { pluginId: string; localId: string }, input: unknown) => {
+            if (id === 'tasks.internal.list') {
+                return { status: 'ok', todos: [stale, healthy].filter(task => task.state === (input as { state: string }).state) };
+            }
+            if (id === 'tasks.internal.transition') {
+                if ((input as { taskId: string }).taskId === stale.id) {
+                    stale = { ...stale, state: 'in_progress', version: 8 };
+                    return { status: 'refused', reason: 'task_version_conflict' };
+                }
+                expect(healthy.state).toBe('ready_for_review');
+                expect(input).toMatchObject({ taskId: 'healthy', expectedVersion: 7, state: target });
+                healthy = { ...healthy, state: target, version: 8, handoff: { ...handoff, deploymentId: 'live' } };
+                return { status: 'applied', todo: healthy };
+            }
+            if (typeof id !== 'string') {
+                expect(id).toEqual({ pluginId: 'happier.sentry', localId: 'sentry/resolve-issue' });
+                expect(healthy.state).toBe(target);
+                expect(input).toEqual({ v: 1, issueId: '53', status: issueStatus });
+                if (++sentryAttempts === 1) {
+                    return { kind: 'failed', failure: { class: 'permission', code: 'sentry-insufficient-permission' } };
+                }
+                return applied;
+            }
+            throw new Error(`Unexpected host Action ${id}`);
+        };
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { actions: { execute } as unknown as PluginServices['actions'] } });
+        try {
+            const input = { environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison };
+            const incident = { taskId: 'healthy', sentryIssueId: '53', prRef };
+            const unsettled = [{ taskId: 'stale', reason: 'task_version_conflict' }];
+            await expect(host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, input)).rejects.toMatchObject({
+                code: 'sentry-insufficient-permission', retryable: true, details: {
+                    incidents: [{ ...incident, sentry: {
+                        kind: 'failed', failure: { class: 'permission', code: 'sentry-insufficient-permission' },
+                    } }], unsettled,
+                },
+            });
+            await expect(host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, input)).resolves.toEqual({
+                incidents: [{ ...incident, sentry: applied }],
+            });
+            expect(healthy.version).toBe(8);
         } finally { await host.dispose(); }
     });
 
@@ -179,7 +253,7 @@ describe('retained regression Actions', () => {
                 return (input as { issueId: string }).issueId === '100' ? approval
                     : { kind: 'not_connected', summary: 'No connected Sentry organization was available.' };
             }
-            if (id === 'tasks.internal.list') return { status: 'ok', todos: incidents };
+            if (id === 'tasks.internal.list') return { status: 'ok', todos: (input as { state: string }).state === 'ready_for_review' ? incidents : [] };
             if (id !== 'tasks.internal.transition') throw new Error(`Unexpected host Action ${id}`);
             active++;
             concurrent = Math.max(concurrent, active);
@@ -192,13 +266,14 @@ describe('retained regression Actions', () => {
         const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
             services: { actions: { execute } as unknown as PluginServices['actions'] } });
         try {
-            const result = await host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, {
+            await expect(host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, {
                 environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'clean',
-            });
-            expect(result).toEqual({ incidents: incidents.map(({ id, handoff }) => ({
-                taskId: id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef,
-                sentry: id === 'incident-0' ? approval : { kind: 'not_connected', summary: expect.any(String) },
-            })) });
+            })).rejects.toMatchObject({ code: 'approval_required', retryable: true, details: {
+                incidents: incidents.map(({ id, handoff }) => ({
+                    taskId: id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef,
+                    sentry: id === 'incident-0' ? approval : { kind: 'not_connected', summary: expect.any(String) },
+                })),
+            } });
             expect(concurrent).toBe(incidents.length);
         } finally { await host.dispose(); }
     });

@@ -4,6 +4,7 @@ import { deploymentSettledReceiptStateV1, projectNativeJsonValueForTransport, ty
 import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
+import { TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { selectFunnel } from './analytics/funnels.js';
 import { telemetryPartition } from './telemetry/assignments.js';
 import { localCaptureBackground } from './background.js';
@@ -77,39 +78,61 @@ export const telemetryRegressionActions = {
         async run(input: ProtocolActionSchemaInput<typeof settleIncidentsInputSchema>, context: PluginInvocationContext) {
             const { environmentId, projectSourceId, deploymentId, comparison } = input;
             const options = { signal: context.signal };
-            const tasks = await context.services.actions.execute('tasks.internal.list', { state: 'ready_for_review' }, options);
-            if (isPluginActionApprovalRequestCreated(tasks)) throw new PluginError({ code: 'approval_required' });
-            if (tasks.status !== 'ok') throw new PluginError({ code: 'reason' in tasks ? tasks.reason : 'task_storage_unavailable' });
+            async function listTasks(state: 'ready_for_review' | 'completed' | 'unstarted') {
+                const tasks = await context.services.actions.execute('tasks.internal.list', { state }, options);
+                if (isPluginActionApprovalRequestCreated(tasks)) throw new PluginError({ code: 'approval_required' });
+                if (tasks.status !== 'ok') throw new PluginError({ code: 'reason' in tasks ? tasks.reason : 'task_storage_unavailable' });
+                return tasks.todos;
+            }
+            const tasks = await listTasks('ready_for_review');
 
+            const targetState = comparison === 'clean' ? 'completed' : 'unstarted';
+            const movedTasks = await listTasks(targetState);
             const claim = { kind: 'deployment' as const, deploymentId, comparison };
-            const transitions = tasks.todos.flatMap(task => {
+            function linkedIncident(task: (typeof tasks)[number]) {
                 const handoff = task.handoff;
                 if (!handoff?.sentryIssueId || handoff.deployTo?.environmentId !== environmentId
-                    || handoff.deployTo.projectSourceId !== projectSourceId || task.version === undefined) return [];
+                    || handoff.deployTo.projectSourceId !== projectSourceId) return undefined;
+                return { taskId: task.id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef };
+            }
+            // The Task owner records this deployment with the transition. A retry can
+            // finish Sentry for the same Task without changing its state again.
+            const incidents = movedTasks.flatMap(task => {
+                if (task.handoff?.deploymentId !== deploymentId) return [];
+                const incident = linkedIncident(task);
+                return incident ? [incident] : [];
+            });
+            const transitions = tasks.flatMap(task => {
+                const incident = linkedIncident(task);
+                if (!incident || task.version === undefined) return [];
                 return [{
-                    incident: { taskId: task.id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef },
+                    incident,
                     result: context.services.actions.execute('tasks.internal.transition', {
                         taskId: task.id, ownerAccountId: task.ownerAccountId, expectedVersion: task.version,
-                        state: comparison === 'clean' ? 'completed' : 'unstarted', claim,
+                        state: targetState, claim,
                     }, options),
                 }];
             });
-            // Wait for the whole admitted wave before returning a refusal and retiring its Action context.
             const settled = await Promise.allSettled(transitions.map(transition => transition.result));
-            const unsettled: { taskId: string; reason: 'task_deployment_mismatch' }[] = [];
-            const incidents = settled.flatMap((outcome, index) => {
-                if (outcome.status === 'rejected') throw outcome.reason;
-                const result = outcome.value;
-                if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
-                if (result.status === 'applied') return [transitions[index]!.incident];
-                if (result.status === 'refused' && result.reason === 'task_pr_not_merged') return [];
-                if (result.status === 'refused' && result.reason === 'task_deployment_mismatch') {
-                    unsettled.push({ taskId: transitions[index]!.incident.taskId, reason: result.reason });
-                    return [];
+            const unsettled: { taskId: string; reason: string }[] = [];
+            for (const [index, outcome] of settled.entries()) {
+                const incident = transitions[index]!.incident;
+                if (outcome.status === 'rejected') {
+                    if (context.signal.aborted || !isPluginError(outcome.reason)) throw outcome.reason;
+                    unsettled.push({ taskId: incident.taskId, reason: outcome.reason.code });
+                    continue;
                 }
-                throw new PluginError({ code: 'reason' in result ? result.reason : 'task_storage_unavailable' });
-            });
+                const result = outcome.value;
+                if (isPluginActionApprovalRequestCreated(result)) {
+                    unsettled.push({ taskId: incident.taskId, reason: 'approval_required' });
+                } else if (result.status === 'applied') {
+                    incidents.push(incident);
+                } else if (result.status !== 'refused' || result.reason !== 'task_pr_not_merged') {
+                    unsettled.push({ taskId: incident.taskId, reason: 'reason' in result ? result.reason : 'task_storage_unavailable' });
+                }
+            }
             const updatedIncidents: Array<ProtocolSchemaOutput<typeof settleIncidentsResultSchema>['incidents'][number]> = [];
+            let retryCode: string | undefined;
             for (const incident of incidents) {
                 let sentry;
                 try {
@@ -118,14 +141,32 @@ export const telemetryRegressionActions = {
                     }, options);
                 } catch (error) {
                     if (context.signal.aborted || !isPluginError(error)) throw error;
-                    sentry = error.code === 'plugin_disabled' || error.code === 'plugin_action_unavailable'
-                        || error.code === 'contributed_action_unavailable'
-                        ? { kind: 'not_connected', summary: 'Sentry is not connected because the Sentry Action is unavailable.' }
-                        : { kind: 'failed', failure: { code: error.code } };
+                    if (error.code === 'plugin_disabled' || error.code === 'plugin_action_unavailable'
+                        || error.code === 'contributed_action_unavailable') {
+                        sentry = { kind: 'not_connected', summary: 'Sentry is not connected because the Sentry Action is unavailable.' };
+                    } else {
+                        retryCode ??= error.code;
+                        sentry = { kind: 'failed', failure: { code: error.code } };
+                    }
+                }
+                if (isPluginActionApprovalRequestCreated(sentry)) {
+                    retryCode ??= 'approval_required';
+                } else {
+                    const write = TriageTaskWriteResultV1Schema.safeParse(sentry);
+                    if (write.success) {
+                        if (write.data.kind === 'refused') retryCode ??= write.data.reason;
+                        if (write.data.kind === 'failed') retryCode ??= write.data.failure.code;
+                        if (write.data.kind === 'uncertain') retryCode ??= write.data.failure?.code ?? 'outcome_uncertain';
+                    }
                 }
                 updatedIncidents.push({ ...incident, sentry: projectNativeJsonValueForTransport(sentry) });
             }
-            return { incidents: updatedIncidents, ...(unsettled.length ? { unsettled } : {}) };
+            const result = { incidents: updatedIncidents, ...(unsettled.length ? { unsettled } : {}) };
+            retryCode ??= unsettled.find(({ reason }) => reason !== 'task_deployment_mismatch')?.reason;
+            if (retryCode) {
+                throw new PluginError({ code: retryCode, retryable: true, details: projectNativeJsonValueForTransport(result) });
+            }
+            return result;
         },
     },
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1)]: {
