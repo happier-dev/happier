@@ -1182,7 +1182,8 @@ export function useAddressedWorkflowRunWindows(
         lifetime,
         storeId: workflowRunListWindowStoreKey(windowId, lifetime.scope),
     })), [lifetimes, windowId]);
-    const readStatuses = useShallow(() => targets.map(({ storeId }) => readRunWindowStatus(storeId)));
+    const selectStatuses = useShallow((_: null) => targets.map(({ storeId }) => readRunWindowStatus(storeId)));
+    const readStatuses = () => selectStatuses(null);
     const statuses = React.useSyncExternalStore(
         targets.length === 0 ? subscribeInactiveDefinitions : runWindowStatusCell.subscribe, readStatuses, readStatuses,
     );
