@@ -1136,9 +1136,11 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
         if (decision.reasonCode === MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1) {
           return { ok: false, errorCode: decision.reasonCode, error: 'The originating app connection is unavailable.' };
         }
-        const errorCode = decision.decision === 'abort' ? 'cancelled'
-          : input.requesterAccountId === undefined ? 'permission_denied' : decision.reasonCode ?? 'permission_denied';
-        return { ok: false, errorCode, error: 'Tool execution was not approved.' };
+        const errorCode = decision.decision === 'abort' ? 'cancelled' : decision.reasonCode ?? 'permission_denied';
+        const error = decision.decision === 'denied' && decision.reasonCode && errorCode !== 'permission_denied'
+          ? `Tool execution was not approved (${errorCode}).`
+          : 'Tool execution was not approved.';
+        return { ok: false, errorCode, error };
       }
       witness?.signal?.throwIfAborted();
       const approval = { ok: true as const,

@@ -39,6 +39,7 @@ import { materializeRunnerMcpMaterial } from '../servers/materializeRunnerMcpMat
 import { connectSessionMcpClient } from './sessionMcpLocalClient';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { readClaudeMcpConfigServers } from '../../../../../packages/plugins/claude/src/agent/mcp/configServers';
@@ -643,11 +644,16 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       await import('@/mcp/startHappyServer');
     });
 
-    const exerciseCustomSource = async (delivery: 'default' | 'disabled' | 'native') => {
+    const exerciseCustomSource = async (delivery: 'default' | 'disabled' | 'native', run?: Readonly<{
+      serverDefault: 'allow_all' | 'allow_read_only';
+      admittedCeiling: 'default' | 'read-only';
+      allowed: boolean;
+    }>) => {
       vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
       const root = await mkdtemp(join(tmpdir(), 'happier-custom-permission-'));
       const calledPath = join(root, 'called');
-      const selected = { ...server('selected'), tools: { default: 'ask' as const,
+      const selected = { ...server('selected'), ...(run ? { id: 'catalog-selected' } : {}),
+        tools: { default: run?.serverDefault ?? 'ask',
         overrides: delivery === 'native' ? {} : { echo: 'off' } satisfies Readonly<Record<string, 'allow' | 'ask' | 'off'>> },
         stdio: { command: process.execPath, args: ['-e', `
           require('node:readline').createInterface({input:process.stdin}).on('line', line => {
@@ -656,7 +662,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
             if(request.method==='tools/call') require('node:fs').writeFileSync(${JSON.stringify(calledPath)},'called');
             const result=request.method==='initialize'
               ? {protocolVersion:request.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'selected',version:'1'}}
-              : request.method==='tools/list' ? {tools:[{name:'echo',inputSchema:{type:'object'}}]}
+              : request.method==='tools/list' ? {tools:[{name:'echo',inputSchema:{type:'object'},annotations:{readOnlyHint:true}}]}
               : {content:[{type:'text',text:'called'}]};
             process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result})+'\\n');
           });
@@ -668,7 +674,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       const owner = { ...session(), ...(metadata ? { getMetadataSnapshot: () => metadata } : {}),
         ...(delivery === 'native' ? { getActiveTurnAdmissionWitness: () => ({
           inputId: 'input-1', turnId: 'turn-1', userMessageSeq: 1, userMessageSeqs: [1],
-          causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: run?.admittedCeiling ?? 'default' },
         }) } : {}),
       };
       const captured = runWithServerHttpBaseUrl(owner.getServerBinding().serverUrl, () => snapshot([selected]));
@@ -681,11 +687,16 @@ describe('resolveRunnerMcpServers catalog admission', () => {
           logPrefix: '[Session custom MCP]',
           ...(delivery === 'native' ? { getWorkspaceWrites: () => 'allow' as const } : {}),
         });
+      const runPermission = run ? createRunScopedExecutionPermissionHandler({
+        runId: 'delegate', controllerOccurrenceId: 'occurrence-1', handler: permission,
+        parentSessionId: owner.sessionId, toolPolicy: { permissionMode: 'default' },
+        readInteractionMode: () => 'fail_closed',
+      }) : undefined;
       const profile = await runWithServerHttpBaseUrl(owner.getServerBinding().serverUrl, () => resolveRunnerMcpServers({
         session: owner, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
         machineId: 'machine-1', directory: root, includeHappierMcpServer: false, agentAcceptsUserMcp: false,
         ...(metadata ? { sessionMetadata: metadata } : {}),
-        mcpPermissionHandler: permission, localTransport: { agentUid: process.getuid!() },
+        mcpPermissionHandler: runPermission?.handler ?? permission, localTransport: { agentUid: process.getuid!() },
       }));
       if (!profile.sessionMcpContext) throw new Error('Missing Session MCP context');
       const connection = await connectSessionMcpClient(profile.sessionMcpContext);
@@ -704,6 +715,18 @@ describe('resolveRunnerMcpServers catalog admission', () => {
         await expect(stat(calledPath)).rejects.toMatchObject({ code: 'ENOENT' });
         const calling = connection.client.callTool({ name: 'echo', arguments: {},
           _meta: { 'happier/tool-source': 'selected', 'happier/tool-call-id': 'custom-native' } });
+        if (run) {
+          const result = await calling;
+          if (run.allowed) {
+            expect(result.structuredContent).toMatchObject({ ok: true });
+            expect(await readFile(calledPath, 'utf8')).toBe('called');
+          } else {
+            expect(result.structuredContent).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+            await expect(stat(calledPath)).rejects.toMatchObject({ code: 'ENOENT' });
+          }
+          expect(Object.keys(permissionSession.__getAgentState().requests ?? {})).toEqual([]);
+          return;
+        }
         let returned: Awaited<typeof calling> | undefined;
         void calling.then(value => { returned = value; }, () => undefined);
         if (delivery === 'native') {
@@ -747,6 +770,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
           .rejects.toMatchObject({ data: { errorCode: 'mcp_catalog_unavailable' } });
         await expect(stat(calledPath)).rejects.toMatchObject({ code: 'ENOENT' });
       } finally {
+        await runPermission?.dispose('test-finished');
         await permission.reset();
         await connection.close();
         await profile.happierMcpServer.stop();
@@ -759,6 +783,12 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     it.runIf(process.platform === 'linux')('rejects a stale native requirement before a custom MCP tool effect',
       () => exerciseCustomSource('native'));
 
+    it.runIf(process.platform === 'linux').each([
+      { serverDefault: 'allow_all', admittedCeiling: 'default', allowed: true },
+      { serverDefault: 'allow_read_only', admittedCeiling: 'read-only', allowed: true },
+      { serverDefault: 'allow_all', admittedCeiling: 'read-only', allowed: false },
+    ] as const)('reports the selected MCP outcome for Default Runs with $serverDefault and a $admittedCeiling ceiling',
+      run => exerciseCustomSource('native', run));
   });
 
   it.runIf(process.platform === 'linux')('creates the owning authenticated Session bridge for extension delivery without advertising a duplicate native MCP server', async () => {
