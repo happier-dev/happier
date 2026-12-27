@@ -2629,12 +2629,46 @@ export class SessionDraftRepository {
     }
 
     /** Purges presentation after access loss; source-field clears use normal draft sync custody. */
-    async purgeSessionDraftPresentation(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2; fieldIds?: readonly ('passage' | 'submission' | 'replyTarget')[] }>): Promise<void> {
+    async purgeSessionDraftPresentation(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: SessionDraftAddressV2;
+        fieldIds?: readonly ('passage' | 'submission' | 'replyTarget')[];
+        preserveDiscussionText?: true;
+    }>): Promise<void> {
         if (params.fieldIds) {
+            // A waiting reply goes back into the box first: with its source gone it can't be sent by itself.
+            const attempt = this.readReplica(params.scope, params.address)?.localSupplement.discussionMutationAttempt;
+            const held = attempt?.kind === 'post' ? attempt.heldComposer : undefined;
+            if (held && params.address.kind === 'discussion') {
+                const { scope, address } = params;
+                const newer = getField(this.readReplica(scope, address)?.localRawDocument ?? null, { kind: 'composer', field: 'text' })?.value;
+                this.withAtomicScopeMutation(scope, () => {
+                    this.releaseDiscussionDraftSubmission({ scope, address });
+                    if (newer) this.writeDiscussionSessionDraft({ scope, address, patch: { text: `${newer}\n\n${held.text}` } });
+                });
+            }
             // Retain the existing captured-field guards and outbox: dropping local
             // fields alone would let the unchanged remote quote reappear on wake.
             const currentness = this.captureSessionDraftCurrentness(params);
             await this.clearSessionDraftCurrentness({ ...params, currentness });
+        } else if (params.preserveDiscussionText && params.address.kind === 'discussion') {
+            const { scope, address } = params;
+            const replica = this.readReplica(scope, address);
+            const attempt = replica?.localSupplement.discussionMutationAttempt;
+            const heldText = attempt?.kind === 'post' ? attempt.heldComposer?.text : undefined;
+            const composerText = getField(replica?.localRawDocument ?? null, { kind: 'composer', field: 'text' })?.value;
+            const text = [heldText, composerText].filter(value => typeof value === 'string' && value.trim()).join('\n\n');
+            if (text) {
+                this.withAtomicScopeMutation(scope, () => {
+                    this.writeDiscussionSessionDraft({ scope, address, patch: {
+                        text, mentions: [], attachments: [], recipients: [], passage: null, replyTarget: null, submission: null,
+                    } });
+                    if (attempt) this.writeSessionDraftLocalSupplement({ scope, address, patch: { discussionMutationAttempt: null } });
+                    // The last saved version still holds what they had quoted; the cleared fields reach the Home with the next save.
+                    const kept = this.readReplica(scope, address);
+                    if (kept?.baseRawDocument) this.writeReplica(scope, { ...kept, baseRevision: 'absent', baseRawDocument: null });
+                });
+            } else this.deleteReplica(scope, address);
         } else this.deleteReplica(params.scope, params.address);
         if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }

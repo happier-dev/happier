@@ -23,7 +23,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import { watchMountedDiscussions, type DiscussionMessageChanges, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionCreateInputV1 } from '@happier-dev/protocol/discussions/actions';
-import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
 import { DISCUSSION_NOT_TRACKED_CODE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -107,8 +107,13 @@ function isInterruptedDiscussionRequest(cause: ActionFailureCauseV1 | undefined)
     return cause?.phase === DISCUSSION_HOME_REQUEST_INTERRUPTED.phase;
 }
 
+function isDiscussionHomeOffline(code: string | undefined): boolean {
+    return code === 'endpoint_offline' || code === 'server_unreachable';
+}
+
 function waitsForDiscussionReconnect(mutation: DiscussionRepositoryMutation | undefined): boolean {
-    return mutation?.status === 'outcome_unknown' && isInterruptedDiscussionRequest(mutation.failureCause);
+    return mutation?.status === 'outcome_unknown'
+        && (isDiscussionHomeOffline(mutation.errorCode) || isInterruptedDiscussionRequest(mutation.failureCause));
 }
 
 type DiscussionIntentObservation = 'observed' | 'unsettled' | 'unavailable';
@@ -1493,19 +1498,22 @@ export function createDiscussionRepository(options: Readonly<{
 
     const retainReconnectAttempt = (intent: MutationIntent, retryOnReconnect: boolean) => {
         // Upload sources belong to the live attempt. A reopened draft can still
-        // observe its message, but cannot replay bytes it no longer has.
+        // observe its message, but cannot replay bytes it no longer has. Neither can
+        // it replay a participant that was not resolved to a person or a Session yet.
+        const participants = intent.kind === 'create' && intent.participants
+            ? DiscussionInitialParticipantsV1Schema.safeParse(intent.participants) : null;
         if (setDiscussionDraftReconnect({ scope: intent.draftSubmission.scope, address: intent.draftSubmission.address,
-            localId: mutationLocalId(intent), retryOnReconnect: retryOnReconnect && !intent.attachmentSources?.length,
+            localId: mutationLocalId(intent), retryOnReconnect: retryOnReconnect && !intent.attachmentSources?.length && participants?.success !== false,
             keepComposerOnReconnect: intent.draftSubmission.keepComposerOnReconnect,
-            ...(intent.kind === 'create' && intent.participants ? { participants: intent.participants } : {}) })) {
+            ...(participants?.success ? { participants: participants.data } : {}) })) {
             void saveSessionDraftsForSend({ scope: intent.draftSubmission.scope }).catch(() => undefined);
         }
     };
 
-    const recordUnknownOutcome = (intent: MutationIntent, failureCause: ActionFailureCauseV1 | undefined, signal?: AbortSignal) => {
-        if (isInterruptedDiscussionRequest(failureCause) && !signal?.aborted) {
+    const recordUnknownOutcome = (intent: MutationIntent, errorCode: string, failureCause: ActionFailureCauseV1 | undefined, signal?: AbortSignal) => {
+        if ((isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted) {
             retainReconnectAttempt(intent, true);
-            recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown', failureCause });
+            recordMutation(intent, 'outcome_unknown', { errorCode, failureCause });
         } else {
             retainReconnectAttempt(intent, false);
             recordMutation(intent, 'checking', { failureCause: isInterruptedDiscussionRequest(failureCause) ? undefined : failureCause });
@@ -1536,8 +1544,8 @@ export function createDiscussionRepository(options: Readonly<{
             recordMutation(intent, 'approval_pending', { artifactId: outcome.artifactId });
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
-        if (outcome.errorCode === 'outcome_unknown') {
-            recordUnknownOutcome(intent, outcome.failureCause, signal);
+        if (outcome.errorCode === 'outcome_unknown' || isDiscussionHomeOffline(outcome.errorCode)) {
+            recordUnknownOutcome(intent, outcome.errorCode, outcome.failureCause, signal);
             return { kind: 'checking' };
         }
         retainReconnectAttempt(intent, false);
@@ -1586,8 +1594,8 @@ export function createDiscussionRepository(options: Readonly<{
             recordMutation(intent, 'approval_pending', { artifactId: outcome.artifactId });
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
-        if (outcome.errorCode === 'outcome_unknown') {
-            recordUnknownOutcome(intent, outcome.stage === 'participant_invitation' ? undefined : outcome.failureCause, signal);
+        if (outcome.errorCode === 'outcome_unknown' || (outcome.stage !== 'participant_invitation' && isDiscussionHomeOffline(outcome.errorCode))) {
+            recordUnknownOutcome(intent, outcome.errorCode, outcome.stage === 'participant_invitation' ? undefined : outcome.failureCause, signal);
             return { kind: 'checking' };
         }
         retainReconnectAttempt(intent, false);

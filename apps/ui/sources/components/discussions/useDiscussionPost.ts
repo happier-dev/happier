@@ -48,7 +48,7 @@ export function useDiscussionPost(input: Readonly<{
     const composerDisabled = (hasWaitingMessage && !keepComposerOnReconnect) || mutation?.heldComposer
         ? editUnavailable : sendDisabled;
     React.useEffect(() => {
-        if (!restoredPostAttempt || discussionId === null || mutations[restoredPostAttempt.localId]) return;
+        if (!restoredPostAttempt || discussionId === null || input.threadStatus === 'revoked' || mutations[restoredPostAttempt.localId]) return;
         if (draft.submitted?.attemptLocalId !== restoredPostAttempt.localId) return;
         const content = draft.submitted.content;
         repository.adoptPendingIntent({ kind: 'post', discussionId, localId: restoredPostAttempt.localId, content,
@@ -56,7 +56,7 @@ export function useDiscussionPost(input: Readonly<{
             ...(restoredPostAttempt.replyTarget ? { replyTarget: restoredPostAttempt.replyTarget } : {}),
             draftSubmission: { scope, address: draftAddress, currentness: restoredPostAttempt.currentness, keepComposerOnReconnect } }, restoredPostAttempt.retryOnReconnect);
         setLocalId(restoredPostAttempt.localId);
-    }, [discussionId, draft.submitted, draftAddress, keepComposerOnReconnect, mutations, repository, restoredPostAttempt, scope]);
+    }, [discussionId, draft.submitted, draftAddress, input.threadStatus, keepComposerOnReconnect, mutations, repository, restoredPostAttempt, scope]);
     const onObservedSuccessRef = React.useRef(input.onObservedSuccess);
     onObservedSuccessRef.current = input.onObservedSuccess;
     React.useEffect(() => {

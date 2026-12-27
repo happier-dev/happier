@@ -570,7 +570,7 @@ export function useDiscussionDraft(params: Readonly<{
     }, [address, scope]);
 
     const purgePresentation = React.useCallback(async (): Promise<void> => {
-        await purgeSessionDraftPresentation({ scope, address });
+        await purgeSessionDraftPresentation({ scope, address, preserveDiscussionText: true });
     }, [address, scope]);
     const purgeSourcePresentation = React.useCallback(async (): Promise<void> => {
         await purgeSessionDraftPresentation({ scope, address, fieldIds: ['passage', 'submission', 'replyTarget'] });

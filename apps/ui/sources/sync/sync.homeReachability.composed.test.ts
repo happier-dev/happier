@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
+import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
+import { message, summary } from '@/sync/ops/discussions/discussionRepository.testkit';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { createDeferred } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -129,6 +132,103 @@ describe('Home reachability through public Sync and captured Session HTTP', () =
         const recoveredProbes = probes;
         await vi.advanceTimersByTimeAsync(60_000);
         expect(probes).toBe(recoveredProbes);
+    });
+});
+
+describe('Discussion sends on the App Home connection', () => {
+    it.each(['post', 'create'] as const)('settles an offline %s while the Discussion is closed, with HTTP back before the socket', async operation => {
+        const serverUrl = `https://discussion-offline-${operation}.example.test`;
+        const accountId = 'account-a';
+        const creationLocalId = 'offline-discussion';
+        const discussionId = deriveDiscussionIdV1({ createdByAccountId: accountId, creationLocalId })!;
+        const localId = `offline-${operation}`;
+        const { title, ...row } = summary(discussionId, creationLocalId, 1);
+        const { messageRef: _ref, content: firstContent, ...firstRow } = message(1, 'opening', discussionId);
+        const opening = { ...firstRow, content: { t: 'plain' as const, v: firstContent } };
+        let created: DiscussionCreateResponseV1 | undefined = operation === 'post'
+            ? { discussion: { ...row, titleContent: { t: 'plain', v: { v: 1, title } } }, firstMessage: opening }
+            : undefined;
+        const delivered: string[] = [];
+        let networkDown = false;
+        let allowSocket = true;
+        let blockedWrites = 0;
+        const restored = await restoreServerAccountForTest({
+            serverUrl, accountId, requestOwnsReachabilityProbes: true,
+            configureSocket: socket => {
+                configureConnectedServerSocketBoundary(socket);
+                const connect = socket.connect.bind(socket);
+                socket.connect = () => allowSocket ? connect() : socket;
+            },
+            request: async (input, init) => {
+                const url = new URL(String(input));
+                const path = url.pathname;
+                if (networkDown) {
+                    if (path.startsWith('/v1/discussions') && init?.method === 'POST') blockedWrites += 1;
+                    throw new TypeError('Failed to fetch');
+                }
+                if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(
+                    createRootLayoutFeaturesResponse({ features: { sessions: { conversations: { enabled: true } } } }),
+                );
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v1/discussions' && init?.method === 'POST') {
+                    const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init.body)));
+                    delivered.push(body.firstMessage.localId!);
+                    created = { discussion: { ...row, titleContent: body.titleContent },
+                        firstMessage: { ...opening, localId: body.firstMessage.localId, content: body.firstMessage.content } };
+                    return Response.json(created);
+                }
+                if (path === '/v1/discussions') return Response.json({
+                    discussions: created && url.searchParams.get('state') !== 'archived' ? [created.discussion] : [], nextCursor: null,
+                });
+                if (path === `/v1/discussions/${discussionId}/messages`) {
+                    if (init?.method === 'POST') {
+                        const body = DiscussionPostRequestV1Schema.parse(JSON.parse(String(init.body)));
+                        delivered.push(body.localId!);
+                        return Response.json({ message: { ...opening, id: 'follow-up', seq: 2, localId: body.localId, content: body.content }, messageSeq: 2 });
+                    }
+                    return Response.json({ messages: [], messageSeq: 1, hasMoreOlder: false });
+                }
+                if (path === `/v1/discussions/${discussionId}`) return Response.json({ discussion: created?.discussion });
+                return createEmptyAccountBootstrapHttpResponse(path, init);
+            },
+        });
+        disposeHome = restored.dispose;
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
+        const { invalidateServerReachabilitySupervisor } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const scope = { accountId, serverId: restored.serverId };
+        const reconnectProbe = () => invalidateServerReachabilitySupervisor({ serverUrl, token: restored.credentials.token });
+        const repository = createDiscussionRepository({ scope, address: scope, client: createDiscussionClient({ scope, availability: 'available' }) });
+        const leave = repository.mount(operation === 'post' ? { discussionId } : {});
+        try {
+            await vi.waitFor(() => expect(storage.getState().socketStatus).toBe('connected'));
+            expect(storage.getState().endpointStatus).toBe('online');
+            if (operation === 'post') await repository.refreshDiscussion(discussionId);
+            allowSocket = false;
+            networkDown = true;
+            await reconnectProbe();
+            await vi.waitFor(() => expect(storage.getState().endpointStatus).toBe('offline'));
+            const address = operation === 'post' ? { kind: 'discussion' as const, discussionId } : { kind: 'newDiscussion' as const };
+            const draftSubmission = { scope, address, currentness: { address, mutationIds: {} } };
+            const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Send on reconnect' }] };
+            const outcome = await (operation === 'post'
+                ? repository.post({ discussionId, localId, content, draftSubmission })
+                : repository.create({ creationLocalId, messageLocalId: localId, title: 'Offline', content, draftSubmission }));
+            expect(blockedWrites).toBe(0);
+            expect(delivered).toEqual([]);
+            leave();
+
+            networkDown = false;
+            await reconnectProbe();
+            await vi.waitFor(() => expect(storage.getState().endpointStatus).toBe('online'));
+            expect(storage.getState().socketStatus).not.toBe('connected');
+            await vi.waitFor(() => expect(delivered, JSON.stringify(outcome)).toEqual([localId]));
+            await vi.waitFor(() => expect(repository.getSnapshot().mutations[
+                operation === 'post' ? localId : creationLocalId
+            ]?.status).toBe('observed_success'));
+        } finally { leave(); repository.clear(); }
     });
 });
 

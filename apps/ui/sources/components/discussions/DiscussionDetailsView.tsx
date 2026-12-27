@@ -10,7 +10,7 @@ import { discussionMessageReferencesRun, projectDiscussionMessageReferences } fr
 import { projectDiscussionMessageLabels, EMPTY_DISCUSSION_MESSAGE_LABELS, type DiscussionMessageLabelProjection } from './discussionTimelineProjection';
 import { prepareDiscussionContentForPassage, readDiscussionContentPassage } from './discussionComposerDocument';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { Platform, View, type LayoutChangeEvent, type ViewToken } from 'react-native';
+import { Platform, ScrollView, View, type LayoutChangeEvent, type ViewToken } from 'react-native';
 import { useSessionViewContentBottomSpacing } from '@/components/sessions/shell/view/useSessionViewContentBottomSpacing';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -797,7 +797,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const draftAddress = React.useMemo(() => discussionId === null
         ? { kind: 'newDiscussion' as const, ...(draftId ? { draftId } : {}) }
         : { kind: 'discussion' as const, discussionId }, [discussionId, draftId]);
-    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress, composer: false });
+    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress, composer: accessRevoked });
     // A discussion opened from a link, an Activity item or a mention carries no title yet, so
     // its Details tab shows the generic label. Report the opened summary through the same
     // channel creation uses; the tab owner replaces the tab under its existing key.
@@ -1053,10 +1053,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const focusedServerId = useActiveServerSnapshot(lockedByEncryption).serverId;
     const closedToPlainAccount = useAccountEncryptionMode({ enabled: lockedByEncryption }) === 'plain'
         && areServerProfileIdentifiersEquivalent(focusedServerId, props.scope.serverId);
+    const { purgePresentation, purgeSourcePresentation } = draft;
     React.useEffect(() => {
-        if (sourceRefused) void draft.purgeSourcePresentation();
-        else if (accessRevoked) void draft.purgePresentation();
-    }, [accessRevoked, draft, sourceRefused]);
+        if (accessRevoked) void purgePresentation();
+        else if (sourceRefused) void purgeSourcePresentation();
+    }, [accessRevoked, purgePresentation, purgeSourcePresentation, sourceRefused]);
     const [rename, setRename] = React.useState<string | null>(null);
     const [lifecycleFailure, setLifecycleFailure] = React.useState<Readonly<{
         operation: 'rename' | 'archive' | 'restore' | 'invite';
@@ -1668,13 +1669,19 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             teamId={thread.signInTeamId ?? null} serverId={props.scope.serverId} />);
     }
     if (accessRevoked) {
-        return stateChrome(<SurfaceStateCard
+        const denied = <SurfaceStateCard
             testID="session-discussion-details-state"
             kind="denied"
             title={t('sessionConversation.discussion.revokedTitle')}
             reason={t('sessionConversation.discussion.revokedReason')}
             action={{ label: t('sessionConversation.discussion.closeTab'), onPress: closeSurface }}
-        />);
+        />;
+        if (!draft.text) return stateChrome(denied);
+        const draftText = <View style={styles.stateLine}>
+            <Text selectable testID="session-discussion-revoked-draft">{draft.text}</Text>
+        </View>;
+        if (externalComment) return <>{externalComment.fallback}{draftText}</>;
+        return stateChrome(<ScrollView>{denied}{draftText}</ScrollView>);
     }
     if (!thread || thread.status === 'idle' || (thread.status === 'loading' && !discussion)) {
         return stateChrome(<SurfaceStateCard testID="session-discussion-details-state" kind="loading" title={t('sessionConversation.discussion.loadingTitle')} />);

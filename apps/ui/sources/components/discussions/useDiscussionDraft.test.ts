@@ -659,7 +659,7 @@ describe('useDiscussionDraft', () => {
         await remounted.unmount();
     });
 
-    it('purges the local decrypted presentation when access is explicitly lost', async () => {
+    it('keeps unsent composer text when access is explicitly lost', async () => {
         writeDiscussionSessionDraft({
             scope,
             address: existingAddress,
@@ -671,7 +671,8 @@ describe('useDiscussionDraft', () => {
             await rendered.getCurrent().purgePresentation();
         });
 
-        expect(getSessionComposerDraftSnapshot(scope, existingAddress)).toBeNull();
+        expect(getSessionComposerDraftSnapshot(scope, existingAddress)?.composer.text.value).toBe('Private local draft');
+        expect(rendered.getCurrent().text).toBe('Private local draft');
         await rendered.unmount();
     });
     it('seeds an empty new Discussion with an addressed request, and never replaces words already there', async () => {

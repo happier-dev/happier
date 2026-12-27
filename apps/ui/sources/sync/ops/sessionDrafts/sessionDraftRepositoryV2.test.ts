@@ -1019,26 +1019,76 @@ describe('session draft repository V2 addresses', () => {
         })));
     });
 
+    it.each([['', 'waiting reply'], ['next question', 'next question\n\nwaiting reply']])(
+        'returns a waiting reply to the box when the source it answered is gone (newer text: %j)', async (newer, expected) => {
+        const remote = createRemote(discussionAddress);
+        const repository = createSessionDraftRepository({
+            storage: createMemoryStorage(), scope, transport: remote.transport, cipher: plainCipher(), syncEnabled: true,
+        });
+        repository.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { text: 'waiting reply', submission: {
+            attemptLocalId: 'offline-post', content: { v: 1, parts: [{ t: 'text', text: 'waiting reply' }] },
+        } } });
+        await repository.flushSessionDraft({ scope, address: discussionAddress });
+        const currentness = repository.captureSessionDraftCurrentness({ scope, address: discussionAddress });
+        repository.writeSessionDraftLocalSupplement({ scope, address: discussionAddress, patch: {
+            discussionMutationAttempt: { kind: 'post', localId: 'offline-post', currentness },
+        } });
+        repository.setDiscussionDraftReconnect({ scope, address: discussionAddress, localId: 'offline-post', retryOnReconnect: true });
+        if (newer) repository.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { text: newer } });
+
+        await repository.purgeSessionDraftPresentation({ scope, address: discussionAddress, fieldIds: ['passage', 'submission', 'replyTarget'] });
+        await repository.flushSessionDraft({ scope, address: discussionAddress });
+
+        const kept = repository.getSessionDraftSnapshot(scope, discussionAddress);
+        expect(kept?.document.composer.text?.value).toBe(expected);
+        expect(kept?.localSupplement.discussionMutationAttempt).toBeUndefined();
+    });
+
     it('purges revoked discussion presentation without authoring a remote deletion', async () => {
         const remote = createRemote(discussionAddress);
         const onDraftRemoved = vi.fn(async () => undefined);
+        const storage = createMemoryStorage();
         const repository = createSessionDraftRepository({
-            storage: createMemoryStorage(),
+            storage,
             scope,
             transport: remote.transport,
             cipher: plainCipher(),
             syncEnabled: true,
             onDraftRemoved,
         });
-        repository.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { text: 'private draft' } });
+        const quote = 'words of another person';
+        repository.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { text: 'waiting reply' } });
+        const currentness = repository.captureSessionDraftCurrentness({ scope, address: discussionAddress });
+        repository.writeSessionDraftLocalSupplement({ scope, address: discussionAddress, patch: {
+            discussionMutationAttempt: { kind: 'post', localId: 'offline-post', currentness },
+        } });
+        repository.setDiscussionDraftReconnect({ scope, address: discussionAddress, localId: 'offline-post', retryOnReconnect: true });
+        repository.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { text: 'new private draft', passage: {
+            ref: { kind: 'doc', artifactId: 'shared-doc', serverId: scope.serverId },
+            revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: quote.length }, quote,
+        } } });
         await repository.flushSessionDraft({ scope, address: discussionAddress });
         vi.mocked(remote.transport.mutate).mockClear();
 
-        await repository.purgeSessionDraftPresentation({ scope, address: discussionAddress });
+        await repository.purgeSessionDraftPresentation({ scope, address: discussionAddress, preserveDiscussionText: true });
 
-        expect(repository.getSessionDraftSnapshot(scope, discussionAddress)).toBeNull();
-        expect(remote.transport.mutate).not.toHaveBeenCalled();
+        expect(repository.getSessionDraftSnapshot(scope, discussionAddress)).toMatchObject({
+            document: { composer: { text: { value: 'waiting reply\n\nnew private draft' } } },
+        });
+        expect(repository.getSessionDraftSnapshot(scope, discussionAddress)?.localSupplement.discussionMutationAttempt).toBeUndefined();
+        // Only the person's own words stay on the device.
+        expect([...storage.values.values()].some(value => value.includes('new private draft'))).toBe(true);
+        expect([...storage.values.values()].some(value => value.includes(quote))).toBe(false);
         expect(remote.readCurrent()?.content).not.toBeNull();
         expect(onDraftRemoved).not.toHaveBeenCalled();
+
+        // The next save takes the quote off the Home too, and it doesn't come back from there.
+        await repository.flushSessionDraft({ scope, address: discussionAddress });
+        await repository.materializeExact(scope, discussionAddress);
+        expect(repository.getSessionDraftSnapshot(scope, discussionAddress)?.document.composer.text?.value)
+            .toBe('waiting reply\n\nnew private draft');
+        expect(JSON.stringify(remote.readCurrent())).toContain('new private draft');
+        expect(JSON.stringify(remote.readCurrent())).not.toContain(quote);
+        expect([...storage.values.values()].some(value => value.includes(quote))).toBe(false);
     });
 });

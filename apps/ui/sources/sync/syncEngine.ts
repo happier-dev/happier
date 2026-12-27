@@ -859,6 +859,7 @@ import {
     getServerFeaturesSnapshot,
     getCachedServerFeaturesSnapshot,
     expireServerFeaturesSnapshotForReconnect,
+    expireFailedServerFeaturesSnapshotForConnect,
     refreshAuthenticatedServerFeaturesSnapshot,
     observePublicServerFeaturesFresh,
     primeServerFeaturesSnapshot,
@@ -9522,6 +9523,21 @@ class Sync {
           if (queued !== null) this.requestChangesCatchUp(queued === 'unknown' ? undefined : queued);
       };
 
+      public onEndpointOnline = (): void => {
+          const target = this.getAppliedTransportTarget();
+          const isCurrent = this.createServerScopeGuard();
+          // Let the connection projection publish online before consumers read the Home.
+          queueMicrotask(() => {
+              if (!isCurrent()) return;
+              if (target && !isEmbedWindowContext()) {
+                  expireFailedServerFeaturesSnapshotForConnect({ serverId: target.serverId });
+                  // Wake failed reads and waiting sends. The socket still owns changes catch-up.
+                  publishHomeAccountChange(target.serverId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true });
+              }
+              fireAndForget(this.resumeSync('server-reachable'), { tag: 'Sync.resumeSync.server-reachable' });
+          });
+      };
+
       public resumeSync = (
           reason: 'app-foreground' | 'socket-reconnect' | 'changes-catch-up' | 'manual' | 'server-reachable',
           pushedPage?: PushedAccountChangesPageV1,
@@ -17716,11 +17732,7 @@ function bindSocketStateToStoreOnce(): void {
     });
     bindEndpointConnectivityStateToRealtimeStore({
         subscribe: apiSocket.onConnectionStateChange,
-        onEndpointOnline: () => {
-            queueMicrotask(() => {
-                fireAndForget(sync.resumeSync('server-reachable'), { tag: 'Sync.resumeSync.server-reachable' });
-            });
-        },
+        onEndpointOnline: sync.onEndpointOnline,
     });
     bindSocketErrorToRealtimeStore(apiSocket.onError);
 }

@@ -3270,10 +3270,12 @@ describe('DiscussionDetailsView selection', () => {
     });
   });
 
-  it('purges draft presentation and decrypted rows when access is explicitly revoked', async () => {
+  it('shows selectable private draft text and hides decrypted rows when access is explicitly revoked', async () => {
     const thread = snapshot.threads['discussion-a'];
     const previousStatus = thread.status;
+    const previousText = draftState.text;
     thread.status = 'revoked';
+    draftState.text = 'My unsent reply';
     try {
       const screen = await renderScreen(
         <DiscussionDetailsView
@@ -3291,8 +3293,12 @@ describe('DiscussionDetailsView selection', () => {
       expect(
         screen.findByTestId('session-discussion-message-content-message-a'),
       ).toBeNull();
+      const unsentText = screen.findByTestId('session-discussion-revoked-draft');
+      expect(unsentText?.props.selectable).toBe(true);
+      expect(unsentText?.props.children).toBe('My unsent reply');
     } finally {
       thread.status = previousStatus;
+      draftState.text = previousText;
     }
   });
 
