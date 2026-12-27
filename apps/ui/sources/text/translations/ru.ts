@@ -9440,6 +9440,7 @@ export const ru: TranslationStructure = {
         suggestedSubtitle: "Использовать сгенерированное имя",
         useSuggested: ({ name }: { name: string }) => `Использовать предложенное имя: ${name}`,
         createNamed: ({ name }: { name: string }) => `Создать worktree: ${name}`,
+        useBranch: ({ branch }: { branch: string }) => `Использовать существующую ветку: ${branch}`,
         customHint: "Или введите имя выше для своего worktree",
       },
       reuseOrCreate: {

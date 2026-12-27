@@ -8197,6 +8197,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 suggestedSubtitle: '使用產生的名稱',
                 useSuggested: ({ name }: { name: string }) => `使用建議的名稱：${name}`,
                 createNamed: ({ name }: { name: string }) => `建立 worktree：${name}`,
+                useBranch: ({ branch }: { branch: string }) => `使用現有分支：${branch}`,
                 customHint: '或在上方輸入名稱以自訂 worktree',
             },
             reuseOrCreate: {

@@ -9547,6 +9547,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         suggestedSubtitle: "Użyj wygenerowanej nazwy",
         useSuggested: ({ name }: { name: string }) => `Użyj sugerowanej nazwy: ${name}`,
         createNamed: ({ name }: { name: string }) => `Utwórz worktree: ${name}`,
+        useBranch: ({ branch }: { branch: string }) => `Użyj istniejącej gałęzi: ${branch}`,
         customHint: "Albo wpisz nazwę powyżej, aby utworzyć własny worktree",
       },
       reuseOrCreate: {

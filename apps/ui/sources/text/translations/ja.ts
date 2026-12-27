@@ -10020,6 +10020,7 @@ localTailscale: {
         suggestedSubtitle: "生成された名前を使う",
         useSuggested: ({ name }: { name: string }) => `提案された名前を使う: ${name}`,
         createNamed: ({ name }: { name: string }) => `ワークツリーを作成: ${name}`,
+        useBranch: ({ branch }: { branch: string }) => `既存のブランチを使う: ${branch}`,
         customHint: "または上に名前を入力してカスタムワークツリーを作成",
       },
       reuseOrCreate: {

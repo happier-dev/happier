@@ -225,8 +225,9 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
             // previously generated name.
             displayName: selection.name,
             fallbackDisplayName: selection.name,
-            baseRef: selection.baseRef,
-            branchMode: 'new',
+            // A worktree on an existing branch starts from nothing else.
+            baseRef: selection.branchMode === 'existing' ? null : selection.baseRef,
+            branchMode: selection.branchMode ?? 'new',
         }));
         clearPending();
         closePopover();

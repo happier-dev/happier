@@ -10143,6 +10143,7 @@ const enNewSession = {
       useSuggested: ({ name }: { name: string }) =>
         `Use suggested name: ${name}`,
       createNamed: ({ name }: { name: string }) => `Create worktree: ${name}`,
+      useBranch: ({ branch }: { branch: string }) => `Use existing branch: ${branch}`,
       customHint: 'Or type a name above for a custom worktree',
     },
     reuseOrCreate: {

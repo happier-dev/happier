@@ -9531,6 +9531,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         suggestedSubtitle: "Utiliser le nom généré",
         useSuggested: ({ name }: { name: string }) => `Utiliser le nom suggéré : ${name}`,
         createNamed: ({ name }: { name: string }) => `Créer le worktree : ${name}`,
+        useBranch: ({ branch }: { branch: string }) => `Utiliser la branche existante : ${branch}`,
         customHint: "Ou saisis un nom ci-dessus pour un worktree personnalisé",
       },
       reuseOrCreate: {

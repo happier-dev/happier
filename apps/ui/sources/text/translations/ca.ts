@@ -9137,6 +9137,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 suggestedSubtitle: 'Usa el nom generat',
                 useSuggested: ({ name }: { name: string }) => `Usa el nom suggerit: ${name}`,
                 createNamed: ({ name }: { name: string }) => `Crea el worktree: ${name}`,
+                useBranch: ({ branch }: { branch: string }) => `Usa la branca existent: ${branch}`,
                 customHint: 'O escriu un nom a dalt per a un worktree personalitzat',
             },
             reuseOrCreate: {

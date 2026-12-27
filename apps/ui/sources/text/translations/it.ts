@@ -9940,6 +9940,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         suggestedSubtitle: "Usa il nome generato",
         useSuggested: ({ name }: { name: string }) => `Usa il nome suggerito: ${name}`,
         createNamed: ({ name }: { name: string }) => `Crea worktree: ${name}`,
+        useBranch: ({ branch }: { branch: string }) => `Usa il branch esistente: ${branch}`,
         customHint: "Oppure digita un nome sopra per un worktree personalizzato",
       },
       reuseOrCreate: {

@@ -9654,6 +9654,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 suggestedSubtitle: 'Den erzeugten Namen nutzen',
                 useSuggested: ({ name }: { name: string }) => `Vorschlag nutzen: ${name}`,
                 createNamed: ({ name }: { name: string }) => `Worktree anlegen: ${name}`,
+                useBranch: ({ branch }: { branch: string }) => `Vorhandenen Branch nutzen: ${branch}`,
                 customHint: 'Oder tipp oben einen eigenen Worktree-Namen ein',
             },
             reuseOrCreate: {

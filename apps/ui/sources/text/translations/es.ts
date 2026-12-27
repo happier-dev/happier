@@ -9708,6 +9708,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         suggestedSubtitle: "Usar el nombre generado",
         useSuggested: ({ name }: { name: string }) => `Usar nombre sugerido: ${name}`,
         createNamed: ({ name }: { name: string }) => `Crear worktree: ${name}`,
+        useBranch: ({ branch }: { branch: string }) => `Usar la rama existente: ${branch}`,
         customHint: "O escribe un nombre arriba para un worktree personalizado",
       },
       reuseOrCreate: {

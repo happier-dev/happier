@@ -9405,6 +9405,7 @@ export const zhHans: TranslationStructure = {
         suggestedSubtitle: "使用生成的名称",
         useSuggested: ({ name }: { name: string }) => `使用建议的名称：${name}`,
         createNamed: ({ name }: { name: string }) => `创建 worktree：${name}`,
+        useBranch: ({ branch }: { branch: string }) => `使用现有分支：${branch}`,
         customHint: "或在上方输入名称以自定义 worktree",
       },
       reuseOrCreate: {
