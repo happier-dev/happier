@@ -20,7 +20,7 @@ import {
     register,
 } from "@/app/monitoring/metrics/registry";
 import { AsyncLock, isLockAdmissionDeadlineExceededError } from "@/utils/runtime/lock";
-import { LRUSet, LRUTtlMap } from "@/utils/collections/lru";
+import { LRUTtlMap } from "@/utils/collections/lru";
 import {
     mightContainPublicShareCapabilityPath,
     redactServerLogText,

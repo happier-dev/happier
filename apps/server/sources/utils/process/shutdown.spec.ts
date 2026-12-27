@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// Shutdown ordering has no dependency on the process log sink.
+vi.mock("../logging/log", () => ({ log: vi.fn() }));
+
 async function loadShutdownModule() {
     vi.resetModules();
     return await import("./shutdown");
@@ -65,7 +68,7 @@ describe("shutdown", () => {
     });
 
     it("runs keepAlive handlers before non-keepAlive shutdown handlers (ordering)", async () => {
-        const { initiateShutdown, keepAlive, onShutdown } = await loadShutdownModule();
+        const { initiateShutdown, onShutdown } = await loadShutdownModule();
 
         const order: string[] = [];
 
@@ -81,15 +84,11 @@ describe("shutdown", () => {
             resolveWork = () => resolve();
         });
 
-        // Start a keepAlive operation that won't complete until we release it.
-        // We do not await it yet; shutdown should first wait for keepAlive ops to finish.
-        void keepAlive("op", async () => {
-            order.push("keepAlive:work:start");
+        order.push("keepAlive:work:start");
+        onShutdown("keepAlive:op", async () => {
             await work;
             order.push("keepAlive:work:done");
         });
-
-        await Promise.resolve(); // allow keepAlive to register its onShutdown handler
 
         // Trigger shutdown. The keepAlive shutdown handler should run before "db".
         const shutdown = initiateShutdown("test");

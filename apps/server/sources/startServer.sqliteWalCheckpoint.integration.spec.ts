@@ -45,7 +45,6 @@ const shutdownMocks = vi.hoisted(() => {
             await runPhase(snapshot.filter(([name]) => !name.startsWith("keepAlive:")));
         }),
         awaitShutdown: vi.fn(async () => {}),
-        keepAlive: vi.fn(async (_name: string, callback: () => Promise<unknown>) => await callback()),
     };
 });
 
@@ -92,7 +91,6 @@ vi.mock("@/utils/process/shutdown", () => ({
     awaitShutdown: shutdownMocks.awaitShutdown,
     initiateShutdown: shutdownMocks.initiateShutdown,
     isShutdown: vi.fn(() => false),
-    keepAlive: shutdownMocks.keepAlive,
     onShutdown: shutdownMocks.onShutdown,
     shutdownSignal: new AbortController().signal,
 }));

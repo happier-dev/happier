@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repoDir = await realpath(fileURLToPath(new URL('../../../', import.meta.url)));
 const loader = pathToFileURL(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs')).href;
-const helper = join(repoDir, 'apps/server/sources/utils/runtime/uptime.ts');
+const helper = join(repoDir, 'apps/server/sources/utils/runtime/aborted.ts');
 const inWorker = join(repoDir, 'apps/server/sources/utils/runtime/isBunRuntime.ts');
 
 test('a source Home reports the checkout files it and its Workers load', async () => {
