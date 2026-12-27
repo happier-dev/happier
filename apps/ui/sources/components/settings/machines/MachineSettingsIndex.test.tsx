@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createDeferred, findAllHostTestInstances, flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, findAllHostTestInstances, flushHookEffects, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainManagedMachinePresetFixture, seedMachinePresetProvisionerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
@@ -453,6 +453,32 @@ it('shows a first reading failure once in the Machines column and each index lay
     dimensions.mockRestore();
     vitalsRpc.mockReset();
     await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics, machinesIndexViewV1 }));
+  }
+});
+
+it('counts the same urgent machine on a visible non-active Home in Needs your attention and the rail badge', async () => {
+  const { useMachinesNeedingAttention } = await import('@/components/machines/attention/useMachinesNeedingAttention');
+  const { useMachinesRailSignal } = await import('@/components/navigation/shell/appRail/useMachinesRailSignal');
+  const resources = MachinePublishedResourceSummaryV1Schema.parse({
+    v: 1, vitals: { state: 'reporting' },
+    host: { logicalCores: 8, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
+    attention: { level: 'needs_you', reasons: [{ kind: 'disk_full', key: 'disk', level: 'needs_you',
+      since: 1, metric: 'disk', volumeId: 'data', volumeLabel: '/data' }] },
+  });
+  await setMachines([
+    { serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [] },
+    { serverId: 'srv_b', serverName: 'Home B', status: 'idle', machines: [
+      { ...machine('urgent', 'Urgent machine', 'urgent.local'), daemonState: { resources } },
+    ] },
+  ], { currentAccount: true });
+  const reader = await renderHook(() => ({ rows: useMachinesNeedingAttention(), badge: useMachinesRailSignal().signal }));
+  try {
+    expect(getActiveServerSnapshot().serverId).toBe('srv_a');
+    await waitForHomeGovernance(() => expect(reader.getCurrent().badge).toEqual({ kind: 'count', value: 1, tone: 'attention' }));
+    expect(reader.getCurrent().rows.map(({ serverId, machineId }) => ({ serverId, machineId })))
+      .toEqual([{ serverId: 'srv_b', machineId: 'urgent' }]);
+  } finally {
+    await reader.unmount();
   }
 });
 
