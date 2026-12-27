@@ -580,9 +580,12 @@ function storeContract(open: () => Promise<StoreFixture>) {
             .toEqual({ propertyKeys: ['enabled'], hasMore: true });
         expect(await store.listCatalog({ ...window(), kind: 'properties', event: '$pageview', limit: 1, offset: 1 }))
             .toEqual({ propertyKeys: [planKey], hasMore: false });
+        await store.ingest(partition, [{ ...events[1]!, id: 'unnamed-property', name: 'unnamed', properties: { '': 1, kept: true } }]);
+        expect(await store.listCatalog({ ...window(), kind: 'properties', event: 'unnamed', limit: 1 }))
+            .toEqual({ propertyKeys: ['kept'], hasMore: false });
         await store.clear(partition);
         await store.clear(partition);
-        expect(published).toEqual([partition, other, partition]);
+        expect(published).toEqual([partition, other, partition, partition]);
         expect(await store.lastSampleAt(partition)).toBeNull();
         expect(await store.queryTrend({ ...window(), bucketMs: minute })).toEqual({ totalEvents: 0, uniqueActors: null, buckets: [] });
         expect(await store.lastSampleAt(other)).toBe(start);

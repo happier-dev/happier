@@ -176,7 +176,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             return { events: [...rows.slice(0, input.limit)], hasMore: rows.length > input.limit };
         }
         const rows = await database.query<{ key: string }>(`
-            SELECT DISTINCT p.key FROM analyticsEvents, json_each(properties) p WHERE ${where}
+            SELECT DISTINCT p.key FROM analyticsEvents, json_each(properties) p WHERE ${where} AND p.key <> ''
             ORDER BY p.key LIMIT ? OFFSET ?`, paging);
         return { propertyKeys: rows.slice(0, input.limit).map(row => row.key), hasMore: rows.length > input.limit };
     }

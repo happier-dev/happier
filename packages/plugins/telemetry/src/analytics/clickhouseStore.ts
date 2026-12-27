@@ -325,7 +325,7 @@ export function createClickHouseAnalyticsStore(options: {
             return { events: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
         }
         const rows = await query<{ key: string }>(`
-            SELECT DISTINCT arrayJoin(mapKeys(properties)) AS key FROM analytics_events FINAL WHERE ${where}
+            SELECT DISTINCT arrayJoin(arrayFilter(name -> name != '', mapKeys(properties))) AS key FROM analytics_events FINAL WHERE ${where}
             ORDER BY key LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging, input.signal);
         return { propertyKeys: rows.slice(0, input.limit).map(row => row.key), hasMore: rows.length > input.limit };
     }
