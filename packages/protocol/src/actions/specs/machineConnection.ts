@@ -19,6 +19,7 @@ import { redactObservationInputPaths } from './observationRedaction.js';
 import { actionInputServerId } from './definition.js';
 import { MachineDoctorSnapshotActionResultV1Schema } from '../../diagnostics/doctorSnapshot.js';
 import { DeploymentActivityQueryV1Schema, DeploymentActivityPageV1Schema } from '../../deployments/deploymentActivityPageV1.js';
+import { WindowsRemoteSessionLaunchModeSchema } from '../../sessions/metadata/windowsRemoteSessionLaunchMode.js';
 export { MachineTerminalOpenInputSchema, MachineTerminalListInputSchema } from './machineTerminal.js';
 
 const id = z.string().check(z.trim(), z.minLength(1));
@@ -51,9 +52,16 @@ export const MachineManagedInstallationRespondInputSchema = lazyZodSchema(() => 
 export const MachineMetadataUpdateInputSchema = lazyZodSchema(() => z.strictObject({
   ...machineTarget,
   expectedVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
+  expectedFields: z.optional(z.strictObject({
+    displayName: z.optional(z.nullable(z.string())),
+    windowsRemoteSession: z.optional(z.strictObject({
+      launchMode: z.nullable(WindowsRemoteSessionLaunchModeSchema),
+      legacyConsole: z.nullable(z.enum(['hidden', 'visible'])),
+    })),
+  })),
   patch: z.strictObject({
     displayName: z.optional(z.nullable(z.string())),
-    windowsRemoteSessionLaunchMode: z.optional(z.nullable(z.enum(['hidden', 'windows_terminal', 'console']))),
+    windowsRemoteSessionLaunchMode: z.optional(z.nullable(WindowsRemoteSessionLaunchModeSchema)),
   }).check(z.refine(value => Object.keys(value).length > 0)),
 }));
 export const MachineHomeClientCertificateSetInputV1Schema = lazyZodSchema(() => z.strictObject({

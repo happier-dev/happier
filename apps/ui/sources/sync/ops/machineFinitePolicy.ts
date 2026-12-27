@@ -172,17 +172,18 @@ export async function machineWorkerPolicySet(machineId: string, input: unknown, 
     return mutateMachineFinitePolicyV1(input, createMachineMetadataFieldPort(machineId, { ...options, fresh: true }), options);
 }
 
-type EditableMachineMetadata = z.infer<typeof MachineMetadataUpdateInputSchema>['patch'];
+type MachineMetadataUpdateInput = z.infer<typeof MachineMetadataUpdateInputSchema>;
 
 /** Rename and Windows launch mode share one field-scoped, atomic update. */
 export async function machineUpdateMetadata(
     machineId: string,
-    patch: EditableMachineMetadata,
+    patch: MachineMetadataUpdateInput['patch'],
     expectedVersion: number,
-    signal?: AbortSignal,
+    options?: Readonly<{ signal?: AbortSignal; expectedFields?: MachineMetadataUpdateInput['expectedFields'] }>,
 ): Promise<{ version: number }> {
-    const observed = storage.getState().machines[machineId]?.metadata;
-    if (!observed) throw Object.assign(new Error('Machine metadata unavailable'), { code: 'machine_metadata_unavailable' });
+    const { expectedFields, signal } = options ?? {};
+    const observed = storage.getState().machines[machineId];
+    if (!observed?.metadata) throw Object.assign(new Error('Machine metadata unavailable'), { code: 'machine_metadata_unavailable' });
     const editsDisplayName = patch.displayName !== undefined;
     const editsLaunchMode = patch.windowsRemoteSessionLaunchMode !== undefined;
     const project = (metadata: Record<string, unknown>) => ({
@@ -190,6 +191,17 @@ export async function machineUpdateMetadata(
         ...(editsLaunchMode ? { windowsRemoteSessionLaunchMode: metadata.windowsRemoteSessionLaunchMode,
             windowsRemoteSessionConsole: metadata.windowsRemoteSessionConsole } : {}),
     });
+    const observedFields = project(observed.metadata);
+    const expectedPolicy = {
+        ...observedFields,
+        ...(editsDisplayName && expectedFields?.displayName !== undefined ? { displayName: expectedFields.displayName ?? undefined } : {}),
+        ...(editsLaunchMode && expectedFields?.windowsRemoteSession ? {
+            windowsRemoteSessionLaunchMode: expectedFields.windowsRemoteSession.launchMode ?? undefined,
+            windowsRemoteSessionConsole: expectedFields.windowsRemoteSession.legacyConsole ?? undefined,
+        } : {}),
+    };
+    const hasExpectedFields = (!editsDisplayName || expectedFields?.displayName !== undefined)
+        && (!editsLaunchMode || expectedFields?.windowsRemoteSession !== undefined);
     const policy = {
         ...(editsDisplayName ? { displayName: patch.displayName?.trim() || undefined } : {}),
         ...(editsLaunchMode ? { windowsRemoteSessionLaunchMode: patch.windowsRemoteSessionLaunchMode ?? undefined,
@@ -201,7 +213,8 @@ export async function machineUpdateMetadata(
         onRefusal: failure => { refusal = failure; },
     });
     const result = await mutateMachineMetadataFieldV1({
-        expectedMetadataVersion: expectedVersion, expectedPolicy: project(observed), policy, comparison: 'field',
+        expectedMetadataVersion: expectedVersion, expectedPolicy, policy,
+        comparison: hasExpectedFields || observed.metadataVersion === expectedVersion ? 'field' : 'revision',
     }, port, {
         project,
         apply: (metadata, next) => ({ ...metadata, ...next }),

@@ -429,7 +429,9 @@ function useMachineRenameDraft(target: ReturnType<typeof useMachinePageTarget>):
 }> {
     const { machine, machineId, serverId } = target;
     const metadataExecution = useMountedActionExecution(serverId);
-    const [draft, setDraft] = React.useState<{ machineId: string; serverId: string; value: string } | null>(null);
+    const [draft, setDraft] = React.useState<{
+        machineId: string; serverId: string; value: string; expectedVersion: number; expectedDisplayName: string | null;
+    } | null>(null);
     const [saving, setSaving] = React.useState(false);
     const current = draft && draft.machineId === machineId && areServerProfileIdentifiersEquivalent(draft.serverId, serverId) ? draft : null;
     React.useEffect(() => {
@@ -438,7 +440,8 @@ function useMachineRenameDraft(target: ReturnType<typeof useMachinePageTarget>):
 
     const start = React.useCallback(() => {
         if (!machine || !machineId || saving) return;
-        setDraft({ machineId, serverId, value: machine.metadata?.displayName || '' });
+        const expectedDisplayName = machine.metadata?.displayName ?? null;
+        setDraft({ machineId, serverId, value: expectedDisplayName ?? '', expectedVersion: machine.metadataVersion, expectedDisplayName });
     }, [machine, machineId, saving, serverId]);
 
     const save = async () => {
@@ -447,7 +450,8 @@ function useMachineRenameDraft(target: ReturnType<typeof useMachinePageTarget>):
         setSaving(true);
         try {
             const execution = await metadataExecution.execute('machines.metadata.update', {
-                serverId, machineId, expectedVersion: machine.metadataVersion,
+                serverId, machineId, expectedVersion: saved.expectedVersion,
+                expectedFields: { displayName: saved.expectedDisplayName },
                 patch: { displayName: saved.value.trim() || null },
             });
             if (!execution.ok) throw new Error(resolveActionExecutionErrorMessage(execution, t('machine.renameFailed')));

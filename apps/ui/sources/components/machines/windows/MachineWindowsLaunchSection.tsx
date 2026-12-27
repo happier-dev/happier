@@ -50,6 +50,8 @@ export const MachineWindowsLaunchSection = React.memo(function MachineWindowsLau
         try {
             const execution = await stopExecution.execute('machines.metadata.update', {
                 serverId: machineServerId, machineId, expectedVersion: machine.metadataVersion,
+                expectedFields: { windowsRemoteSession: { launchMode: machine.metadata.windowsRemoteSessionLaunchMode ?? null,
+                    legacyConsole: machine.metadata.windowsRemoteSessionConsole ?? null } },
                 patch: { windowsRemoteSessionLaunchMode: mode },
             });
             if (!execution.ok) throw new Error(resolveActionExecutionErrorMessage(execution, t('machine.windows.remoteSessionConsoleUpdateFailed')));

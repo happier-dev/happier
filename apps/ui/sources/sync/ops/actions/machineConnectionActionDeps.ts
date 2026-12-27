@@ -239,7 +239,8 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
             if (request.patch.windowsRemoteSessionLaunchMode !== undefined && machine.metadata.platform !== 'win32') {
                 return { ok: false, errorCode: 'machine_platform_mismatch', error: 'machine_platform_mismatch' };
             }
-            return machineUpdateMetadata(request.machineId, request.patch, request.expectedVersion ?? machine.metadataVersion, context.signal);
+            return machineUpdateMetadata(request.machineId, request.patch, request.expectedVersion ?? machine.metadataVersion,
+                { signal: context.signal, expectedFields: request.expectedFields });
         },
         machineManagedInstallationRespond: createManagedMachineInstallationRespond(options.account),
         machineAddSshTaskAction: createMachineAddSshTaskAction(options.runner),

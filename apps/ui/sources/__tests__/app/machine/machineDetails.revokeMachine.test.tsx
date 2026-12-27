@@ -460,6 +460,32 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         expect(alertSpy).not.toHaveBeenCalled();
     });
 
+    it.each(['displayName', 'host'] as const)('compares a rename against the name the person edited when %s changes elsewhere', async (field) => {
+        const { MachinePageScreen } = await import('@/components/machines/page/MachinePageScreen');
+        machineState.currentMachine = { ...machineState.currentMachine, metadataVersion: 4 };
+        const screen = await renderScreen(React.createElement(MachinePageScreen));
+        expect((await readVisibleMachine())?.metadataVersion).toBe(4);
+        await act(async () => findHeaderMenuAction(screen, 'machine-detail-menu-rename')!.onSelect());
+        expect(screen.findByTestId('machine-detail-name-input')?.props.value).toBe('My Machine');
+        await act(async () => screen.changeTextByTestId('machine-detail-name-input', 'My new name'));
+
+        machineState.currentMachine = { ...machineState.currentMachine, metadataVersion: 5,
+            metadata: MachinePublishedMetadataV1Schema.parse({ ...machineState.currentMachine.metadata, [field]: 'Another edit' }) };
+        await publishMachineFixture();
+        expect((await readVisibleMachine())?.metadataVersion).toBe(5);
+        await pressNameSave(screen);
+
+        if (field === 'displayName') {
+            expect(metadataTransportSpy).not.toHaveBeenCalled();
+            expect((await readVisibleMachine())?.metadata?.displayName).toBe('Another edit');
+            expect(screen.findByTestId('machine-detail-name-input')?.props.value).toBe('My new name');
+            expect(alertSpy).toHaveBeenCalled();
+        } else {
+            expect(metadataTransportSpy.mock.calls[0]?.[1].expectedVersion).toBe(5);
+            expect((await readVisibleMachine())?.metadata).toMatchObject({ displayName: 'My new name', host: 'Another edit' });
+        }
+    });
+
     it('cancels and retires the inline rename draft when the machine identity changes', async () => {
         const { MachinePageScreen: MachineDetailScreen } = await import('@/components/machines/page/MachinePageScreen');
         const screen = await renderScreen(React.createElement(MachineDetailScreen));
