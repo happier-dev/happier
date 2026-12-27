@@ -41,6 +41,41 @@ describe('native Compose image CONFIG identity', () => {
         } finally { await rm(root, { recursive: true, force: true }); }
     });
 
+    it('reads a classic image CONFIG identity from fresh inspection', async () => {
+        const configDigest = `sha256:${'a'.repeat(64)}`;
+        const owner = createNativeComposeImageIdentity({
+            async directory() { throw new Error('Classic CONFIG identity needs no archive'); },
+            async run(args) {
+                if (args[0] !== 'image' || args[1] !== 'inspect') throw new Error('Expected only image inspection');
+                return { stdout: JSON.stringify([{ Id: configDigest, RepoTags: ['app:test'], RepoDigests: [],
+                    Os: 'linux', Architecture: 'arm64', Variant: 'v8', Config: {} }]), exitCode: 0 };
+            },
+        });
+        await expect(owner.readLocalImage('app:test', { configDigest })).resolves.toEqual({
+            nativeId: configDigest, repoTags: ['app:test'], repoDigests: [],
+            variants: [{ configDigest, platform: 'linux/arm64' }],
+        });
+    });
+
+    it('does not lend an earlier archive proof to a fresh index observation', async () => {
+        await withFiniteComposeFixture(async ({ docker, exec, root }) => {
+            const image = await docker.registerImage('local-index', 'config');
+            const nativeId = await docker.setImagePruneState(image.registryReference!, { repoTags: [], repoDigests: [] });
+            const tool = await exec.systemTools.resolve({ toolId: 'docker', purpose: 'local-image-identity', cwd: root });
+            const owner = createNativeComposeImageIdentity({ directory: async () => root, async run(args) {
+                const result = await exec.run({ executable: tool.executable, args, cwd: root });
+                if (result.termination.observed.kind !== 'exit') throw new Error('Expected native image metadata exit');
+                return { stdout: Buffer.from(result.stdout).toString('utf8'), exitCode: result.termination.observed.exitCode };
+            } });
+            await docker.setImageInspectionOutput(JSON.stringify([{ Id: nativeId, RepoTags: [], RepoDigests: [],
+                Descriptor: { digest: nativeId, mediaType: 'application/vnd.oci.image.index.v1+json' } }]));
+            const previous = await owner.readLocalImage(nativeId);
+            expect(await owner.readLocalImage(nativeId, { previous })).toEqual(previous);
+            const calls = await docker.readInvocations();
+            expect(calls.filter(({ args }) => args[0] === 'image' && args[1] === 'save')).toHaveLength(2);
+        });
+    });
+
     it.each([{ cleanupFails: false }, { cleanupFails: true }])('reads tagless local image CONFIG and platform from the archive (cleanup fails: $cleanupFails)', async ({ cleanupFails }) => {
         await withFiniteComposeFixture(async ({ docker, exec, root }) => {
             const image = await docker.registerImage('dangling-local-reader', 'exact-config');
