@@ -112,8 +112,9 @@ describe('native Compose local failure diagnostics', () => {
         const [recovered] = await readColdNativeComposeTargetsForHost({ ...target, deploymentRoot, composeServices: ['web'], run }) ?? [];
         if (!recovered) throw new Error('Expected a retained replica');
         const args = ['compose', '--project-name', recovered.project, 'up', 'web'];
-        const capture = createNativeComposeLifecycle({ args, environment: { composeService: 'web', containerIds: recovered.containerIds },
+        const capture = createNativeComposeLifecycle({ args, engineId: 'engine', environment: { composeService: 'web', containerIds: recovered.containerIds },
             io: { async run(request) {
+                if (request.args[0] === 'info') return { exitCode: 0, stdout: JSON.stringify({ ID: 'engine', OSType: 'linux', Architecture: 'x86_64' }) };
                 if (request.args[0] === 'logs') {
                     const row = specs.find(row => row.id === request.args.at(-1));
                     if (!row) throw new Error('Unexpected log target');
@@ -131,6 +132,9 @@ describe('native Compose local failure diagnostics', () => {
             });
             expect(await removeWitnessedContainers({ ids: specs.slice(1).map(row => row.id), project: 'project', services: ['web'], run })).toBe(true);
             expect(inventory.map(row => row.id)).toEqual([specs[0]!.id]);
+            inventory = specs;
+            expect(await capture.lifecycle.remove?.()).toMatchObject({ status: 'stopped' });
+            expect(inventory).toEqual([]);
         } finally { redaction.close(); }
     });
 

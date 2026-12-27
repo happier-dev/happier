@@ -612,7 +612,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         observedEmpty = listedIds.length === 0;
         if (listedIds.some(id => !/^[a-f0-9]{64}$/u.test(id)) || new Set(listedIds).size !== listedIds.length) return null;
         if (scope === 'observation') observedIds = listedIds;
-        if (!replicasOnly && ids && listedIds.some(id => !ids!.includes(id))) return null;
+        if (!input.environment && ids && listedIds.some(id => !ids!.includes(id))) return null;
         if (!listedIds.length) return [];
         const result = await run(['inspect', '--type', 'container', ...listedIds], signal);
         const rows = result.exitCode === 0 ? containers(result.stdout, project) : null;
@@ -620,8 +620,10 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         if (rows.length !== listedIds.length || rows.some(row => !listedIds.includes(row.id))) return null;
         const selected = replicasOnly ? rows.filter(row => !row.oneOff) : rows;
         if (replicasOnly) observedIds = selected.map(row => row.id);
-        if (!ids && selected.length) ids = selected.map(row => row.id);
-        if (ids && selected.some(row => !ids!.includes(row.id))) return null;
+        const captured = input.environment ? selected.filter(row => !row.oneOff) : selected;
+        if (!ids && captured.length) ids = captured.map(row => row.id);
+        // Removal also takes finished or running one-offs, which were never part of the captured replicas.
+        if (ids && captured.some(row => !ids!.includes(row.id))) return null;
         return selected;
     };
     const unknownObservation = { ...unknown, displayName: project };
