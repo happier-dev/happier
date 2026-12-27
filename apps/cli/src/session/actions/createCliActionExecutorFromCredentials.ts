@@ -25,7 +25,7 @@ import {
   type SessionTranscriptFollowLeaseRegistry,
 } from '@/api/session/followSessionTranscript';
 import type { SessionTranscriptActionItem } from '@/api/session/sessionTranscriptActionInput';
-import { createLinkedNativeTranscriptFollowStore } from '@/api/session/createLinkedNativeTranscriptFollowStore';
+import type { createLinkedNativeTranscriptFollowStore as CreateLinkedNativeTranscriptFollowStore } from '@/api/session/createLinkedNativeTranscriptFollowStore';
 import { readLinkedNativeTranscriptSource } from '@/session/services/transcript/linkedNativeTranscript';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -1429,7 +1429,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   ): CliActionExecutor => {
     // The local history command carries one viewer across its finite follow Actions.
     let linkedHistoryFollow: Readonly<{
-      sessionId: string; leaseId: string; store: ReturnType<typeof createLinkedNativeTranscriptFollowStore>;
+      sessionId: string; leaseId: string; store: ReturnType<typeof CreateLinkedNativeTranscriptFollowStore>;
     }> | undefined;
     // Routing refusals precede Start transport. Dispatched failures retain the
     // receiver's own evidence and must never be relabeled as an uncreated Run.
@@ -2163,6 +2163,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               ...(transport.mode === 'e2ee' ? { ctx: transport.ctx } : {}),
             }));
             if (linked) return { context, invocation: createOneShotPatInvocation(async () => {
+              const { createLinkedNativeTranscriptFollowStore } = await import('@/api/session/createLinkedNativeTranscriptFollowStore');
               if (linkedHistoryFollow?.sessionId !== transport.sessionId || linkedHistoryFollow.leaseId !== followLeaseId
                 || !transcriptFollowLeaseRegistry.get({ sessionId: transport.sessionId, leaseId: followLeaseId })) {
                 linkedHistoryFollow = { sessionId: transport.sessionId, leaseId: followLeaseId,
