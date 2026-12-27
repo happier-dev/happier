@@ -162,7 +162,7 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
       const request = MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS[actionId].parse(raw);
       const context = buildActionExecutorContextForRpc({ ...ingress, actionId, serverId: request.serverId,
         localActionContext: { ...ingress.localActionContext,
-          actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.transportRequestId } });
+          actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.operationPresentationRequestId ?? ingress.transportRequestId } });
       let validatedResult: unknown;
       const result = await options.runActionOperation({ actionId, input: request, context,
         execute: async current => {

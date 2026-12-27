@@ -1519,6 +1519,10 @@ export class RpcHandlerManager {
                 && targetMethod === RPC_METHODS.PROJECTS_OPEN && machineAdmission?.success
                 && request.projectOpenRequestId !== undefined
                 ? SocketRpcRequestIdSchema.safeParse(request.projectOpenRequestId) : null;
+            const operationPresentationRequestId = source === 'authenticated_home_socket' && requestId
+                && targetMethod === RPC_METHODS.MACHINE_ADMIN_ACCESS_SET && machineAdmission?.success
+                && request.operationPresentationRequestId !== undefined
+                ? SocketRpcRequestIdSchema.safeParse(request.operationPresentationRequestId) : null;
             const verifyMachineAdmissionCurrent = async () => !controller.signal.aborted;
             if (source === 'authenticated_home_socket' && machineAdmission?.success
                 && (targetMethod === MACHINE_SETUP_APPLY_ACTION_ID_V1 || targetMethod === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1
@@ -1600,6 +1604,7 @@ export class RpcHandlerManager {
                 } : parsedConstraints?.success ? { callerInputConstraints: parsedConstraints.data } : {}),
                 ...(requestId ? { transportRequestId: requestId } : {}),
                 ...(projectOpenRequestId?.success ? { projectOpenRequestId: projectOpenRequestId.data } : {}),
+                ...(operationPresentationRequestId?.success ? { operationPresentationRequestId: operationPresentationRequestId.data } : {}),
                 ...(request.authorization ? { authorization: request.authorization } : {}),
                 ...(requesterApprovalDecision ? { requesterApprovalDecision } : {}),
                 // Finite managed-installation requests have no Machine receipt.

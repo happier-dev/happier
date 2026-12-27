@@ -531,6 +531,8 @@ export type SocketRpcRequestPayload = Readonly<{
   requestId?: string;
   /** Home stamp for admitted own-Machine Project Open observation, independent of cancellation. */
   projectOpenRequestId?: string;
+  /** Home-stamped caller request ID for presenting the admitted operation. */
+  operationPresentationRequestId?: string;
   /** Opt-in finite bidirectional exchange during this call; never operation authority. */
   continuation?: true;
   /** Authenticated relay stamp; inbound caller fields are never forwarded here. */

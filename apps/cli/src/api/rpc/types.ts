@@ -169,6 +169,7 @@ export type RpcHandlerContext = Readonly<{
         'onOpen' | 'onEvent'>;
     /** Home-stamped request identity for an admitted Project Open operation. */
     projectOpenRequestId?: string;
+    operationPresentationRequestId?: string;
     /**
      * Server-derived transport context. It is absent for local invocation so
      * an in-process caller cannot synthesize authenticated account authority.
