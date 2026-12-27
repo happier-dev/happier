@@ -305,10 +305,10 @@ describe('Devcontainer native roles', () => {
       code: MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, nativeEffects: ['image'] },
     { observation: 'unavailable Docker daemon', image: missingImageId,
       diagnostic: 'permission denied while trying to connect to the Docker daemon socket',
-      code: 'provider_unavailable', nativeEffects: ['image', 'pull'] },
+      code: 'image_unavailable', nativeEffects: ['image', 'pull'] },
     { observation: 'registry digest', image: `example.test/image@${missingImageId}`,
       diagnostic: `Error response from daemon: No such image: example.test/image@${missingImageId}`,
-      code: 'provider_unavailable', nativeEffects: ['image', 'pull'] },
+      code: 'image_unavailable', nativeEffects: ['image', 'pull'] },
   ])('settles image inspection before acquisition ($observation)', async ({ image, diagnostic, code, nativeEffects }) => {
     const { tools } = imageNative();
     const nativeCalls: string[] = [];
@@ -329,6 +329,14 @@ describe('Devcontainer native roles', () => {
       expect(response).toEqual({ kind: 'rejected', code });
       expect(nativeCalls).toEqual(nativeEffects);
     } finally { await kit.dispose(); }
+  });
+
+  it('retains an unreadable image inspection as a typed acquisition refusal', async () => {
+    const { tools } = imageNative();
+    tools.exec.run = async () => result('truncated JSON');
+    const provider = createDevcontainerProvider(tools);
+    expect(await provider.acquire({ configuration: { kind: 'image', image: 'example:latest' } }, 'managed-a'))
+      .toEqual({ kind: 'rejected', code: 'native_observation_unavailable' });
   });
 
   it.each(['bridge', 'compose_default', 'host'])('keeps authored %s networking and exposes confirmed DNS failure at bootstrap', async networkMode => {

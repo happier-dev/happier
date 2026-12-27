@@ -3528,6 +3528,7 @@ describe('daemon managed Machine Action factory', () => {
                 machineSetup: { state: 'pending', setup: { scripts: [{ body: 'echo setup', affects: 'none' }] } } } : {}) });
         // The guest Action HTTP transport is the boundary; adapter, driver and operation projection remain real.
         const childPhase = phase !== 'session' ? 'machines.setup.apply' : 'session.spawn_new';
+        const diagnostics = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
         const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
             failureCause: projectActionFailureCauseV1(Object.assign(new Error('private native response'), { code: 'credential_unavailable' }), childPhase),
             details: { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx', code: 'forbidden' } } });
@@ -3575,6 +3576,10 @@ describe('daemon managed Machine Action factory', () => {
         expect(settled).toMatchObject({ kind: 'found', operation: {
             state: 'failed', error: { errorCode: failure.errorCode, failureCause: failure.failureCause, details: failure.details },
         } });
+        expect(diagnostics).toHaveBeenCalledExactlyOnceWith('[managed-acquire.refused]', {
+            requestId: 'request', code: failure.errorCode, cause: failure.failureCause,
+            nativeCause: { httpStatusClass: '4xx', code: 'forbidden' },
+        });
     });
 
     it.each([{ code: 'agent_cli_missing', retained: false }, { code: 'agent_cli_missing', retained: true },

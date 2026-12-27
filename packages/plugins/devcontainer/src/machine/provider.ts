@@ -472,6 +472,7 @@ export function createDevcontainerProvider(input: Readonly<{
         }
         const refusal = code(error);
         return { kind: 'rejected' as const, code: refusal === 'request_conflict' || refusal === 'invalid_request'
+          || refusal === 'image_unavailable' || refusal === 'native_observation_unavailable'
           || refusal === MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 ? refusal : 'provider_unavailable' as const };
       }
       const { outcome: result, homeOnControllerHost, setupCleanupConfirmed } = await realize(launch, managedMachineId, undefined, guestHome);

@@ -1,5 +1,5 @@
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { completeSpawnActionResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { isManagedPresetAcquireInputV1, ManagedAcquireInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedMachineActionOutputSchemasV1, ManagedGetOutputV1Schema, type ManagedAcquireInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -60,7 +60,7 @@ import { managedCreationAcquisition, readManagedCreationContinuationResultPort,
     type ManagedCreationAcquisitionOptions, type ManagedCreationAcquisitionContext } from '@/machines/managed/creationContinuation';
 import { prepareMachinePresetOnHost } from './machinePresetPreparation';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ManagedNativeFailureDetailsV1Schema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { WorkflowRunStartResultV1Schema, type WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ManagedCreationContinuationResult } from '../actionOperations/actionOperationTypes';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -351,6 +351,41 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
         return result;
     };
     const executeNativeAction: NonNullable<ActionExecutorDeps['managedMachineAction']> = async request => {
+        if (request.actionId === MANAGED_ACQUIRE_ACTION_ID_V1) {
+            const requestId = request.context.actionRequestId;
+            const logRefusal = (failure: ActionExecuteFailure) => {
+                if (!requestId) return;
+                try {
+                    const cause = failure.failureCause ?? projectActionFailureCauseV1(failure, MANAGED_ACQUIRE_ACTION_ID_V1);
+                    const details = ManagedNativeFailureDetailsV1Schema.safeParse(failure.details);
+                    const native = details.success ? details.data.nativeCause : undefined;
+                    // Keep the native classification without stderr, schema paths or the raw exception.
+                    const nativeCause = !native ? undefined : 'localCause' in native
+                        ? { localCause: native.localCause,
+                            ...('command' in native ? { command: native.command, exitCode: native.exitCode } : {}) }
+                        : 'httpStatusClass' in native ? { httpStatusClass: native.httpStatusClass, code: native.code } : native;
+                    logger.warnLocalFile('[managed-acquire.refused]', {
+                        requestId, code: readActionErrorCodeV1({ code: failure.errorCode }) ?? 'action_failed', cause,
+                        ...(nativeCause ? { nativeCause } : {}),
+                    });
+                } catch { /* Logging cannot replace the acquisition result. */ }
+            };
+            let result;
+            try {
+                result = await executeNativeActionNow(request);
+            } catch (error) {
+                if (error instanceof ManagedMachineControllerError) {
+                    const failure = error.toActionFailure(MANAGED_ACQUIRE_ACTION_ID_V1);
+                    logRefusal(failure);
+                    throw createActionExecuteFailureError(failure, requestId);
+                }
+                logRefusal({ ok: false, ...normalizeActionExecutorThrownError(error, MANAGED_ACQUIRE_ACTION_ID_V1) });
+                throw error;
+            }
+            const failure = ActionExecuteFailureSchema.safeParse(result);
+            if (failure.success) logRefusal(failure.data);
+            return result;
+        }
         if (request.actionId !== MANAGED_HTTP_EFFECT_ACTION_IDS_V1.credentialInstall[0]) return executeNativeActionNow(request);
         const input = ManagedCredentialInstallInputV1Schema.parse(request.input);
         return serializeNativeCredentialWrite(input.homeId, input.managedId, request.signal,
