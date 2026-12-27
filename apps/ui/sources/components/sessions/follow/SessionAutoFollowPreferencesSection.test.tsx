@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { SetSessionAutoFollowPreferencesRequestSchema } from '@happier-dev/protocol/sessions/follow/api';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { SessionAutoFollowPreferencesV1Schema, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
@@ -52,6 +53,10 @@ function isOn(screen: Screen, field: string): boolean | undefined {
 }
 function choose(screen: Screen, field: string, on: boolean) {
     screen.findByTestId(`session-auto-follow-${field}:${on ? 'important' : 'off'}`)?.props.onPress();
+}
+
+function applyPreferencesWrite(current: SessionAutoFollowPreferencesV1, body: unknown): SessionAutoFollowPreferencesV1 {
+    return { ...current, ...SetSessionAutoFollowPreferencesRequestSchema.parse(JSON.parse(String(body))) };
 }
 
 const preferencesPath = resolveSessionFollowActionRequest('follow.preferences.get', {}).path;
@@ -130,7 +135,7 @@ it.each(['managerPolicy', 'runReportPolicy', 'discussionReceivePolicy'] as const
         discussionReceivePolicy: { preset: 'quiet' } };
     const original = structuredClone(preferences);
     setPreferencesFetch(async (_url, init) => {
-        if (init?.method === 'PUT') preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+        if (init?.method === 'PUT') preferences = applyPreferencesWrite(preferences, init.body);
         return Response.json(preferences);
     });
     const executor = createDefaultActionExecutor();
@@ -163,7 +168,7 @@ it('returns confirmed save and retry outcomes and restores only changed fields t
         if (init?.method === 'PUT') {
             writes++;
             if (fail) return Response.json({}, { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return Response.json(preferences);
     });
@@ -190,9 +195,9 @@ it('returns confirmed save and retry outcomes and restores only changed fields t
     expect(preferences).toMatchObject({ direct: false, group: true, team: true });
     const undo = readPresentationNotice()?.undo;
     expect(undo).toBeDefined();
+    // Another device writes before its Account change reaches this view.
     preferences = { ...preferences, assigned: false };
-    await act(async () => publishHomeAccountChange(home.id));
-    await vi.waitFor(() => expect(hook.getCurrent().displayed?.assigned).toBe(false));
+    expect(hook.getCurrent().displayed?.assigned).toBe(true);
     fail = true;
     await act(async () => { undo?.run(); });
     await vi.waitFor(() => expect(readPresentationNotice()?.severity).toBe('error'));
@@ -216,7 +221,7 @@ it.each([false, true])('retains the latest same-field choice and retries a faile
             writes++;
             if (writes === 1) await held.promise;
             else if (rejectFollowup) return Response.json({}, { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return Response.json(preferences);
     });
@@ -252,7 +257,7 @@ it('offers Retry when Undo restores a previously implicit default level', async 
     setPreferencesFetch(async (_url, init) => {
         if (init?.method === 'PUT') {
             if (fail) return Response.json({}, { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return Response.json(preferences);
     });
@@ -269,7 +274,7 @@ it('offers Retry when Undo restores a previously implicit default level', async 
     expect(screen.findByTestId('settings-coordination-levels-retry')).not.toBeNull();
     fail = false;
     await screen.pressByTestIdAsync('settings-coordination-levels-retry');
-    await vi.waitFor(() => expect(preferences.managerPolicy).toBeUndefined());
+    await vi.waitFor(() => expect(preferences.managerPolicy?.preset).toBe('important'));
     expect(level().props.selectedId).toBe('important');
     expect(readPresentationNotice()?.severity).toBe('info');
     await screen.unmount();
@@ -285,7 +290,7 @@ it('coalesces rapid choices across both Follow sections while preserving neighbo
     const writes: unknown[] = [];
     setPreferencesFetch(async (_url, init) => {
         if (init?.method === 'PUT') {
-            const next = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            const next = applyPreferencesWrite(preferences, init.body);
             writes.push(next);
             if (writes.length === 1) await held.promise;
             preferences = next;
@@ -337,7 +342,7 @@ it('retries failed edits across both sections on the latest confirmed Home prefe
     setPreferencesFetch(async (_url, init) => {
         if (init?.method === 'PUT') {
             if (fail) return Response.json({}, { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return Response.json(preferences);
     });
@@ -367,7 +372,7 @@ it('loads Account preferences on first render and preserves a failed toggle for 
         if (new URL(String(url)).pathname === '/v1/auth/ping') return new Response('{}', { status: 200 });
         if (init?.method === 'PUT') {
             if (failWrite) return new Response('{}', { status: 503 });
-            preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            preferences = applyPreferencesWrite(preferences, init.body);
         }
         return new Response(JSON.stringify(preferences), { status: 200 });
     });
@@ -524,8 +529,9 @@ it('coalesces Account-change wakes during a save and reconciles to the Home afte
     setPreferencesFetch(async (url, init) => {
         if (new URL(String(url)).pathname === '/v1/auth/ping') return new Response('{}', { status: 200 });
         if (init?.method === 'PUT') {
-            retried = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
-            return new Response(String(init.body), { status: 200 });
+            authoritative = applyPreferencesWrite(authoritative, init.body);
+            retried = authoritative;
+            return Response.json(authoritative);
         }
         reads += 1;
         return new Response(JSON.stringify(authoritative), { status: 200 });

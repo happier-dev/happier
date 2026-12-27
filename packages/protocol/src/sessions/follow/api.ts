@@ -7,6 +7,7 @@ import {
   AccountFollowRelationV1Schema,
   OtherAccountFollowV1Schema,
   SessionAutoFollowPreferencesV1Schema,
+  SessionAutoFollowPreferencesPatchV1Schema,
   SessionFollowNotificationLevelSchema,
   PersonalFollowOnceV1Schema,
   PersonalRunFollowOnceSetV1Schema,
@@ -142,11 +143,10 @@ export type GetSessionAutoFollowPreferencesRequest = z.infer<
 >;
 
 /**
- * Replaces defaultRules (legacy top-level booleans remain readable) and patches
- * supplied creation policies. Omitted policies preserve saved choices;
- * existing relations are unchanged.
+ * Patches supplied default rules and creation policies. Legacy top-level
+ * booleans remain accepted, and existing relations are unchanged.
  */
-export const SetSessionAutoFollowPreferencesRequestSchema = lazyZodSchema(() => SessionAutoFollowPreferencesV1Schema);
+export const SetSessionAutoFollowPreferencesRequestSchema = lazyZodSchema(() => SessionAutoFollowPreferencesPatchV1Schema);
 export type SetSessionAutoFollowPreferencesRequest = z.input<
   typeof SetSessionAutoFollowPreferencesRequestSchema
 >;

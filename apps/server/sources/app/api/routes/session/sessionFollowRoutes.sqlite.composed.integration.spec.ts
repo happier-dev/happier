@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { parseSessionFollowActionResponse, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
+import { executeSessionAutoFollowSetting } from '@happier-dev/protocol/actions/settings/sessionAutoFollowSettingsAction';
 import { normalizeAccountFollowNotificationChoiceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -509,6 +510,45 @@ describe('Account Session Follow HTTP resource', () => {
         } finally {
             await ownerApp.close();
             await recipientApp.close();
+        }
+    });
+
+    it('preserves independent Follow defaults changed on another device during a single-setting Action', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const actionDevice = await buildApp(account.id);
+        const otherDevice = await buildApp(account.id);
+        const url = '/v2/account/session-follow-preferences';
+        try {
+            const baselineResponse = await otherDevice.inject({ method: 'GET', url });
+            expect(baselineResponse.statusCode, baselineResponse.body).toBe(200);
+            const otherDeviceChoice = { ...baselineResponse.json(), direct: true };
+            const result = await executeSessionAutoFollowSetting({
+                actionId: 'settings.set', anchor: 'coordination.autoFollowTeam', field: 'team', value: true,
+                context: { surface: 'agent' }, isCurrent: () => true,
+                execute: async ({ actionId, input }) => {
+                    if (actionId !== 'follow.preferences.get' && actionId !== 'follow.preferences.set') {
+                        throw new Error(`Unexpected Action ${actionId}`);
+                    }
+                    if (actionId === 'follow.preferences.set') {
+                        const changed = await otherDevice.inject({ method: 'PUT', url, payload: otherDeviceChoice });
+                        expect(changed.statusCode, changed.body).toBe(200);
+                        expect(changed.json()).toMatchObject({ direct: true, team: false });
+                    }
+                    const { path, method, body } = resolveSessionFollowActionRequest(actionId, input);
+                    const response = await actionDevice.inject({ method, url: path, ...(body ? { payload: body } : {}) });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return { ok: true, result: parseSessionFollowActionResponse(actionId, input, response.json()) };
+                },
+            });
+            expect(result).toEqual({ anchor: 'coordination.autoFollowTeam', value: true });
+            expect((await otherDevice.inject({ method: 'GET', url })).json()).toEqual({ ...otherDeviceChoice, team: true });
+
+            const partial = await otherDevice.inject({ method: 'PUT', url, payload: { defaultRules: { group: true } } });
+            expect(partial.statusCode, partial.body).toBe(200);
+            expect(partial.json()).toEqual({ ...otherDeviceChoice, team: true, group: true });
+        } finally {
+            await actionDevice.close();
+            await otherDevice.close();
         }
     });
 

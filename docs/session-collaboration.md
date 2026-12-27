@@ -400,13 +400,15 @@ state in 0.3. The 0.3 migration drops the generated `Session.needsAttention`
 column after the viewer state has migrated. A 0.2 server still reads that
 column, so the migrated database cannot run a 0.2 server.
 
-In 0.3 development, `follow.preferences.set` writes the four relationship choices as
-`defaultRules: { assigned, direct, team, group }`, alongside any supplied
-`managerPolicy`, `runReportPolicy` and `discussionReceivePolicy`. The shared reader
-also accepts the legacy four top-level booleans and normalizes both forms to the
-existing Account columns. This names the existing operational defaults; arbitrary
-private rules still use the ordinary Follow rule owner. Omitted creation policies
-keep their saved values, and existing relationships are unchanged.
+In 0.3 development, `follow.preferences.set` sends changed relationship choices in
+`defaultRules`, alongside any changed `managerPolicy`, `runReportPolicy` and
+`discussionReceivePolicy`. The Home also accepts the legacy top-level booleans.
+It applies the supplied fields to the latest Account preferences and returns all
+saved choices. Existing relationships are unchanged. Home can execute these
+default Actions, personal Session Follow operations, selected personal Follow
+lists, and personal delivery mute Actions with no connected computer. Full
+Follow lists that include private rule definitions still use the Follow rule
+owner.
 
 A creation request may name the level of its lead link in `manager.policy`;
 without it `managerPolicy` applies. A workflow step names `quiet` unless the

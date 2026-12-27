@@ -5,7 +5,7 @@ import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/proto
 import { SessionFollowErrorCodeV1Schema, type SessionFollowErrorCodeV1, type SetSessionFollowRequest, GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, SessionAutoFollowPreferencesResponseSchema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { SessionFollowSourcesErrorCodeV1Schema, type SessionFollowSourcesErrorCodeV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, type SessionAutoFollowPreferencesV1, type SessionFollowFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, type SessionAutoFollowPreferencesPatchV1, type SessionFollowFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveSessionEffectiveNotificationV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import type { SessionFollowActionIdV1, SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { FollowPreviewActionInputV1Schema, FollowRuleSetActionInputV1Schema, SessionFollowActionInputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
@@ -578,6 +578,6 @@ export function sessionAutoFollowPreferencesGet(serverId: string) {
     return executeUiSessionFollowAction('follow.preferences.get', {}, serverId, SessionAutoFollowPreferencesResponseSchema.parse);
 }
 
-export function sessionAutoFollowPreferencesSet(serverId: string, preferences: SessionAutoFollowPreferencesV1) {
+export function sessionAutoFollowPreferencesSet(serverId: string, preferences: SessionAutoFollowPreferencesPatchV1) {
     return executeUiSessionFollowAction('follow.preferences.set', preferences, serverId, SessionAutoFollowPreferencesResponseSchema.parse);
 }

@@ -2007,7 +2007,7 @@ export function registerExternalActionRoutes(
                 const publicAction = PublicActionIdSchema.safeParse(actionId.data);
                 const spec = publicAction.success ? getActionSpec(publicAction.data) : undefined;
                 const read = publicAction.success ? resolveHomeAccountRead(publicAction.data) : undefined;
-                const homeClearInput = spec && !read && isHomeClearInputActionSpecV1(spec);
+                const homeClearInput = spec && !read && isHomeClearInputActionSpecV1(spec, envelope.input);
                 const workflowRunCancel = publicAction.success && publicAction.data === WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
                 if (publicAction.success && spec && (read?.externalHttp || homeClearInput || workflowRunCancel)) {
                     const input = spec.inputSchema.safeParse(envelope.input);

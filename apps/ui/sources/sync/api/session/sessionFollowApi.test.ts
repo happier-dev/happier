@@ -8,8 +8,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
-import { SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
-import { SessionAutoFollowPreferencesV1Schema } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { SESSION_FOLLOW_HTTP_PATHS_V1, SetSessionAutoFollowPreferencesRequestSchema } from '@happier-dev/protocol/sessions/follow/api';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -719,7 +718,10 @@ describe('Follow exact Home Action transport', () => {
             expect(new URL(url).pathname).toBe('/v2/account/session-follow-preferences');
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${env.token('target-account')}`);
             // The real Home admits both wire forms before persisting its four Account columns.
-            if (init?.method === 'PUT') preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
+            if (init?.method === 'PUT') {
+                const patch = SetSessionAutoFollowPreferencesRequestSchema.parse(JSON.parse(String(init.body)));
+                preferences = { ...preferences, ...patch };
+            }
             return Response.json(preferences);
         });
         const listing = await executor.execute('settings.list', { pageId: 'coordination' }, context);

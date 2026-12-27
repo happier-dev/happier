@@ -184,8 +184,10 @@ export function resolveSessionFollowActionRequest(actionId: SessionFollowActionI
   const data: Record<string, unknown> = SessionFollowActionInputSchemasV1[actionId].parse(input);
   if (actionId === 'follow.preferences.set') {
     const { assigned, direct, team, group, ...policies } = data;
-    return { method: 'PUT', path: SESSION_FOLLOW_HTTP_PATHS_V1.preferences,
-      body: { defaultRules: { assigned, direct, team, group }, ...policies } };
+    // Only the changed rules travel, so the request compares equal to the bytes that were signed.
+    const defaultRules = Object.fromEntries(Object.entries({ assigned, direct, team, group })
+      .filter(([, value]) => value !== undefined));
+    return { method: 'PUT', path: SESSION_FOLLOW_HTTP_PATHS_V1.preferences, body: { defaultRules, ...policies } };
   }
   if (actionId === 'follow.preview') throw new Error('follow_preview_requires_authorized_corpus');
   if (actionId === 'follow.list') {

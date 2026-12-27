@@ -1,7 +1,7 @@
 import { SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { db } from '@/storage/db';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, projectSessionFollowDefaultPolicyV1, projectSessionFollowDefaultRelationshipsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SessionAutoFollowPreferencesV1Schema, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, projectSessionFollowDefaultPolicyV1, projectSessionFollowDefaultRelationshipsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SESSION_AUTO_FOLLOW_TRIGGERS_V1, type SessionAutoFollowPreferencesPatchV1, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SetSessionFollowRequestSchema, SetOtherAccountFollowRequestV1Schema, isOtherAccountFollowMutationSupportedV1,
     ReplaceSessionVoiceInclusionsRequestSchema, type SetSessionFollowRequest, type GetSessionFollowResponse } from '@happier-dev/protocol/sessions/follow/api';
 import { compareSessionFollowFrontierProgressV1, encodePersistedSessionFollowFrontierV1, isSessionFollowConsumptionWithinCurrentV1, isSessionFollowFrontierEqualV1, isSessionFollowTurnEqualV1, parsePersistedSessionFollowFrontierV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
@@ -948,30 +948,34 @@ export async function getSessionAutoFollowPreferences(input: Readonly<{ accountI
 
 /** Updates default rules and creation policies without scanning or mutating existing Sessions. */
 export async function setSessionAutoFollowPreferences(input: Readonly<{
-    accountId: string; preferences: SessionAutoFollowPreferencesV1;
+    accountId: string; preferences: SessionAutoFollowPreferencesPatchV1;
 }>): Promise<AccountFollowResult<SessionAutoFollowPreferencesV1>> {
-    const parsed = SessionAutoFollowPreferencesV1Schema.safeParse(input.preferences);
-    if (!parsed.success) return { ok: false, error: "invalid_parameters" };
-    const preferences = parsed.data;
     return await inTx(async tx => {
-        await acquireAccountChangePublicationLocksInTx(tx, [input.accountId], { includeSingleAccount: true });
+        await acquireAccountChangePublicationLocksInTx(tx, [input.accountId], { includeSingleAccount: true, intent: 'serializing' });
         const account = await activeAccount(tx, input.accountId);
         if (!account) return { ok: false, error: "account_inactive" };
         const current = projectPreferences(account);
+        const preferences = input.preferences;
+        const next = {
+            assigned: preferences.assigned ?? current.assigned,
+            direct: preferences.direct ?? current.direct,
+            team: preferences.team ?? current.team,
+            group: preferences.group ?? current.group,
+        };
         const creation = await updateAccountFollowCreationPreferencesInTx(tx, { accountId: input.accountId, patch: {
             ...(preferences.managerPolicy ? { managerPolicy: preferences.managerPolicy } : {}),
             ...(preferences.runReportPolicy ? { runReportPolicy: preferences.runReportPolicy } : {}),
             ...(preferences.discussionReceivePolicy ? { discussionReceivePolicy: preferences.discussionReceivePolicy } : {}),
         } });
-        const relationshipsChanged = (['assigned', 'direct', 'team', 'group'] as const).some(key => current[key] !== preferences[key]);
+        const relationshipsChanged = SESSION_AUTO_FOLLOW_TRIGGERS_V1.some(key => current[key] !== next[key]);
         if (relationshipsChanged) {
             await tx.account.update({ where: { id: input.accountId }, data: {
-                sessionAutoFollowAssigned: preferences.assigned, sessionAutoFollowDirect: preferences.direct,
-                sessionAutoFollowTeam: preferences.team, sessionAutoFollowGroup: preferences.group,
+                sessionAutoFollowAssigned: next.assigned, sessionAutoFollowDirect: next.direct,
+                sessionAutoFollowTeam: next.team, sessionAutoFollowGroup: next.group,
             }, select: { id: true } });
         }
         if (relationshipsChanged || creation.changed) await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });
-        return { ok: true, value: { ...preferences, ...creation.policies } };
+        return { ok: true, value: { ...next, ...creation.policies } };
     });
 }
 

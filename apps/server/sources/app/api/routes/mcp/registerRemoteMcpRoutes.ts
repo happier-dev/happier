@@ -26,7 +26,7 @@ import {
     listActionSpecMcpToolBindings,
     resolveActionExecutionPlacementForInput,
 } from "@happier-dev/protocol/actions/actionSpecs";
-import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
+import { isHomeDomainActionIdV1, isHomeDomainActionInputV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
@@ -435,7 +435,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const accountPlaced = chosenMachineId === undefined
         && resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp") === "account";
     const accountRead = accountPlaced ? resolveHomeAccountRead(actionId) : undefined;
-    const homeDomain = accountPlaced && !accountRead && spec.serverTransport !== undefined && isHomeDomainActionIdV1(actionId);
+    const homeDomain = accountPlaced && !accountRead && spec.serverTransport !== undefined && isHomeDomainActionInputV1(actionId, parsedInput.data);
     const inputTarget: ExternalActionTargetV1 | undefined = chosenMachineId !== undefined
         ? { kind: "machine", machineId: chosenMachineId, ...(projectTarget ? { project: projectTarget } : {}) }
         : accountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, parsedInput.data, principal.accountId);

@@ -707,7 +707,7 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
     && resolveCliApiTokenForSdk(params.credentials.token) === params.credentials.token
     && (
       (spec.serverTransport?.method === 'GET' && spec.sideEffectClass === 'read')
-      || (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).isHomeClearInputActionSpecV1(spec)
+      || (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).isHomeClearInputActionSpecV1(spec, placementInput)
     )
   ) {
     // Home admits unaddressed bearer reads and clear-input Actions. Protected

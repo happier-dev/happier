@@ -33,6 +33,9 @@ import {
   ManagedGitHubAppsListInputV1Schema,
 } from '../identity/githubApps.js';
 import { getActionSpec } from './actionSpecs.js';
+import { isSessionFollowActionIdV1, SessionFollowActionInputSchemasV1, type SessionFollowActionIdV1 } from '../sessions/follow/actions.js';
+import { resolveSessionFollowActionRequest } from '../sessions/follow/actionTransport.js';
+import { followListIncludesRulesV1 } from '../sessions/follow/sessionFollowListV1.js';
 import {
   PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1,
   PROJECT_SOURCE_CREATE_ACTION_ID_V1,
@@ -158,6 +161,30 @@ export function isHomeDomainActionIdV1(value: string): value is HomeDomainAction
   return HOME_DOMAIN_ACTION_ID_SET.has(value);
 }
 
+type HomeSessionFollowActionIdV1 = Exclude<SessionFollowActionIdV1, 'follow.preview'>;
+type HomeBindableActionIdV1 = HomeDomainActionIdV1 | HomeSessionFollowActionIdV1;
+
+export function isHomeSessionFollowActionIdV1(id: string): id is HomeSessionFollowActionIdV1 {
+  return isSessionFollowActionIdV1(id) && id !== 'follow.preview';
+}
+
+/** The Follow catalog also has private rule and Session-receiver operands. Home binds only the personal metadata forms. */
+export function isHomeDomainActionInputV1(id: string, input: unknown): boolean {
+  if (!isHomeSessionFollowActionIdV1(id)) return isHomeDomainActionIdV1(id);
+  if (id === 'follow.preferences.get' || id === 'follow.preferences.set') return true;
+  if (id === 'follow.list') {
+    const list = SessionFollowActionInputSchemasV1[id].safeParse(input);
+    return list.success && list.data.direction === 'following' && list.data.receiver.kind === 'account'
+      && !followListIncludesRulesV1(list.data);
+  }
+  if (id === 'follow.get' || id === 'follow.set' || id === 'follow.remove') {
+    const relation = SessionFollowActionInputSchemasV1[id].safeParse(input);
+    return relation.success && relation.data.receiver.kind === 'account' && relation.data.source.kind === 'session';
+  }
+  const mute = SessionFollowActionInputSchemasV1[id].safeParse(input);
+  return mute.success && mute.data.receiver.kind === 'account';
+}
+
 /** Home-domain writes whose input carries no E2EE content. */
 const HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1: ReadonlySet<string> = new Set([
   SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
@@ -178,7 +205,11 @@ export function isHomeClearInputActionSpecV1(spec: Readonly<{
   safety: string;
   sideEffectClass?: string;
   serverTransport?: unknown;
-}>): boolean {
+}>, input?: unknown): boolean {
+  if (isHomeSessionFollowActionIdV1(spec.id)) {
+    return spec.surfaces.api === true && spec.serverTransport !== undefined
+      && isHomeDomainActionInputV1(spec.id, input);
+  }
   // A UUID selects the current Account's root. The Action policy still governs approval.
   const signedRootRevoke = spec.id === ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1;
   return spec.surfaces.api === true
@@ -302,7 +333,7 @@ export type HomeDomainActionTransportV1 = Readonly<{ method: string; path: strin
 
 /** The exact Home-local transport this intent declared on its Action row. */
 export function homeDomainActionTransportV1(
-  actionId: HomeDomainActionIdV1,
+  actionId: HomeBindableActionIdV1,
 ): HomeDomainActionTransportV1 {
   const transport = getActionSpec(actionId).serverTransport;
   if (!transport) {
@@ -332,16 +363,20 @@ export function homeDomainActionInputSchemaV1(actionId: HomeDomainActionIdV1): z
 }
 
 /** The row owns any distinct host-prepared grammar consumed by HTTP binding and authorization. */
-export function homeDomainActionHttpWireInputSchemaV1(actionId: HomeDomainActionIdV1): z.ZodMiniType {
+export function homeDomainActionHttpWireInputSchemaV1(actionId: HomeBindableActionIdV1): z.ZodMiniType {
   const spec = getActionSpec(actionId);
   return spec.serverTransport?.inputSchema ?? spec.inputSchema;
 }
 
 /** Bind the exact Action row and strict input to its Home-local HTTP request. */
 export function bindHomeDomainActionHttpRequestV1(
-  actionId: HomeDomainActionIdV1,
+  actionId: HomeBindableActionIdV1,
   input: unknown,
 ): HomeDomainHttpRequestV1 {
+  if (isHomeSessionFollowActionIdV1(actionId) && actionId !== 'follow.preferences.get' && actionId !== 'follow.preferences.set') {
+    const request = resolveSessionFollowActionRequest(actionId, input);
+    return { ...request, body: request.body };
+  }
   const request = bindHomeDomainHttpRequestV1({
     transport: homeDomainActionTransportV1(actionId),
     inputSchema: homeDomainActionHttpWireInputSchemaV1(actionId),

@@ -343,6 +343,33 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             }
         });
 
+        it("serves personal Follow lists and delivery mutes to a token limited to them", async () => {
+            vi.stubEnv("HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED", "1");
+            try {
+                const session = await db.session.create({
+                    data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
+                });
+                token = (await auth.createApiToken({
+                    accountId, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(accountId, "Personal Follow"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, followsApprovalSettings: true, actions: {
+                        families: [], ids: ["follow.list", "session.delivery.mute.list", "session.delivery.mute.set", "session.delivery.mute.remove"],
+                    } }),
+                })).token;
+                const receiver = { kind: "account" };
+                const scope = { kind: "sender_session", sessionId: session.id };
+                expect(await call("follow.list", { direction: "following", receiver, source: { kind: "session", sessionId: session.id } }))
+                    .toMatchObject({ isError: undefined, value: { follows: [], coverage: "complete" } });
+                expect(await call("session.delivery.mute.set", { receiver, scope })).toMatchObject({ isError: undefined, value: { changed: true } });
+                expect(await call("session.delivery.mute.list", { receiver })).toMatchObject({ isError: undefined, value: { scopes: [scope] } });
+                expect(await call("session.delivery.mute.remove", { receiver, scope })).toMatchObject({ isError: undefined, value: { changed: true } });
+                expect(await call("follow.get", { receiver, source: { kind: "session", sessionId: session.id } })).toMatchObject({ isError: true });
+                expect(dispatch).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
+
         it("keeps private approval artifacts behind their Action admission", async () => {
             expect(await call("artifact.list", { kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn })).toMatchObject({
                 isError: true,

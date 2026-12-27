@@ -1,4 +1,4 @@
-import { GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowRequestV1Schema, SetOtherAccountFollowResponseV1Schema, GetSessionFollowResponseSchema, SetSessionFollowRequestSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, SessionFollowErrorResponseSchema, ReplaceSessionVoiceInclusionsRequestSchema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
+import { GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowRequestV1Schema, SetOtherAccountFollowResponseV1Schema, GetSessionFollowResponseSchema, SetSessionFollowRequestSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, SetSessionAutoFollowPreferencesRequestSchema, SessionFollowErrorResponseSchema, ReplaceSessionVoiceInclusionsRequestSchema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { parseOtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { SessionAutoFollowPreferencesV1Schema } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -127,7 +127,8 @@ export function registerSessionFollowRoutes(app: Fastify) {
             authentication, occurrence: request.body, ...(frontier?.ok ? { executionRunFrontier: frontier.value } : {}) });
         return result.ok ? reply.send(result.value) : reply.code(ruleFailureStatus[result.error]).send({ error: result.error });
     });
-    app.get('/v2/account/session-follows', { preHandler: [app.authenticate, ruleFeature], config: { ...ruleConfig, apiTokenSessionAction: 'follow.list' },
+    app.get('/v2/account/session-follows', { preHandler: [app.authenticate, ruleFeature], config: { ...ruleConfig, apiTokenSessionAction: 'follow.list',
+        allowAdmittedRemoteMcpAction: 'follow.list' },
         schema: { querystring: FollowListQueryV1Schema, response: { 200: ListAccountSessionFollowsResponseV1Schema, 304: z.undefined(), ...errorResponses } },
     }, async (request, reply) => {
         let query: FollowListRequestV1;
@@ -175,6 +176,7 @@ export function registerSessionFollowRoutes(app: Fastify) {
     app.get('/v2/account/session-delivery-mutes', {
         preHandler: app.authenticate,
         config: { allowApiToken: true, apiTokenSessionAction: 'session.delivery.mute.list',
+            allowAdmittedRemoteMcpAction: 'session.delivery.mute.list',
             restrictedCredentialBinding: { scope: 'account', allowSessionRuntime: false } },
         schema: { response: { 200: ListDeliveryMutesResponseV1Schema, 304: z.undefined(), ...muteErrorResponses } },
     }, async (request, reply) => {
@@ -185,6 +187,7 @@ export function registerSessionFollowRoutes(app: Fastify) {
     app.put('/v2/account/session-delivery-mutes', {
         preHandler: app.authenticate,
         config: { allowApiToken: true, apiTokenSessionAction: 'session.delivery.mute.set',
+            allowAdmittedRemoteMcpAction: 'session.delivery.mute.set',
             restrictedCredentialBinding: { scope: 'account', allowSessionRuntime: false } },
         schema: { body: ChangeDeliveryMuteRequestV1Schema,
             response: { 200: ChangeDeliveryMuteResponseV1Schema, ...muteErrorResponses } },
@@ -196,6 +199,7 @@ export function registerSessionFollowRoutes(app: Fastify) {
     app.delete('/v2/account/session-delivery-mutes', {
         preHandler: app.authenticate,
         config: { allowApiToken: true, apiTokenSessionAction: 'session.delivery.mute.remove',
+            allowAdmittedRemoteMcpAction: 'session.delivery.mute.remove',
             restrictedCredentialBinding: { scope: 'account', allowSessionRuntime: false } },
         schema: { body: ChangeDeliveryMuteRequestV1Schema,
             response: { 200: ChangeDeliveryMuteResponseV1Schema, ...muteErrorResponses } },
@@ -284,7 +288,7 @@ export function registerSessionFollowRoutes(app: Fastify) {
             allowAdmittedRemoteMcpAction: SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1 },
         schema: { response: { 200: SessionAutoFollowPreferencesV1Schema, ...errorResponses } },
     }, async (request, reply) => {
-        const body = SessionAutoFollowPreferencesV1Schema.safeParse(request.body);
+        const body = SetSessionAutoFollowPreferencesRequestSchema.safeParse(request.body);
         if (!body.success) return reply.code(400).send({ error: "invalid_parameters" });
         const result = await setSessionAutoFollowPreferences({ accountId: request.userId, preferences: body.data });
         return result.ok ? reply.send(result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });

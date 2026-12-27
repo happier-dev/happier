@@ -2,6 +2,8 @@ import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accou
 import type { FastifyRequest } from "fastify";
 import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from "@happier-dev/protocol/actions/actionIdsReviewHumanV1";
+import { ListAccountSessionFollowsResponseV1Schema } from "@happier-dev/protocol/sessions/follow/api";
+import { parseSessionFollowActionResponse } from "@happier-dev/protocol/sessions/follow/actionTransport";
 import type { SessionArchiveActionResultV1 } from "@happier-dev/protocol/sessions/control/contract";
 import { isSessionSectionActionIdV1 } from "@happier-dev/protocol/actions/sessionFolders";
 import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
@@ -12,6 +14,7 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/
 import {
     bindHomeDomainActionHttpRequestV1,
     isHomeDomainActionIdV1,
+    isHomeSessionFollowActionIdV1,
     readHomeDomainActionErrorV1,
     type HomeDomainActionIdV1,
 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
@@ -48,7 +51,7 @@ export async function executeAdmittedHomeDomainAction(
     input: unknown,
     execution?: Readonly<{ encryptionMode: "plain" | "e2ee"; signal: AbortSignal; namedToken?: boolean }>,
 ): Promise<HomeDomainActionResult | null> {
-    if (!isHomeDomainActionIdV1(actionId)) {
+    if (!isHomeDomainActionIdV1(actionId) && !isHomeSessionFollowActionIdV1(actionId)) {
         return null;
     }
     const spec = getActionSpec(actionId);
@@ -120,6 +123,16 @@ export async function executeAdmittedHomeDomainAction(
         return { ok: true, result };
     }
     const effect = await executeBoundHomeDomainAction(app, request, actionId, bound, execution?.namedToken);
+    if (effect?.ok && actionId === "follow.list") {
+        const rows = ListAccountSessionFollowsResponseV1Schema.safeParse(effect.result);
+        if (!rows.success) return { ok: false, errorCode: "outcome_unknown", error: "outcome_unknown" };
+        return {
+            ok: true,
+            result: parseSessionFollowActionResponse(actionId, input, {
+                ...rows.data, sources: [], rules: [], coverage: rows.data.continuation ? "partial" : "complete",
+            }),
+        };
+    }
     if (!effect?.ok || (actionId !== REVIEW_HUMAN_ACTION_IDS_V1.get && actionId !== REVIEW_HUMAN_ACTION_IDS_V1.setReviewers)) {
         return effect;
     }
