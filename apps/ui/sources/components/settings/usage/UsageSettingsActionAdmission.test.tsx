@@ -46,7 +46,7 @@ const { ProviderUsageGaugeSettingsGroup } = await import('../connectedServices/P
 const { UsageNightShiftWidget } = await import('./widgets/UsageNightShiftWidget');
 const { formatUsageClockHour } = await import('./widgets/usageHowYouWorkPresentation');
 const { UsageCoachWidget } = await import('./widgets/UsageCoachWidget');
-const { UsageModelPricesEditor } = await import('./widgets/UsageModelPrices');
+const { UsageModelPricesEditor, UsageModelPricesLine } = await import('./widgets/UsageModelPrices');
 const { UsageSubscriptionPriceEditor } = await import('./widgets/plans/UsagePlanActions');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { SessionModelRoutingHint } = await import('@/components/sessions/modelPicker/SessionModelRoutingHint');
@@ -181,6 +181,87 @@ function routingPoolBindings(
 }
 
 describe('Usage settings UI Action admission', () => {
+    it('shows and edits Coach, model prices and night hours for the viewed Home', async () => {
+        const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const { readSettingWithPreview } = await import('@/sync/store/settingsPreview');
+        const { Modal } = await import('@/modal');
+        const other = await harness.addHome({ name: 'Other Usage Home', serverUrl: 'https://other-usage.test', accountId: 'other-usage-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const authority = captureServerCredentialAccountScopeLifetime(resolved);
+        const price = (rate: number) => ({ kind: 'rates' as const, inputUsdPerMillion: rate, outputUsdPerMillion: rate });
+        const foreground = {
+            usageCoachPreferencesV1: { v: 1 as const, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' as const },
+            usageModelPriceOverridesV1: { 'qa-private-model': price(3) },
+            usageNightHoursV1: { startHour: 21, endHour: 5 },
+        };
+        const background = {
+            usageCoachPreferencesV1: { v: 1 as const, disabledChecks: [], modelSuggestion: 'complete_only' as const },
+            usageModelPriceOverridesV1: { 'qa-private-model': price(9) },
+            usageNightHoursV1: { startHour: 23, endHour: 7 },
+        };
+        Object.assign(raw, foreground);
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        let otherVersion = 2;
+        let otherRaw: Record<string, unknown> = {
+            ...background, actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        };
+        saveAccountSettings(authority.scope, settingsParse(otherRaw), otherVersion);
+        harness.answer(other, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } }) });
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            const parsed = settingsInput.parse(input);
+            expect(parsed.expectedVersion).toBe(otherVersion);
+            expect(readSettingWithPreview('usageCoachPreferencesV1')).toEqual(foreground.usageCoachPreferencesV1);
+            expect(readSettingWithPreview('usageModelPriceOverridesV1')).toEqual(foreground.usageModelPriceOverridesV1);
+            expect(readSettingWithPreview('usageNightHoursV1')).toEqual(foreground.usageNightHoursV1);
+            otherRaw = parsed.content.v;
+            return { body: { success: true, version: ++otherVersion } };
+        } });
+        const { query, slice } = priceSlice();
+        const identity = { query, authority: authority.scope };
+        const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null,
+            freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
+        const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={authority}>
+            <UsageCoachWidget id="usage_coach" testID="coach" serverId={other} {...{ query, slice, model }} />
+            <UsageNightShiftWidget id="usage_night_shift" testID="night" serverId={other} {...{ query, slice, model }} />
+            <UsageModelPricesLine slice={slice} serverId={other} testID="prices" />
+        </UsageWidgetPageAuthorityContext.Provider>);
+        const dropdown = (testID: string) => screen.findAllByType(DropdownMenu).find(node => node.props.testID === testID)!;
+        await screen.pressByTestIdAsync('coach.configure-header');
+        await screen.pressByTestIdAsync('night.hours-header');
+        expect.soft(dropdown('coach.preferences.model').props.selectedId).toBe('complete_only');
+        expect.soft(dropdown('night.startHour').props.selectedId).toBe('23');
+        expect.soft(dropdown('night.endHour').props.selectedId).toBe('7');
+        await screen.pressByTestIdAsync('prices.open');
+        const row = 'prices.editor.model.qa-private-model';
+        await screen.pressByTestIdAsync(`${row}.set`);
+        const priceInput = () => screen.findAllByType(FieldTextInput).find(node => node.props.testID === `${row}.input`)!;
+        expect.soft(priceInput().props.value).toBe('9');
+
+        await act(async () => { priceInput().props.onChangeText('12'); });
+        await screen.pressByTestIdAsync(`${row}.save`);
+        await waitForHomeGovernance(() => expect(otherRaw.usageModelPriceOverridesV1).toEqual({
+            'qa-private-model': { ...price(9), inputUsdPerMillion: 12 },
+        }));
+        await act(async () => { Modal.hideAll(); });
+        await screen.pressByTestIdAsync('prices.open');
+        await screen.pressByTestIdAsync(`${row}.set`);
+        expect(priceInput().props.value).toBe('12');
+        await act(async () => { Modal.hideAll(); });
+        await screen.pressByTestIdAsync('coach.preferences.check.mcp_overhead');
+        await waitForHomeGovernance(() => expect(otherRaw.usageCoachPreferencesV1).toEqual({
+            ...background.usageCoachPreferencesV1, disabledChecks: ['mcp_overhead'],
+        }));
+        await act(async () => { dropdown('night.startHour').props.onSelect('22'); });
+        await waitForHomeGovernance(() => expect(otherRaw.usageNightHoursV1).toEqual({ startHour: 22, endHour: 7 }));
+        expect(raw).toMatchObject(foreground);
+        expect(storage.getState().settings).toMatchObject(foreground);
+        await screen.unmount();
+    });
+
     it.each(['disabled', 'approval'] as const)('announces a Coach failure and distinguishes a waiting native confirmation: %s', async (admission) => {
         const { evaluateUsageCoach } = await import('@happier-dev/protocol/usage/coach/evaluateUsageCoach');
         const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } });

@@ -19,7 +19,7 @@ import { SelectionListFilterChip } from '@/components/ui/selectionList/Selection
 import { Text } from '@/components/ui/text/Text';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { Typography } from '@/constants/Typography';
-import { useSetting } from '@/sync/domains/state/storage';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -44,6 +44,7 @@ import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, typ
 
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { usageCostBasisChipStyles } from './usageBodyReadingRoom';
+import { UsageWidgetPageAuthorityContext, useUsageAccountSetting } from './usageWidgetPageContext';
 
 type RateField = 'input' | 'output' | 'cacheRead' | 'cacheWrite';
 const RATE_FIELDS: readonly RateField[] = [
@@ -75,7 +76,7 @@ const USAGE_MODEL_PRICES_SHEET_MAX_HEIGHT_PX = 640;
  * re-prices at query time; reported and invoiced money never change.
  */
 export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }>) {
-  const overrides = useSetting('usageModelPriceOverridesV1');
+  const overrides = useUsageAccountSetting('usageModelPriceOverridesV1');
   const [refreshedCatalog, setRefreshedCatalog] = React.useState<UsageModelPriceCatalog>();
   // The opening commit draws only the rows the sheet can show; the rest follow in React's deferred, interruptible render,
   // so the sheet's entrance never waits on rows below its fold, and no row the reader can see is ever a placeholder (R138).
@@ -136,7 +137,7 @@ export function UsageModelPricesLine(props: Readonly<{
 
 function UsageModelPriceProvenance({ slice }: Readonly<{ slice: UsageQueryResultSlice }>) {
   const text = usePlanText();
-  const overrides = useSetting('usageModelPriceOverridesV1');
+  const overrides = useUsageAccountSetting('usageModelPriceOverridesV1');
   const { unpriced, provenance } = React.useMemo(() => buildUsagePriceSummary(slice, overrides), [slice, overrides]);
   return <Text style={[styles.quiet, text.detail, styles.grow]}>
     {t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) })}
@@ -163,7 +164,7 @@ export function UsageCostBasisChip(props: Readonly<{
   notes?: readonly string[];
   testID: string;
 }>) {
-  const overrides = useSetting('usageModelPriceOverridesV1');
+  const overrides = useUsageAccountSetting('usageModelPriceOverridesV1');
   const { unpriced, provenance } = React.useMemo(() => buildUsagePriceSummary(props.slice, overrides), [props.slice, overrides]);
   // Usage hands plugin-ui its theme explicitly (`useUsagePluginTheme`), so the chip reads the same roles from it.
   const theme = useUsagePluginTheme();
@@ -193,11 +194,11 @@ export function UsageCostBasisChip(props: Readonly<{
 
 /** The one way into the price editor, from the facts line and from the Cost facts ⋯ menu. */
 function openUsageModelPrices(slice: UsageQueryResultSlice, serverId: string, testID: string,
-  commandBridge: ReturnType<typeof useCurrentUiContextCommandBridge>): void {
+  commandBridge: ReturnType<typeof useCurrentUiContextCommandBridge>, accountLifetime: ServerAccountScopeLifetime | null | undefined): void {
   Modal.show({
     commandBridge,
     component: UsageModelPricesSheet,
-    props: { slice, serverId, testID: `${testID}.editor` },
+    props: { slice, serverId, accountLifetime, testID: `${testID}.editor` },
     chrome: { kind: 'card', material: 'solid', title: t('usage.board.page.pricesTitle'), phonePresentation: 'sheet',
       dimensions: { size: 'md' }, testID: `${testID}.sheet` },
   });
@@ -205,8 +206,9 @@ function openUsageModelPrices(slice: UsageQueryResultSlice, serverId: string, te
 
 function useUsageModelPricesOpener(slice: UsageQueryResultSlice | null, serverId: string, testID: string) {
   const bridge = useCurrentUiContextCommandBridge();
+  const accountLifetime = React.useContext(UsageWidgetPageAuthorityContext);
   const commands = useCurrentUiContextLocalCommands(slice ? [{ key: 'open', title: t('usage.board.page.pricesTitle'),
-    invoke: () => { openUsageModelPrices(slice, serverId, testID, bridge); return true; } }] : []);
+    invoke: () => { openUsageModelPrices(slice, serverId, testID, bridge, accountLifetime); return true; } }] : []);
   return React.useCallback(() => { void commands.invoke('open'); }, [commands.invoke]);
 }
 
@@ -222,11 +224,18 @@ export function useUsageModelPricesAction(slice: UsageQueryResultSlice | null, s
   } : null, [available, open]);
 }
 
-function UsageModelPricesSheet(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }> & CustomModalInjectedProps) {
+function UsageModelPricesSheet(props: Readonly<{
+  slice: UsageQueryResultSlice;
+  serverId: string;
+  accountLifetime?: ServerAccountScopeLifetime | null;
+  testID: string;
+}> & CustomModalInjectedProps) {
   return (
-    <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent}>
-      <UsageModelPricesEditor slice={props.slice} serverId={props.serverId} testID={props.testID} />
-    </ScrollView>
+    <UsageWidgetPageAuthorityContext.Provider value={props.accountLifetime}>
+      <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent}>
+        <UsageModelPricesEditor slice={props.slice} serverId={props.serverId} testID={props.testID} />
+      </ScrollView>
+    </UsageWidgetPageAuthorityContext.Provider>
   );
 }
 
@@ -260,7 +269,8 @@ function UsagePriceProvenance(
       : typeof state === 'object'
         ? state.failureMessage
         : props.provenance.fetchStatus === 'error' ? fallback : null;
-  const execution = useMountedActionExecution(props.serverId);
+  const accountLifetime = React.useContext(UsageWidgetPageAuthorityContext);
+  const execution = useMountedActionExecution(props.serverId, { accountLifetime });
   const refreshTitle = t('usage.board.page.pricesRefresh');
   const refresh = useCurrentUiContextLocalCommands(props.provenance.fetchStatus === 'disabled' ? [] : [{
     key: 'refresh',
@@ -325,7 +335,8 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
   }>,
 ) {
   const modelId = props.row.modelId!;
-  const { setSetting } = useSettingActionFeedback({ serverId: props.serverId });
+  const accountLifetime = React.useContext(UsageWidgetPageAuthorityContext);
+  const { setSetting } = useSettingActionFeedback({ serverId: props.serverId, accountLifetime });
   const [expanded, setExpanded] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const disclosure = useCurrentUiContextLocalCommands([{ key: 'toggle',

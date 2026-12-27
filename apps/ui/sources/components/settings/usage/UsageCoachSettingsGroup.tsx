@@ -7,17 +7,18 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { USAGE_SETTINGS } from './usageSettings';
+import { UsageWidgetPageAuthorityContext, useUsageAccountSetting } from './widgets/usageWidgetPageContext';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 const MODEL_MODES = ['off', 'suggest_with_estimates', 'complete_only'] as const;
 
 /** The rows of Coach's Configure checks disclosure, which names them. Mounted only while it is open; the Account declaration owns all persistence/approval. */
 export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; testID: string }>) {
-    const preferences = useSetting('usageCoachPreferencesV1');
-    const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: props.serverId });
+    const accountLifetime = React.useContext(UsageWidgetPageAuthorityContext);
+    const preferences = useUsageAccountSetting('usageCoachPreferencesV1');
+    const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: props.serverId, accountLifetime });
     const [modelOpen, setModelOpen] = React.useState(false);
     const write = (next: UsageCoachPreferencesV1, invocation: CurrentUiContextCommandInvocation) => {
         if (!isCurrent()) return false;

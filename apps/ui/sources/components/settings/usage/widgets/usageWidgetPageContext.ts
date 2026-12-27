@@ -1,5 +1,7 @@
 import * as React from 'react';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { Settings } from '@/sync/domains/settings/settings';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import type { UsageWidgetBodyBatch } from './usageWidgetBatch';
 
 /**
@@ -16,6 +18,11 @@ export const UsageWidgetBodyBatchContext =
 export const UsageWidgetPageHeaderContext = React.createContext(false);
 
 export const UsageWidgetPageAuthorityContext = React.createContext<ServerAccountScopeLifetime | null | undefined>(undefined);
+
+export function useUsageAccountSetting<K extends keyof Settings>(name: K): Settings[K] {
+  const authority = React.useContext(UsageWidgetPageAuthorityContext);
+  return useScopedAccountSetting(authority === null ? null : authority?.scope, name);
+}
 
 export function useUsageWidgetPageHasCoverageDetail(): boolean {
   // Coverage belongs to the page from its first frame, including the time

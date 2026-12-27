@@ -18,7 +18,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useUsageAccountSetting } from './usageWidgetPageContext';
 import { WidgetFrameBodyRowsContext, useWidgetBodyRowHeight } from '@/components/widgets/frame/widgetFrameBody';
 import { usageCostBasisChipLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { t } from '@/text';
@@ -336,7 +336,7 @@ function UsageNightShiftRoom(props: Readonly<{ query: UsageQuery | null; bodyWid
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const textScale = useResolvedUiTextScale();
-  const chosen = useSetting('usageNightHoursV1');
+  const chosen = useUsageAccountSetting('usageNightHoursV1');
   const valuesInMenu = React.useContext(HappierDataValuesMenuContext) !== null;
   const night = chosen && chosen.startHour !== chosen.endHour ? chosen : null;
   if (!night) return <UsageDisclosureLineRoom dependency={false} color={props.color} reducedMotion={props.reducedMotion} />;
