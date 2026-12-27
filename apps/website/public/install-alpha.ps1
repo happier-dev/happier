@@ -888,7 +888,8 @@ function Invoke-InstallerCommandWithDaemonServiceContext {
   param (
     [Parameter(Mandatory = $true)] [string] $CliPath,
     [Parameter(Mandatory = $true)] [string[]] $CommandArgs,
-    [Parameter(Mandatory = $true)] [string] $HomeDir
+    [Parameter(Mandatory = $true)] [string] $HomeDir,
+    [string] $DaemonServiceStrategy
   )
 
   $previousHomeDir = $env:HAPPIER_HOME_DIR
@@ -909,8 +910,8 @@ function Invoke-InstallerCommandWithDaemonServiceContext {
     }
     $env:HAPPIER_PUBLIC_RELEASE_CHANNEL = $channelLabel
     $env:HAPPIER_DAEMON_SERVICE_CHANNEL = $channelLabel
-    if ($env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY) {
-      $env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY = $env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY
+    if ($DaemonServiceStrategy) {
+      $env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY = $DaemonServiceStrategy
     }
     & $CliPath @CommandArgs
     # Native non-zero exits do not throw under Windows PowerShell 5.1, even
@@ -1383,11 +1384,12 @@ function Invoke-BackgroundServiceInstallCompatibly {
 
 function Invoke-DoctorRepairIfSupported {
   param (
-    [Parameter(Mandatory = $true)] [string] $CliPath
+    [Parameter(Mandatory = $true)] [string] $CliPath,
+    [string] $DaemonServiceStrategy
   )
 
   $repairResult = Invoke-NativeCommandCapturingOutput {
-    Invoke-InstallerCommandWithDaemonServiceContext -CliPath $CliPath -CommandArgs @("doctor", "repair", "--yes") -HomeDir $DaemonServiceStateHomeDir
+    Invoke-InstallerCommandWithDaemonServiceContext -CliPath $CliPath -CommandArgs @("doctor", "repair", "--yes") -HomeDir $DaemonServiceStateHomeDir -DaemonServiceStrategy $DaemonServiceStrategy
   }
   if ($repairResult.ExitCode -eq 0) {
     return @{
@@ -3168,7 +3170,7 @@ try {
       $installStrategy = Resolve-ExistingBackgroundServiceInstallStrategy -Entries $backgroundServiceInventory.Entries -DefaultFollowingMatchesSelectedReleaseChannel $backgroundServiceInventory.DefaultFollowingMatchesSelectedReleaseChannel
       $installCommand = Get-BackgroundServiceInstallManualCommand -CliPath $invoker
       if ($installStrategy -eq "replace-all") {
-        $repairResult = Invoke-DoctorRepairIfSupported -CliPath $invoker
+        $repairResult = Invoke-DoctorRepairIfSupported -CliPath $invoker -DaemonServiceStrategy $installStrategy
         if ($repairResult.Status -eq 'applied') {
           Write-Host "Updating automatic startup to this release channel..."
         }

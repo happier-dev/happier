@@ -3159,7 +3159,7 @@ if [[ "${PRODUCT}" == "cli" && "${WITH_DAEMON}" == "1" ]]; then
     install_command="$(background_service_install_manual_command "${DISPLAY_SHIM_PATH}")"
     case "${install_strategy}" in
       replace-all)
-        if run_background_service_repair_if_supported "${DISPLAY_SHIM_PATH}"; then
+        if HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY=replace-all run_background_service_repair_if_supported "${DISPLAY_SHIM_PATH}"; then
           info "Updating automatic startup to this release channel..."
         else
           repair_status=$?
