@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import tweetnacl from 'tweetnacl';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -54,14 +53,14 @@ export async function startFinJourneyFixture(params: Readonly<{
     const discoveredServerId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
     if (!discoveredServerId) throw new Error('FIN Home did not publish its identity');
     const serverId = discoveredServerId;
-    async function createAccount(name: string, options: Readonly<{ enrollPqRecovery?: true }> = {}) {
-      const enrolled = options.enrollPqRecovery ? await createPqEnrolledTestAccount(server.baseUrl, serverId) : undefined;
+    async function createAccount(name: string, options: Readonly<{ enrollPqRecovery?: boolean }> = {}) {
+      const enrolled = options.enrollPqRecovery !== false ? await createPqEnrolledTestAccount(server.baseUrl, serverId) : undefined;
       const auth = enrolled?.auth ?? await createTestAuth(server.baseUrl);
       const terminal = enrolled?.terminal ?? await createTestTerminalAuth(server.baseUrl, auth);
-      const credentials = { token: terminal.token, encryption: { type: 'dataKey' as const,
-        machineKey: auth.accountMachineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(auth.accountMachineKey).publicKey },
-        credentialProvenance: 'stored_session' as const };
-      return { name, auth, credentials, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
+      const decoded = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: terminal, mode: 'dataKey' }));
+      if (decoded?.encryption?.type !== 'dataKey') throw new Error('FIN test Account terminal credential did not contain Account encryption material');
+      const credentials = { ...decoded, encryption: decoded.encryption };
+      return { name, auth, terminal, credentials, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
         execute: createCliExecute(credentials),
         executeFromEnrolledCli: (machine: EnrolledCli) => readEnrolledCliExecute(auth.token, machine),
       };
@@ -84,7 +83,8 @@ export async function startFinJourneyFixture(params: Readonly<{
           serverId, serverIdentityId: serverId, actionRequestId: randomUUID(), ...context });
     }
     type DaemonAccount =
-      | Pick<Awaited<ReturnType<typeof createAccount>>, 'name' | 'auth'>
+      | (Pick<Awaited<ReturnType<typeof createAccount>>, 'name' | 'auth'>
+        & Partial<Pick<Awaited<ReturnType<typeof createAccount>>, 'terminal'>>)
       | Readonly<{ name: string; auth: TestSigningAuth; mode: 'plain' }>;
     async function enrollDaemon(account: DaemonAccount, options: Readonly<{
       env?: Record<string, string | undefined>;
@@ -104,7 +104,7 @@ export async function startFinJourneyFixture(params: Readonly<{
             account: { auth: account.auth, uiCredentials: { token: account.auth.token } }, testDir: directory, homeDir });
         }
         if (!options.recoverMachineContentRoot) {
-          return await seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: server.baseUrl, auth: account.auth,
+          return await seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: server.baseUrl, auth: account.terminal ?? account.auth,
             mode: options.credentialMode ?? 'dataKey' });
         }
         const accountId = readAccountIdFromToken(account.auth.token);
