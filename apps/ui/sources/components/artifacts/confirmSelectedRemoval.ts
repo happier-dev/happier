@@ -6,6 +6,7 @@ import { t } from '@/text';
 
 /** A selected document by its name; a dashboard also says what goes with it, as its own question does. */
 export function describeSelectedArtifactRemoval(label: string, artifact: DecryptedArtifact): string {
+    if (artifact.isDecrypted === false) return `${label}: ${t('artifacts.browser.locked.deleteBody')}`;
     return (artifact.rawHeader ?? artifact.header ?? {}).kind === WIDGET_SURFACE_ARTIFACT_KIND_V1
         ? `${label}: ${t('projects.dashboard.deleteConfirmBody')}` : label;
 }

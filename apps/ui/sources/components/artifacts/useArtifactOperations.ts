@@ -48,6 +48,10 @@ function canDeleteLockedArtifact(artifact: DecryptedArtifact | null): boolean {
         && canDeleteArtifactV1(artifact) && getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).ownerDeleteAllowed;
 }
 
+export function canRemoveArtifact(artifact: DecryptedArtifact | null): artifact is DecryptedArtifact {
+    return isManageableArtifact(artifact) || canDeleteLockedArtifact(artifact);
+}
+
 /** What sharing reads of an item: a listed row has it, and so does a Prompt Document opened in its editor. */
 export type ShareableArtifact = ArtifactBrowserArtifact
     & Pick<DecryptedArtifact, 'owner' | 'canManageGrants' | 'canDelete' | 'storageMode'>
@@ -83,7 +87,7 @@ export function readArtifactOperationCapabilities(artifact: DecryptedArtifact | 
     const canRead = artifact !== null && artifact.isDecrypted !== false;
     const access = readArtifactAccessCapabilities(artifact);
     const canEdit = canRead && access.canEdit;
-    const canManage = isManageableArtifact(artifact) || canDeleteLockedArtifact(artifact);
+    const canManage = canRemoveArtifact(artifact);
     return { canRead, canEdit, canManage, canShare: canShareArtifact(artifact) };
 }
 
@@ -137,8 +141,8 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     /** `confirmation`: the caller already asked, for a selection (`bulk`) or in place beside the control (`inline`). */
     const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true, notifyDeleted = true,
         confirmation?: 'bulk' | 'inline'): Promise<ActionExecuteResult | null> => {
-        const locked = canDeleteLockedArtifact(artifact);
-        if (!(locked || isManageableArtifact(artifact)) || deletions.has(artifact.id)) return null;
+        if (!canRemoveArtifact(artifact) || deletions.has(artifact.id)) return null;
+        const locked = artifact.isDecrypted === false;
         const header = artifact.rawHeader ?? artifact.header ?? {};
         const name = artifact.title || t('artifacts.untitled');
         const dashboard = header.kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;
@@ -165,7 +169,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             }
         }
         const confirmed = dashboard ? confirmation !== undefined || await confirmDashboardDelete(name)
-            : locked ? await Modal.confirm(t('artifacts.browser.locked.deleteTitle'), t('artifacts.browser.locked.deleteBody'), {
+            : locked ? confirmation === 'bulk' || await Modal.confirm(t('artifacts.browser.locked.deleteTitle'), t('artifacts.browser.locked.deleteBody'), {
                 confirmText: t('artifacts.delete'), destructive: true,
             })
             : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {

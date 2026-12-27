@@ -295,6 +295,7 @@ async function serve(limit: number | null, options: Readonly<{
   counts?: boolean;
   artifactBilledBytes?: number;
   refuseArtifactRead?: string;
+  lockedArtifacts?: readonly string[];
   pages?: readonly [readonly unknown[], readonly unknown[]];
   /** The read's summary in place of the default Account's. */
   summary?: StorageInventoryV1;
@@ -442,6 +443,12 @@ async function serve(limit: number | null, options: Readonly<{
           const row = rows.find((candidate) => candidate.id === artifactId);
           // The read batch carries the header row only; sizes come from the storage read.
           if (!row) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+          if (options.lockedArtifacts?.includes(artifactId)) {
+            const { header: _header, dataEncryptionKey: _key, ...facts } = row;
+            return (request.body as { projection?: string }).projection === 'headers'
+              ? { artifactId, ok: true, artifact: { ...facts, encryptionMode: 'e2ee', availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } }
+              : { artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
+          }
           const { storedSizeBytes: _size, ...header } = row;
           return row ? { artifactId, ok: true, artifact: { ...header, ...((request.body as { projection?: string }).projection === 'headers' ? {} : { body: encodePlainArtifactStoredContent({ body: 'Plan' }) }) }, recipientCensus: null }
             : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
@@ -449,6 +456,9 @@ async function serve(limit: number | null, options: Readonly<{
         return 'projection' in input && options.headerRetry ? options.headerRetry.then(() => response) : response;
       }
       if (request.method === 'GET' && [LARGE, UNKNOWN].some(id => request.path === `/v1/artifacts/${id}`)) {
+        if (options.lockedArtifacts?.some(id => request.path === `/v1/artifacts/${id}`)) {
+          return Response.json({ error: 'artifact_content_unavailable' }, { status: 409 });
+        }
         if (request.path.endsWith(options.refuseArtifactRead ?? 'no-refusal')) return Response.json({ error: 'forbidden' }, { status: 403 });
         return Response.json({ ...rows.find(row => request.path.endsWith(row.id)), body: encodePlainArtifactStoredContent({ body: 'Plan' }) });
       }
@@ -1278,6 +1288,50 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('discussion_manage_denied'));
       await act(async () => { store.exit(); });
       expect(store.getSnapshot().count).toBe(0);
+    } finally { await screen.unmount(); await disconnect(); }
+  });
+
+  it.each(['row', 'selection'] as const)('deletes only permitted locked Artifacts from the %s after one warning', async method => {
+    const shared = { ...PAGE_2[0]!, id: SHARED, location: { kind: 'artifact', artifactId: SHARED } };
+    const disconnect = await serve(null, { pages: [[PAGE_1[0], PAGE_2[0], shared], []], lockedArtifacts: [LARGE, UNKNOWN, SHARED] });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('artifacts.browser.storageView.items.nameNotReadable'));
+      const menu = (key: string) => screen.findAll(node => node.props.testID === `storage:item:${key}`).at(0)
+        ?.findAll(node => Array.isArray(node.props.items) && typeof node.props.onSelect === 'function' && node.props.triggerIcon === 'more').at(0);
+      expect(menu(SHARED)?.props.items?.map((item: { id: string }) => item.id) ?? []).not.toContain('delete');
+      const confirm = vi.mocked(Modal.confirm);
+      const deleteLocked = async () => {
+        if (method === 'row') {
+          const actions = menu(LARGE)?.props.items.map((item: { id: string }) => item.id);
+          expect(actions).toContain('delete');
+          expect(actions).not.toContain('open');
+          expect(actions).not.toContain('history');
+          await act(async () => { await menu(LARGE)!.props.onSelect('delete'); });
+        } else {
+          const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+          await act(async () => { collection.props.selection.multiple.store.setSelectedKeys([LARGE, UNKNOWN, SHARED]); });
+          const action = screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0)!
+            .props.actions.find((item: { id: string }) => item.id === 'delete');
+          expect(action.disabled).toBe(false);
+          await act(async () => { action.onPress(); });
+        }
+      };
+      confirm.mockClear();
+      confirm.mockResolvedValueOnce(false);
+      await deleteLocked();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(mutations).toEqual([]);
+      confirm.mockClear();
+      await deleteLocked();
+      const ids = method === 'row' ? [LARGE] : [LARGE, UNKNOWN];
+      await vi.waitFor(() => expect(mutations.map(mutation => mutation.path).sort()).toEqual(ids.map(id => `/v1/artifacts/${id}/revision/1/1`).sort()));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      const [, body, options] = confirm.mock.calls[0]!;
+      expect([body, ...(options?.messageParagraphs ?? []).map(paragraph => paragraph.text)].join('\n'))
+        .toContain('artifacts.browser.locked.deleteBody');
     } finally { await screen.unmount(); await disconnect(); }
   });
 

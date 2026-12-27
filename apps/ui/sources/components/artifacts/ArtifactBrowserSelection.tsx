@@ -10,14 +10,13 @@ import { executeCatalogActionTargets, openCatalogAction } from '@/components/ses
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 import { useArtifactFolderCommands } from './ArtifactFolderTree';
 import { confirmSelectedRemoval, describeSelectedArtifactRemoval } from './confirmSelectedRemoval';
-import { useArtifactOperations } from './useArtifactOperations';
+import { canRemoveArtifact, useArtifactOperations } from './useArtifactOperations';
 
 function artifactContext(artifact: DecryptedArtifact): SessionBoundActionToolContext {
     return { defaultArtifactId: artifact.id, ...(artifact.bodyVersion === undefined ? {} : {
@@ -42,6 +41,7 @@ export function ArtifactBrowserSelection(props: Readonly<{
     }, [props.store, scopeKey]);
     const selected = React.useMemo(() => props.artifacts.filter(artifact => selection.selectedKeys.has(artifact.id)),
         [props.artifacts, selection.selectedKeys]);
+    const removable = selected.filter(canRemoveArtifact);
     const enrichment = React.useMemo(() => scope && selection.scopeKey === scopeKey && selected.length ? {
         selectedActionTargets: selected.map(artifact => ({ kind: 'artifact' as const, id: artifact.id, serverId: scope.serverId,
             label: artifact.title || t('artifacts.untitled'), ...(artifact.bodyVersion === undefined ? {} : {
@@ -58,11 +58,10 @@ export function ArtifactBrowserSelection(props: Readonly<{
     const operations = useArtifactOperations(null, id => { forget(id); props.onDeleted(id); });
     const folders = useArtifactFolderCommands();
     const remove = async () => {
-        const manageable = selected.filter(artifact => artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact).canManage);
-        if (running || !manageable.length) return;
+        if (running || !removable.length) return;
         setRunning(true);
         try {
-            const targets = manageable.map(artifact => ({ label: artifact.title || t('artifacts.untitled'), artifact }));
+            const targets = removable.map(artifact => ({ label: artifact.title || t('artifacts.untitled'), artifact }));
             if (!await confirmSelectedRemoval(targets.map(({ label, artifact }) => describeSelectedArtifactRemoval(label, artifact)), t('artifacts.delete'))) return;
             await executeCatalogActionTargets(targets.map(({ label, artifact }) => ({ label,
                 execute: () => operations.removeArtifact(artifact, false, true, 'bulk') })));
@@ -89,7 +88,7 @@ export function ArtifactBrowserSelection(props: Readonly<{
                 onPress: () => fireAndForget(move(), { tag: 'ArtifactBrowserSelection.move' }) },
             { id: 'delete', label: t('artifacts.delete'), testID: 'artifacts:selection:delete', emphasis: 'destructive',
                 renderIcon: (color: string, size: number) => <Icon name="trash" size={size} color={color} />,
-                disabled: running || !selected.some(artifact => readArtifactAccessCapabilities(artifact).canManage), busy: running,
+                disabled: running || !removable.length, busy: running,
                 onPress: () => fireAndForget(remove(), { tag: 'ArtifactBrowserSelection.delete' }) },
         ]}
         dismiss={{ label: t('common.cancel'), testID: 'artifacts:selection:dismiss', disabled: running, onPress: () => props.store.exit() }} />;

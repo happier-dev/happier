@@ -50,7 +50,7 @@ import {
 import { artifactKindFact } from '@/components/artifacts/artifactKindPresentation';
 import { sync } from '@/sync/sync';
 import { confirmSelectedRemoval, describeSelectedArtifactRemoval } from '@/components/artifacts/confirmSelectedRemoval';
-import { isManageableArtifact, useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
+import { canRemoveArtifact, useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { formatStorageDay } from '@/components/machines/storage/storageCategoryText';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -1033,7 +1033,7 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
   const commands = React.useContext(ItemCommandsContext);
   const artifact = item.row?.artifact ?? null;
   const canRead = artifact !== null && artifact.isDecrypted !== false;
-  const canManage = isManageableArtifact(artifact);
+  const canRemove = canRemoveArtifact(artifact);
   const location = item.location;
   const activityKey = location.kind === 'discussion' ? 'remove:' + discussionFileRemovalKey({
     discussionId: location.discussionId, messageId: location.messageId, blobId: location.attachmentId ?? item.id,
@@ -1083,17 +1083,16 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
       },
     };
   }
-  if (!history || !artifact) return {};
+  if (!artifact || (!history && !canRemove)) return {};
   return {
     busy,
     secondaryActions: [
-      { id: 'open', label: t('common.open') },
-      { id: 'history', label: history.title },
-      ...(canManage ? [{ id: 'delete', label: t('artifacts.browser.storageView.items.deleteEllipsis'), destructive: true, disabled: busy }] : []),
+      ...(history ? [{ id: 'open', label: t('common.open') }, { id: 'history', label: history.title }] : []),
+      ...(canRemove ? [{ id: 'delete', label: t('artifacts.browser.storageView.items.deleteEllipsis'), destructive: true, disabled: busy }] : []),
     ],
     onSecondaryAction: (id) => {
       if (id === 'open') commands?.open(item);
-      else if (id === 'history') history.invoke();
+      else if (id === 'history') history?.invoke();
       else if (id === 'delete') return commands?.deleteArtifact(artifact, true, false);
     },
   };
@@ -1115,7 +1114,7 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
   const rows = props.items.filter(item => selected.selectedKeys.has(item.key));
   const artifacts = rows.flatMap(item => {
     const artifact = item.row?.artifact ?? null;
-    return item.kind === 'artifacts' && isManageableArtifact(artifact) ? [{ item, artifact }] : [];
+    return item.kind === 'artifacts' && canRemoveArtifact(artifact) ? [{ item, artifact }] : [];
   });
   const versions = rows.filter(item => item.kind === 'artifactOldVersions' && item.viewerMayTrim);
   const files = rows.flatMap(item => item.location.kind === 'discussion' && item.viewerMayRemove ? [{ item, location: item.location }] : []);

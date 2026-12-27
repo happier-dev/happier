@@ -58,6 +58,8 @@ Each item's **…** menu offers **Open**, **Show old versions** and **Delete…*
 Delete asks for confirmation first and is offered only when you may delete that
 Artifact. After a cleanup, Storage reads the totals again. If that read fails,
 the last totals and rows stay visible. Use **Retry** to read them again.
+If you have permission to delete a locked Artifact, you can delete it from this
+menu even if this device cannot read it.
 
 When an Artifact limit is set, the confirmation for deleting one Artifact's old
 versions shows how much room would be left based on the space shown under
@@ -69,7 +71,8 @@ or **Space** on a focused row. **Shift + Arrow** extends the selection,
 **Cmd/Ctrl + A** selects the loaded rows, and **Escape** clears it. The selection
 bar offers **Delete**, **Delete old versions**, and **Remove file** for the
 selected items those operations apply to. The confirmation lists the affected
-items once. A Dashboard that can be deleted still opens its own review.
+items once and identifies locked Artifacts before deletion. A Dashboard that can
+be deleted still opens its own review.
 Successful items leave the selection. A failed item stays selected and its error
 identifies it. Other kinds of stored data open the page that owns their cleanup.
 
