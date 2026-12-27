@@ -127,6 +127,12 @@ export function projectMcpServerActionFailureV1(cause: unknown, signInStage?: Mc
       failureCause: projectActionFailureCauseV1(cause instanceof ConnectedServiceActionRefusal ? cause.refusal : cause, `mcp.sign_in.${signInStage}`) } : {}) };
 }
 
+function readMcpCatalogConflictFailureV1(status: McpServerCatalogMutationResponseV1['status']): ActionExecuteFailure | null {
+  return status === 'conflict' || status === 'settings-conflict'
+    ? projectMcpServerActionFailureV1({ code: 'mcp_catalog_conflict' })
+    : null;
+}
+
 /** The shared Action adapter selects semantic operations; catalog decisions stay at its owner. */
 export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
   return async ({ actionId, input, context }: McpServerActionRequestV1): Promise<ActionExecuteResult> => {
@@ -338,8 +344,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         };
         const receipt = await ports.mutate({ kind: 'tools-change', serverId, settings }, catalog.revision, context);
         if (receipt.status !== 'updated') {
-          return projectMcpServerActionFailureV1({ code: receipt.status === 'conflict' || receipt.status === 'settings-conflict'
-            ? 'mcp_catalog_conflict' : receipt.status });
+          return readMcpCatalogConflictFailureV1(receipt.status) ?? projectMcpServerActionFailureV1({ code: receipt.status });
         }
         result = { revision: receipt.revision, previous };
         break;
@@ -368,9 +373,9 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
             : { kind: 'server-create', entry: change.entry, rules: createRules(change.entry.id, change.where) };
         }
         const receipt = await ports.mutate(mutation, expectedRevision, context);
-        if (receipt.status !== 'updated') return projectMcpServerActionFailureV1({
-          code: receipt.status === 'conflict' || receipt.status === 'settings-conflict' ? 'mcp_catalog_conflict' : receipt.status,
-        });
+        if (receipt.status !== 'updated') {
+          return readMcpCatalogConflictFailureV1(receipt.status) ?? projectMcpServerActionFailureV1({ code: receipt.status });
+        }
         result = { status: receipt.status, revision: receipt.revision, cursor: receipt.cursor,
           ...(mutation.kind === 'server-create' ? { serverId: mutation.entry.id }
             : { serverIds: mutation.entries.map(item => item.entry.id) }) };
@@ -378,6 +383,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
       }
       case 'mcp.servers.update': {
         const request = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+        let entry: McpServerCatalogEntryV1;
         if ('from' in request) {
           const snapshot = await ports.readCatalog(context);
           if (snapshot.status !== 'ready' || snapshot.authority !== 'active') return projectMcpServerActionFailureV1({ code: 'mcp_catalog_unavailable' });
@@ -385,10 +391,14 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
           if (!previous) return projectMcpServerActionFailureV1({ code: 'mcp_server_not_found' });
           const mapped = await registryEntry(request.from.registry, request.inputs, previous, undefined, undefined, snapshot);
           if (!mapped.ok) return { ok: false, errorCode: 'missing_values', error: 'missing_values', details: { missingValues: mapped.missingValues } };
-          result = await ports.mutate({ kind: 'server-update', entry: mapped.entry }, request.expectedRevision, context); break;
+          entry = mapped.entry;
+        } else {
+          entry = request.configOverrides === undefined ? request.entry : { ...request.entry, configOverrides: request.configOverrides };
         }
-        const { expectedRevision, entry, configOverrides } = request;
-        result = await ports.mutate({ kind: 'server-update', entry: configOverrides === undefined ? entry : { ...entry, configOverrides } }, expectedRevision, context);
+        const receipt = await ports.mutate({ kind: 'server-update', entry }, request.expectedRevision, context);
+        const conflict = readMcpCatalogConflictFailureV1(receipt.status);
+        if (conflict) return conflict;
+        result = receipt;
         break;
       }
       case 'mcp.servers.import': case 'mcp.found.adopt': {
@@ -437,8 +447,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
           return { ...projectMcpServerActionFailureV1(cause), details: { movedSecrets: prepared.movedSecrets } };
         }
         if (receipt.status !== 'updated') return {
-          ...projectMcpServerActionFailureV1({ code: receipt.status === 'conflict' || receipt.status === 'settings-conflict'
-            ? 'mcp_catalog_conflict' : receipt.status }),
+          ...(readMcpCatalogConflictFailureV1(receipt.status) ?? projectMcpServerActionFailureV1({ code: receipt.status })),
           details: { movedSecrets: prepared.movedSecrets } };
         result = { ok: true, revision: receipt.revision, serverIds: prepared.entries.map(entry => entry.id),
           duplicates: prepared.duplicates, movedSecrets: prepared.movedSecrets }; break;
@@ -457,8 +466,9 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
           ...(source.title ? { title: `${source.title} copy` } : {}), createdAt: ctx.nowMs, updatedAt: ctx.nowMs };
         context.signal?.throwIfAborted();
         const receipt = await ports.mutate({ kind: 'server-duplicate', serverId, entry, rules: createRules(entry.id) }, snapshot.revision, context);
-        if (receipt.status !== 'updated') return projectMcpServerActionFailureV1({ code: receipt.status === 'conflict' || receipt.status === 'settings-conflict'
-          ? 'mcp_catalog_conflict' : receipt.status });
+        if (receipt.status !== 'updated') {
+          return readMcpCatalogConflictFailureV1(receipt.status) ?? projectMcpServerActionFailureV1({ code: receipt.status });
+        }
         result = { serverId: entry.id }; break;
       }
       case 'mcp.servers.delete': {
@@ -466,7 +476,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         const snapshot = await ports.readCatalog(context);
         if (snapshot.status !== 'ready' || snapshot.authority !== 'active') return projectMcpServerActionFailureV1({ code: 'mcp_catalog_unavailable' });
         if (snapshot.revision !== expectedRevision) {
-          result = { status: 'conflict', revision: snapshot.revision === 'absent' ? -1 : snapshot.revision }; break;
+          return projectMcpServerActionFailureV1({ code: 'mcp_catalog_conflict' });
         }
         const mutation = { kind: 'server-remove', ...change } as const;
         let signOut: { status: 'not_connected' }
@@ -506,6 +516,8 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         // A concurrent catalog edit can still refuse removal after sign-out; the
         // final CAS remains authoritative and no deletion ACK is fabricated.
         const receipt = await ports.mutate(mutation, expectedRevision, context);
+        const conflict = readMcpCatalogConflictFailureV1(receipt.status);
+        if (conflict) return conflict;
         result = receipt.status === 'updated' && signOut ? { ...receipt, signOut } : receipt;
         break;
       }

@@ -150,7 +150,7 @@ describe('CLI MCP Actions through admitted catalog persistence', () => {
       expect(await executor.execute('mcp.servers.read', { serverId: 'server' }, context)).toMatchObject({ ok: true,
         result: { status: 'present', complete: true, authority: 'active', revision: 2, server: entry } });
       expect(await executor.execute('mcp.servers.update', { entry: { ...entry, name: 'changed' }, expectedRevision: 1 }, context))
-        .toEqual({ ok: true, result: { status: 'conflict', revision: 2 } });
+        .toEqual({ ok: false, errorCode: 'mcp_catalog_conflict', error: 'mcp_catalog_conflict' });
       const rules = (state: 'on' | 'off' | 'inherit', place: { t: 'machine'; machineId: string } | { t: 'allMachines' } = { t: 'machine', machineId: 'exact-machine' }) =>
         executor.execute('mcp.rules.set', { items: [{ serverId: 'server' }], change: { kind: 'write', write: { place, state } } }, context);
       expect(await rules('off')).toMatchObject({ ok: true, result: { ok: true, revision: 3, items: [{ serverId: 'server' }] } });
