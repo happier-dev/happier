@@ -6311,6 +6311,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.prUpdating": "Mise à jour de la PR…",
   "plugins.github.ui.preview.readFailed": "Impossible de lire l’aperçu de cette pull request",
   "plugins.github.ui.preview.ready": "Déployé {sha}",
+  "plugins.github.ui.preview.ready.noDomain": "Cet aperçu n’a pas de domaine, il n’y a donc pas d’adresse à ouvrir.",
   "plugins.github.ui.preview.redeployNote": "Chaque push sur {branch} le redéploie · supprimé à la fermeture de #{number}",
   "plugins.github.ui.preview.removed": "Supprimé",
   "plugins.github.ui.preview.removed.reason": "Supprimé à la fermeture de #{number}",

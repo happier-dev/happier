@@ -6023,12 +6023,6 @@ export type ActionDtoShape_17f2bafb2986ca33 = [
         windowId: number;
     }
 ][0];
-export type ActionDtoShape_17fd3066982d7cc0 = [
-    {
-        machineId?: string | undefined;
-        browserSessionId?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_17fdc99ba3f6c8cb = [
     {
         kind: 'widget';

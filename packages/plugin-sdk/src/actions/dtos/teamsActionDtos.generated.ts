@@ -850,6 +850,7 @@ export type TeamsActionResultById = {
             status: 'pending_approval' | 'pending_confirmation';
             createdAt: string;
         }[];
+        nextBillSeatCount?: number | undefined;
         nextSeatBuysSeat?: boolean | undefined;
         nextSeatDueNowMinor?: number | undefined;
         full?: true | undefined;

@@ -6309,6 +6309,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.preview.prUpdating'
     | 'plugins.github.ui.preview.readFailed'
     | 'plugins.github.ui.preview.ready'
+    | 'plugins.github.ui.preview.ready.noDomain'
     | 'plugins.github.ui.preview.redeployNote'
     | 'plugins.github.ui.preview.removed'
     | 'plugins.github.ui.preview.removed.reason'
@@ -18039,6 +18040,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.preview.prUpdating",
   "plugins.github.ui.preview.readFailed",
   "plugins.github.ui.preview.ready",
+  "plugins.github.ui.preview.ready.noDomain",
   "plugins.github.ui.preview.redeployNote",
   "plugins.github.ui.preview.removed",
   "plugins.github.ui.preview.removed.reason",

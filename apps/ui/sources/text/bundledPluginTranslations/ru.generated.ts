@@ -6311,6 +6311,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.prUpdating": "Обновление PR…",
   "plugins.github.ui.preview.readFailed": "Не удалось прочитать превью этого pull request",
   "plugins.github.ui.preview.ready": "Развёрнут {sha}",
+  "plugins.github.ui.preview.ready.noDomain": "У этого превью нет домена, поэтому открывать нечего.",
   "plugins.github.ui.preview.redeployNote": "Каждый push в {branch} развёртывает его заново · удаляется при закрытии #{number}",
   "plugins.github.ui.preview.removed": "Удалено",
   "plugins.github.ui.preview.removed.reason": "Удалено при закрытии #{number}",
