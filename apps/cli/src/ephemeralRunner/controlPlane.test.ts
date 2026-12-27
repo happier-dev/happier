@@ -10,6 +10,9 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RunnerActivationBindingV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
+import { verifyRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
+import { RunnerClaimV1Schema, RunnerEndpointFactsV1Schema } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import type { RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
@@ -23,7 +26,7 @@ import {
   type EphemeralRunnerDependencies,
   type EphemeralRunnerEndpointUi,
 } from './controlPlane';
-import { createEphemeralRunnerHttpControlConnection } from './controlClient';
+import { createEphemeralRunnerHttpControlConnection, EphemeralRunnerControlHttpError } from './controlClient';
 
 const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
 
@@ -147,6 +150,69 @@ function harness(input?: Readonly<{
 }
 
 describe('ephemeral Runner endpoint control plane', () => {
+  it('gets one claim and one signed Allow when a waiting package is rate limited', async () => {
+    const f = fixture();
+    const h = harness();
+    const claims: Array<ReturnType<typeof RunnerClaimV1Schema.parse>> = [];
+    const consents: unknown[] = [];
+    let projectionReads = 0;
+    let facts: RunnerEndpointFactsV1 | undefined;
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const control = createEphemeralRunnerHttpControlConnection({
+      activationId: f.binding.activationId,
+      pollIntervalMs: 0,
+      createProjectionProof: () => ({ proof: true }),
+      createProgressProof: (phase) => ({ phase }),
+      parseProjection: (value) => value as never,
+      parseManifest: (value) => value as typeof h.review.manifest,
+      computeManifestCommitment: () => h.review.launchManifestCommitment,
+      deriveManifestAgentTargetKey: () => agentTargetKey,
+      request: async (path, init) => {
+        const body: unknown = JSON.parse(String(init.body));
+        if (path.endsWith('/claim')) {
+          const claim = RunnerClaimV1Schema.parse(body);
+          claims.push(claim);
+          return { claim };
+        }
+        if (path.endsWith('/facts')) facts = RunnerEndpointFactsV1Schema.parse(body);
+        if (path.endsWith('/consent')) consents.push(body);
+        if (path.endsWith('/projection')) {
+          projectionReads += 1;
+          if (projectionReads === 1) throw new EphemeralRunnerControlHttpError(429);
+          if (facts?.payload.content.t !== 'plain') throw new Error('Missing endpoint facts');
+          const sidecars = { machineContentKeyBinding: null, displayFacts: null, credentialSelectionBinding: null };
+          const sealedLaunchManifest = await sealRunnerPacketV1({
+            packet: 'launch-manifest', claim: facts.payload.claim,
+            value: { ...h.review.manifest, ...sidecars, endpointFacts: facts.payload.content.v },
+            randomBytes: tweetnacl.randomBytes,
+          });
+          return { status: 'pending', activation: { review: {
+            ...sidecars, sealedLaunchManifest, authoringCommitment: f.binding.authoringCommitment,
+            launchManifestCommitment: h.review.launchManifestCommitment, agentTargetKey,
+            endpointFactsProof: { activationSignature: facts.activationSignature, installationSignature: facts.installationSignature },
+          } } };
+        }
+        return { status: init.method === 'DELETE' ? 'declined' : 'stored' };
+      },
+    });
+    vi.mocked(h.deps.createConnection).mockResolvedValue(control);
+    const controller = createEphemeralRunnerController({
+      activation: f,
+      home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
+      localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
+      installation: f.installation, installationXWing, dependencies: h.deps, ui: h.ui,
+    });
+
+    h.settleTerminal({ status: 'completed' });
+    await expect(controller.run()).resolves.toEqual({ status: 'completed' });
+    expect(projectionReads).toBe(2);
+    expect(claims).toHaveLength(1);
+    expect(h.ui.reviewAndRequestConsent).toHaveBeenCalledOnce();
+    expect(consents).toHaveLength(1);
+    expect(verifyRunnerConsentV1({ consent: consents[0], claim: claims[0], expectedBinding: f.binding,
+      expectedLaunchManifestCommitment: h.review.launchManifestCommitment })).not.toBeNull();
+  });
+
   it.each(['creator_unavailable', 'recipient_mismatch'] as const)('does not claim remote cancellation when decline refuses currentness (%s)', async (reason) => {
     const f = fixture();
     const h = harness({ allow: false });

@@ -51,6 +51,11 @@ export class EphemeralRunnerControlTransportError extends Error {
   }
 }
 
+function isRetryableControlError(error: unknown): boolean {
+  return error instanceof EphemeralRunnerControlTransportError
+    || (error instanceof EphemeralRunnerControlHttpError && error.status === 429);
+}
+
 function delay(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
@@ -156,7 +161,7 @@ export function createEphemeralRunnerHttpControlConnection<Manifest = RunnerLaun
       try {
         return await call(operation, method, body, signal);
       } catch (error) {
-        if (signal.aborted || !(error instanceof EphemeralRunnerControlTransportError)) throw error;
+        if (signal.aborted || !isRetryableControlError(error)) throw error;
         await delay(pollIntervalMs, signal);
       }
     }
@@ -173,9 +178,7 @@ export function createEphemeralRunnerHttpControlConnection<Manifest = RunnerLaun
       try {
         value = await projection(commitment, signal);
       } catch (error) {
-        if (signal.aborted) throw error;
-        if (!(error instanceof EphemeralRunnerControlTransportError)) throw error;
-        if (!retryTransportErrors) throw error;
+        if (signal.aborted || !retryTransportErrors || !isRetryableControlError(error)) throw error;
         await delay(pollIntervalMs, signal);
         continue;
       }

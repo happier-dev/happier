@@ -251,7 +251,8 @@ describe('ephemeral Runner HTTP control client', () => {
       requests.push({ path, init });
       if (path.endsWith('/endpoint/projection')) {
         projectionReads += 1;
-        return projectionReads === 1
+        if (projectionReads === 1) throw new EphemeralRunnerControlHttpError(429);
+        return projectionReads === 2
           ? { status: 'pending', activation: { review: null } }
           : { status: 'pending', activation: { review: { sealedLaunchManifest, authoringCommitment, launchManifestCommitment, endpointFactsProof, agentTargetKey, machineContentKeyBinding: null, displayFacts, credentialSelectionBinding } } };
       }
@@ -285,6 +286,7 @@ describe('ephemeral Runner HTTP control client', () => {
     });
     expect(requests.map(({ path }) => path)).toEqual([
       '/v1/ephemeral-runners/activations/00000000-0000-4000-8000-000000000013/endpoint/facts',
+      '/v1/ephemeral-runners/activations/00000000-0000-4000-8000-000000000013/endpoint/projection',
       '/v1/ephemeral-runners/activations/00000000-0000-4000-8000-000000000013/endpoint/projection',
       '/v1/ephemeral-runners/activations/00000000-0000-4000-8000-000000000013/endpoint/projection',
     ]);
@@ -555,13 +557,16 @@ describe('ephemeral Runner HTTP control client', () => {
     })).rejects.toThrow('runner_review_binding_mismatch');
   });
 
-  it('retries an idempotent endpoint mutation after a lost response with the exact same body', async () => {
+  it.each([
+    ['a lost response', new Error('response_lost_after_commit')],
+    ['a rate limit', new EphemeralRunnerControlHttpError(429)],
+  ] as const)('retries an idempotent endpoint mutation after %s with the exact same body', async (_label, refusal) => {
     const attempts: string[] = [];
     const connection = createEphemeralRunnerHttpControlConnection({
       activationId: '00000000-0000-4000-8000-000000000013',
       request: async (_path, init) => {
         attempts.push(String(init.body));
-        if (attempts.length === 1) throw new Error('response_lost_after_commit');
+        if (attempts.length === 1) throw refusal;
         return { claim: { installed: true } };
       },
       pollIntervalMs: 0,
@@ -585,6 +590,28 @@ describe('ephemeral Runner HTTP control client', () => {
     await expect(connection.claim({ claim: {} as never, signal: new AbortController().signal }))
       .rejects.toMatchObject({ status: 409 });
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets Cancel interrupt the wait after a rate-limited projection', async () => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn(async () => { throw new EphemeralRunnerControlHttpError(429); });
+      const connection = createEphemeralRunnerHttpControlConnection({
+        activationId: '00000000-0000-4000-8000-000000000013', request,
+        createProjectionProof: () => ({ proof: true }),
+      });
+      const abort = new AbortController();
+      const cancelled = new Error('cancelled');
+      const waiting = connection.waitForMaterialization({ launchManifestCommitment: 'manifest-commitment', signal: abort.signal });
+      const settled = waiting.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      abort.abort(cancelled);
+      expect(await settled).toBe(cancelled);
+      await vi.runAllTimersAsync();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });
