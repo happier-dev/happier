@@ -22,11 +22,14 @@ function patchChannel(channel: NotificationChannelRecordV1, patch: NotificationC
 export function prepareAccountNotificationChannelAction(actionId: AccountNotificationConfigurationActionId, input: unknown,
   channels: readonly NotificationChannelRecordV1[], newId: () => string) {
   if (actionId === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.listWebhooks) {
-    return { kind: 'list' as const, items: channels.flatMap(channel => channel.kind !== 'webhook' ? [] : [{
-      channelId: channel.id, url: channel.url, enabled: channel.enabled, signingSecretConfigured: channel.signingSecretRef !== null,
-      topics: { ready: channel.topics.ready, permissionRequest: channel.topics.permissionRequest, userActionRequest: channel.topics.userActionRequest },
-      readyIncludeMessageText: channel.readyIncludeMessageText, requestIncludeMessageText: channel.requestIncludeMessageText,
-    }]) };
+    const items = channels.flatMap(channel => {
+      if (channel.kind !== 'webhook') return [];
+      const { connectedServiceUsage: _usage, machines: _machines, ...topics } = channel.topics;
+      return [{ channelId: channel.id, url: channel.url, enabled: channel.enabled,
+        signingSecretConfigured: channel.signingSecretRef !== null, topics,
+        readyIncludeMessageText: channel.readyIncludeMessageText, requestIncludeMessageText: channel.requestIncludeMessageText }];
+    });
+    return { kind: 'list' as const, items };
   }
   if (actionId === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush) {
     const builtin = findBuiltinNotificationChannel(channels);

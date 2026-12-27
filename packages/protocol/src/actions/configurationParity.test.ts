@@ -69,7 +69,8 @@ describe('notification configuration and app update Action parity', () => {
 
   it('keeps webhook addresses and ids out of observers of the list', () => {
     const settings = { enabled: true, signingSecretConfigured: false, readyIncludeMessageText: false, requestIncludeMessageText: false,
-      topics: { ready: true, permissionRequest: true, userActionRequest: true } };
+      topics: { ready: true, permissionRequest: true, userActionRequest: true,
+        connectedServiceAccountSwitch: true, connectedServiceQuotaBlocked: false, connectedServiceQuotaRecovered: true } };
     const project = getActionSpec('notifications.webhooks.list').projectObservationOutput;
     expect(project?.({ items: [{ channelId: 'webhook-https://hooks.example.test/notify', url: 'https://hooks.example.test/notify', ...settings }] }))
       .toEqual({ items: [settings] });

@@ -170,10 +170,13 @@ describe('notification configuration Action authority', () => {
     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
     const context = await captureLazyActionAccountContext(home.id);
     try {
+      const topics = { connectedServiceAccountSwitch: false, connectedServiceQuotaBlocked: true, connectedServiceQuotaRecovered: false };
       await createNotificationConfigurationAction(context)({ actionId: 'notifications.webhooks.update',
-        input: { channelId: 'workflow-hook', patch: { url: 'https://updated.example.test/hook' } },
+        input: { channelId: 'workflow-hook', patch: { url: 'https://updated.example.test/hook', topics } },
         context: { serverId: home.id, surface: 'ui' } });
       expect(record.channels[0]).toMatchObject({ id: 'workflow-hook', url: 'https://updated.example.test/hook', signingSecretRef: null });
+      await expect(createNotificationConfigurationAction(context)({ actionId: 'notifications.webhooks.list', input: {},
+        context: { serverId: home.id, surface: 'ui' } })).resolves.toMatchObject({ items: [{ channelId: 'workflow-hook', topics }] });
       expect(settingsWrites).toEqual([]);
       expect(sourceVersion).toBe(7);
       // A channel-addressed id this host does not own refuses typed instead of parsing another Action's input.
