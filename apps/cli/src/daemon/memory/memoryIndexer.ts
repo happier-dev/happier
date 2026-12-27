@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 
 import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/memory/memorySearch';
+import { MemoryIndexPolicyV1Schema } from '@happier-dev/protocol/memory/memorySettings';
 import type { MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { readRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -86,6 +87,15 @@ export type MemoryIndexerEngine = Readonly<{
   reconcileRetainedSessionAccess(signal?: AbortSignal): Promise<void>;
   applySessionArchivedState(change: Readonly<{ sessionId: string; archived: boolean }>): Promise<void>;
 }>;
+
+function resolveRetainedExternalPolicyKey(tier1PolicyKey: string, settings: MemorySettingsV1): string | null {
+  try {
+    const policy = MemoryIndexPolicyV1Schema.safeParse(JSON.parse(tier1PolicyKey));
+    return policy.success ? resolveExternalMemoryIndexPolicy({ ...settings, ...policy.data }).key : null;
+  } catch {
+    return null;
+  }
+}
 
 function logMemoryWorkerServerEndpointFailure(operation: string, error: unknown): void {
   logServerEndpointFailure({
@@ -1009,7 +1019,8 @@ export async function createMemoryIndexer(params: Readonly<{
     let deepPolicyChanged = memoryIndexPolicyKey(resolveDeepIndexPolicy(previousSettings))
       !== memoryIndexPolicyKey(resolveDeepIndexPolicy(next));
     let externalPolicyChanged = JSON.stringify(previousSettings.conversationSearch.indexExternal)
-      !== JSON.stringify(next.conversationSearch.indexExternal);
+      !== JSON.stringify(next.conversationSearch.indexExternal)
+      || resolveExternalMemoryIndexPolicy(previousSettings).key !== resolveExternalMemoryIndexPolicy(next).key;
     if (tier1PolicyChanged || deepPolicyChanged || externalPolicyChanged) {
       for (const operation of activeIndexOperations) operation.controller.abort();
       await Promise.allSettled([...activeIndexOperations].map((operation) => operation.promise));
@@ -1119,15 +1130,16 @@ export async function createMemoryIndexer(params: Readonly<{
     // progress lacks a previous policy; rewind it once when adopting the index.
     tier1PolicyChanged = retainedPolicyKeys !== null && retainedPolicyKeys.tier1 !== policyKeys.tier1;
     deepPolicyChanged = retainedPolicyKeys !== null && retainedPolicyKeys.deep !== policyKeys.deep;
-    externalPolicyChanged = retainedPolicyKeys !== null && retainedPolicyKeys.external !== policyKeys.external;
+    const externalPolicyKey = resolveExternalMemoryIndexPolicy(settings).key;
+    externalPolicyChanged = retainedPolicyKeys !== null && (retainedPolicyKeys.external !== policyKeys.external
+      || (tier1PolicyChanged && resolveRetainedExternalPolicyKey(retainedPolicyKeys.tier1, settings) !== externalPolicyKey));
     if (!retainedPolicyKeys) {
-      const externalPolicy = resolveExternalMemoryIndexPolicy(settings).key;
       const externalIds = new Set<string>();
       for (const retained of deep.listExternalSourceStates()) {
         externalIds.add(retained.sessionId);
         if (!settings.conversationSearch.indexExternal.enabled
           || !settings.conversationSearch.indexExternal.agents.includes(retained.source.agentId)
-          || deep.hasSessionArtifactsOutsidePolicy({ sessionId: retained.sessionId, policyKey: externalPolicy })) {
+          || deep.hasSessionArtifactsOutsidePolicy({ sessionId: retained.sessionId, policyKey: externalPolicyKey })) {
           deep.deleteSessionIndexData({ sessionId: retained.sessionId });
         }
       }
@@ -1147,17 +1159,22 @@ export async function createMemoryIndexer(params: Readonly<{
       }
     }
     if (previousSettings.indexMode !== settings.indexMode) indexesQualified = false;
-    if ((externalPolicyChanged || tier1PolicyChanged || deepPolicyChanged) && deep) {
-      for (const retained of deep.listExternalSourceStates()) deep.deleteSessionIndexData({ sessionId: retained.sessionId });
+    const retainedExternalSources = externalPolicyChanged || tier1PolicyChanged || deepPolicyChanged
+      ? deep.listExternalSourceStates()
+      : [];
+    if (externalPolicyChanged) {
+      for (const retained of retainedExternalSources) deep.deleteSessionIndexData({ sessionId: retained.sessionId });
       externalSourcesNeedRefresh = true;
       externalPublicationPending = true;
     }
     if (tier1PolicyChanged || deepPolicyChanged) {
+      const externalIds = new Set(retainedExternalSources.map(retained => retained.sessionId));
       const retainedSessionIds = [...new Set([
         ...tier1.listIndexedSessionIds(),
         ...(deepPolicyChanged ? deep.listIndexedSessionIds() : []),
       ])];
       for (const sessionId of retainedSessionIds) {
+        if (externalIds.has(sessionId) || isExternalMemoryStorageId(sessionId)) continue;
         // Invalidate before any fallible source IO. Rebuild through the existing
         // inventory/work loop (or explicit ensureUpToDate), never settings RPCs.
         if (tier1PolicyChanged) tier1.deleteSessionIndexData({ sessionId });

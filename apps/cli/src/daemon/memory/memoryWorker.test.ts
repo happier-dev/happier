@@ -1940,6 +1940,57 @@ describe('memoryWorker', () => {
     } finally { await worker.stop(); setDaemonProcess(configuration, daemonBefore); vi.useRealTimers(); }
   });
 
+  it('retains the native hit, vector and frontier across a Happier backfill change, then clears them for native policy', async () => {
+    vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
+      fetchSessionById: async () => null,
+      fetchSessionsPage: async () => ({ sessions: [], hasNext: false, nextCursor: null }),
+    }));
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
+    const { openDeepIndexDb, openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { externalMemoryStorageId, resolveExternalMemoryIndexPolicy } = await import('./externalTranscriptIndex');
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
+      conversationSearch: { indexExternal: { enabled: true, agents: ['claude'] } } });
+    const worker = await startMemoryWorker({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1' });
+    try {
+      const source = { type: 'external_transcript' as const, agentId: 'claude', sourceKey: 'user', nativeSessionId: 'native' };
+      const sessionId = externalMemoryStorageId(source);
+      const chunk = { sessionId, seqFrom: 1, seqTo: 1 };
+      const identity = { provider: 'openai_compatible', modelId: 'native-model' };
+      const frontier = { source, cursor: JSON.stringify({ type: 'tail', cursor: 'source-frontier' }), nextOrdinal: 2 };
+      const dbPath = worker.getDeepDbPath()!;
+      const writer = openDeepIndexDb({ dbPath });
+      try {
+        writer.insertChunk({ ...chunk, source, createdAtFromMs: 2000, createdAtToMs: 2000, text: 'quartz native',
+          policyKey: resolveExternalMemoryIndexPolicy(worker.getSettings()).key });
+        writer.upsertEmbedding({ ...chunk, ...identity, embedding: Float32Array.of(1), updatedAtMs: 3000 });
+        writer.setExternalSourceState({ sessionId, ...frontier });
+      } finally { writer.close(); }
+      const readNative = () => {
+        const db = openDeepIndexReader({ dbPath });
+        try {
+          return {
+            hits: db.search({ query: 'quartz', scope: { type: 'global' }, maxResults: 1, includeExternal: true }).map(hit => hit.text),
+            vectors: [...db.loadEmbeddings({ ...identity, keys: [chunk] }).values()].map(vector => Array.from(vector)),
+            frontier: db.getExternalSourceState({ sessionId }),
+          };
+        } finally { db.close(); }
+      };
+      const retained = { hits: ['quartz native'], vectors: [[1]], frontier: { ...frontier, coverageComplete: true } };
+      expect(readNative()).toEqual(retained);
+      // The scheduler is off in this harness, so a native read cannot rebuild lost rows.
+      await writeMemorySettingsToDisk({ ...worker.getSettings(), backfillPolicy: 'last_30_days' });
+      await worker.reloadSettings();
+      expect.soft(readNative()).toEqual(retained);
+
+      const current = worker.getSettings();
+      await writeMemorySettingsToDisk({ ...current, conversationSearch: { ...current.conversationSearch,
+        indexExternal: { ...current.conversationSearch.indexExternal, historyDays: 15 } } });
+      await worker.reloadSettings();
+      expect(readNative()).toEqual({ hits: [], vectors: [], frontier: null });
+    } finally { await worker.stop(); }
+  });
+
   it('invalidates a real policy change before returning without waiting for source backfill', async () => {
     const fetchSessionById = vi.fn(async () => { throw new Error('HTTP 500'); });
     vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
