@@ -10880,6 +10880,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.openedBy": "{author} {age}打开",
   "plugins.triage.surface.detail.permission.allowForSession": "此会话始终允许",
   "plugins.triage.surface.detail.permission.allowOnce": "允许一次",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer": "智能体的电脑开机后就会收到",
   "plugins.triage.surface.detail.permission.deny": "拒绝",
   "plugins.triage.surface.detail.permission.notYours": "需要能批准此会话的人来回答。",
   "plugins.triage.surface.detail.permission.refused": "该回答没有送达会话，可能已经有人回答过了。",

@@ -10880,6 +10880,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.openedBy": "{author} {age}開啟",
   "plugins.triage.surface.detail.permission.allowForSession": "此工作階段一律允許",
   "plugins.triage.surface.detail.permission.allowOnce": "允許一次",
+  "plugins.triage.surface.detail.permission.answerWaitsForComputer": "智能體的電腦開機後就會收到",
   "plugins.triage.surface.detail.permission.deny": "拒絕",
   "plugins.triage.surface.detail.permission.notYours": "需要能核准此工作階段的人回答。",
   "plugins.triage.surface.detail.permission.refused": "此回答沒有送達工作階段，可能已經有人回答了。",
