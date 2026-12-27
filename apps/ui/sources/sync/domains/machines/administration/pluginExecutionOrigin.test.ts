@@ -396,8 +396,11 @@ describe('resolvePluginMachineExecutionOriginState', () => {
         expect(alone).toMatchObject(selected(shared));
         expect(resolvePluginMachineExecutionOriginState({ ...params,
             automaticOrigin: composePluginMachineExecutionOriginV1(shared.materialization) })).toMatchObject(selected(own));
-        // The person's own pick stays.
-        expect(resolvePluginMachineExecutionOriginState({ ...params, storedTarget: target(shared) }))
+        const sameName = { ...params, automaticOrigin: composePluginMachineExecutionOriginV1(shared.materialization),
+            machineActivity: params.machineActivity.map(activity => ({ ...activity, name: 'Studio' })) };
+        expect(resolvePluginMachineExecutionOriginState(sameName)).toMatchObject(selected(own));
+        // The person's own pick stays even when the Machines share a name.
+        expect(resolvePluginMachineExecutionOriginState({ ...sameName, storedTarget: target(shared) }))
             .toMatchObject({ origin: composePluginMachineExecutionOriginV1(shared.materialization), selectionSource: 'pinned' });
     });
     it('lets the most recently seen of same-named Machines stand for their name and keeps a running Auto choice', () => {
