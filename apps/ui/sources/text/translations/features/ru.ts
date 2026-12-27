@@ -12343,6 +12343,8 @@ const machineDetailPageTranslations = { ru: translated({
                     preauthorizedAdministratorAllows: `Администратор этой машины должен разрешить это для пользователя Happier.`,
                     headlineNone: ({ machine }) => `Happier не может действовать как администратор на ${machine}.`,
                     sudoStillAsks: `Sudo по-прежнему сначала спрашивает вас.`,
+                    tailscalePower: `Happier может управлять Tailscale.`,
+                    groupsPendingRestart: `Изменения групп вступят в силу после перезапуска Happier.`,
                     agentsCant: `У агентов их нет.`,
                     agentsToo: `У агентов те же права.`,
                     runsAs: `Happier работает от имени`,

@@ -242,6 +242,16 @@ describe('Machine → Security → Administrator power', () => {
     });
   });
 
+  it.each([
+    [{ tailscaledOperator: { authorization: 'allowed' } }, 'machineDetailPage.security.admin.tailscalePower'],
+    [{ groupMembership: { state: 'pendingRestart', addedGroups: ['docker'], removedGroups: [] } }, 'machineDetailPage.security.admin.groupsPendingRestart'],
+  ] satisfies Array<[Partial<Observation>, string]>)('shows relevant host authority facts in the existing heading', async (facts, key) => {
+    const ordinary = await render(authority({ observation: observation() }));
+    expect(ordinary.getTextContent()).not.toContain(key);
+    const relevant = await render(authority({ observation: observation(facts) }));
+    expect(relevant.getTextContent()).toContain(key);
+  });
+
   it('distinguishes effective per-person placement from the shared Agent setup observation', async () => {
     const shared = await render(authority({ platform: 'linux', isolationPolicy: { enabled: true },
       isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }));

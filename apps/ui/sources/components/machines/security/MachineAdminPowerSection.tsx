@@ -294,6 +294,9 @@ export function MachineAdminPowerView(
             {headline.statement}
             {headline.rest ? ' ' : null}
             {headline.rest ? <HeadlineRest attention={headline.attention}>{headline.rest}</HeadlineRest> : null}
+            {authority.tailscaledOperator.currentAuthorization === 'allowed' ? ` ${t(`${s}.tailscalePower`)}` : null}
+            {authority.freshness === 'current' && authority.groupMembership.state === 'pendingRestart'
+              ? ` ${t(`${s}.groupsPendingRestart`)}` : null}
           </Text>
         }
       >

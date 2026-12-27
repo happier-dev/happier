@@ -582,6 +582,8 @@ export const english = {
                 preauthorizedAdministratorAllows: `An administrator there needs to allow it for Happier's user.`,
                 headlineNone: ({ machine }: { machine: string }) => `Happier can't act as administrator on ${machine}.`,
                 sudoStillAsks: `Sudo still asks you first.`,
+                tailscalePower: `Happier can manage Tailscale.`,
+                groupsPendingRestart: `Group changes take effect after Happier restarts.`,
                 agentsCant: `Agents can't.`,
                 agentsToo: `Agents have the same power.`,
                 runsAs: `Happier runs as`,

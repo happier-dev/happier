@@ -12299,6 +12299,8 @@ const machineDetailPageTranslations = { ca: translated({
                     preauthorizedAdministratorAllows: `Un administrador d’allà l’ha de permetre per a l’usuari de Happier.`,
                     headlineNone: ({ machine }) => `Happier no pot actuar com a administrador a ${machine}.`,
                     sudoStillAsks: `Sudo encara et pregunta primer.`,
+                    tailscalePower: `Happier pot gestionar Tailscale.`,
+                    groupsPendingRestart: `Els canvis de grup s’apliquen quan es reinicia Happier.`,
                     agentsCant: `Els agents no.`,
                     agentsToo: `Els agents tenen el mateix poder.`,
                     runsAs: `Happier s’executa com`,

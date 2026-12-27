@@ -12194,6 +12194,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     preauthorizedAdministratorAllows: `需要那台机器的管理员为 Happier 的用户允许此操作。`,
                     headlineNone: ({ machine }) => `Happier 无法以管理员身份在 ${machine} 上操作。`,
                     sudoStillAsks: `sudo 仍会先询问你。`,
+                    tailscalePower: `Happier 可以管理 Tailscale。`,
+                    groupsPendingRestart: `群组更改将在 Happier 重启后生效。`,
                     agentsCant: `代理没有。`,
                     agentsToo: `代理拥有相同权限。`,
                     runsAs: `Happier 运行身份`,
