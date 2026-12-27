@@ -1238,6 +1238,47 @@ describe('Certificate on Sign-in platforms', () => {
         expect(text).toContain('homeGovernance.certificate.accountRecommended');
     });
 
+    it.each([false, true])('guards Back from New accounts according to whether the draft has another editor (%s)', async (retained) => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-new-accounts-back.example', accountId: 'owner-1' });
+        const governance = governanceWithCertificate();
+        governance.policy.authentication = {
+            status: 'narrowed', enabledMethodIds: null, signInServiceDisabled: false, permittedAccountModes: null,
+            recommendedProvisioningMode: null, admission: 'invitation_only', anonymousSignup: null, storagePolicy: null,
+        };
+        harness.answer(serverId, '/v1/home/governance/get', { body: governance });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries() }) });
+        const { HomeCertificateSectionScreen } = await import('./certificate/HomeCertificateSectionScreen');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const screen = await renderScreen(<>
+            {retained ? <DestinationInstanceContext.Provider value={{
+                tabId: 'sign-in-platforms', ref: { kind: 'settings', params: {} }, pathname: '/settings',
+                focused: false, visible: false, isFocused: () => false, stackOwned: true,
+            }}>
+                <HomeAdministrationSignInProvidersScreen serverId={serverId} />
+            </DestinationInstanceContext.Provider> : null}
+            <HomeCertificateSectionScreen serverId={serverId} section="newAccounts" />
+        </>);
+        const control = 'home-certificate-page:newAccounts.body.create-switch';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(control)).not.toBeNull());
+        expect(screen.findByTestId(control)?.props.disabled).toBe(false);
+        await act(async () => { screen.findByTestId(control)?.props.onValueChange(true); });
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSaved');
+
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        const alert = vi.mocked(Modal.alert);
+        alert.mockClear();
+        alert.mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        const leave = vi.fn();
+        await act(async () => { await runGuardedNavigation(leave, 'history'); });
+        expect(alert).toHaveBeenCalledTimes(retained ? 0 : 1);
+        expect(leave).toHaveBeenCalledTimes(retained ? 1 : 0);
+        expect(screen.findByTestId(control)?.props.value).toBe(true);
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+    });
+
     it('opens Policies at the setting each Certificate link is about', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-policies.example', accountId: 'owner-1' });
         const governance = governanceWithCertificate();
