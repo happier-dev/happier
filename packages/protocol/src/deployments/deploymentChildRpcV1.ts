@@ -183,12 +183,17 @@ export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
 ]).check(z.refine(value => value.kind !== 'member' || value.phase !== 'cleanup' || value.selectedDeploymentId === value.deploymentId)));
 export type DeploymentChildRpcV1 = z.infer<typeof DeploymentChildRpcV1Schema>;
 
-/** Catalog Create names its first Deploy after the captured Environment key, independently of the Action
- * request ID; every other Create uses that request ID. Two missing keys never match. */
+/** The one name of the Deploy that a reviewed pull request preview Create runs. */
+export const deploymentPreviewDeployRequestKeyV1 = (createRequestKey: string): string => `${createRequestKey}-deploy`;
+
+/** Catalog and preview Creates name their first Deploy after the captured Environment key, independently of the
+ * Action request ID; every other Create uses that request ID. Two missing keys never match. */
 export function matchesDeploymentCreateChildRequestKeyV1(root: Readonly<{ requestId?: string;
     deploymentPreparationAdmission?: DeploymentPreparationAdmissionV1 }>, requestKey: string | undefined): boolean {
     const admission = root.deploymentPreparationAdmission;
-    const expected = admission?.operation === 'create' && admission.catalogApp ? admission.requestKey : root.requestId;
+    const expected = admission?.operation !== 'create' ? root.requestId
+        : admission.preview ? deploymentPreviewDeployRequestKeyV1(admission.requestKey)
+            : admission.catalogApp ? admission.requestKey : root.requestId;
     return expected !== undefined && requestKey === expected;
 }
 
@@ -320,8 +325,12 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
         // A reviewed child is admitted only on an exact entry of the signed root's plan.
         const root = { deploymentReviewedChildPlan: input.rootReviewedChildPlan };
         if (child.actionId === 'deployments.deploy') {
-            if (input.reviewedChild) return readDeploymentReviewedChildV1(root, input.reviewedChild, child.actionId) !== undefined
-                && input.reviewedChild.inputDigest === computeActionInputApprovalDigestV1(child.actionId, child.input);
+            if (input.reviewedChild) {
+                if (!readDeploymentReviewedChildV1(root, input.reviewedChild, child.actionId)) return false;
+                if (input.reviewedChild.inputDigest === computeActionInputApprovalDigestV1(child.actionId, child.input)) return true;
+                // A preview Deploy is reviewed while its proof still names the intent, before the stored candidate.
+                if (child.kind !== 'review') return false;
+            }
             // Read-only preparation precedes the final candidate revision. Home
             // binds its allocated Environment.
             // A receiver that cannot open the encrypted root consumes its signed binding.

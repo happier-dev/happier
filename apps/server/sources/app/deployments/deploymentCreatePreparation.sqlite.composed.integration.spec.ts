@@ -708,6 +708,64 @@ describe('reviewed create preparation authority', () => {
         if (reviewedChild) expect(await verify(job, { ...reviewedChild, role: 'preview.bindings' })).toBeNull();
     });
 
+    it.each(['intent', 'stored candidate'] as const)('reviews a preview Deploy on a separate target while its proof names the %s', async proofOf => {
+        const { f, template, runtime, input: preparedRoot } = await previewFixture();
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true } });
+        const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.actor.id,
+            metadata: f.machine.metadata, dataEncryptionKey: f.machine.dataEncryptionKey, active: true,
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+        const createPreview = async (pullRequestId: string) => {
+            const child = await db.deploymentEnvironment.create({ data: { projectSourceId: f.destination.source.id,
+                createdByAccountId: f.actor.id, protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
+                controllerMachineId: f.machine.id, buildMachineId: f.machine.id, previewTemplateEnvironmentId: template.id,
+                previewRepositoryId: f.destination.source.id, previewPullRequestId: pullRequestId, previewTargetLinkId: runtime.id,
+                ...await f.artifact(f.actor.id) } });
+            const link = await db.deploymentTargetLink.create({ data: { environmentId: child.id, createdByAccountId: f.actor.id,
+                role: 'runtime', state: 'configured', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer',
+                ...await f.artifact(f.actor.id, 'deployment-target-link.v1'), machines: { create: [{ machineId: target.id,
+                    installationId: target.installationId!, position: 0, state: 'active' }] } } });
+            await db.deploymentEnvironment.update({ where: { id: child.id }, data: { runtimeTargetLinkId: link.id } });
+            return { environmentId: child.id, targetLinkId: link.id, expectedRevision: child.revision, expectedTargetLinkRevision: link.revision };
+        };
+        const placement = await createPreview('17'), otherPreview = await createPreview('18');
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'fixture/app' };
+        const headSha = 'a'.repeat(40), actionId = 'deployments.environments.create';
+        // The person signs the compact pull request intent; its Deploy is named later by the controller.
+        const rootInput = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId, projectSourceId: f.destination.source.id,
+            requestKey: preparedRoot.requestKey, mode: 'apply', protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
+            preview: { ...preparedRoot.preview, headSha, provenance: { v: 1, templateEnvironmentId: template.id,
+                runtimeTargetLinkId: runtime.id, repository, headRepository: { ...repository, repository: 'contributor/app' },
+                pullRequestId: '17', pullRequestNumber: 17, author: { id: 'contributor', login: 'contributor' } } } });
+        const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target: f.binding.target, input: rootInput };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: f.actor.id, authentication: { kind: 'account', tokenEpoch: f.actor.tokenEpoch }, actionId,
+            requestId: envelope.requestId, target: envelope.target, machineId: f.machine.id,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, rootInput) }, { input: rootInput });
+        const requestKey = `${rootInput.requestKey}-deploy`;
+        const candidate = await f.artifact(f.actor.id, 'deployment-receipt.v1');
+        const verify = async (changed: Partial<typeof placement> & { requestKey?: string } = {}, role = 'preview.deploy') => {
+            const reviewed = { serverId, ...placement, requestKey, ...changed };
+            const params = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'review', actionId: 'deployments.deploy',
+                input: { ...reviewed, whenBusy: 'supersede', ...candidate }, machineId: target.id, installationId: target.installationId! });
+            const reviewedChild = { actionId: 'deployments.deploy', role, inputDigest: computeActionInputApprovalDigestV1('deployments.deploy',
+                proofOf === 'stored candidate' ? params.input : { serverId, environmentId: reviewed.environmentId,
+                    targetLinkId: reviewed.targetLinkId, requestKey: reviewed.requestKey, sha: headSha, whenBusy: 'supersede' }) };
+            const method = `${target.id}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId = crypto.randomUUID();
+            const deploymentChildRouting = projectDeploymentChildRoutingV1(params);
+            return verifyExternalActionMachineRpcExecution({ v: 1, authorization, effectActionId: 'deployments.deploy',
+                target: envelope.target, installationId: f.machine.installationId!, deploymentChildRouting, reviewedChild,
+                machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                    effectActionId: 'deployments.deploy', target: envelope.target, installationId: f.machine.installationId!,
+                    event: SOCKET_RPC_EVENTS.CALL, method, requestId, params, deploymentChildRouting, reviewedChild,
+                    privateKey: f.key.secretKey }) }, { method, requestId, params, originalActionEnvelope: envelope, event: SOCKET_RPC_EVENTS.CALL });
+        };
+        expect(await verify()).toMatchObject({ deploymentChildAdmission: { routing: { kind: 'review', machineId: target.id } } });
+        for (const refused of [{ requestKey: envelope.requestId }, { requestKey: rootInput.requestKey },
+            { requestKey: `${crypto.randomUUID()}-deploy` }, otherPreview]) expect(await verify(refused)).toBeNull();
+        expect(await verify({}, 'template.deploy')).toBeNull();
+    });
+
     it.each(['connected', 'created'] as const)('binds %s provider Link preparation and publication to the admitted Environment and owner', async providerIntent => {
         const f = await fixture();
         const teams = await Promise.all(['Link owner', 'Other readable owner'].map(name => db.team.create({ data: { name } })));
