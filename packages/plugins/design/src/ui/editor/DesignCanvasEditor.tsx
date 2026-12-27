@@ -246,6 +246,8 @@ export type DesignCanvasEditorProps = Readonly<{
   /** The result's Implement for the variant in view (Details footer); absent outside a Session result. */
   onImplement?: (frameId: string) => Promise<void>;
   onRegenerate?: () => void;
+  /** Select parts of this result's designs for a Mix, as on its card. */
+  onSelectParts?: () => void;
   initialFeedback?: Readonly<{ frameId: string; layerId: string; audience: 'agent' | 'discussion' }>;
   /** Markup drawn on the design, in design pixels, with the person's note. */
   markupDraftDevice?: DesignDraftDevice;
@@ -1738,6 +1740,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <div className="dce-dfoot">
       {/* The card's own order: Refine leads, Implement ends, and the rarer actions wait in "…" (Design Lab r8 · improve 1b). */}
       {props.onRefine ? <button type="button" className="dce-btn secondary" onClick={() => { void props.onRefine?.(); }}><DesignIcon name="sparkle" />{say('plugins.design.ui.refine', 'Refine')}</button> : null}
+      {props.onSelectParts ? <button type="button" className="dce-btn ghost" onClick={props.onSelectParts}><DesignIcon name="parts" />{say('plugins.design.ui.selectParts', 'Select parts')}</button> : null}
       <span className="sp" />
       <DesignOverflowMenu items={[
         keepImproving ? { icon: 'improve', text: say('plugins.design.ui.keepImproving', 'Keep improving…'), detail: say('plugins.design.ui.judgedRoundsOnAnyModel', 'Judged rounds on any model, in the background'), onPress: keepImproving } : null,
@@ -1982,6 +1985,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
           {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
           {showComments ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('comments')}>{say('plugins.design.ui.comments', 'Comments')}</button> : null}
+          {props.onSelectParts ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onSelectParts?.(); }}>{say('plugins.design.ui.selectParts', 'Select parts')}</button> : null}
           {duplicateButton('dce-btn ghost', () => setSheet(null))}
           {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>{say('plugins.design.ui.exportCode', 'Export / Code')}</button> : null}
           {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}

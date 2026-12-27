@@ -14,7 +14,7 @@ const draftSchema = z.object({
 
 type DraftUpdate = Readonly<{ selecting: boolean; parts?: readonly DesignMixPart[] }>;
 
-/** The card's local draft follows the exact Board item across hosted mounts. */
+/** The parts selected for a Mix, one draft for a Panel's card and its Details, kept across hosted mounts. */
 export function designPanelMixDraft(host: Pick<PluginUiHostApi, 'deviceState'>, sessionId: string, runId: string,
     options: { signal: AbortSignal }) {
     const scope = { scope: 'plugin', key: `panelMix:${JSON.stringify([sessionId, runId])}` } as const;
@@ -29,6 +29,11 @@ export function designPanelMixDraft(host: Pick<PluginUiHostApi, 'deviceState'>, 
                 set: { selecting, ...(parts ? { parts: parts.map(part => ({ ...part })) } : {}) },
             }, options).catch(() => undefined);
             return result?.status === 'ready';
+        },
+        /** Card and Details can stand side by side; a change made in the other one is read when the person comes to this one. */
+        onReturn(listener: () => void, signal: AbortSignal) {
+            window.addEventListener('focus', listener, { signal });
+            document.documentElement.addEventListener('pointerenter', listener, { signal });
         },
     };
 }

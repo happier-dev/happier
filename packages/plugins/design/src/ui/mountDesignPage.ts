@@ -660,6 +660,47 @@ export async function mountDesignPage(context: RenderContext) {
         importDiagnostics = undefined;
         selected.replaceChildren();
         retryOpen = recover;
+        // Selecting parts for a Mix is the card's own: Details shows it over this design while the Panel's draft is selecting.
+        const mixDraft = panelRunId && sessionId && !frozen && !signedInLink ? panelMixDraft(sessionId, panelRunId) : undefined;
+        let selecting = false;
+        let runUnreadable = false;
+        const followMix = () => {
+            if (selecting || runUnreadable) return;
+            void mixDraft?.read().then(draft => { if (draft?.selecting && !readSignal.aborted) selectParts(); });
+        };
+        function selectParts() {
+            if (selecting || !panelRunId || !sessionId) return;
+            selecting = true;
+            runUnreadable = false;
+            const page = document.createElement('div');
+            page.style.cssText = 'position:fixed;inset:0;background:var(--shell-bg)';
+            // Drawn over the editor, which stays mounted with its selection and unsaved work.
+            selected.after(page);
+            selected.setAttribute('inert', '');
+            const shown = new AbortController();
+            function close() {
+                if (shown.signal.aborted) return;
+                shown.abort();
+                page.remove();
+                selected.removeAttribute('inert');
+                detachView = undefined;
+                selecting = false;
+                onPanelActive = followMix;
+            }
+            detachView = close;
+            void openPanel(sessionId, { host: page, signal: AbortSignal.any([signal, shown.signal]), panelRunId, artifactId,
+                onDone(failure) {
+                    // The card reports this from its own render; leave it before unmounting it.
+                    queueMicrotask(() => {
+                        if (shown.signal.aborted) return;
+                        close();
+                        if (failure !== undefined) {
+                            runUnreadable = true;
+                            unavailable(failure, selectParts, say('plugins.design.ui.theDesignPanelCouldNotBe', 'The Design panel could not be opened.'));
+                        } else if (revision) void refreshPanelChoice(selectedRevision ?? revision).catch(unavailable);
+                    });
+                } }).catch(error => { close(); unavailable(error, selectParts); });
+        }
         const sourceId = typeof basis.artifact.header.projectSourceId === 'string'
             ? basis.artifact.header.projectSourceId : projectSource.projectSourceId;
         async function refreshPanelChoice(shown: ArtifactRevisionV1) {
@@ -751,6 +792,10 @@ export async function mountDesignPage(context: RenderContext) {
                     ...(panelRunId && sessionId && !input.round && !frozen && !signedInLink ? {
                         onRegenerate: () => { void regenerate(panelRunId, sessionId); },
                     } : {}),
+                    ...(mixDraft ? { onSelectParts() {
+                        void mixDraft.update({ selecting: true });
+                        selectParts();
+                    } } : {}),
                     ...(target.kind === 'app' && !studioProject && !signedInLink ? { onBack: goHome } : {}),
                 },
                 // The pushed room for this work; a host without presence simply shows nobody.
@@ -769,6 +814,11 @@ export async function mountDesignPage(context: RenderContext) {
         selected.style.cssText = 'position:fixed;inset:0;height:100%';
         showStatus('');
         const mounted = detachEditor;
+        if (mixDraft) {
+            onPanelActive = followMix;
+            mixDraft.onReturn(followMix, readSignal);
+            followMix();
+        }
         const reportBreakpointFailure = (error: unknown) => {
             if (mounted === detachEditor) unavailable(error, recover, say('plugins.design.ui.couldNotLoadDesignBreakpoint', 'Could not load Design breakpoint preferences.'));
         };
@@ -794,16 +844,25 @@ export async function mountDesignPage(context: RenderContext) {
         return opened();
     }
 
-    async function openPanel(id: string) {
+    function panelMixDraft(id: string, runId: string) {
+        return typeof hostApi.deviceState === 'function' ? designPanelMixDraft(hostApi, id, runId, options) : undefined;
+    }
+
+    /** The Panel's card: the widget itself, or its part selection over a design open in Details. */
+    async function openPanel(id: string, details?: Readonly<{
+        host: HTMLElement; signal: AbortSignal; panelRunId: string;
+    }> & NonNullable<Parameters<typeof import('./mountDesignPanelWidget.js').mountDesignPanelWidget>[0]['inDetails']>) {
         const { mountDesignPanelWidget } = await import('./mountDesignPanelWidget.js');
-        if (signal.aborted) return;
+        const panelSignal = details?.signal ?? signal;
+        if (panelSignal.aborted) return;
         const card = document.createElement('div');
         card.setAttribute('data-design-panel', '');
         const editor = document.createElement('section');
         const canvas = document.createElement('div');
         editor.hidden = true;
         editor.append(canvas);
-        selected.replaceChildren(card, editor);
+        if (details) card.style.height = '100%';
+        (details?.host ?? selected).replaceChildren(card, editor);
         let closeMountedEditor: (() => void) | undefined;
         let onCloseEditor: (() => void) | undefined;
         function closePanelEditor() {
@@ -886,10 +945,15 @@ export async function mountDesignPage(context: RenderContext) {
             readOptions.signal.throwIfAborted();
             return parseInvocations(bytes);
         }
-        const panelRunId = isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? launchInput.panelRunId : undefined;
+        const panelRunId = details?.panelRunId
+            ?? (isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? launchInput.panelRunId : undefined);
+        const session = { serverId, sessionId: id };
+        const mixDraft = panelRunId ? panelMixDraft(id, panelRunId) : undefined;
         const dispose = mountDesignPanelWidget({
-            ...(panelRunId && typeof hostApi.deviceState === 'function' ? { mixDraft: designPanelMixDraft(hostApi, id, panelRunId, options) } : {}),
-            element: card, signal, session: { serverId, sessionId: id }, selfAccountId: accountId, launchInput, executeAction,
+            ...(mixDraft ? { mixDraft } : {}),
+            ...(details ? { inDetails: { artifactId: details.artifactId, onDone: details.onDone } } : {}),
+            element: card, signal: panelSignal, session, selfAccountId: accountId,
+            launchInput: details ? { panelRunId: details.panelRunId, session } : launchInput, executeAction,
             presentFailure: failureWords,
             feedbackPresentation: { hostApi, surface: context.surface, expressionHost },
             readSessionEngine,
@@ -1088,8 +1152,11 @@ export async function mountDesignPage(context: RenderContext) {
                 publishPreview();
             },
         });
-        detachEditor = () => { closePanelEditor(); dispose(); };
-        showStatus('');
+        if (details) panelSignal.addEventListener('abort', closePanelEditor, { once: true });
+        else {
+            detachEditor = () => { closePanelEditor(); dispose(); };
+            showStatus('');
+        }
     }
 
     let cursor: string | undefined;

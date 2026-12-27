@@ -170,6 +170,8 @@ export type DesignPanelCardProps = Readonly<{
   notice?: DesignPanelNotice;
   /** The app's appearance: previews open in the matching mode when the work has one. */
   appearance?: 'light' | 'dark';
+  /** Selecting parts inside Details: the preview takes the pane's height, and nothing opens Details again. */
+  inDetails?: boolean;
 }>;
 
 export type DesignImageResolver = ((assetId: string) => string | null) & Readonly<{
@@ -733,6 +735,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
 
   if (props.density === 'B') {
     const { mix, selecting, stale } = props;
+    const previewHeight = props.inDetails ? '100%' : DESIGN_PANEL_CARD_PREVIEW_HEIGHT;
     // A first round has nothing to tell apart: the round reference appears from round 2 on.
     const round = props.round && props.round.number > 1 ? props.round : undefined;
     const ready = focus.status === 'ready';
@@ -1069,7 +1072,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                 ))}
               </div>
             ) : null}
-            {mix ? null : (
+            {mix || props.inDetails ? null : (
               <button
                 type="button"
                 className="dce-btn ghost details"
@@ -1116,11 +1119,11 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             role="tabpanel"
             id={`${baseId}-panel`}
             aria-labelledby={`${baseId}-tab-${mix ? 'mix' : focus.id}`}
-            style={{ height: DESIGN_PANEL_CARD_PREVIEW_HEIGHT, '--dpc-shape': shape.height / shape.width } as CSSProperties}
+            style={{ height: previewHeight, '--dpc-shape': shape.height / shape.width } as CSSProperties}
           >
             {mix ? (
               <>
-                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={modeId(mix.work)} height={DESIGN_PANEL_CARD_PREVIEW_HEIGHT} reflow
+                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={modeId(mix.work)} height={previewHeight} reflow
                   resolveAsset={mix.resolveAsset ?? props.resolveAsset} fonts={mix.fonts} />
                 {mix.outcome ? (
                   <span className="dpc-ribbon" role="status">
@@ -1135,7 +1138,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                   work={focusWork}
                   frameId={focus.frameId}
                   modeId={selectedMode}
-                  height={DESIGN_PANEL_CARD_PREVIEW_HEIGHT}
+                  height={previewHeight}
                   reflow
                   resolveAsset={focus.resolveAsset ?? props.resolveAsset}
                   fonts={focus.fonts}
@@ -1433,5 +1436,12 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-acts:not(.selecting,.mix,.stale){flex-wrap:wrap}
 .dpc-acts:not(.selecting,.mix,.stale) .primary{flex:1 0 auto;justify-content:center}
 }
+/* Selecting parts inside Details: the card is the pane, and its preview takes the height that is left. */
+.dpc-pane{display:flex;flex-direction:column;height:100%}
+.dpc-pane>.dpc{flex:1;min-height:0;display:flex;flex-direction:column;border-radius:0;box-shadow:none}
+.dpc-pane>.dpc>*{flex:none}
+.dpc-pane .dpc-live{flex:1;min-height:0;max-height:none}
+.dpc-pane .dpc-arrive{height:100%}
+.dpc-pane>.dpc-below{flex:none;padding:8px 14px}
 @media (prefers-reduced-motion:reduce){.dpc-arrive{animation:none}}
 `;

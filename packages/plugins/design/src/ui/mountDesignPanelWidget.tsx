@@ -64,6 +64,11 @@ type MountInput = Readonly<{
     readInvocations?: (runId: string, options: { signal: AbortSignal }) => Promise<unknown>;
     observeInvocations?: (runId: string, receive: (result: unknown) => void, options: { signal: AbortSignal; onInterrupted: (cause?: unknown) => void }) => Promise<{ dispose: () => void }>;
     onOpenInDetails: OpenCandidates;
+    /**
+     * The card selecting parts over a design open in Details: it starts selecting, at that design, and `onDone` gives
+     * Details back when the selection ends, or with why the run could not be read.
+     */
+    inDetails?: Readonly<{ artifactId: string; onDone: (failure?: unknown) => void }>;
     onImplement: (candidate: DesignPanelCandidateSelection) => void | Promise<void>;
     prepareMix?: (parts: readonly DesignMixPart[], candidates: readonly DesignPanelCandidateSelection[], controls: {
         preview: (preview: DesignPanelMix | undefined) => void;
@@ -263,10 +268,14 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             }, improvement.previewFailures.get(round.round)) };
     }) : panelRows ?? [];
     const [panelFocus, setPanelFocus] = useState(() => (rows.find(row => row.selection) ?? rows[0])?.variant.id ?? '');
-    const focus = improvement ? String(rows.some(row => row.index === improvement.focus) ? improvement.focus : 0) : panelFocus;
+    const { inDetails } = input;
+    const [chosen, setChosen] = useState(!inDetails);
+    const openRow = chosen ? undefined : rows.find(row => row.selection?.ref.artifactId === inDetails?.artifactId);
+    const focus = improvement ? String(rows.some(row => row.index === improvement.focus) ? improvement.focus : 0) : openRow?.variant.id ?? panelFocus;
     function setFocus(id: string) {
-        if (improvement) improvement.select(Number(id));
-        else setPanelFocus(id);
+        if (improvement) return improvement.select(Number(id));
+        setChosen(true);
+        setPanelFocus(id);
     }
     const focusedRow = rows.find(row => row.variant.id === focus);
     const focusedReview = focusedRow?.variant.status === 'ready' ? reviewTargets.get(focusedRow.index) : undefined;
@@ -290,9 +299,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         if (focusedRef && (refresh || !comments.has(focusedRef.artifactId))) readComments(focusedRef);
     });
     useEffect(() => { readFocusedComments(); }, [focusedRef?.artifactId]);
-    const [mixOpen, setMixOpen] = useState(false);
+    const [mixOpen, setMixOpen] = useState(Boolean(inDetails));
     const [mixParts, setMixParts] = useState<readonly DesignMixPart[]>([]);
     const latestMixParts = useRef(mixParts);
+    const draftWrites = useRef(0);
     const [mixPreview, setMixPreview] = useState<DesignPanelMix>();
     const [failure, setFailure] = useState<string | null>(null);
     const [activeExplore, setActiveExplore] = useState(false);
@@ -372,8 +382,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     useEffect(() => {
         let retired = false;
         function readDraft() {
+            const written = draftWrites.current;
             void draft?.read().then(value => {
-                if (retired || !value) return;
+                // A press made while the draft was being read is newer than what was read.
+                if (retired || !value || written !== draftWrites.current) return;
                 setMixOpen(value.selecting);
                 latestMixParts.current = value.parts;
                 setMixParts(value.parts);
@@ -386,20 +398,29 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             readFocusedComments(true);
             readDraft();
         });
-        return () => { retired = true; cleanup?.(); };
+        const visits = new AbortController();
+        draft?.onReturn(readDraft, visits.signal);
+        return () => { retired = true; visits.abort(); cleanup?.(); };
     }, [input, draft]);
+    const selectionEnded = !mixOpen && !mixPreview;
+    useEffect(() => { if (selectionEnded) inDetails?.onDone(); }, [selectionEnded, inDetails]);
+
+    function saveDraft(change: Parameters<DesignPanelMixDraft['update']>[0]) {
+        draftWrites.current += 1;
+        void draft?.update(change);
+    }
 
     function setParts(parts: readonly DesignMixPart[]) {
         latestMixParts.current = parts;
         setMixParts(parts);
-        void draft?.update({ selecting: true, parts });
+        saveDraft({ selecting: true, parts });
     }
 
     function clearSelection() {
         setMixOpen(false);
         latestMixParts.current = [];
         setMixParts([]);
-        void draft?.update({ selecting: false, parts: [] });
+        saveDraft({ selecting: false, parts: [] });
     }
 
     function cancelSelection() {
@@ -478,8 +499,8 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         }
     }
 
-    return <div>
-        <DesignPanelCard title={improvement ? say('plugins.design.ui.keepImproving3', 'Keep improving {name}', { name: improvement.name }) : say('plugin.design.workflows.panel.title', 'Design panel')} variants={results.variants}
+    return <div className={inDetails ? 'dpc-pane' : undefined}>
+        <DesignPanelCard inDetails={Boolean(inDetails)} title={improvement ? say('plugins.design.ui.keepImproving3', 'Keep improving {name}', { name: improvement.name }) : say('plugin.design.workflows.panel.title', 'Design panel')} variants={results.variants}
             density="B" focusVariantId={focus}
             onFocusVariant={id => { setFocus(id); setStale(undefined); }}
             onOpenInDetails={id => { void actOn(find(id), details, true); }}
@@ -534,7 +555,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 if (part) togglePart(part, true);
                 else void actOn(find(focus), () => {
                     setMixOpen(true);
-                    void draft?.update({ selecting: true });
+                    saveDraft({ selecting: true });
                 });
             } : undefined}
             selecting={mixOpen && !mixPreview ? {
@@ -1143,7 +1164,9 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         } else await settle(read);
     }
     void load().catch(error => {
-        if (!lifetime.signal.aborted) status(errorMessage(error, say('plugins.design.ui.theDesignPanelCouldNotBe', 'The Design panel could not be opened.')), true);
+        if (lifetime.signal.aborted) return;
+        if (input.inDetails) input.inDetails.onDone(error);
+        else status(errorMessage(error, say('plugins.design.ui.theDesignPanelCouldNotBe', 'The Design panel could not be opened.')), true);
     });
     return dispose;
 }

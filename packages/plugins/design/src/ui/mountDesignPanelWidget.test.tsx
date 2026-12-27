@@ -1389,7 +1389,8 @@ describe('Design Panel journeys from the mounted card', () => {
     ) {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
-        document.body.append(element);
+        // Prepended, so a surface mounted beside another one finds its own elements.
+        document.body.prepend(element);
         const lifetime = new AbortController();
         const close = () => { lifetime.abort(); element.remove(); };
         disposers.push(close);
@@ -1464,6 +1465,164 @@ describe('Design Panel journeys from the mounted card', () => {
         await returned.click('Mix');
         expect([...returned.element.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain('Back to parts');
         expect(native.sends).toHaveLength(0);
+    });
+
+    /** Two finished designs of one Panel, a device that keeps drafts, and the real Mix and Artifact Actions. */
+    async function mixedDesigns() {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        native.titles.set('destination', 'Pricing');
+        native.titles.set('first', 'First');
+        const variants = ['destination', 'first'].map((artifactId, index) => {
+            const source = pinned(artifactId);
+            return { index, status: 'completed', results: { variant: {
+                variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+            } } };
+        });
+        const values = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
+        const applied: unknown[] = [];
+        const reads: unknown[] = [];
+        const run = { readable: true };
+        const openSurface = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['openSurface']>();
+        const hostApi: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi> = {
+            openSurface,
+            async deviceState(request) {
+                if (request.operation === 'update') {
+                    const value = values.get(request.key);
+                    const prior = value && typeof value === 'object' && !Array.isArray(value) ? value : request.initial;
+                    values.set(request.key, { ...prior, ...request.set });
+                }
+                if (request.operation === 'write') values.set(request.key, request.value);
+                return { status: 'ready', value: values.get(request.key) ?? null };
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                    if (!run.readable) throw new PluginError({ code: 'workflow_run_not_found' });
+                    return get({ finished: true, output: { variants } });
+                }
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
+                if (id === DESIGN_ACTION_IDS.mixApply) {
+                    applied.push(input);
+                    return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
+                }
+                if (id === 'artifact.get') reads.push(input);
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        };
+        return { native, applied, reads, hostApi, openSurface, run };
+    }
+    type Journey = Awaited<ReturnType<typeof mountJourney>>;
+    const selectedIn = (surface: Journey, index: number) => findVariantTab(surface.element, index)?.getAttribute('aria-label') ?? '';
+    const picking = (surface: Journey) => surface.element.querySelector('[aria-label^="Parts of "]') !== null;
+    const editorOf = (surface: Journey) => surface.element.querySelector<HTMLElement>('#work');
+    /** The person goes to the other pane. */
+    const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+
+    it('selects parts for one Mix in the card and in its pinned Details, and applies both', async () => {
+        const { native, applied, reads, hostApi, openSurface } = await mixedDesigns();
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Select parts');
+        await act(async () => findVariantTab(card.element, 2)?.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, hostApi, openSurface.mock.lastCall![1]);
+        // Details shows its own design, with the part already selected in the card.
+        expect(picking(details)).toBe(true);
+        expect(findVariantTab(details.element, 2)?.getAttribute('aria-selected')).toBe('true');
+        expect(selectedIn(details, 2)).toContain('1 selected');
+
+        await act(async () => findVariantTab(details.element, 1)?.click());
+        await details.pick(['ArrowDown', ' ']);
+        await comeBack();
+        expect(selectedIn(card, 1)).toContain('1 selected');
+        expect(selectedIn(card, 2)).toContain('1 selected');
+
+        await details.click('Mix');
+        await details.click('Apply to First');
+        expect(applied).toHaveLength(1);
+        expect(applied[0]).toMatchObject({
+            destination: { ref: pinned('first').ref },
+            variants: [{ ref: pinned('destination').ref, selections: [{ nodeId: 'card' }] }],
+        });
+        expect(native.revisions.get('first')?.bodyVersion).toBe(2);
+        await comeBack();
+        expect(picking(card)).toBe(false);
+        expect(selectedIn(card, 1) + selectedIn(card, 2)).not.toContain('selected');
+        // Leaving the applied Mix shows the design it was applied to, in its new version.
+        await details.click('Back to parts');
+        expect(details.element.querySelector('.dpc')).toBeNull();
+        expect(editorOf(details)?.hasAttribute('inert')).toBe(false);
+        expect(details.element.querySelector('[aria-label="Design canvas"]')).not.toBeNull();
+        expect(reads.at(-1)).toEqual({ artifactId: 'first', revision: native.revisions.get('first') });
+    });
+
+    it.each(['pane', 'phone'] as const)('starts and cancels selecting parts from Details on a %s and keeps the design open', async place => {
+        const { hostApi, openSurface } = await mixedDesigns();
+        const width = window.innerWidth;
+        onTestFinished(() => { window.innerWidth = width; });
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Open in Details');
+        if (place === 'phone') window.innerWidth = 390;
+        const details = await mountJourney(runId, hostApi, openSurface.mock.lastCall![1]);
+        const drawn = details.element.querySelector('[aria-label="Design canvas"]');
+        expect(drawn).not.toBeNull();
+        expect(details.element.querySelector('.dce-touch') !== null).toBe(place === 'phone');
+        // With no Mix open, Details is the editor it always was.
+        expect(picking(details)).toBe(false);
+        if (place === 'phone') await details.click('More');
+        await details.click('Select parts');
+        expect(picking(details)).toBe(true);
+        expect(editorOf(details)?.hasAttribute('inert')).toBe(true);
+        await details.pick(['ArrowDown', ' ']);
+        await comeBack();
+        expect(picking(card)).toBe(true);
+        expect(selectedIn(card, 1)).toContain('1 selected');
+
+        // Closing Details clears nothing; opened again it goes on from there.
+        await act(async () => details.close());
+        await comeBack();
+        expect(selectedIn(card, 1)).toContain('1 selected');
+        const reopened = await mountJourney(runId, hostApi, openSurface.mock.lastCall![1]);
+        expect(selectedIn(reopened, 1)).toContain('1 selected');
+        await reopened.click('Cancel');
+        expect(picking(reopened)).toBe(false);
+        expect(reopened.element.querySelector('[aria-label="Design canvas"]')).not.toBeNull();
+        await comeBack();
+        expect(picking(card)).toBe(false);
+        expect(selectedIn(card, 1)).not.toContain('selected');
+    });
+
+    it('follows a Mix the card opens and cancels while Details stands beside it', async () => {
+        const { hostApi, openSurface } = await mixedDesigns();
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, hostApi, openSurface.mock.lastCall![1]);
+        await card.click('Select parts');
+        await comeBack();
+        expect(picking(details)).toBe(true);
+        await card.click('Cancel');
+        await comeBack();
+        expect(picking(details)).toBe(false);
+        expect(details.element.querySelector('[aria-label="Design canvas"]')).not.toBeNull();
+    });
+
+    it('keeps the design in Details usable when the Panel run cannot be read for selecting parts', async () => {
+        const { hostApi, openSurface, run } = await mixedDesigns();
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Select parts');
+        await card.click('Open in Details');
+        await act(async () => card.close());
+        run.readable = false;
+        const details = await mountJourney(runId, hostApi, openSurface.mock.lastCall![1]);
+        expect(details.element.querySelector('.dpc')).toBeNull();
+        expect(editorOf(details)?.hasAttribute('inert')).toBe(false);
+        expect(details.element.querySelector('#status')?.textContent).toBeTruthy();
+        await comeBack();
+        expect(details.element.querySelector('.dpc')).toBeNull();
+        run.readable = true;
+        await details.click('Select parts');
+        expect(picking(details)).toBe(true);
     });
 
     it.each(['unavailable', 'conflict'] as const)('shows the %s composer refusal from Change parts and restores the accepted selection on retry', async cause => {
