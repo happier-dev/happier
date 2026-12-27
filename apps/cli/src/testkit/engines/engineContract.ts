@@ -287,9 +287,9 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
           await start(true);
           if (status === 429) {
             await refused({
-              code: 'provider_usage_limit',
+              code: 'provider_endpoint_rate_limited',
               message: 'The Cloud vendor’s request limit was reached.',
-              details: { source: 'usage_limit', usageLimit: {
+              details: { source: 'agent_status_error', usageLimit: {
                 limitCategory: 'rate_limit', quotaScope: 'unknown', retryAfterMs: 7_000,
               } },
             });
@@ -297,8 +297,8 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
             await refused({ message: `The Cloud vendor refused the message (HTTP ${status}).` });
           }
           expect(readRefusalIssue()).toMatchObject({
-            code: status === 429 ? 'provider_usage_limit' : 'cloud_message_refused',
-            source: status === 429 ? 'usage_limit' : 'agent_session_error',
+            code: status === 429 ? 'provider_endpoint_rate_limited' : 'cloud_message_refused',
+            source: status === 429 ? 'agent_status_error' : 'agent_session_error',
             failureCause: { httpStatus: status, failureReason: status === 429 ? 'rate_limit' : 'unknown' },
             ...(status === 429 ? { usageLimit: { retryAfterMs: 7_000, quotaScope: 'unknown' } } : {}),
           });

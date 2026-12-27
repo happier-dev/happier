@@ -59,8 +59,8 @@ it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the pr
 it.each([402, 422, 429])('presents the recorded Cloud submission refusal (HTTP %i)', async (status) => {
     const rateLimit = status === 429;
     const runtimeIssue = issue({
-        code: rateLimit ? 'provider_usage_limit' : 'cloud_message_refused',
-        source: rateLimit ? 'usage_limit' : 'agent_session_error',
+        code: rateLimit ? 'provider_endpoint_rate_limited' : 'cloud_message_refused',
+        source: rateLimit ? 'agent_status_error' : 'agent_session_error',
         failureCause: { phase: 'turn_start', failureReason: rateLimit ? 'rate_limit' : 'unknown', httpStatus: status },
     });
     for (const language of SUPPORTED_LANGUAGE_CODES) {
