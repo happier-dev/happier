@@ -133,6 +133,21 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
     machineMetadata: initialMachineMetadata,
     ...(request.json ? { suppressMachineRegistrationRecoveryLogs: true } : {}),
   }));
+  const resolveTarget = async (id: string): Promise<ResolvedSessionTransportTarget> => {
+    const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
+    const resolved = await withHeldHome(() => resolveSessionTransportContext({
+      reason: 'session-action', credentials, idOrPrefix: id, signal: options?.signal,
+    }));
+    if (!resolved.ok) {
+      if (options?.invocation === 'script') {
+        const { refuseToolsScript } = await import('./toolsRun');
+        return refuseToolsScript(resolved.code, resolved.code);
+      }
+      throw Object.assign(new Error(resolved.code), { code: resolved.code });
+    }
+    return resolved;
+  };
+  let target: ResolvedSessionTransportTarget | undefined;
   let serverFeatures: CliServerFeaturesSnapshot | undefined;
   let apiSource: Awaited<ReturnType<typeof readMcpExecutionSource>> | null = null;
   let accountSettingsContext: Awaited<ReturnType<typeof loadFreshMcpAccountSettingsContext>>;
@@ -146,12 +161,15 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
       })),
       withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps)),
     ]);
-  } else if (options?.readCodeMode) {
-    [serverFeatures, accountSettingsContext] = await Promise.all([
-      withHeldHome(() => api.getServerFeaturesSnapshot({ refresh: true, signal: options?.signal })),
+  } else if (options?.readCodeMode && sessionId) {
+    const { readCodeMode } = options;
+    [target, accountSettingsContext] = await Promise.all([
+      withHeldHome(() => api.getServerFeaturesSnapshot({ refresh: true, signal: options?.signal })).then(snapshot => {
+        readCodeMode(snapshot);
+        return resolveTarget(sessionId);
+      }),
       withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps)),
     ]);
-    options.readCodeMode(serverFeatures);
   } else if (request.surface === 'agent' && sessionId) {
     [serverFeatures, accountSettingsContext] = await Promise.all([
       withHeldHome(() => api.getServerFeaturesSnapshot({ refresh: true, signal: options?.signal }).catch(() => undefined)),
@@ -161,20 +179,8 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
     accountSettingsContext = await withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps));
   }
   const automationGrant = apiSource?.kind === 'requester' ? apiSource.automationGrant : undefined;
-  let target: ResolvedSessionTransportTarget | undefined;
-  if (sessionId && (options?.invocation === 'script' || (options?.invocation === 'call' && automationGrant))) {
-    const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
-    const resolved = await withHeldHome(() => resolveSessionTransportContext({
-      reason: 'session-action', credentials, idOrPrefix: sessionId, signal: options?.signal,
-    }));
-    if (!resolved.ok) {
-      if (options?.invocation === 'script') {
-        const { refuseToolsScript } = await import('./toolsRun');
-        return refuseToolsScript(resolved.code, resolved.code);
-      }
-      throw Object.assign(new Error(resolved.code), { code: resolved.code });
-    }
-    target = resolved;
+  if (!target && sessionId && (options?.invocation === 'script' || (options?.invocation === 'call' && automationGrant))) {
+    target = await resolveTarget(sessionId);
   }
   const customContext = await withHeldHome(() => deps.resolveCustomHappierToolsContext({
     credentials,
