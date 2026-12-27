@@ -20983,6 +20983,7 @@ const italian: TeamsTranslationRoot = {
             emailSetUpOwner: 'Configuralo nella pagina Email della Home.',
             reissue: 'Crea un nuovo collegamento',
             reissueNotice: "Se emetti di nuovo l’invito, il link precedente smetterà di funzionare.",
+            replaceOrRevokeBody: 'Il link attuale smette di funzionare appena ne crei uno nuovo o revochi l’invito.',
             revoke: 'Revoca invito',
             revokeTitle: 'Revocare questo invito?',
             revokeBody: 'Il collegamento smette subito di funzionare. Puoi crearne uno nuovo quando vuoi.',

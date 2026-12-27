@@ -20879,6 +20879,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             emailSetUpOwner: '在此 Home 的「電子郵件」頁面中設定。',
             reissue: '建立新連結',
             reissueNotice: "重新發出邀請後，舊連結將失效。",
+            replaceOrRevokeBody: '建立新連結或撤銷邀請後，目前的連結會立即失效。',
             revoke: '撤銷邀請',
             revokeTitle: '要撤銷此邀請嗎？',
             revokeBody: '該連結會立即停止運作。你隨時可以建立新的連結。',

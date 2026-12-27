@@ -20996,6 +20996,7 @@ const catalan: TeamsTranslationRoot = {
             emailSetUpOwner: 'Configureu-lo a la pàgina Correu de la Home.',
             reissue: 'Crea un enllaç nou',
             reissueNotice: "Si tornes a emetre la invitació, l’enllaç anterior deixarà de funcionar.",
+            replaceOrRevokeBody: 'L’enllaç actual deixa de funcionar tan bon punt en crees un de nou o revoques la invitació.',
             revoke: 'Revoca la invitació',
             revokeTitle: 'Vols revocar aquesta invitació?',
             revokeBody: 'L’enllaç deixa de funcionar immediatament. Pots crear-ne un de nou quan vulguis.',

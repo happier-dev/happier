@@ -1050,6 +1050,7 @@ export const english = {
             emailSetUpOwner: 'Set it up on the Home’s Email page.',
             reissue: 'Create a new link',
             reissueNotice: "The previous link will stop working.",
+            replaceOrRevokeBody: 'The current link stops working as soon as you create a new one or revoke the invitation.',
             revoke: 'Revoke invitation',
             revokeTitle: 'Revoke this invitation?',
             revokeBody: 'The link stops working immediately. You can create a new one at any time.',

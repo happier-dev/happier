@@ -21011,6 +21011,7 @@ const polish: TeamsTranslationRoot = {
             emailSetUpOwner: 'Skonfiguruj go na stronie E-mail tego Home.',
             reissue: 'Utwórz nowy link',
             reissueNotice: "Ponowne wystawienie zaproszenia unieważni poprzedni link.",
+            replaceOrRevokeBody: 'Obecny link przestaje działać, gdy tylko utworzysz nowy lub unieważnisz zaproszenie.',
             revoke: 'Unieważnij zaproszenie',
             revokeTitle: 'Unieważnić to zaproszenie?',
             revokeBody: 'Link przestaje działać natychmiast. W każdej chwili możesz utworzyć nowy.',

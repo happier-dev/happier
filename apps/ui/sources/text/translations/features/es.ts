@@ -20918,6 +20918,7 @@ const spanish: TeamsTranslationRoot = {
             emailSetUpOwner: 'Configúralo en la página Correo de la Home.',
             reissue: 'Crear un enlace nuevo',
             reissueNotice: "Si vuelves a emitir la invitación, el enlace anterior dejará de funcionar.",
+            replaceOrRevokeBody: 'El enlace actual deja de funcionar en cuanto creas uno nuevo o revocas la invitación.',
             revoke: 'Revocar invitación',
             revokeTitle: '¿Revocar esta invitación?',
             revokeBody: 'El enlace deja de funcionar de inmediato. Puedes crear uno nuevo cuando quieras.',

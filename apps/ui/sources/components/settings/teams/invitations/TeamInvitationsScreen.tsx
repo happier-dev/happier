@@ -259,7 +259,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                 await Modal.alertAsync(
                     target.title,
                     canReissue
-                        ? [t('teams.invitations.revokeBody'), t('teams.invitations.reissueNotice')].join('\n\n')
+                        ? t('teams.invitations.replaceOrRevokeBody')
                         : t('teams.invitations.revokeBody'),
                     [
                         ...(canReissue ? [{

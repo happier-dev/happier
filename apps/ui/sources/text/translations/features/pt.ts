@@ -20968,6 +20968,7 @@ const portuguese: TeamsTranslationRoot = {
             emailSetUpOwner: 'Configure-o na página E-mail da Home.',
             reissue: 'Criar uma nova ligação',
             reissueNotice: "Voltar a emitir o convite invalida a ligação anterior.",
+            replaceOrRevokeBody: 'A ligação atual deixa de funcionar assim que criar uma nova ou revogar o convite.',
             revoke: 'Revogar convite',
             revokeTitle: 'Revogar este convite?',
             revokeBody: 'A ligação deixa de funcionar de imediato. Pode criar uma nova quando quiser.',

@@ -20789,6 +20789,7 @@ const german: TeamsTranslationRoot = {
             emailSetUpOwner: 'Richte ihn auf der E-Mail-Seite des Home ein.',
             reissue: 'Neuen Link erstellen',
             reissueNotice: "Beim erneuten Ausstellen wird der bisherige Link ungültig.",
+            replaceOrRevokeBody: 'Der aktuelle Link funktioniert nicht mehr, sobald du einen neuen erstellst oder die Einladung widerrufst.',
             revoke: 'Einladung widerrufen',
             revokeTitle: 'Diese Einladung widerrufen?',
             revokeBody: 'Der Link funktioniert sofort nicht mehr. Du kannst jederzeit einen neuen erstellen.',

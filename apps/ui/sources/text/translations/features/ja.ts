@@ -20919,6 +20919,7 @@ const japanese: TeamsTranslationRoot = {
             emailSetUpOwner: 'Home のメールページで設定できます。',
             reissue: '新しいリンクを作成',
             reissueNotice: "再発行すると以前のリンクは使えなくなります。",
+            replaceOrRevokeBody: '新しいリンクを作成するか招待を取り消すと、現在のリンクはすぐに使えなくなります。',
             revoke: '招待を取り消す',
             revokeTitle: 'この招待を取り消しますか？',
             revokeBody: 'リンクはただちに使えなくなります。新しいものはいつでも作成できます。',

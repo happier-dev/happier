@@ -20859,6 +20859,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             emailSetUpOwner: '在该 Home 的“邮件”页面中设置。',
             reissue: '创建新链接',
             reissueNotice: "重新发出邀请后，旧链接将失效。",
+            replaceOrRevokeBody: '创建新链接或撤销邀请后，当前链接会立即失效。',
             revoke: '撤销邀请',
             revokeTitle: '要撤销此邀请吗？',
             revokeBody: '该链接会立即停止工作。你随时可以创建新的链接。',

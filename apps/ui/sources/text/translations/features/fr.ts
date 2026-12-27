@@ -21056,6 +21056,7 @@ const french: TeamsTranslationRoot = {
             emailSetUpOwner: 'Configurez-le dans la page E-mail de la Home.',
             reissue: 'Créer un nouveau lien',
             reissueNotice: "Le lien précédent cessera de fonctionner si tu renouvelles l’invitation.",
+            replaceOrRevokeBody: 'Le lien actuel cesse de fonctionner dès que tu en crées un nouveau ou que tu révoques l’invitation.',
             revoke: 'Révoquer l’invitation',
             revokeTitle: 'Révoquer cette invitation ?',
             revokeBody: 'Le lien cesse de fonctionner immédiatement. Tu peux en créer un nouveau à tout moment.',
