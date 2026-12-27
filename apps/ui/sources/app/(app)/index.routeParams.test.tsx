@@ -13,6 +13,7 @@ import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/M
 import { beginHomeArrival, cancelHomeArrival, finishHomeArrival, readHomeArrival } from '@/components/hub/homeArrival';
 import { clearPendingSetupIntent, getPendingSetupIntent, setPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
+import { storage } from '@/sync/domains/state/storage';
 import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, publishActiveServerRuntimeOrigin, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -129,6 +130,9 @@ it.each([homeOrigin, savedAlias])('opens consent and sends the decision to the a
             addressSelection: { serverIdentityId, enteredUrl: savedAlias, canonicalServerUrl: homeOrigin, useCanonical: false },
         });
         await setActiveServer({ serverId: profile.id, scope: 'tab' });
+        // The person is signed in at the saved address too; only then may the decision leave.
+        const accountScope = { serverId: getActiveServerSnapshot().serverId, accountId: 'artifact-account' };
+        storage.setState({ settingsScope: accountScope, profileScope: accountScope });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     } : undefined);
     const active = getActiveServerSnapshot();
