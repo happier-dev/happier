@@ -142,7 +142,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     setValues(createdScope ? { ...patched.values, ...next } : patched.values);
     setError(null); setBound(false); setReplace([]); setCursors([]); setFieldCursors({});
     if (adoption) {
-      setResults(current => {
+      setResults((current): Readonly<Record<string, Result>> => {
         const provision = current['projects.provision'];
         return provision ? { 'projects.provision': provision } : {};
       });
