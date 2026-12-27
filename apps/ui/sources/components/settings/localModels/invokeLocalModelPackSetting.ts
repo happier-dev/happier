@@ -53,8 +53,9 @@ export async function invokeLocalModelPackSetting(
             : await observation.read({ client, packIds: [packId], isCurrent, signal });
         if (!statuses || !isCurrent()) return { status: 'cancelled' };
         const statusByPackId = new Map(statuses.map(status => [resolveCanonicalModelPackId(status.packId), status]));
-        const kind = statusByPackId.get(packId)?.kind ?? getModelPackCatalogEntry(packId)?.kind;
-        const row = kind ? buildModelCatalogRowsForKind(kind, statusByPackId, null, false, null)
+        const status = statusByPackId.get(packId);
+        const kind = status ? status.kind : getModelPackCatalogEntry(packId)?.kind;
+        const row = kind !== undefined ? buildModelCatalogRowsForKind(kind, statusByPackId, null, false, null)
             .find(candidate => candidate.packId === packId) : null;
         return row ? await invokeDaemonModelPackOperation({ operation, row, client, observation, scope, signal, isCurrent,
             confirmation: presentation?.confirmation })

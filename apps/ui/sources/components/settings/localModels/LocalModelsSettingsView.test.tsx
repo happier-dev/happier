@@ -273,6 +273,57 @@ describe('LocalModelsSettingsView', () => {
         await vi.waitFor(() => expect(removals).toEqual(['machine-b:daemon.inference.models.remove']));
     });
 
+    it.each(['transformers_onnx', null] as const)('removes a retained public pack with runtime kind %s from the chosen Machine', async kind => {
+        const { serverId } = await restore({ online: true }, false);
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const pluginIdentity = { pluginId: 'dev.happier.example', packId: 'retained' };
+        const packId = `${pluginIdentity.pluginId}/${pluginIdentity.packId}`;
+        const retained = DaemonVoiceInferenceModelStatusSchema.parse({
+            packId, pluginIdentity, kind, ...(kind ? { task: 'background-removal' } : {}), model: pluginIdentity.packId, version: null,
+            executionSupport: ['daemon'], runtimeFamily: null, runtimeSupported: false,
+            installState: 'installed', progress: null, lastError: null, updatedAtMs: 0,
+        });
+        let installed = true;
+        let push: ((value: unknown) => Promise<void>) | undefined;
+        respond = async (request, context) => {
+            if (request.method.endsWith('.models.remove')) {
+                expect(request.params).toMatchObject({ packId });
+                installed = false;
+                await push?.({ kind: 'snapshot', models: [] });
+                return { ok: true };
+            }
+            if (!request.method.endsWith('.models.status') || !context.continueRpc) {
+                throw new Error(`Unexpected model RPC: ${request.method}`);
+            }
+            push = context.continueRpc;
+            await push({ kind: 'snapshot', models: installed ? [retained] : [] });
+            await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+            return { ok: false, errorCode: 'cancelled' };
+        };
+
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        const reviewRemoval = async () => {
+            await screen.pressByTestIdAsync(`local-model-${packId}-more`);
+            await screen.pressByTestIdAsync('remove');
+            await settle();
+            await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-cancel'), screen.findByTestId(`local-model-${packId}`)?.props.subtitle).not.toBeNull());
+        };
+        const removals = () => requests.filter(request => request.method.endsWith('.models.remove'));
+        await reviewRemoval();
+        await screen.pressByTestIdAsync('web-modal-cancel');
+        expect(removals()).toEqual([]);
+        await reviewRemoval();
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await settle();
+        expect(removals().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.remove']);
+        expect(screen.findHostByTestId(`local-model-${packId}-more`)).toBeNull();
+        expect(catalogReads()).toHaveLength(1);
+        await screen.unmount();
+        const reopened = await mount();
+        expect(byTestId(reopened, `local-model-${packId}-more`)).toHaveLength(0);
+    });
+
     it('does not estimate daemon removal when its installed version is not the pinned manifest', async () => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
