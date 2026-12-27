@@ -237,6 +237,9 @@ const teams = CATALOG.config.teams;
 const team = CATALOG.team;
 const teamLimits = CATALOG.teamLimits;
 
+/** Voice is offered only while the production Home runs it. */
+const includesVoice = (minutes: number | null) => CATALOG.hostedVoiceAvailable && (minutes ?? 0) > 0;
+
 /** Free, the catalog's paid plans in order, then Team: the app's plan ladder. */
 export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
   {
@@ -246,7 +249,7 @@ export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
     per: 'forever',
     limits: CATALOG.free.limits,
     managedServers: CATALOG.free.limits.includedManagedServers ?? 0,
-    voiceIncluded: (CATALOG.free.limits.voiceMinutesPerMonth ?? 0) > 0,
+    voiceIncluded: includesVoice(CATALOG.free.limits.voiceMinutesPerMonth),
     perMember: false,
   },
   ...CATALOG.config.plans.map((p) => ({
@@ -256,7 +259,7 @@ export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
     per: 'a month',
     limits: p.limits,
     managedServers: p.limits.includedManagedServers ?? 0,
-    voiceIncluded: (p.id !== 'plus' || CATALOG.hostedVoiceAvailable) && (p.limits.voiceMinutesPerMonth ?? 0) > 0,
+    voiceIncluded: includesVoice(p.limits.voiceMinutesPerMonth),
     perMember: false,
   })),
   ...(team && teamLimits ? [{
@@ -266,7 +269,7 @@ export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
     per: 'a seat a month',
     limits: teamLimits,
     managedServers: team.includedManagedServers,
-    voiceIncluded: team.voiceMinutesPerMemberPerMonth > 0,
+    voiceIncluded: includesVoice(team.voiceMinutesPerMemberPerMonth),
     perMember: true,
   } satisfies CloudPlanColumn] : []),
 ];

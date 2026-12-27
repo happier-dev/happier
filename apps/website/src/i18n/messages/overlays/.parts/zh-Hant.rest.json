@@ -155,7 +155,7 @@
   "enterprise.ENTERPRISE_ZDR.0": "如果你正在讀這一頁，你可能已經從另一個方向撞上這道牆。Anthropic 自己的 Remote Control 文件寫得很明白：有 Zero Data Retention 這類法遵要求的組織無法啟用它。在那種狀態下，Claude Code 管理主控台裡的開關是灰的，所以這不是擁有者可以另行決定的事。它在 Amazon Bedrock、Google Cloud 的 Agent Platform 和 Microsoft Foundry 上同樣無法使用，而且當流量被指向 LLM 閘道而非 api.anthropic.com 時會被停用。",
   "enterprise.ENTERPRISE_ZDR.1": "這些都不是批評。Remote Control 把工作階段的對話紀錄留在 Anthropic 伺服器上，才能在你的裝置之間同步，而一個已簽約要求零留存的組織，正確地排除了這個做法。這只是對另一個問題的另一個答案，而如果你的組織處在那個位置，你自己執行的中繼站就是剩下的那種答案。",
   "faq.FAQ_ITEMS.free.q": "Happier 是免費的嗎？",
-  "faq.FAQ_ITEMS.free.a.0": "是的。Happier 的 CLI、行動應用程式、桌面應用程式、網頁應用程式和伺服器，都可以在自己的基礎設施上免費執行。你可以自行架設並設定使用額度，也可以免費使用 Happier Cloud。付費方案涵蓋由 Happier 維運的服務，例如更長的歷史紀錄、更多儲存空間、Always-On 連線與託管語音。",
+  "faq.FAQ_ITEMS.free.a.0": "是的。Happier 的 CLI、行動應用程式、桌面應用程式、網頁應用程式和伺服器，都可以在自己的基礎設施上免費執行。你可以自行架設並設定使用額度，也可以免費使用 Happier Cloud。付費方案涵蓋由 Happier 維運的服務，例如更長的歷史紀錄、更多儲存空間與 Always-On 連線。",
   "faq.FAQ_ITEMS.free.a.1": "它執行的是你已經有的 CLI — Claude Code、Codex、OpenCode — 在你自己的電腦上，用你已經在付費的 Claude 或 ChatGPT 訂閱或 API 金鑰。那張帳單維持在原本的地方，而且它是畫面裡唯一的一張。",
   "faq.FAQ_ITEMS.openSource.q": "它是開放原始碼的嗎？",
   "faq.FAQ_ITEMS.openSource.a.0": "應用程式、CLI 和背景常駐程式採用 MIT 授權。伺服器原始碼公開，個人與公司皆可免費自架。FSL 允許使用、修改及分享程式碼，但不得用於提供與 Happier 競爭的商業產品或服務。每個版本發布兩年後將改採 MIT 授權。 github.com/happier-dev/happier.",

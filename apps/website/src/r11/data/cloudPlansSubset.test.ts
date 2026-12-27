@@ -44,14 +44,22 @@ it.each([false, true])('shows the same ladder with catalog Voice gated by produc
   expect(columns.map(([, id]) => id)).toEqual(['free', 'plus', 'pro', 'team']);
   const plusColumn = columns.find(([, id]) => id === 'plus')?.[2];
   expect(plusColumn).toMatch(/data-fact="monitors"[^>]*><dt>[^<]+<\/dt><dd>5<\/dd>/);
-  expect(plusColumn).toMatch(voiceLive ? /20 voice minutes/ : /Dictation or own setup/);
-  expect(plusColumn).toMatch(voiceLive ? /Voice sessions at once<\/dt><dd>1<\/dd>/ : /Voice sessions at once<\/dt><dd>Self-host<\/dd>/);
+  for (const paid of ['plus', 'pro', 'team']) {
+    const column = columns.find(([, id]) => id === paid)?.[2];
+    expect(column).toMatch(voiceLive ? /\d+ voice minutes/ : /Dictation or own setup/);
+    expect(column).toMatch(voiceLive ? /Voice sessions at once<\/dt><dd>1<\/dd>/ : /Voice sessions at once<\/dt><dd>Self-host<\/dd>/);
+  }
+  const page = HTML.replace(/<[^>]+>/g, '');
+  expect(page.includes('hosted product analytics and Happier Voice')).toBe(voiceLive);
+  expect(page.includes('Happier Voice and Always-On process')).toBe(voiceLive);
+  expect(page.includes('Your plan includes voice minutes')).toBe(voiceLive);
 });
 
 it('omits voice pack copy when Pro is published without add-ons', async () => {
   const pro = catalog.config.plans.find(plan => plan.id === 'pro')!;
   vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { v: 1, baseLimits: catalog.free.limits,
-    graceDays: 30, plans: [{ id: 'pro', limits: pro.limits }], teams: null, addOns: null });
+    graceDays: 30, plans: [{ id: 'pro', limits: pro.limits }], teams: null, addOns: null,
+    voiceFeatures: { voice: { happierVoice: { enabled: true } } } });
   vi.resetModules();
   const { HTML } = await import('../pages/html/plans');
   expect(HTML).toContain('Happier Voice');
