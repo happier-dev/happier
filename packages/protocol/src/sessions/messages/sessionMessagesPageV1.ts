@@ -106,8 +106,8 @@ export function buildSessionMessagesPath(params: BuildSessionMessagesPathParams)
     (params.messageSeq !== undefined && params.limit !== undefined))) {
     throw new Error('Exact message selection cannot be combined with paging or projection');
   }
-  if (params.includeToolOutput && !params.messageId) {
-    throw new Error('Tool output requires exact message selection');
+  if (params.includeToolOutput && params.projection !== undefined) {
+    throw new Error('Tool output cannot be combined with a projection');
   }
   const query = new URLSearchParams({ scope: params.scope });
   if (params.includeToolOutput) query.set('includeToolOutput', 'true');

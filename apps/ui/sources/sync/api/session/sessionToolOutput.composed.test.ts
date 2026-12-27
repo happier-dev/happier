@@ -133,3 +133,59 @@ it('exports a whole shared encrypted transcript after the viewer keeps keys', as
     unreadable = true;
     await expect(exportSessionTranscript(target)).rejects.toMatchObject({ name: 'SessionMessagePageDecryptionError' });
 });
+
+it('exports exact selections with bound encrypted output after Keep keys', async () => {
+    const { exportSessionTranscript } = await import('./exportAccountTranscripts');
+    const { scope, sessionId, cipher, keepKeys } = await prepareRetainedSession();
+    const toolUseId = 'selected-shell';
+    const localId = 'selected-result-local';
+    const part = { t: 'encrypted' as const, c: await cipher.encryptRaw({
+        v: 1, fields: { stdout: 'selected stdout', stderr: 'selected stderr' }, textBlocks: [],
+    }) };
+    const envelope = async (data: object, meta?: object) => ({ t: 'encrypted', c: await cipher.encryptRaw({
+        role: 'agent', content: { type: 'acp', agentId: 'claude', data }, meta,
+    }) });
+    const call = { id: 'selected-call', seq: 1, localId: toolUseId, createdAt: 1, content: await envelope({
+        type: 'tool-call', id: toolUseId, callId: toolUseId, name: 'terminal', input: { command: 'sample' },
+    }) };
+    const shell = { id: 'selected-result', seq: 2, localId, createdAt: 2, content: await envelope({
+        type: 'tool-result', callId: toolUseId, output: { exitCode: 0 },
+    }, { happierToolOutputV1: createSessionToolOutputBindingV1(sessionId, localId, part) }),
+    toolOutputAvailability: { status: 'available' } };
+    const unreadablePart = { t: 'encrypted' as const, c: 'aW52YWxpZA==' };
+    const unreadableCall = { ...call, id: 'unreadable-call', seq: 3, localId: 'unreadable-tool', content: await envelope({
+        type: 'tool-call', id: 'unreadable-tool', callId: 'unreadable-tool', name: 'terminal', input: { command: 'unreadable' },
+    }) };
+    const unreadableShell = { ...shell, id: 'unreadable-result', seq: 4, localId: 'unreadable-local', content: await envelope({
+        type: 'tool-result', callId: 'unreadable-tool', output: { exitCode: 0 },
+    }, { happierToolOutputV1: createSessionToolOutputBindingV1(sessionId, 'unreadable-local', unreadablePart) }),
+    toolOutputPart: unreadablePart };
+    const path = `/v1/sessions/${sessionId}/messages`;
+    const queries: string[] = [];
+    homes.answer(scope.serverId, path, { select: (_input, request) => {
+        const { search } = new URL(request.url);
+        queries.push(search);
+        const seq = new URLSearchParams(search).get('messageSeq');
+        if (seq === '1') return { body: { selectedMessageSeq: 1, messages: [call] } };
+        if (seq === '2') return { body: { selectedMessageSeq: 2, messages: [{ ...shell, toolOutputPart: part }] } };
+        if (seq === null && new URLSearchParams(search).get('includeToolOutput') === 'true') return { body: {
+            hasMore: false, messages: [unreadableShell, unreadableCall, { ...shell, toolOutputPart: part }, call],
+        } };
+        return { status: 404 };
+    } });
+    await keepKeys();
+    const exported = await exportSessionTranscript({ scope, sessionId, seqs: [1, 2], format: 'json' });
+    expect(JSON.parse(exported!.text)).toMatchObject([
+        { tool: { result: { exitCode: 0, stdout: 'selected stdout', stderr: 'selected stderr' } } },
+    ]);
+    const whole = await exportSessionTranscript({ scope, sessionId, format: 'json' });
+    expect(JSON.parse(whole!.text)).toMatchObject([
+        { tool: { result: { exitCode: 0, stdout: 'selected stdout', stderr: 'selected stderr' } } },
+        { tool: { result: { exitCode: 0 }, outputAvailability: { status: 'unreadable' } } },
+    ]);
+    expect(queries.map(query => Object.fromEntries(new URLSearchParams(query)))).toEqual([
+        { scope: 'all', messageSeq: '1', includeToolOutput: 'true' },
+        { scope: 'all', messageSeq: '2', includeToolOutput: 'true' },
+        { scope: 'all', includeToolOutput: 'true' },
+    ]);
+});

@@ -28,7 +28,7 @@ export type SessionToolOutputReadTarget = Readonly<{
     signal: AbortSignal;
 }>;
 
-function openPlainToolOutput(sessionId: string, row: SessionMessageV1, shell: unknown): SessionToolOutputOpenResult {
+export function openPlainToolOutput(sessionId: string, row: SessionMessageV1, shell: unknown): SessionToolOutputOpenResult {
     const binding = readSessionToolOutputBindingV1(shell);
     const availability = row.toolOutputAvailability;
     const part = row.toolOutputPart;
@@ -57,7 +57,7 @@ function restoreResult(
     return { ...restored, content: blocks };
 }
 
-function readResult(shell: unknown, opened: SessionToolOutputOpenResult, toolUseId: string): SessionToolOutputRead {
+export function readSessionToolOutputResult(shell: unknown, opened: SessionToolOutputOpenResult, toolUseId: string): SessionToolOutputRead {
     if (opened.status === 'unavailable' || opened.status === 'corrupt') return { status: opened.status };
     const record = isRecord(shell) && shell.role === 'agent' && isRecord(shell.content) && shell.content.type === 'acp'
         ? shell.content.data
@@ -97,14 +97,14 @@ export async function readSessionToolOutput(
                 page.nextBeforeSeq != null || page.nextAfterSeq != null) return unavailable;
             if (session.encryptionMode === 'plain') {
                 if (row.content.t !== 'plain') return { status: 'corrupt' };
-                return readResult(row.content.v, openPlainToolOutput(sessionId, row, row.content.v), toolUseId);
+                return readSessionToolOutputResult(row.content.v, openPlainToolOutput(sessionId, row, row.content.v), toolUseId);
             }
             const { encryption: accountEncryption, targetServerId } = authority.context;
             const encryption = resolveSessionContentReader(accountEncryption, targetServerId)?.getSessionEncryption(sessionId);
             if (!encryption) return unavailable;
             const opened = await encryption.decryptMessage(row, { toolOutput: true, signal: guard.signal });
             guard.check();
-            return opened ? readResult(opened.content, opened.toolOutput, toolUseId) : unavailable;
+            return opened ? readSessionToolOutputResult(opened.content, opened.toolOutput, toolUseId) : unavailable;
         }));
     } catch {
         return unavailable;

@@ -575,8 +575,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 roles: z.optional(z.string()),
                 projection: z.optional(z.enum(["externalShareableV1", "turns", "activity"])),
             }).check(z.superRefine((value, ctx) => {
-                if (value.includeToolOutput === "true" && value.messageId === undefined) {
-                    ctx.addIssue({ code: "custom", message: "Tool output requires exact message selection" });
+                if (value.includeToolOutput === "true" && value.projection !== undefined) {
+                    ctx.addIssue({ code: "custom", message: "Tool output cannot be combined with a projection" });
                 }
                 if (value.messageId !== undefined && value.messageSeq !== undefined) {
                     ctx.addIssue({ code: "custom", message: "Select a message by ID or sequence" });

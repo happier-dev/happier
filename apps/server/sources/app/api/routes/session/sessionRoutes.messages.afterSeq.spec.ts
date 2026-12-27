@@ -282,16 +282,20 @@ describe("sessionRoutes v1 messages pagination", () => {
         } finally { await app.close(); }
     });
 
-    it("serves detached bytes only on an admitted exact-message read", async () => {
-        const part = { t: "plain", v: { v: 1, fields: { stdout: "fixture" }, textBlocks: [] } };
-        const row = { id: "detached-result", seq: 1, localId: "result", sidechainId: null, messageRole: "agent",
-            content: { t: "plain", v: { role: "agent" } }, toolOutputExpiredAfterDays: null,
-            createdAt: new Date(1), updatedAt: new Date(1) };
+    it("loads the detached parts for one admitted history page in one query", async () => {
+        const partFor = (id: string) => ({ t: "plain", v: { v: 1, fields: { stdout: id }, textBlocks: [] } });
+        const rows = ["first", "expired", "second", "lookahead"].map((id, i) => ({
+            id, seq: 4 - i, localId: id, sidechainId: null, messageRole: "agent",
+            content: { t: "plain", v: { role: "agent" } }, toolOutputExpiredAfterDays: id === "expired" ? 30 : null,
+            createdAt: new Date(i), updatedAt: new Date(i),
+        }));
         sessionMessageFindMany.mockImplementation(async (query: Prisma.SessionMessageFindManyArgs) => {
-            if (query.select?.toolOutputBytes) {
-                return [{ id: row.id, toolOutputBytes: new TextEncoder().encode(JSON.stringify(part.v)) }];
+            if (query.where?.toolOutputBytes) {
+                const selector = query.where.id;
+                const ids = typeof selector === "string" ? [selector] : Array.isArray(selector?.in) ? selector.in : [];
+                return ids.map(id => ({ id, toolOutputBytes: new TextEncoder().encode(JSON.stringify(partFor(id).v)) }));
             }
-            return [row];
+            return rows.filter(row => typeof query.where?.seq !== "number" || row.seq === query.where.seq);
         });
         const app = createAuthenticatedTestApp();
         registerSessionMessageRoutes(app);
@@ -301,11 +305,29 @@ describe("sessionRoutes v1 messages pagination", () => {
             const page = await app.inject({ method: "GET", url, headers });
             expect(page.json().messages[0]).not.toHaveProperty("toolOutputPart");
             expect(sessionMessageFindMany.mock.calls.some(([q]) => q.select?.toolOutputBytes)).toBe(false);
-            const broad = await app.inject({ method: "GET", url: url + "?includeToolOutput=true", headers });
-            expect(broad.statusCode).toBe(400);
-            const exact = await app.inject({ method: "GET", url: url + "?messageId=detached-result&includeToolOutput=true", headers });
+            sessionMessageFindMany.mockClear();
+            const broad = await app.inject({ method: "GET", url: url + "?limit=3&includeToolOutput=true", headers });
+            expect(broad.statusCode).toBe(200);
+            expect(broad.json()).toMatchObject({ hasMore: true, nextBeforeSeq: 2, messages: [
+                { id: "first", toolOutputPart: partFor("first"), toolOutputAvailability: { status: "available" } },
+                { id: "expired", toolOutputAvailability: { status: "expired", days: 30 } },
+                { id: "second", toolOutputPart: partFor("second"), toolOutputAvailability: { status: "available" } },
+            ] });
+            expect(broad.json().messages[1]).not.toHaveProperty("toolOutputPart");
+            const outputQueries = sessionMessageFindMany.mock.calls.map(([q]) => q).filter(q => q.where?.toolOutputBytes);
+            expect(outputQueries).toMatchObject([{
+                where: { sessionId: "s1", id: { in: ["first", "second"] }, toolOutputExpiredAfterDays: null },
+                select: { id: true, toolOutputBytes: true },
+            }]);
+            const exact = await app.inject({ method: "GET", url: url + "?messageSeq=4&includeToolOutput=true", headers });
             expect(exact.statusCode).toBe(200);
-            expect(exact.json().messages[0]).toMatchObject({ id: row.id, toolOutputPart: part });
+            expect(exact.json()).toMatchObject({ selectedMessageSeq: 4, messages: [
+                { id: "first", toolOutputPart: partFor("first") },
+            ] });
+            for (const projection of ["turns", "activity", "externalShareableV1"]) {
+                const projected = await app.inject({ method: "GET", url: url + "?projection=" + projection + "&includeToolOutput=true", headers });
+                expect(projected.statusCode).toBe(400);
+            }
         } finally { await app.close(); }
     });
 

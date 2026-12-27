@@ -59,6 +59,7 @@ function withTranscriptExport<T>(options: ExportOptions, work: (read: {
                 return await readTranscriptForExport({
                     sessionId, seqs, format: options.format, includeSubagents: options.includeSubagents, encryptionMode: session.encryptionMode,
                     request, getSessionEncryption: (id) => reader?.getSessionEncryption(id) ?? null, shouldContinue: isCurrent,
+                    signal: guard.signal,
                 });
             };
             async function* accountSessions(retrySessionIds?: readonly string[]): AsyncGenerator<TranscriptArchiveSession> {

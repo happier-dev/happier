@@ -115,6 +115,7 @@ export function isAdmittedSessionListPreviewRequest(input: Readonly<{
         && query.sidechainId === undefined
         && query.messageId === undefined
         && query.messageSeq === undefined
+        && query.includeToolOutput === undefined
         && query.beforeSeq === undefined
         && query.afterSeq === undefined
         && query.role === undefined
@@ -471,8 +472,8 @@ export function projectSessionMessagePage(input: Readonly<{
     publicationBlocked?: boolean;
     externalShareableSnapshot?: z.infer<typeof ExternalShareableTranscriptSnapshotV1Schema>;
     activity?: SessionMessagePageActivityV1;
-    availableToolOutputIds?: ReadonlySet<string>;
-    exactToolOutput?: Readonly<{ id: string; part: StrictSessionStoredMessageContentEnvelope }>;
+    availableToolOutputIds?: Pick<ReadonlySet<string>, "has">;
+    toolOutputParts?: ReadonlyMap<string, StrictSessionStoredMessageContentEnvelope | undefined>;
     reactionFactsByTarget?: ReadonlyMap<string, readonly ReactionFactV1[]>;
     pendingOwnsTranscriptLocalIds?: ReadonlySet<string>;
     turnProjectionNextBeforeSeq: number | null;
@@ -483,7 +484,7 @@ export function projectSessionMessagePage(input: Readonly<{
     afterSeq?: number;
     selectedMessageSeq?: number;
 }>): SessionMessagePageResponse {
-    const { sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, activity, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, pendingOwnsTranscriptLocalIds, turnProjectionNextBeforeSeq, pageAccountActors, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq } = input;
+    const { sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, activity, availableToolOutputIds, toolOutputParts, reactionFactsByTarget, pendingOwnsTranscriptLocalIds, turnProjectionNextBeforeSeq, pageAccountActors, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq } = input;
     const parsedResultContents: SessionStoredMessageContent[] = new Array(resultMessages.length);
     for (let i = 0; i < resultMessages.length; i += 1) {
         const parsedContent = parseStoredSessionMessageContentFast(resultMessages[i]!.content);
@@ -536,9 +537,8 @@ export function projectSessionMessagePage(input: Readonly<{
             } else if (availableToolOutputIds?.has(v.id)) {
                 entry.toolOutputAvailability = { status: "available" as const };
             }
-        }
-        if (exactToolOutput?.id === v.id) {
-            entry.toolOutputPart = exactToolOutput.part;
+            const part = toolOutputParts?.get(v.id);
+            if (part !== undefined) entry.toolOutputPart = part;
         }
         if (!sessionListPreviewProjection && v.deliveryResolution != null) {
             const deliveryResolution = readStoredSessionMessageDeliveryResolutionV1(v.deliveryResolution);

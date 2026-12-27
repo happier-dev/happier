@@ -20,10 +20,14 @@ it('rejects invalid row identities and cursors at the shared wire owner', () => 
   expect(SessionMessagesPageV1Schema.safeParse({ messages: [{ ...row, createdAt: Infinity }] }).success).toBe(false);
 });
 
-it('only requests detached output on the exact-message selector', () => {
+it('requests detached output for unprojected pages and both exact selectors', () => {
   const input = { sessionId: 's1', scope: 'all', includeToolOutput: true } as const;
-  expect(() => buildSessionMessagesPath(input)).toThrow();
-  const exact = new URL(buildSessionMessagesPath({ ...input, messageId: 'm1' }), 'https://home.test');
-  expect(exact.searchParams.get('messageId')).toBe('m1');
-  expect(exact.searchParams.get('includeToolOutput')).toBe('true');
+  for (const selection of [{ beforeSeq: 3 }, { messageSeq: 2 }, { messageId: 'm1' }]) {
+    const url = new URL(buildSessionMessagesPath({ ...input, ...selection }), 'https://home.test');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      scope: 'all', includeToolOutput: 'true',
+      ...Object.fromEntries(Object.entries(selection).map(([name, value]) => [name, String(value)])),
+    });
+  }
+  expect(() => buildSessionMessagesPath({ ...input, projection: 'externalShareableV1' })).toThrow();
 });

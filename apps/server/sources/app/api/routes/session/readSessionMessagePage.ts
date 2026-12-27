@@ -220,7 +220,7 @@ export async function readSessionMessagePage(input: Readonly<{
     if (admittedAccessDecision?.status === 'allowed') {
         await ensureSessionTurnTranscriptAnchorProjection(sessionId);
     }
-    // On PostgreSQL, an ordinary transcript page (no turn/external/activity/exactToolOutput
+    // On PostgreSQL, an ordinary transcript page (no turn/external/activity/detached-output
     // projection, no runtime principal, no cross-session disclosure check) captures Session
     // access, publication ceiling, SessionMessage rows (+ inline hasToolOutput), and author
     // display profiles in ONE atomic MVCC CTE with 0 interactive TXs and 0 pool pinning.
@@ -426,7 +426,6 @@ export async function readSessionMessagePage(input: Readonly<{
                     activity: undefined,
                     pendingOwnsTranscriptLocalIds: undefined,
                     availableToolOutputIds,
-                    exactToolOutput: undefined,
                     reactionFactsByTarget,
                     sessionListPreviewProjection,
                     externalShareableProjection: false,
@@ -761,26 +760,39 @@ export async function readSessionMessagePage(input: Readonly<{
                 ...(referencedUserRows.length > 0 ? { referencedUserRows } : {}),
             });
         }
-        const exactRow = query?.includeToolOutput === "true" && !externalShareableProjection && !sessionListPreviewProjection
-            ? messages.find(row => row.id === query.messageId && row.toolOutputExpiredAfterDays === null)
+        const outputRows = query?.includeToolOutput === "true" && query.projection === undefined && !sessionListPreviewProjection
+            ? new Map(messages.filter(row => row.localId !== null && row.toolOutputExpiredAfterDays === null)
+                .map(row => [row.id, row.content.t] as const))
             : undefined;
-        const exactOutput = exactRow ? (await tx.sessionMessage.findMany({
-            where: { sessionId, id: exactRow.id, toolOutputExpiredAfterDays: null, toolOutputBytes: { not: null } },
-            select: { id: true, toolOutputBytes: true },
-        })).find(row => row.id === exactRow.id) : undefined;
+        const toolOutputParts = outputRows && new Map<string, ReturnType<typeof decodeSessionMessageToolOutput> | undefined>();
+        if (outputRows?.size && toolOutputParts) {
+            // The unprojected page's row limit fits the portable DB binding budget.
+            const found = await tx.sessionMessage.findMany({
+                where: { sessionId, id: { in: [...outputRows.keys()] }, toolOutputExpiredAfterDays: null, toolOutputBytes: { not: null } },
+                select: { id: true, toolOutputBytes: true },
+            });
+            for (const { id, toolOutputBytes } of found) {
+                const mode = outputRows.get(id);
+                if (mode === undefined || toolOutputBytes === null) continue;
+                try {
+                    toolOutputParts.set(id, decodeSessionMessageToolOutput(toolOutputBytes, mode));
+                } catch (error) {
+                    if (mode !== "plain" || !(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+                    // Keep the availability fact so the reader can mark the unreadable part.
+                    toolOutputParts.set(id, undefined);
+                }
+            }
+        }
         return {
             messages,
             hasMore,
             reactionFactsByTarget: externalShareableProjection || sessionListPreviewProjection
                 ? undefined : await readMessageReactionsForTargetsInTx(tx, 'session_message', messages.map(message => message.id)),
-            exactToolOutput: exactOutput?.toolOutputBytes && exactRow ? {
-                id: exactRow.id,
-                part: decodeSessionMessageToolOutput(exactOutput.toolOutputBytes, exactRow.content.t),
-            } : undefined,
+            toolOutputParts,
             activity: activitySnapshot?.activity,
             availableToolOutputIds: externalShareableProjection || sessionListPreviewProjection
                 ? undefined
-                : inlineAvailableToolOutputIds ?? await findAvailableSessionToolOutputs(tx, messages),
+                : toolOutputParts ?? inlineAvailableToolOutputIds ?? await findAvailableSessionToolOutputs(tx, messages),
             pendingOwnsTranscriptLocalIds: activitySnapshot?.pendingOwnsTranscriptLocalIds,
             publicationBlocked: externalShareableProjection
                 && isSessionTranscriptPublicationBlocked(publication),
@@ -798,7 +810,7 @@ export async function readSessionMessagePage(input: Readonly<{
         };
     };
     const { messages: resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, accessDecision,
-        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget,
+        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, toolOutputParts, reactionFactsByTarget,
     } = await captureReadSnapshot(readPageInTx);
     if (accessDecision.status === "authentication_required") {
         return { status: 403, body: { error: "team_authentication_required" } };
@@ -813,7 +825,7 @@ export async function readSessionMessagePage(input: Readonly<{
         return { status: 404, body: { error: SESSION_MESSAGE_NOT_FOUND_ERROR } };
     }
     const page = projectSessionMessagePage({ sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
-        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq: messageSeq });
+        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, toolOutputParts, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq: messageSeq });
     if (!externalShareableProjection || page.status !== 200 || isExternalShareableTranscriptWirePayloadWithinLimitV1(page.body)) return page;
     // Its reader refuses a page this large, so read a shorter one, with that page's own witnesses and cursor.
     return resultMessages.length > 1

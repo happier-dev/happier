@@ -27,10 +27,10 @@ describe('readTranscriptForExport', () => {
             request: async path => {
                 const { search } = new URL(path, 'https://home.example');
                 requested.push(search);
-                if (search === '?scope=all&messageSeq=7') {
+                if (search === '?scope=all&includeToolOutput=true&messageSeq=7') {
                     return Response.json({ selectedMessageSeq: 7, messages: [row(7, 'selected')] });
                 }
-                if (search === '?scope=all&messageSeq=23') {
+                if (search === '?scope=all&includeToolOutput=true&messageSeq=23') {
                     return Response.json({ error: 'session_message_not_found' }, { status: 404 });
                 }
                 return Response.json({
@@ -39,7 +39,7 @@ describe('readTranscriptForExport', () => {
                 });
             },
         });
-        expect(requested).toEqual(['?scope=all&messageSeq=7', '?scope=all&messageSeq=23']);
+        expect(requested).toEqual(['?scope=all&includeToolOutput=true&messageSeq=7', '?scope=all&includeToolOutput=true&messageSeq=23']);
         expect(JSON.parse(json.text)).toEqual([expect.objectContaining({ seq: 7, text: 'selected' })]);
     });
 
@@ -69,7 +69,7 @@ describe('readTranscriptForExport', () => {
                 });
             },
         });
-        expect(requested).toEqual(['?scope=all&messageSeq=3']);
+        expect(requested).toEqual(['?scope=all&includeToolOutput=true&messageSeq=3']);
         expect(JSON.parse(json.text)).toEqual([expect.objectContaining({ seq: 3, text: 'promoted answer' })]);
     });
 
@@ -115,11 +115,11 @@ describe('readTranscriptForExport', () => {
             request: async path => {
                 const { search } = new URL(path, 'https://home.example');
                 requested.push(search);
-                if (search !== '?scope=all&messageSeq=1') return new Response(null, { status: 409 });
+                if (search !== '?scope=all&includeToolOutput=true&messageSeq=1') return new Response(null, { status: 409 });
                 return Response.json({ selectedMessageSeq: 1, messages: [marker] });
             },
         }).catch(error => ({ error: String(error) }));
-        expect(requested).toEqual(['?scope=all&messageSeq=1']);
+        expect(requested).toEqual(['?scope=all&includeToolOutput=true&messageSeq=1']);
         expect(projection).not.toHaveProperty('historicalToolFallbackUsed');
         expect(projection).not.toHaveProperty('selectedToolContextIncomplete');
         expect(projection).toHaveProperty('text');
@@ -223,7 +223,25 @@ describe('readTranscriptForExport', () => {
                 return Response.json({ messages: [row(100, 'unrelated'), row(7, 'selected')], hasMore: true });
             },
         })).rejects.toThrow('This Home cannot read exact transcript selections');
-        expect(paths).toEqual(['/v1/sessions/session/messages?scope=all&messageSeq=7']);
+        expect(paths).toEqual(['/v1/sessions/session/messages?scope=all&includeToolOutput=true&messageSeq=7']);
+    });
+
+    it('fails the transcript when an older page is rate limited', async () => {
+        const requested: string[] = [];
+        await expect(readTranscriptForExport({
+            sessionId: 'session', format: 'json', encryptionMode: 'plain',
+            getSessionEncryption: () => null,
+            request: async path => {
+                const { search } = new URL(path, 'https://home.example');
+                requested.push(search);
+                if (requested.length === 1) return Response.json({ messages: [row(3, 'newest')], nextBeforeSeq: 3, hasMore: true });
+                return new Response(null, { status: 429 });
+            },
+        })).rejects.toThrow('Could not read transcript (HTTP 429)');
+        expect(requested).toEqual([
+            '?scope=all&includeToolOutput=true',
+            '?scope=all&includeToolOutput=true&beforeSeq=3',
+        ]);
     });
 
     it('reports an incomplete plaintext Tool projection without paging unrelated history', async () => {
@@ -242,7 +260,7 @@ describe('readTranscriptForExport', () => {
                 return Response.json({ selectedMessageSeq: 7, messages: [toolCall] });
             },
         });
-        expect(requested).toEqual(['?scope=all&messageSeq=7']);
+        expect(requested).toEqual(['?scope=all&includeToolOutput=true&messageSeq=7']);
         expect(selection).toMatchObject({ selectedToolContextIncomplete: true });
         expect(selection.historicalToolFallbackUsed).toBeUndefined();
         expect(JSON.parse(selection.text)).toMatchObject([{ seq: 7, role: 'tool', tool: { name: 'Read' } }]);

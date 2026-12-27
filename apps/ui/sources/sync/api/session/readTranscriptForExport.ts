@@ -6,7 +6,9 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { isSideQuestionTranscriptCallId } from '@happier-dev/protocol/execution/runs/index';
 import { serializeTranscript, type TranscriptExportFormat } from './serializeTranscript';
+import { openPlainToolOutput, readSessionToolOutputResult } from './sessionToolOutput';
 import { runSessionMessagesPagePipeline, type SessionMessagesEncryption } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
+import type { SessionToolOutputOpenResult } from '@/sync/encryption/sessionEncryption';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -20,6 +22,7 @@ export type HostedTranscriptExport = Readonly<{
     encryptionMode: 'plain' | 'e2ee';
     request: (path: string) => Promise<Response>;
     getSessionEncryption: (sessionId: string) => SessionMessagesEncryption | null;
+    signal?: AbortSignal;
     shouldContinue?: () => boolean;
     /** Off leaves every subagent transcript out: nested ones and standalone sidechains alike. */
     includeSubagents?: boolean;
@@ -73,6 +76,7 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
         return response;
     };
     const readPage = async (requestPath: string, beforeSeq?: number, prefetchedPage?: SessionMessagesPageV1) => {
+        const openedParts = new Map<string, { shell: unknown; output: SessionToolOutputOpenResult }>();
         const result = await runSessionMessagesPagePipeline({
             sessionId: params.sessionId,
             sessionEncryptionMode: params.encryptionMode,
@@ -82,7 +86,11 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
             // The whole page at once: opening a Session from before a new recovery key costs one history read per batch.
             messageDecryptBatchSize: Number.MAX_SAFE_INTEGER,
             lifecyclePolicy: 'suppress',
+            signal: params.signal,
             getSessionEncryption: params.getSessionEncryption,
+            onOpenedToolOutput: (row, shell, output) => {
+                openedParts.set(row.id, { shell, output });
+            },
             sessionReceivedMessages,
             request: async path => {
                 const response = await request(path);
@@ -95,6 +103,26 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
             log,
         });
         if (result.skippedSuperseded || result.skippedMissingSession) throw new Error('Transcript export canceled');
+        assertCurrent();
+        const plainRows = params.encryptionMode === 'plain' ? new Map(result.page.messages.map(row => [row.id, row])) : null;
+        for (const observation of result.normalizedMessages) {
+            if (observation.role !== 'agent' || (params.includeSubagents === false && observation.isSidechain)) continue;
+            const block = observation.content[0];
+            if (block?.type !== 'tool-result') continue;
+            const row = plainRows?.get(observation.id);
+            const opened = row?.content.t === 'plain'
+                ? { shell: row.content.v, output: openPlainToolOutput(params.sessionId, row, row.content.v) }
+                : openedParts.get(observation.id);
+            if (!opened || opened.output.status === 'inline') continue;
+            const output = readSessionToolOutputResult(opened.shell, opened.output, block.tool_use_id);
+            if (output.status === 'available') {
+                block.content = output.result;
+                delete observation.toolOutputAvailability;
+            } else if (output.status !== 'expired' && !observation.toolOutputAvailability) {
+                // A bound shell can survive the loss of its detached part.
+                observation.toolOutputAvailability = { status: 'available' };
+            }
+        }
         return result;
     };
 
@@ -103,7 +131,7 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
         const pages: NormalizedMessage[][] = [];
         let beforeSeq: number | undefined;
         for (;;) {
-            const path = buildSessionMessagesPath({ sessionId: params.sessionId, scope: 'all', beforeSeq });
+            const path = buildSessionMessagesPath({ sessionId: params.sessionId, scope: 'all', beforeSeq, includeToolOutput: true });
             const { page, normalizedMessages } = await readPage(path, beforeSeq);
             pages.push([...normalizedMessages]);
             if (!page.hasMore) {
@@ -126,7 +154,7 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
     if (wanted) {
         observations = [];
         for (const messageSeq of new Set(params.seqs)) {
-            const path = buildSessionMessagesPath({ sessionId: params.sessionId, scope: 'all', messageSeq });
+            const path = buildSessionMessagesPath({ sessionId: params.sessionId, scope: 'all', messageSeq, includeToolOutput: true });
             const response = await request(path);
             if (!response.ok) {
                 if (response.status === 404 && SessionMessageSelectionAbsentV1Schema.safeParse(await response.json().catch(() => null)).success) continue;
@@ -177,6 +205,8 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
                 ? []
                 : projectSidechainMessages(state, sidechainId))
         : [];
+    const serialize = (selected: readonly Message[], includeSubagents: boolean) =>
+        serializeTranscript(selected, params.format, { includeSubagents, requestedToolOutput: true });
     if (wanted) {
         const selected = new Map<string, Message>();
         const visit = (message: Message) => {
@@ -185,17 +215,17 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
         };
         [...messages, ...sidechainMessages].forEach(visit);
         return {
-            text: serializeTranscript([...selected.values()], params.format, { includeSubagents: false }),
+            text: serialize([...selected.values()], false),
             ...(historicalToolFallbackUsed ? { historicalToolFallbackUsed } : {}),
             ...(readUnpairedSelectedTools(observations, wanted, includeSubagents).length > 0
                 ? { selectedToolContextIncomplete: true } : {}),
         };
     }
-    if (!includeSubagents) return { text: serializeTranscript(messages, params.format, { includeSubagents: false }) };
+    if (!includeSubagents) return { text: serialize(messages, false) };
     const nestedIds = new Set<string>();
     for (const message of messages) collectNestedMessageIds(message, nestedIds);
     for (const message of sidechainMessages) {
         if (!nestedIds.has(message.id)) collectNestedMessageIds(message, nestedIds);
     }
-    return { text: serializeTranscript([...messages, ...sidechainMessages.filter(message => !nestedIds.has(message.id))], params.format) };
+    return { text: serialize([...messages, ...sidechainMessages.filter(message => !nestedIds.has(message.id))], true) };
 }

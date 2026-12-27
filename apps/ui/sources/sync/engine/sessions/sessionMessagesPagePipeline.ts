@@ -2,6 +2,7 @@ import type { SessionMessageV1, SessionMessagesPageV1} from '@happier-dev/protoc
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import type { DecryptOptions } from '@/sync/encryption/encryptor';
+import type { OnOpenedToolOutput } from '@/sync/encryption/sessionEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
 import { publishSessionMessagePageReactions, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
@@ -33,7 +34,7 @@ import {
 } from "@happier-dev/session-core/transcript";
 
 export type SessionMessagesEncryption = {
-    decryptMessages: (messages: SessionMessageV1[], options?: DecryptOptions) => Promise<Array<DecryptedSessionMessage | null>>;
+    decryptMessages: (messages: SessionMessageV1[], options?: DecryptOptions, onOpenedToolOutput?: OnOpenedToolOutput) => Promise<Array<DecryptedSessionMessage | null>>;
 };
 
 export type SessionMessagesEncryptionMode = 'e2ee' | 'plain';
@@ -58,6 +59,7 @@ export type SessionMessagesPageOptions = MessageDecryptBatchOptions & {
     reactionLifetime?: ServerAccountScopeLifetime | null;
     isHistoricalSessionDemandCurrent?: () => boolean;
     signal?: AbortSignal;
+    onOpenedToolOutput?: OnOpenedToolOutput;
     applyMessageMetadata?: (sessionId: string, updates: readonly TranscriptMessageMetadataUpdate[]) => void;
     isCurrent?: () => boolean;
     sessionEncryptionMode?: SessionMessagesEncryptionMode;
@@ -292,7 +294,7 @@ async function decryptMessagesInBatchesWithTelemetry(
     direction: MessagePageDirection,
     encryption: SessionMessagesEncryption,
     messages: SessionMessageV1[],
-    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal'>,
+    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal' | 'onOpenedToolOutput'>,
 ): Promise<Array<DecryptedSessionMessage | null>> {
     const batchSize = resolveMessageDecryptBatchSize(direction, options);
     return syncPerformanceTelemetry.measureAsync(
@@ -338,7 +340,7 @@ function measureMessageNormalization<T>(
 async function decryptMessagesInBatches(
     encryption: SessionMessagesEncryption,
     messages: SessionMessageV1[],
-    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal'>,
+    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal' | 'onOpenedToolOutput'>,
     batchSize: number,
 ): Promise<Array<DecryptedSessionMessage | null>> {
     if (messages.length === 0 || options.isCurrent?.() === false) return [];
@@ -347,9 +349,10 @@ async function decryptMessagesInBatches(
         onAuthenticationFailure: (index) => options.onAuthenticationFailure?.(start + index),
         ...(options.isHistoricalSessionDemandCurrent?.() ? { historicalSessionDemand: true, signal: options.signal } : {}),
     });
-    if (batchSize >= messages.length) {
-        return encryption.decryptMessages(messages, readOptions(0));
-    }
+    const readBatch = (batch: SessionMessageV1[], start: number) => options.onOpenedToolOutput
+        ? encryption.decryptMessages(batch, readOptions(start), options.onOpenedToolOutput)
+        : encryption.decryptMessages(batch, readOptions(start));
+    if (batchSize >= messages.length) return readBatch(messages, 0);
 
     const yieldDelayMs = normalizeNonNegativeInteger(options.messageDecryptYieldDelayMs, 0);
     const yieldBetweenBatches = options.yieldToMessageDecryptBatch ?? yieldToMessageDecryptBatch;
@@ -362,7 +365,7 @@ async function decryptMessagesInBatches(
         }
         if (options.isCurrent?.() === false) break;
         const batch = messages.slice(start, start + batchSize);
-        decryptedMessages.push(...await encryption.decryptMessages(batch, readOptions(start)));
+        decryptedMessages.push(...await readBatch(batch, start));
     }
 
     return decryptedMessages;
