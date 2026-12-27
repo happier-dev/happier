@@ -1000,9 +1000,18 @@ describe('core e2e: configured native-Agent external-session sources', () => {
         machineKeys: [auth.accountMachineKey],
       }) as { externalSessionOperationV1?: { progress?: { status?: string } } })
         .externalSessionOperationV1?.progress;
-      return (progress as { status?: string } | undefined)?.status === 'completed';
-    }, { timeoutMs: 120_000, context: 'Pi exact-file takeover completes' });
-    expect(progress).toMatchObject({ operationId, status: 'completed', phase: 'finalizing', currentStorageState: 'hosted' });
+      const status = (progress as { status?: string } | undefined)?.status;
+      return status !== undefined && status !== 'running';
+    }, { timeoutMs: 120_000, intervalMs: 1_000, context: 'Pi exact-file takeover settles' }).catch(async (error: unknown) => {
+      const capture = await readFakePiCapture(fakePiCapturePath);
+      throw new Error(
+        `Pi takeover did not settle. Last progress: ${JSON.stringify(progress)}. Pi launch observed: ${capture !== null}.`,
+        { cause: error },
+      );
+    });
+    expect(progress, JSON.stringify(progress)).toMatchObject({
+      operationId, status: 'completed', phase: 'finalizing', currentStorageState: 'hosted',
+    });
 
     await waitFor(async () => {
       const capture = await readFakePiCapture(fakePiCapturePath);

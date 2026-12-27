@@ -11,12 +11,13 @@ import type { ExternalSessionTakeoverAdmissionActionExecutor } from './takeoverA
 import type { ExternalSessionTranscriptPage } from '@/session/external/providerOps';
 
 import {
+  ExternalSessionOperationProgressProjectionAcknowledgementError,
   ExternalSessionOperationRecordReadError,
   ExternalSessionOperationRecordAdmissionError,
   projectExternalSessionTakeoverIdempotencyIntent,
   captureExternalSessionOperationAccountAdmission,
   resolveExternalSessionOperationStartAdmission,
-  readExternalSessionOperationRecord,
+  readExternalSessionOperationStoredEntry,
   type ExternalSessionOperationAccountScope,
   type ExternalSessionOperationPriorTerminalReceiptEvidence,
   writeExternalSessionOperationRecord,
@@ -166,6 +167,8 @@ export type ExternalSessionPluginTakeoverStartActionExecutor =
   >;
 }>;
 
+class SettledTakeoverReplayError extends Error {}
+
 export function createDefaultExternalSessionTakeoverStartActionExecutor(
   input: Readonly<{
     activeServerDir: string;
@@ -178,25 +181,40 @@ export function createDefaultExternalSessionTakeoverStartActionExecutor(
   return createExternalSessionTakeoverStartActionExecutor({
     ...input,
     convergeProgress: async (record, admission) => {
-      await convergeExternalSessionOperationProgressProjection(
-        input.activeServerDir,
-        record,
-        {
-          ...admission,
-          allowSettledTerminalPredecessorReplacement: true,
-        },
-      );
-      const converged = await readExternalSessionOperationRecord(
+      let acknowledgementFailure: ExternalSessionOperationProgressProjectionAcknowledgementError | undefined;
+      try {
+        await convergeExternalSessionOperationProgressProjection(
+          input.activeServerDir,
+          record,
+          {
+            ...admission,
+            allowSettledTerminalPredecessorReplacement: true,
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof ExternalSessionOperationProgressProjectionAcknowledgementError)
+          || error.reason !== 'operation_not_found') {
+          throw error;
+        }
+        acknowledgementFailure = error;
+      }
+      // Completion can reach the Home before the phase runner compacts the
+      // private record. The receipt is still authoritative for this replay.
+      const converged = await readExternalSessionOperationStoredEntry(
         input.activeServerDir,
         record.operationId,
         admission?.accountScope,
       );
+      if (converged?.kind === 'terminal_receipt') {
+        throw new SettledTakeoverReplayError();
+      }
+      if (acknowledgementFailure) throw acknowledgementFailure;
       if (!converged) {
         throw new Error(
           'external_session_operation_progress_convergence_record_missing',
         );
       }
-      return converged;
+      return converged.record;
     },
     settlePriorTerminalProgressProjection: async (priorTerminalRecords, _incoming, admission) => {
       await settlePriorTerminalExternalSessionOperationProgressProjections(
@@ -281,6 +299,9 @@ export function createDefaultExternalSessionTakeoverStartActionExecutor(
 }
 
 function classifyStartFailure(error: unknown): ExternalSessionOperationActionResponseV1 {
+  if (error instanceof SettledTakeoverReplayError) {
+    return settledTakeoverReplayFailure();
+  }
   if (error instanceof ExternalSessionPersistedTakeoverPreflightError) {
     return failure(error.actionCode, error.message);
   }
@@ -313,6 +334,13 @@ function failure(
   message: string,
 ): Extract<ExternalSessionOperationActionResponseV1, { ok: false }> {
   return { ok: false, error: { code, message } };
+}
+
+function settledTakeoverReplayFailure() {
+  return failure(
+    'invalid_state',
+    'The settled takeover no longer has private recovery state.',
+  );
 }
 
 function emptyCheckpoint(): ExternalSessionOperationRecordV1['checkpoint'] {
@@ -453,10 +481,7 @@ export function createExternalSessionTakeoverStartActionExecutor(
         );
       }
       if (admission.kind === 'terminal_receipt') {
-        return failure(
-          'invalid_state',
-          'The settled takeover no longer has private recovery state.',
-        );
+        return settledTakeoverReplayFailure();
       }
       if (admission.kind === 'existing_record') {
         const existing = admission.record;
@@ -560,10 +585,7 @@ export function createExternalSessionTakeoverStartActionExecutor(
           );
         }
         if (converged.status === 'terminal_receipt') {
-          return failure(
-            'invalid_state',
-            'The settled takeover no longer has private recovery state.',
-          );
+          return settledTakeoverReplayFailure();
         }
         if (converged.status === 'conflict') {
           return failure(

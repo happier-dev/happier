@@ -375,7 +375,8 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       { request },
       180_000,
     );
-    expect(unwrapDataKeyRpcResult(duplicateStart, 'replayed Codex takeover start')).toMatchObject({
+    const replay = unwrapDataKeyRpcResult(duplicateStart, 'replayed Codex takeover start');
+    expect(replay, JSON.stringify(replay)).toMatchObject({
       ok: false,
       error: { code: 'invalid_state' },
     });
