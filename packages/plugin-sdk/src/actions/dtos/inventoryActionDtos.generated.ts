@@ -377,6 +377,15 @@ export type InventoryActionResultById = {
         ok: true;
         row: ActionDtoShape_b317a502fd271eec;
         revision: number;
+        effectiveDefinition: null;
+        compositionUnavailable: {
+            code: string;
+            failureCause?: ActionFailureCauseV1 | undefined;
+        };
+    } | {
+        ok: true;
+        row: ActionDtoShape_b317a502fd271eec;
+        revision: number;
         effectiveDefinition: ActionDtoShape_334a77f75c851be7;
     };
     readonly "projects.sessionDefaults.get": {
