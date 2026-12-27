@@ -219,6 +219,8 @@
   "plugins.database.savedQuery.name": "Name",
   "plugins.database.savedQuery.parameters": "Parameter",
   "plugins.database.savedQuery.defaultsLead": "Diese Standardwerte gelten, wenn ein Lauf den Parameter nicht setzt.",
+  "plugins.database.savedQuery.parameterName": "Name für {placeholder}",
+  "plugins.database.savedQuery.periodHint": "Damit ein Diagramm seinen Zeitraum einsetzt, nenne zwei integer-Parameter from und to und gib jedem einen Wert. Sie erhalten die Unix-Zeit in Millisekunden.",
   "plugins.database.savedQuery.audience": "Wer sie nutzen kann",
   "plugins.database.savedQuery.onlyYou": "Nur du",
   "plugins.database.savedQuery.teamView": "{team}, nur Ansicht",

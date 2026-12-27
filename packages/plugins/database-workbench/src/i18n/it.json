@@ -219,6 +219,8 @@
   "plugins.database.savedQuery.name": "Nome",
   "plugins.database.savedQuery.parameters": "Parametri",
   "plugins.database.savedQuery.defaultsLead": "Questi valori predefiniti si applicano ogni volta che un’esecuzione lascia il parametro non impostato.",
+  "plugins.database.savedQuery.parameterName": "Nome di {placeholder}",
+  "plugins.database.savedQuery.periodHint": "Per far compilare il periodo a un grafico, chiama from e to due parametri integer e assegna un valore a ciascuno. Ricevono l’ora Unix in millisecondi.",
   "plugins.database.savedQuery.audience": "Chi può usarla",
   "plugins.database.savedQuery.onlyYou": "Solo tu",
   "plugins.database.savedQuery.teamView": "{team}, sola visualizzazione",

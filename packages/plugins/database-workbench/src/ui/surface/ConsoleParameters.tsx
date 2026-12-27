@@ -37,6 +37,8 @@ export function ConsoleParameters(
     inputs: readonly ConsoleParameterInput[];
     onChange: (inputs: readonly ConsoleParameterInput[]) => void;
     lead?: string;
+    /** A field after the slot's value (Save query names the parameter there). */
+    renderNameField?: (slot: ConsoleParameterSlot) => React.ReactNode;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -71,7 +73,8 @@ export function ConsoleParameters(
           'Parameters · sent separately from the statement, never pasted into it',
         )}
       />
-      <Stack gap="small">
+      {/* With a name the row can wrap on a phone, so more room keeps one parameter's lines together. */}
+      <Stack gap={props.renderNameField ? 'medium' : 'small'}>
         {props.slots.map((slot) => {
           const input = inputAt(slot);
           const invalid =
@@ -91,10 +94,10 @@ export function ConsoleParameters(
           );
           return (
             <Stack key={slot.index} gap="xsmall">
-              {input.type === 'null' ? type : (
+              {input.type === 'null' && !props.renderNameField ? type : (
                 <Row gap="small" align="center" wrap>
                   {type}
-                  <Stack style={VALUE_FIELD}><TextField
+                  {input.type === 'null' ? null : <Stack style={VALUE_FIELD}><TextField
                     presentation="field"
                     label={translate('plugins.database.console.parameterValue', 'Value of {placeholder}', {
                       placeholder: slot.placeholder,
@@ -104,7 +107,8 @@ export function ConsoleParameters(
                     onChange={(text) => replace(slot, { ...input, text })}
                     autoCorrect={false}
                     autoCapitalize="none"
-                  /></Stack>
+                  /></Stack>}
+                  {props.renderNameField?.(slot)}
                 </Row>
               )}
               {invalid ? (

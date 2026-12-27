@@ -219,6 +219,8 @@
   "plugins.database.savedQuery.name": "Nazwa",
   "plugins.database.savedQuery.parameters": "Parametry",
   "plugins.database.savedQuery.defaultsLead": "Te wartości domyślne obowiązują, gdy uruchomienie pozostawia parametr nieustawiony.",
+  "plugins.database.savedQuery.parameterName": "Nazwa parametru {placeholder}",
+  "plugins.database.savedQuery.periodHint": "Aby wykres sam uzupełniał swój okres, nazwij dwa parametry integer from i to oraz podaj wartość każdego z nich. Otrzymają czas uniksowy w milisekundach.",
   "plugins.database.savedQuery.audience": "Kto może z niego korzystać",
   "plugins.database.savedQuery.onlyYou": "Tylko Ty",
   "plugins.database.savedQuery.teamView": "{team}, tylko podgląd",

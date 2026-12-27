@@ -64,6 +64,14 @@ import { ConsoleParameters } from './ConsoleParameters.js';
 import { SavedQueryViewForm } from './SavedQueryViewForm.js';
 import { workbenchPageDestination } from './openWorkbenchPage.js';
 
+/** Beside the value on a wide page, on its own line under it on a phone. */
+const PARAMETER_NAME_FIELD = { width: 160, maxWidth: '100%' } as const;
+
+/** `:from`, `@from` and `$from` are called `from`; `?`, `?1` and `$1` have no word to take. */
+function defaultParameterName(placeholder: string): string {
+  return placeholder.replace(/^[:@$](?=\D)/u, '');
+}
+
 /** Save and Share are flow sheets over the Console pane: one centred column at the shared dialog width. */
 const FLOW_STYLE = { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, alignSelf: 'center' } as const;
 
@@ -160,6 +168,7 @@ export function SaveQueryFlow(
   );
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [editedDefaults, setEditedDefaults] = React.useState<readonly ConsoleParameterInput[]>();
+  const [editedNames, setEditedNames] = React.useState<Readonly<Record<number, string>>>({});
   const [audience, setAudience] = React.useState(ONLY_YOU);
   const [execution, setExecution] = React.useState<PluginActionExecution>({
     status: 'idle',
@@ -178,6 +187,7 @@ export function SaveQueryFlow(
   const defaults = single ? console.parameterInputs.get('parameters')[0] : undefined;
   const slots = single ? consoleParameterSlots(layout[0]!) : [];
   const shownDefaults: ConsoleParameterInput[] = [];
+  const shownNames: Record<number, string> = {};
   let invalidDefault = false;
   const slotParameters = slots.map((slot, position) => {
     const index = slot.index - 1;
@@ -186,6 +196,9 @@ export function SaveQueryFlow(
     const savedSlot = savedSlots?.[position];
     const previous = savedSlot?.index === slot.index && savedSlot.placeholder === slot.placeholder
       ? saved?.parameters[position] : undefined;
+    const defaultName = defaultParameterName(slot.placeholder);
+    const savedName = previous?.name ?? defaultName;
+    shownNames[index] = editedNames[index] ?? (savedName === defaultName ? '' : savedName);
     const retained = previous?.defaultValue;
     const retainedInput = retained && parameterInput(retained);
     const input = editedDefaults?.[index]
@@ -196,7 +209,7 @@ export function SaveQueryFlow(
       : retainedInput?.type === input.type && retainedInput.text === '' ? retained : undefined;
     invalidDefault ||= hasValue && value === undefined;
     return {
-      name: previous?.name ?? slot.placeholder,
+      name: editedNames[index] === undefined ? savedName : editedNames[index].trim() || defaultName,
       ...(value ? { defaultValue: value } : {}),
     };
   });
@@ -261,7 +274,26 @@ export function SaveQueryFlow(
             slots={slots}
             inputs={shownDefaults}
             onChange={setEditedDefaults}
-            lead={t('plugins.database.savedQuery.defaultsLead', 'These defaults apply whenever a run leaves the parameter unset.')}
+            lead={[
+              t('plugins.database.savedQuery.defaultsLead', 'These defaults apply whenever a run leaves the parameter unset.'),
+              ...(slots.length > 1 ? [t('plugins.database.savedQuery.periodHint',
+                'To let a chart fill in its period, name two integer parameters from and to and give each a value. They receive Unix time in milliseconds.')] : []),
+            ].join('\n')}
+            renderNameField={(slot) => {
+              const index = slot.index - 1;
+              const defaultName = defaultParameterName(slot.placeholder);
+              return (
+                <Stack style={PARAMETER_NAME_FIELD}><TextField
+                  presentation="field"
+                  label={t('plugins.database.savedQuery.parameterName', 'Name of {placeholder}', { placeholder: slot.placeholder })}
+                  placeholder={defaultName === slot.placeholder ? t('plugins.database.savedQuery.name', 'Name') : defaultName}
+                  value={shownNames[index] ?? ''}
+                  onChange={(name) => setEditedNames((names) => ({ ...names, [index]: name }))}
+                  autoCorrect={false}
+                  autoCapitalize="none"
+                /></Stack>
+              );
+            }}
           />
         </Field>
       ) : null}

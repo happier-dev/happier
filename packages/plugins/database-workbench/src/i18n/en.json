@@ -220,6 +220,8 @@
   "plugins.database.savedQuery.name": "Name",
   "plugins.database.savedQuery.parameters": "Parameters",
   "plugins.database.savedQuery.defaultsLead": "These defaults apply whenever a run leaves the parameter unset.",
+  "plugins.database.savedQuery.parameterName": "Name of {placeholder}",
+  "plugins.database.savedQuery.periodHint": "To let a chart fill in its period, name two integer parameters from and to and give each a value. They receive Unix time in milliseconds.",
   "plugins.database.savedQuery.audience": "Who can use it",
   "plugins.database.savedQuery.onlyYou": "Only you",
   "plugins.database.savedQuery.teamView": "{team}, view only",

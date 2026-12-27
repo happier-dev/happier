@@ -219,6 +219,8 @@
   "plugins.database.savedQuery.name": "名前",
   "plugins.database.savedQuery.parameters": "パラメーター",
   "plugins.database.savedQuery.defaultsLead": "実行時にパラメーターが未設定の場合、これらのデフォルト値が適用されます。",
+  "plugins.database.savedQuery.parameterName": "{placeholder} の名前",
+  "plugins.database.savedQuery.periodHint": "グラフの期間を自動で入れるには、2 つの integer パラメーターに from と to という名前を付け、それぞれに値を入力してください。Unix 時間がミリ秒で渡されます。",
   "plugins.database.savedQuery.audience": "使用できる人",
   "plugins.database.savedQuery.onlyYou": "自分のみ",
   "plugins.database.savedQuery.teamView": "{team}（閲覧のみ）",

@@ -219,6 +219,8 @@
   "plugins.database.savedQuery.name": "名稱",
   "plugins.database.savedQuery.parameters": "參數",
   "plugins.database.savedQuery.defaultsLead": "每當執行時未設定參數，就會套用這些預設值。",
+  "plugins.database.savedQuery.parameterName": "{placeholder} 的名稱",
+  "plugins.database.savedQuery.periodHint": "要讓圖表自動填入週期，請將兩個 integer 參數命名為 from 和 to，並各填一個值。它們會收到以毫秒為單位的 Unix 時間。",
   "plugins.database.savedQuery.audience": "誰可以使用",
   "plugins.database.savedQuery.onlyYou": "僅限你",
   "plugins.database.savedQuery.teamView": "{team}，僅供檢視",

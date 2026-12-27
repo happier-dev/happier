@@ -219,6 +219,8 @@
   "plugins.database.savedQuery.name": "名称",
   "plugins.database.savedQuery.parameters": "参数",
   "plugins.database.savedQuery.defaultsLead": "每当运行时未设置参数，就会使用这些默认值。",
+  "plugins.database.savedQuery.parameterName": "{placeholder} 的名称",
+  "plugins.database.savedQuery.periodHint": "要让图表自动填入周期，请将两个 integer 参数命名为 from 和 to，并各填一个值。它们会收到以毫秒为单位的 Unix 时间。",
   "plugins.database.savedQuery.audience": "谁可以使用",
   "plugins.database.savedQuery.onlyYou": "仅你自己",
   "plugins.database.savedQuery.teamView": "{team}，仅可查看",

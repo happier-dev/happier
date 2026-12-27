@@ -728,6 +728,56 @@ describe('saved queries in the Console', () => {
     await expect(runRange(revision)).resolves.toMatchObject(expectedRows('Weekly'));
   });
 
+  it('lets a person name parameters from and to, so a date-range View fills them in, and keeps the names on an edit', async () => {
+    const sql = 'SELECT ?1 AS start_ms, ?2 AS end_ms, ?3 AS label';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const zero = { type: 'integer', text: '0' } as const;
+    await act(async () => instance.console(targetKey).setStatementInputs(0, [zero, zero, { type: 'text', text: 'Monthly' }]));
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Report range'));
+    await act(async () => typeInto('Name of ?1', 'from'));
+    await act(async () => typeInto('Name of ?2', 'to'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const names = () => remote.invoked.filter(call => call.action === 'queries/save')
+      .map(call => (call.input as { parameters: { name: string }[] }).parameters.map(parameter => parameter.name));
+    expect(names()).toEqual([['from', 'to', '?3']]);
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(instance.console(targetKey).saved.get('saved'));
+    const range = { from: Date.UTC(2026, 11, 1), to: Date.UTC(2026, 11, 2) };
+    await expect(remote.invoke(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), {
+      operation: 'statement.run', mode: 'read', range, parameters: [],
+      savedQuery: { ownerAccountId: saved.ownerAccountId, rowId: saved.rowId, revision: saved.revision },
+    })).resolves.toMatchObject({ ok: true, results: [{ rows: [{ cells: [
+      { type: 'integer', value: String(range.from) }, { type: 'integer', value: String(range.to) }, { type: 'text', value: 'Monthly' },
+    ] }] }] });
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    const nameOf = (placeholder: string) => document.querySelector<HTMLInputElement>(`input[aria-label="Name of ${placeholder}"]`)?.value;
+    expect([nameOf('?1'), nameOf('?2'), nameOf('?3')]).toEqual(['from', 'to', '']);
+    await act(async () => typeInto('Name of ?2', ''));
+    await act(async () => control.press('Save query'));
+    await settle();
+    expect(names()[1]).toEqual(['from', '?2', '?3']);
+  });
+
+  it('names a parameter after the word in its SQL placeholder and leaves a numbered one as it is', async () => {
+    const sql = 'SELECT :from AS a, @to AS b, $label AS c, $1 AS d, ?9 AS e';
+    const { page, control, remote } = await mountConsole({ sql });
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Named placeholders'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    expect(remote.invoked.find(call => call.action === 'queries/save')?.input).toMatchObject({
+      sql, parameters: [{ name: 'from' }, { name: 'to' }, { name: 'label' }, { name: '$1' }, { name: '?9' }],
+    });
+  });
+
   it('saves the full statement and its parameter definitions with a fragment selected', async () => {
     const sql = 'SELECT ?1 AS bound, 42 AS selected';
     const { page, control, remote, instance, targetKey } = await mountConsole({ sql });

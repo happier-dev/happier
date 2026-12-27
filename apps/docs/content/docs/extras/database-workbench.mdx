@@ -155,7 +155,9 @@ working. The SQL stays in the Console until you clear it.
 
 To change the defaults for a query you own, open it in the Console and choose
 **More → Edit parameter defaults**. The saved defaults apply when a run leaves
-those parameters unset.
+those parameters unset. To let a chart fill in its period, name two **integer**
+parameters `from` and `to` there and give each a value; they receive Unix time in
+milliseconds.
 
 Open the revision you want to use, then choose **More → Create Data View**.
 To chart the results, choose **Chart**, then **Read columns**. Select a date or timestamp
