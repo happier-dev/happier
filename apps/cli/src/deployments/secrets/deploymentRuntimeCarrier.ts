@@ -54,7 +54,7 @@ export type HostDeploymentRuntimeProjectionV1 = Readonly<{
         }>): Promise<HostRuntimeCarrierFiles>;
         /** Same native --env-file control for the value-free model inventory,
          * before binding selection. No application values enter this file. */
-        emptyEnvironmentFile(): Promise<string>;
+        emptyEnvironmentFile(discoveryPlaceholders?: Readonly<Record<string, string>>): Promise<string>;
         /** Same global file: only a private literal-empty native lookup, never
          * application names/values or a second persisted environment store. */
         emptyValueAlias(occupiedNames: readonly string[]): Promise<string>;
@@ -159,18 +159,23 @@ export function createAttachmentRuntimeCarrierForHost(input: Readonly<{
             return directory;
         })();
     };
-    const allocateEmptyEnvironmentFile = (): Promise<string> => {
+    const allocateLookupFile = (name: string, contents: string | Buffer): Promise<string> => {
         if (disposed) return unavailable();
-        if (!emptyEnvironmentFile) {
-            emptyEnvironmentFile = (async () => {
-                const path = join(await ensureDirectory(), 'empty.env');
-                await createProtectedLocalStateFileExclusive(path, '');
-                if (disposed) return unavailable();
-                return path;
-            })();
-            pendingFiles.push(emptyEnvironmentFile);
-        }
-        return emptyEnvironmentFile;
+        const file = (async () => {
+            const path = join(await ensureDirectory(), name);
+            await createProtectedLocalStateFileExclusive(path, contents);
+            if (disposed) return unavailable();
+            return path;
+        })();
+        pendingFiles.push(file);
+        return file;
+    };
+    const allocateEmptyEnvironmentFile = (discoveryPlaceholders?: Readonly<Record<string, string>>): Promise<string> => {
+        const names = Object.keys(discoveryPlaceholders ?? {});
+        if (!discoveryPlaceholders || !names.length) return emptyEnvironmentFile ??= allocateLookupFile('empty.env', '');
+        const encoded = encodeNativeInterpolationInputs(discoveryPlaceholders, names);
+        retainBytes(encoded);
+        return allocateLookupFile('discovery.env', encoded);
     };
     const allocateFiles = (selectedNames: readonly string[], options?: Readonly<{
         pgBouncerAuthSlots?: readonly HostRuntimePgBouncerAuthSlot[];

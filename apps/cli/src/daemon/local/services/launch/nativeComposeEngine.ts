@@ -56,7 +56,11 @@ export async function prepareNativeComposeNormalizationProfileForHost(input: Nor
     /** Native key discovery receives constants only, never binding values. */
     discoveryLookup?: true;
     platform?: NodeJS.Platform;
-}>): Promise<NormalizationProfile & Readonly<{ addedArguments: readonly string[]; addedComposeArguments: readonly string[] }>> {
+}>): Promise<NormalizationProfile & Readonly<{
+    addedArguments: readonly string[];
+    addedComposeArguments: readonly string[];
+    discoveryPlaceholders: Readonly<Record<string, string>>;
+}>> {
     const platform = input.platform ?? process.platform;
     const canonical = (name: string) => platform === 'win32' ? name.toUpperCase() : name;
     const applicationNames = new Set(input.applicationEnvironmentNames.map(canonical));
@@ -198,15 +202,16 @@ export async function prepareNativeComposeNormalizationProfileForHost(input: Nor
         if (applicationNames.has(key)) continue;
         env[name] = selected;
     }
+    const discoveryPlaceholders: Record<string, string> = Object.create(null);
     if (input.discoveryLookup) {
-        for (const name of input.applicationEnvironmentNames) env[name] = '__HAPPIER_BINDING__';
         const ownedNames = new Set([...Object.values(flags).flatMap(flag => flag.environment ?? []),
             ...Object.values(composeControls).map(control => control.environment)].map(canonical));
-        for (const name of Object.keys(env)) {
-            if (applicationNames.has(canonical(name)) && ownedNames.has(canonical(name))) delete env[name];
+        for (const name of input.applicationEnvironmentNames) {
+            const lookup = ownedNames.has(canonical(name)) ? discoveryPlaceholders : env;
+            lookup[name] = '__HAPPIER_BINDING__';
         }
     }
-    return { command: input.command, cwd: input.cwd, prefix, env, addedArguments, addedComposeArguments };
+    return { command: input.command, cwd: input.cwd, prefix, env, addedArguments, addedComposeArguments, discoveryPlaceholders };
 }
 
 

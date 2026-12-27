@@ -166,13 +166,13 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                     Object.entries(model.services).map(([name, service]) => [name, record(service)
                         ? { environment: service.environment, env_file: service.env_file } : service])) }));
                 runtime.retainBytes(bytes);
-                const emptyEnvironmentFile = await runtime.emptyEnvironmentFile();
                 const profile = await prepareNativeComposeNormalizationProfileForHost({ command: runtime.host.command,
                     prefix: runtime.host.prefix, cwd: runtime.host.cwd, env: runtime.host.env,
                     applicationEnvironmentNames: runtime.environmentNames, discoveryLookup: true });
+                const lookupFile = await runtime.emptyEnvironmentFile(profile.discoveryPlaceholders);
                 const inventory = nativeJson(await run({ nativePrefix: profile.prefix, prefixArguments: profile.addedArguments,
                     args: [input.composeArguments[0]!, ...profile.addedComposeArguments, ...input.composeArguments.slice(1),
-                        '--env-file', emptyEnvironmentFile,
+                        '--env-file', lookupFile,
                         // Image/build are deliberately absent until reviewed pins
                         // are selected. This query discovers environment keys only.
                         '--file', '-', 'config', '--format', 'json', '--no-consistency', ...services],
