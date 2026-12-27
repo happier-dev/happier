@@ -36,6 +36,18 @@ describe('canonical Claude failure evidence', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it.each(['5-hour', 'Opus weekly', 'session'])('classifies a terminal refusal for the %s limit with its reset', (window) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-27T05:23:00Z'));
+    try {
+      expect(createClaudeConnectedServiceRuntimeAuthAdapter().classifyRuntimeAuthFailure({
+        target: { agentId: 'claude' },
+        selection: { serviceId: 'happier.agent.claude/claude-subscription', profileId: 'issued-profile', groupId: 'issued-pool' },
+        error: { hook_event_name: 'StopFailure', error: 'rate_limit',
+          last_assistant_message: `You've hit your ${window} limit \u00b7 resets 7am (UTC)` },
+      })).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', resetsAtMs: Date.parse('2026-12-27T07:00:00Z') });
+    } finally { clock.mockRestore(); }
+  });
+
   it('retains source organization with the selected provider user', async () => {
     const { classifyClaudeConnectedServiceRuntimeAuthFailure } = await import('./failure.js');
     expect(classifyClaudeConnectedServiceRuntimeAuthFailure({
