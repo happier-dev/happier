@@ -10,8 +10,9 @@ afterEach(() => storage.setState(initial, true));
 describe('Saved Secret reference settings demand', () => {
     it('does no census reads for unrelated settings and publishes changed future reference carriers', () => {
         const scope = { serverId: 'reference-home', accountId: 'reference-account' };
+        storage.setState({ settingsScope: scope });
         const census = vi.fn(() => readSavedSecretUsedBySources(scope).settings);
-        const stop = subscribeSavedSecretUsedBySources(census);
+        const stop = subscribeSavedSecretUsedBySources(census, scope);
         try {
             for (let index = 0; index < 3; index++) {
                 const state = storage.getState();

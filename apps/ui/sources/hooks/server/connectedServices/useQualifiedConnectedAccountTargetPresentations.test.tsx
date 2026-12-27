@@ -1,11 +1,12 @@
+import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1, buildConnectedServicesAccountChangeV1, PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred, flushHookEffects, renderHook, renderWithAppProviders } from '@/dev/testkit';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -29,6 +30,48 @@ const profile = (id: string, displayName: string) => ({ ...profileDefaults, id, 
     credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] });
 
 describe('captured Home qualified Account presentation', () => {
+    it('renders focused, secondary and unsigned Session connection labels without reacting to unrelated profile edits', async () => {
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        setRuntimeFetch(home.request);
+        const initial = storage.getState();
+        const focused = { serverId: await home.addHome({ name: 'Focused Home', serverUrl: 'https://session-profile-a.test',
+            accountId: 'session-profile-a', currentAccount: true, active: true }), accountId: 'session-profile-a' };
+        const secondaryId = await home.addHome({ name: 'Secondary Home', serverUrl: 'https://session-profile-b.test',
+            accountId: 'session-profile-b', currentAccount: true, active: false });
+        home.answer(secondaryId, 'GET /v1/account/profile', { body: profile('session-profile-b', 'Secondary connection') });
+        let focusedRenders = 0;
+        function SessionConnectionLabel({ serverId, testID }: { serverId: string | null; testID: string }) {
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            const { presentationsByKey, error } = useQualifiedConnectedAccountTargetPresentations({ binding, targets });
+            if (serverId === focused.serverId) focusedRenders++;
+            return <Text testID={testID}>{error ?? presentationsByKey['credential:0']?.primaryLabel}</Text>;
+        }
+        let screen: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+        try {
+            storage.getState().activateProfileScope(focused);
+            storage.getState().applyProfileForScope(focused, profile(focused.accountId, 'Focused connection'));
+            screen = await renderWithAppProviders(<>
+                <SessionConnectionLabel serverId={focused.serverId} testID="focused-connection" />
+                <SessionConnectionLabel serverId={secondaryId} testID="secondary-connection" />
+                <SessionConnectionLabel serverId={null} testID="unsigned-connection" />
+            </>);
+            const text = (testID: string) => screen?.tree.root.findAllByType(Text).find(node => node.props.testID === testID)?.props.children;
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(text('focused-connection')).toBe('Focused connection');
+                expect(text('secondary-connection')).toBe('Secondary connection');
+                expect(text('unsigned-connection')).toBe('common.unavailable');
+            });
+            const rendered = focusedRenders;
+            await act(async () => storage.getState().applyProfileForScope(focused, { ...storage.getState().profile, firstName: 'Renamed' }));
+            expect(focusedRenders).toBe(rendered);
+        } finally {
+            await screen?.unmount();
+            storage.setState({ profile: initial.profile, profileScope: initial.profileScope });
+            await home.reset();
+        }
+    });
     it('reads only the scoped synced account inventory when no target names are demanded', async () => {
         const browserStorage = installLocalStorageMock();
         const browserLocks = installWebLockManagerMock();
