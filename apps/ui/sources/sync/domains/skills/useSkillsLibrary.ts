@@ -34,8 +34,7 @@ import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plu
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY, type PluginSkillSourceIdentity } from './pluginSkillSourceIdentity';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
-import { resolveSkillReachV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
-import { useSkillFeatureEnabled } from './useSkillFeatureEnabled';
+import { filterAvailableSkillLibraryItems, useSkillFeatureEnabled } from './useSkillFeatureEnabled';
 import { readSkillRegistryMembershipV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { withUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 
@@ -549,9 +548,8 @@ export function useSkillsLibrary(
     () => projectDisplayedSkillLibraryItems(placedItems, rules, usage),
     [placedItems, rules, usage],
   );
-  const availableItems = React.useMemo(() => displayedItems.filter(item => resolveSkillReachV1(item.skillId, [], {
-    machineId: '', machinePlatform: null, directory: null, projectKey: null, agentId: null }, isFeatureEnabled).available),
-  [displayedItems, isFeatureEnabled]);
+  const availableItems = React.useMemo(() => filterAvailableSkillLibraryItems(displayedItems, isFeatureEnabled),
+    [displayedItems, isFeatureEnabled]);
   const status: SkillsLibraryStatus =
     rulesError !== null
       ? 'unavailable'

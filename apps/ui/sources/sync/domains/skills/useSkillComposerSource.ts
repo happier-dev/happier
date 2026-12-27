@@ -3,6 +3,11 @@ import { loadFoundWarmCacheEntry } from '../state/warmCachePersistence';
 import { useServerCredentialAccountScopeBinding } from '../scope/useServerCredentialAccountScopes';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { peekSkillsLibraryItems, readSkillsLibraryItems } from './useSkillsLibrary';
+import { createSkillFeatureEnabled, filterAvailableSkillLibraryItems } from './useSkillFeatureEnabled';
+import { storage } from '@/sync/domains/state/storage';
+import { getServerFeaturesSnapshot, readKnownServerFeaturesSnapshot,
+    type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import type { SkillListItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { CapabilityApplyTimingV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import type { SkillComposerSelectionOwner, SkillComposerSource, SkillComposerSourceFacts } from './skillComposerGroups';
 
@@ -37,10 +42,20 @@ export function useSkillComposerSource(input: Readonly<{
             const entry = machineId ? loadFoundWarmCacheEntry(serverId, accountId, 'skill', machineId) : null;
             return entry?.kind === 'skill' ? entry : null;
         };
-        const peek = (): SkillComposerSourceFacts => ({ libraryItems: peekSkillsLibraryItems(scope) ?? [], found: found() });
+        const featureScope = { serverId };
+        const available = (items: readonly SkillListItemV1[] | null, snapshot: ServerFeaturesSnapshot | null) =>
+            filterAvailableSkillLibraryItems(items ?? [], createSkillFeatureEnabled(serverId,
+                storage.getState().settings, snapshot ?? { status: 'loading' }));
+        const peek = (): SkillComposerSourceFacts => ({
+            libraryItems: available(peekSkillsLibraryItems(scope), readKnownServerFeaturesSnapshot(featureScope)), found: found(),
+        });
         return {
             agentId, machineId, machineName, peek,
-            read: async () => ({ libraryItems: (await readSkillsLibraryItems(scope)) ?? [], found: found() }),
+            read: async () => {
+                const [items, snapshot] = await Promise.all([readSkillsLibraryItems(scope),
+                    readKnownServerFeaturesSnapshot(featureScope) ?? getServerFeaturesSnapshot(featureScope)]);
+                return { libraryItems: available(items, snapshot), found: found() };
+            },
             owner: { setItem: (...args) => setItem.current(...args) },
             applyTiming: () => applyTiming.current,
         };
