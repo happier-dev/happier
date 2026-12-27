@@ -12,7 +12,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage, discardPendingMessage } from '@/app/session/pending/pendingMessageService';
-import { readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
+import { bindSessionInputReplyAcceptedTurnInTx, readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
+import { expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { clearSessionSourceRuntimeProjectionsInTx, updateSessionAgentState } from '@/app/session/sessionWriteService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -50,11 +51,12 @@ describe('held settled reply wait', () => {
         ]);
         expect(first, 'the reply route answered before its original input settled').toBe('holding');
     };
-    const waitingInput = async (localId: string) => {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+    const waitingInput = async (localId: string, encryptionMode: 'plain' | 'e2ee' = 'plain') => {
+        const account = await db.account.create({ data: { encryptionMode } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode, metadata: '{}' } });
         expect(await enqueuePendingMessage({ actorUserId: account.id, sessionId: session.id, localId, authentication,
-            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Wait for me' } } },
+            content: encryptionMode === 'e2ee' ? { t: 'encrypted', c: 'fixture-content' }
+                : { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Wait for me' } } },
             requestedAction: { v: 1, kind: 'enqueue' }, reply: { mode: 'wait' } })).toMatchObject({ ok: true });
         return { account, session, url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply` };
     };
@@ -89,6 +91,40 @@ describe('held settled reply wait', () => {
                 .toMatchObject({ settled: 'reply', reply: { progress: { outcome: { kind: 'cancelled' } } } });
             expect(open()).toBe(0);
         });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('releases accepted input waits when Home expires the exact running Session turn (%s)', async encryptionMode => {
+        const open = openWaits();
+        const localId = 'held-during-publisher-loss';
+        const { account, session, url } = await waitingInput(localId, encryptionMode);
+        const turnId = 'accepted-primary-turn';
+        await db.session.update({ where: { id: session.id }, data: { active: true,
+            latestTurnId: turnId, latestTurnStatus: 'in_progress' } });
+        expect(await inTx(tx => bindSessionInputReplyAcceptedTurnInTx(tx, {
+            sessionId: session.id, localId, acceptedTurnId: turnId,
+        }))).toBe(true);
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        await app.ready();
+        onTestFinished(() => app.close());
+        const read = (suffix = '') => app.inject({ method: 'GET', url: `${url}${suffix}`,
+            headers: { 'x-test-user-id': account.id } });
+        const held = read('?wait=settled&observe=publisher-loss');
+        await expectHeld(held, open);
+
+        expect(await expireSessionPublisherCandidates({ candidates: [{
+            sessionId: session.id, observedFence: session.lastActiveAt,
+        }] })).toEqual([expect.objectContaining({ status: 'expired', sessionId: session.id })]);
+        const failure = { status: 'available', progress: { acceptedTurnId: turnId,
+            outcome: { kind: 'failed', runtimeIssueV1: { code: 'session_host_lost' } } } };
+        expect((await read('?observe=publisher-loss')).json()).toMatchObject(failure);
+        const response = await held;
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({ settled: 'reply', reply: failure });
+        expect(open()).toBe(0);
+        expect((await read()).json().progress).not.toHaveProperty('outcome');
+        await db.session.update({ where: { id: session.id }, data: { latestTurnId: 'another-turn' } });
+        expect((await read('?observe=publisher-loss')).json().progress).not.toHaveProperty('outcome');
     });
 
     it('settles when its Session is archived or Home shuts down', async () => {

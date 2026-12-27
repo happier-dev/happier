@@ -729,7 +729,7 @@ describe('target Session input authoring through HTTP', () => {
       v: 1, mode: 'wait', disposition: 'observing', ...(outcome === 'failed' ? { outcome: { kind: 'failed' } } : {}),
     } });
     http.get.mockImplementation(async (url: string) => {
-      if (url.endsWith('/messages/by-local-id/input-a/reply')) return { status: 200, data: reply };
+      if (new URL(url).pathname.endsWith('/messages/by-local-id/input-a/reply')) return { status: 200, data: reply };
       if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: null } };
       if (outcome === 'pending sign-in refusal' && url.endsWith('/pending?includeDiscarded=true')) return refusePending();
       if (url.includes('/pending')) return { status: 200, data: { pending: [] } };
@@ -1373,7 +1373,7 @@ describe('target Session input authoring through HTTP', () => {
     } });
     const originalGet = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => {
-      if (url.endsWith('/messages/by-local-id/input-a/reply')) {
+      if (new URL(url).pathname.endsWith('/messages/by-local-id/input-a/reply')) {
         replyReads += 1;
         return { status: 200, data: reply() };
       }

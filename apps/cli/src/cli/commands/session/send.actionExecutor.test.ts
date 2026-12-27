@@ -782,6 +782,34 @@ describe('happier session send truthfulness over the canonical admission status'
     expect(process.exitCode).toBe(1);
   });
 
+  it('reports an accepted turn lost with its Session computer in text and JSON', async () => {
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error',
+      code: 'session_host_lost', occurredAt: 1234, sanitizedPreview: 'Provider stream failed' };
+    const result = { status: 'failed', localId: 'local-9', code: 'session_input_turn_failed', runtimeIssueV1 };
+    const args = ['send', 'sess-1', 'Hello', '--wait'];
+    execute.mockResolvedValueOnce({ ok: true, result });
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(args, credentials);
+      expect(text.text()).toContain('Message was accepted');
+      expect(text.text()).toContain('The computer of this Session is offline');
+      expect(process.exitCode).toBe(1);
+    } finally {
+      text.restore();
+    }
+    execute.mockResolvedValueOnce({ ok: true, result });
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand([...args, '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'session_input_turn_failed',
+        message: expect.stringContaining('The computer of this Session is offline'), details: { runtimeIssueV1 } } });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+    }
+  });
+
   it('says in plain words that the Run has finished and the message was not sent', async () => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
     execute.mockResolvedValueOnce({ ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable',

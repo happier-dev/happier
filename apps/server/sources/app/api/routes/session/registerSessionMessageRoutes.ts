@@ -148,7 +148,8 @@ import { readCommittedSessionMessageInTx } from '@/app/session/messages/readComm
 import { SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingPageV1Schema, SessionMessageReplyCapabilityV1Schema, SessionMessageReplyAccountMutationV1Schema,
     SessionMessageReplyReadBatchRequestV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
-    SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, SessionMessageReplyWaitResultV1Schema,
+    SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1,
+    SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1, SessionMessageReplyWaitResultV1Schema,
     readSessionMessageReplyKnownPendingRequestsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { waitForSessionMessageReplySettlement } from '@/app/session/messages/waitForSessionMessageReply';
 import { readSessionMessagePage } from './readSessionMessagePage';
@@ -428,7 +429,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
             response: { 200: z.union([SessionMessageReplyReadResultV1Schema, SessionMessageReplyWaitResultV1Schema]) } },
     }, async (request, reply) => {
         const params = { accountId: request.userId, sessionId: request.params.sessionId, localId: request.params.localId,
-            authentication: readSessionAccessAuthenticationFromRequest(request) };
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            observePublisherLoss: request.query.observe === SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1 };
         if (request.query.wait !== SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1) {
             return reply.send(await captureReadSnapshot(tx => readSessionMessageReplyInTx(tx, { ...params,
                 includePublicationFacts: request.query.include === SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1 })));

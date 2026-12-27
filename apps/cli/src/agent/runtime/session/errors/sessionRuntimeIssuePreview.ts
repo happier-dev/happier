@@ -9,6 +9,8 @@ import {
 
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 
+export const SESSION_COMPUTER_OFFLINE_MESSAGE = 'The computer of this Session is offline';
+
 export function presentNativeSessionSignInPreview(issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId'>): string | null {
   const agentId = readSessionRuntimeIssueNativeAuthAgentId(issue);
   if (!agentId) return null;

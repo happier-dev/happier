@@ -645,7 +645,7 @@ describe('CLI host Message admission', () => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200,
+      if (new URL(url).pathname.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200,
         data: { v: 1, status: 'available', progress } };
       if (url.endsWith(`/messages/by-local-id/${localId}`)) return { status: 200, data: { message: {
         id: 'committed-input', seq: 7, localId, sidechainId: null, content, createdAt: Date.now(), updatedAt: Date.now(),
@@ -717,7 +717,7 @@ describe('CLI host Message admission', () => {
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available', progress } };
+      if (new URL(url).pathname.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available', progress } };
       if (url.endsWith(`/messages/by-local-id/${localId}`)) return { status: 200, data: { message: {
         id: 'committed-input', seq: 5, localId, sidechainId: null, content, createdAt, updatedAt: createdAt,
       } } };
@@ -777,7 +777,7 @@ describe('CLI host Message admission', () => {
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available', progress } };
+      if (new URL(url).pathname.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available', progress } };
       if (url.endsWith(`/messages/by-local-id/${localId}`)) {
         if (removeSession) socket.trigger('update', {
           id: 'delete-update', seq: 1, createdAt: Date.now(), body: { t: 'delete-session', sid: sessionId },
@@ -795,7 +795,7 @@ describe('CLI host Message admission', () => {
         pending.push(body);
         return { status: 200, data: { didWrite: true, terminal: false } };
       }
-      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) {
+      if (new URL(url).pathname.endsWith(`/messages/by-local-id/${localId}/reply`)) {
         return { status: 200, data: { v: 1, ok: true, progress: { ...progress, disposition: 'released' } } };
       }
       throw new Error(`Unexpected HTTP write: ${url}`);
@@ -842,7 +842,7 @@ describe('CLI host Message admission', () => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200,
+      if (new URL(url).pathname.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200,
         data: { v: 1, status: 'available', progress } };
       if (url.endsWith(`/messages/by-local-id/${localId}`)) return { status: 200, data: { message: {
         id: 'committed-input', seq: 2, localId, sidechainId: null, content, createdAt: 2, updatedAt: 2 } } };
@@ -895,7 +895,7 @@ describe('CLI host Message admission', () => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
       if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
-      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) {
+      if (new URL(url).pathname.endsWith(`/messages/by-local-id/${localId}/reply`)) {
         if (signInRefused) throw Object.assign(new Error('Unauthorized'), { response: { status: 401 } });
         return { status: 200, data: { v: 1, status: 'available', progress } };
       }
@@ -1006,7 +1006,7 @@ describe('CLI host Message admission', () => {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       }
       if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-      if (url.endsWith('/messages/by-local-id/api-input/reply')) {
+      if (new URL(url).pathname.endsWith('/messages/by-local-id/api-input/reply')) {
         if (signInRefused && admitted.length > 0) {
           throw Object.assign(new Error('Unauthorized'), { response: { status: 401, data: {
             error: 'invalid_token', authorizationRefusal: 'principal',

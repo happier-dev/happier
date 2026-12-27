@@ -1,5 +1,7 @@
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { isDeepStrictEqual } from 'node:util';
 import { SessionMessageReplyProgressV1Schema, deriveSessionMessageReplyReturnLocalIdV1, deriveSessionMessageReplyAnswerLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyMutationV1,
     type SessionMessageReplyMutationResultV1, type SessionMessageReplyOutcomeV1, type SessionMessageReplyProgressV1,
@@ -840,21 +842,43 @@ async function preloadSessionInputSourcesInTx(tx: Tx, sources: readonly SessionI
     return { inputsByKey, turnsByKey };
 }
 
-/** Reads custody only; observation never consumes an outcome or changes a disposition. */
-export async function readSessionMessageReplyInTx(tx: Tx, params: Readonly<{
+type SingleReplyReadParams = Readonly<{
     accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
     includePublicationFacts?: boolean;
-}>): Promise<SessionMessageReplyReadResultV1> {
-    return (await readSessionMessageRepliesInTx(tx, { ...params, requests: [params] }))[0]!.reply;
+    observePublisherLoss?: boolean;
+}>;
+
+/** An observer can leave a stalled turn while its reply custody remains open for recovery. */
+async function observeReplyInTx(tx: Tx, params: SingleReplyReadParams,
+    reply: SessionMessageReplyReadResultV1): Promise<SessionMessageReplyReadResultV1> {
+    if (!params.observePublisherLoss || reply.status !== 'available' || reply.recipient || reply.sidechainId
+        || reply.progress.mode !== 'wait' || reply.progress.outcome || !reply.progress.acceptedTurnId) return reply;
+    const session = await tx.session.findUnique({ where: { id: params.sessionId },
+        select: { active: true, archivedAt: true, lastActiveAt: true, latestTurnId: true, latestTurnStatus: true } });
+    if (!session || session.archivedAt || session.latestTurnId !== reply.progress.acceptedTurnId
+        || !isProjectedSessionStalledV1(session)) return reply;
+
+    return { ...reply, progress: { ...reply.progress, outcome: { kind: 'failed', runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error',
+        code: SESSION_HOST_LOST_TURN_ISSUE_CODE, occurredAt: session.lastActiveAt.getTime(),
+    } } } };
+}
+
+/** Observation never consumes an outcome or changes a disposition. */
+export async function readSessionMessageReplyInTx(tx: Tx, params: SingleReplyReadParams): Promise<SessionMessageReplyReadResultV1> {
+    const { reply } = (await readSessionMessageRepliesInTx(tx, { ...params, requests: [params] }))[0]!;
+    return observeReplyInTx(tx, params, reply);
 }
 
 /** A held `?wait=settled` read admits Session access once and re-reads custody with that admitted access. */
-export async function admitSessionMessageReplyReadInTx(tx: Tx, params: Readonly<{
-    accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
-}>): Promise<Readonly<{ reply: SessionMessageReplyReadResultV1; reread: (tx: Tx) => Promise<SessionMessageReplyReadResultV1> }>> {
+export async function admitSessionMessageReplyReadInTx(tx: Tx, params: SingleReplyReadParams
+): Promise<Readonly<{ reply: SessionMessageReplyReadResultV1; reread: (tx: Tx) => Promise<SessionMessageReplyReadResultV1> }>> {
     const replyParams = { ...params, requests: [params] };
     const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, { ...params, sessionIds: [params.sessionId] });
-    const read = async (reader: Tx) => (await readSessionMessageRepliesWithAccessInTx(reader, replyParams, access))[0]!.reply;
+    const read = async (reader: Tx) => {
+        const { reply } = (await readSessionMessageRepliesWithAccessInTx(reader, replyParams, access))[0]!;
+        return observeReplyInTx(reader, params, reply);
+    };
     return { reply: await read(tx), reread: read };
 }
 

@@ -2,7 +2,9 @@ import { ok } from '@happier-dev/cli-common/output';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readActionCliPresentationEnvelopeKind } from '@/cli/actions/commandPresentationMetadata';
+import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 
 import type {
   ActionCliFailure,
@@ -103,7 +105,9 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const cause = readString(readRecord(result.failureCause).errorCode);
     const rule = readString(readRecord(readRecord(result.details).rule).kind);
     // The turn's classified issue carries the person-facing reason (billing, a sign-in, …).
-    const reason = status === 'failed' ? readString(readRecord(result.runtimeIssueV1).sanitizedPreview) : null;
+    const issue = readRecord(result.runtimeIssueV1);
+    const reason = status !== 'failed' ? null : issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE
+      ? SESSION_COMPUTER_OFFLINE_MESSAGE : readString(issue.sanitizedPreview);
     const causeText = cause && cause !== code ? `: ${cause}${rule ? `, rule ${rule}` : ''}` : '';
     const needsTakeover = cause === 'takeover_required';
     const unregisteredComputer = describeUnregisteredComputerRefusal(result.details);

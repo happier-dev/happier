@@ -19,6 +19,7 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -719,6 +720,7 @@ export function createCliMessageActionDeps(
             observePendingSendToolOutcome: recipient?.kind !== 'execution_run',
             ...(context?.surface === 'cli' ? {
               includeStartupFailureMessage: true,
+              observePublisherLoss: true,
               observeEarlierBlocked: blocked => { earlierBlocked = blocked; },
             } : {}),
             ...(resolvedSendSessionTarget && replyCredentials === params.credentials
@@ -765,6 +767,11 @@ export function createCliMessageActionDeps(
             : result.kind === 'fulfilled' && !('result' in result.outcome)
               ? result.outcome : null;
           if (!outcome) return await failObservation('session_reply_unavailable');
+          if (context?.surface === 'cli' && result.kind === 'fulfilled'
+            && outcome.kind === 'failed' && outcome.runtimeIssueV1?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) {
+            await release();
+            return projectTurnFailureSettlement(outcome, admission.localId);
+          }
           const consumed = await observe('inline', observationSignal);
           if (!consumed.ok) return await failObservation(consumed.error);
           if (outcome.kind === 'failed') {

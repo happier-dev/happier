@@ -8,7 +8,8 @@ import { admitSessionMessageReplyReadInTx } from './sessionMessageReply';
 
 /**
  * Holds an original input's reply read until its custody settles, Pending blocks the queued input,
- * its Session is archived or removed, Home shuts down, or the caller leaves (`null`). Access is
+ * its Session is archived or removed, Home shuts down, or the caller leaves (`null`). An observer
+ * can also leave when the publisher of its accepted running turn disappears. Access is
  * admitted once; each wake re-reads custody with that admission. Opted-in callers also wake
  * when the Session's projected Agent request counts change.
  */
@@ -16,6 +17,7 @@ export async function waitForSessionMessageReplySettlement(params: Readonly<{
     accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
     signal: AbortSignal; shutdown: AbortSignal;
     knownPendingRequests?: SessionMessageReplyKnownPendingRequestsV1;
+    observePublisherLoss?: boolean;
 }>): Promise<SessionMessageReplyWaitResultV1 | null> {
     let changed = false;
     let wake: (() => void) | null = null;

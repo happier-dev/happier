@@ -46,6 +46,7 @@ import { admitSessionLifecycleAutomationRunsTx, prepareSessionLifecyclePoolSelec
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { hasEnabledAutomationSessionLifecycleDemandInTx } from '@/app/automations/automationSessionLifecycleSubjects';
 import { afterTx } from '@/storage/inTx';
+import { eventRouter } from '@/app/events/eventRouter';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { resolveActivityStalledEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
 import { listSessionPersonalEventRecipientsInTx } from '@/app/session/personal/eventEligibility';
@@ -476,6 +477,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             // The locked exact-fence transition is custody of the original stalled
             // transition. Never append a synthetic Message or advance a Follow cursor.
             if (session.latestTurnId && isProjectedSessionStalledV1({ ...session, active: false })) {
+                afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId: session.id }));
                 const stalledOccurrence = { turnId: session.latestTurnId, publisherFence: candidate.observedFence.getTime() };
                 sessionIdleDemand ??= await hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle');
                 if (sessionIdleDemand) {

@@ -271,7 +271,7 @@ describe('original CLI Session Action delivery', () => {
                     return { status: 200, data: { v: 1, protocolVersions: [1] } };
                 }
                 if (replyWait && url.endsWith(restoredInputPath)) return { status: 404, data: { error: 'message-not-found' } };
-                if (replyWait && url.endsWith(`${restoredInputPath}/reply`)) {
+                if (replyWait && new URL(url).pathname === `${restoredInputPath}/reply`) {
                     return { status: 200, data: { v: 1, status: 'available', progress: replyProgress } };
                 }
                 throw new Error(`Unexpected Home read: ${url}`);
@@ -640,6 +640,7 @@ describe('original CLI Session Action delivery', () => {
         { login: 'ordinary terminal login', terminal: true, reply: 'none' },
         { login: 'ordinary terminal reply-wait', terminal: true, reply: 'wait' },
         { login: 'ordinary terminal reply-wait with a finite deadline', terminal: true, reply: 'wait', timeoutSeconds: 1 },
+        { login: 'ordinary terminal reply-wait when the computer goes offline', terminal: true, reply: 'wait', losesPublisher: true },
     ] as const)('opens Team-only E2EE detail and sends as the authenticated member with $login', async testCase => {
         const { terminal, reply } = testCase;
         const timeoutSeconds = 'timeoutSeconds' in testCase ? testCase.timeoutSeconds : undefined;
@@ -675,8 +676,11 @@ describe('original CLI Session Action delivery', () => {
             const turnId = 'accepted-turn';
             let pending = false;
             let answered = false;
+            let publisherLost = false;
             let readUnansweredTurn = false;
             let disposition = 'observing';
+            const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error',
+                code: 'session_host_lost', occurredAt: 1234 };
             const sockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
             if (reply === 'wait') network.observe = auth => {
                 expect(auth.token).toBe(token);
@@ -718,7 +722,10 @@ describe('original CLI Session Action delivery', () => {
                     }
                     if (pathname === replyPath) {
                         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
-                        return { status: 200, data: { v: 1, status: 'available', progress: replyProgress() } };
+                        const progress = replyProgress();
+                        const observingLoss = searchParams.get('observe') === 'publisher-loss';
+                        return { status: 200, data: { v: 1, status: 'available', progress: publisherLost && observingLoss
+                            ? { ...progress, outcome: { kind: 'failed', runtimeIssueV1 } } : progress } };
                     }
                     if (pathname === `/v2/sessions/${sessionId}/pending`) {
                         return { status: 200, data: { pending: pending ? [{ localId, deliveryStatus: { status: 'queued' } }] : [] } };
@@ -758,6 +765,7 @@ describe('original CLI Session Action delivery', () => {
                 if (url.endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
                 expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
                 if (reply === 'wait' && url === `https://home.test${replyPath}`) {
+                    if (publisherLost && body.kind === 'inline') return { status: 200, data: { v: 1, ok: false, error: 'conflict' } };
                     disposition = body.kind === 'inline' ? 'inline' : 'released';
                     return { status: 200, data: { v: 1, ok: true, progress: replyProgress() } };
                 }
@@ -817,7 +825,19 @@ describe('original CLI Session Action delivery', () => {
                 pending = false;
                 wake();
                 await vi.waitFor(() => expect(readUnansweredTurn || completed).toBe(true));
-                if (timeoutSeconds !== undefined) {
+                if ('losesPublisher' in testCase) {
+                    expect(completed).toBe(false);
+                    publisherLost = true;
+                    for (const socket of sockets) socket.trigger('update', {
+                        id: 'expired-publisher', seq: 10, createdAt: 1234,
+                        body: { t: 'update-session', id: sessionId, active: false, activeAt: 1234 },
+                    });
+                    await vi.waitFor(() => expect(completed).toBe(true));
+                    await expect(result).resolves.toMatchObject({ ok: true, result: {
+                        status: 'failed', localId, code: 'session_input_turn_failed', runtimeIssueV1,
+                    } });
+                    expect(disposition).toBe('released');
+                } else if (timeoutSeconds !== undefined) {
                     await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'session_reply_timeout' });
                     // The wait's own time is over, so it makes no further request; the message stays accepted.
                     expect(disposition).toBe('observing');
