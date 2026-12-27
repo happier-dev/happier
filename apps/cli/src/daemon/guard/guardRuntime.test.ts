@@ -638,6 +638,24 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect((await fixture.activity.list({ range: 'today' })).entries.map(row => row.id)).toEqual(['unrelated']);
     } finally { observed.mockRestore(); await fixture.close(); }
   });
+  it('folds only the resumed guest’s stop receipt from signed runner attribution', async () => {
+    const fixture = await setup('session', false);
+    const target = { serverId: 'home', machineId: 'm', installationId: 'installation', custodianAccountId: 'owner' };
+    const guest = { serverId: 'home', accountId: 'guest', machineId: 'm', installationId: 'installation' };
+    try {
+      for (const [id, attribution] of [['own-receipt', guest], ['other-receipt', { ...guest, accountId: 'other-guest' }]] as const) {
+        await fixture.activity.append({ v: 1, id, at: 0, kind: 'stopped_session', rule: 'idle_sessions', outcome: 'done',
+          attribution, subject: { kind: 'session', sessionId: 'stopped', title: null } });
+      }
+      const restoration = createGuardSessionRestoration({ activity: fixture.activity, readCustodianTarget: () => target });
+      await restoration.onSessionRunnerStarted({
+        trackingKey: legacyPidSessionTrackingKey(40), pid: 40, happySessionId: 'stopped', startedBy: 'daemon',
+        scopedSessionRequester: { homeServerIdentityId: 'home-identity', attribution: guest },
+      });
+      expect((await fixture.activity.read('own-receipt'))?.undoneAt).toBe(0);
+      expect((await fixture.activity.read('other-receipt'))?.undoneAt).toBeUndefined();
+    } finally { await fixture.close(); }
+  });
   it.each(['idle', 'memory'] as const)('folds a %s stop receipt when the native replacement is ready before the receipt is appended', async rule => {
     const fixture = await setup('session', rule === 'memory');
     try {
