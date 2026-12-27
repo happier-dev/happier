@@ -126,6 +126,12 @@ details; this list is the overview.
   "Allow" on for encrypted Workflows, the App saves again every trigger the Home lists as
   held by Happier for that key, so a dishonest Home could have a trigger of your own saved
   Workflow renewed that you never made.
+- **A Deploy you press yourself uses the Environment as the Home shows it.** Happier doesn't refuse
+  it when nothing proves who saved that Environment, so a dishonest Home could choose what then
+  runs on your computer. A Deploy that starts by itself requires that proof.
+- **When a saved Workflow starts is the Home's word.** An Action or Workflow that starts by itself
+  still needs content your Account made.
+- **An AI account used through its owner's computer** is reached on the computer the Home names.
 - **Computers a Home creates.** When a Home creates a hosted computer (not
   offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
   able to read its private data.
