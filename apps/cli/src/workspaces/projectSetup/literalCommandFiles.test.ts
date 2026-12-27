@@ -72,6 +72,11 @@ describe('files a literal Project command runs', () => {
     ["FOO='a b' ./x.sh", ['x.sh']],
     ['bash "r&d/setup.sh"', ['r&d/setup.sh']],
     ['node --import="./register.js" main.js', ['register.js', 'main.js']],
+    // Quotes in a comment or behind a backslash don't pair up across commands.
+    ["# don't stop here\n./x.sh\n# it can't fail", ['x.sh']],
+    ["npm ci # don't cache\n./x.sh && echo 'ok'", ['x.sh']],
+    ["echo don\\'t && ./x.sh && echo can\\'t", ['x.sh']],
+    ['bash scripts/a#b.sh', ['scripts/a#b.sh']],
     // A lone quote holds nothing.
     ["echo don't && ./x.sh", ['x.sh']],
   ] as const)('%s', (command, expected) => {

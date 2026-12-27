@@ -65,8 +65,8 @@ const FAMILIES: Readonly<Record<string, Family>> = {
 };
 const WRAPPERS = new Set(['env', 'sudo', 'exec', 'command', 'time', 'nohup', 'call']);
 const SUDO_VALUED = new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U']);
-/** One piece of a command line: a quoted part, a command separator, blanks, or plain text (a lone quote included). */
-const PIECE = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(&&|\|\||[;&|\n])|(\s)|([^\s"';&|]+|["'])/g;
+/** One piece of a command line: a comment, a quoted part, a command separator, a blank, or plain text (an escaped or lone quote included). */
+const PIECE = /(?<![^\s;&|])#.*|"((?:[^"\\]|\\.)*)"|'([^']*)'|(&&|\|\||[;&|\n])|(\s)|((?:\\["']|[^\s"';&|])+|["'])/g;
 
 /** The words of each command on a line. Adjoining pieces are one word, as in `NAME="a b"`. */
 function splitCommands(line: string): string[][] {
@@ -75,7 +75,10 @@ function splitCommands(line: string): string[][] {
     const endWord = () => { if (word !== undefined) commands.at(-1)!.push(word); word = undefined; };
     for (const [, double, single, separator, blank, plain] of line.matchAll(PIECE)) {
         if (separator !== undefined || blank !== undefined) endWord();
-        else word = (word ?? '') + (double ?? single ?? plain ?? '');
+        else {
+            const part = double ?? single ?? plain;
+            if (part !== undefined) word = (word ?? '') + part;
+        }
         if (separator !== undefined) commands.push([]);
     }
     endWord();
