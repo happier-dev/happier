@@ -1901,6 +1901,11 @@ function createCancelCleanupContext(context: ExecutionContext): ExecutionContext
   };
 }
 
+function canRunAlwaysInFrame(signal: AbortSignal | undefined): boolean {
+  const abort = classifyWorkflowAbort(signal);
+  return abort !== 'cancelled' && abort !== 'interrupted';
+}
+
 async function executeWorkflowHandlers(params: Readonly<{
   body: () => Promise<void>;
   context: ExecutionContext;
@@ -1918,7 +1923,7 @@ async function executeWorkflowHandlers(params: Readonly<{
     if (failure) {
       if (!params.onFailure && !params.always) throw error;
     } else if (isWorkflowCancellationBoundary(error)) {
-      if (!params.always || classifyWorkflowAbort(params.context.signal) === 'interrupted') throw error;
+      if (!params.always || !canRunAlwaysInFrame(params.context.signal)) throw error;
       terminalControl = error;
       cancelCleanup = true;
     } else if (error instanceof WorkflowFinishNoWorkTermination) {
@@ -1947,8 +1952,7 @@ async function executeWorkflowHandlers(params: Readonly<{
       recovered = await settleHandler(() => params.onFailure!(failure!), params.context) && params.recover === true;
       if (recovered) failure = undefined;
     } catch (error) {
-      if (!isWorkflowCancellationBoundary(error) || !params.always
-        || classifyWorkflowAbort(params.context.signal) === 'interrupted') throw error;
+      if (!isWorkflowCancellationBoundary(error) || !params.always || !canRunAlwaysInFrame(params.context.signal)) throw error;
       terminalControl = error;
       cancelCleanup = true;
     }
@@ -2078,7 +2082,7 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
     await runCleanup(() => executeWorkflowHandlerBlocks(frame.blocks, failureEnd, frame.blocks.length, frame, context, frame.structuralKey));
   }
 
-  await visitWorkflow(frame, context);
+  await visitWorkflow(frame, createCancelCleanupContext(context));
   return originalFailure ?? cleanupFailure;
 }
 
@@ -2183,6 +2187,10 @@ async function executeSequenceBlock(
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify(path) === 'selected';
   const coordinate = { runId: context.runId, scope, ...(parentKey ? { parentKey } : {}) };
   const current = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
+  if (context.inCancelCleanup && current && isWorkflowCancellationBoundary(persistedFailure(current, context.automationCause))) {
+    assertWorkflowAbortSignal(context);
+    return;
+  }
   if (!isSelectedTest && needsWorkflowConditionEvaluation(current)) {
     const runWhen = block.runWhen ?? 'success';
     // Sequence advancement already proves success/skipped for an ordinary

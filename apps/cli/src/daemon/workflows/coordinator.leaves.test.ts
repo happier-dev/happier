@@ -1,5 +1,7 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -350,6 +352,58 @@ describe('workflow Action leaves', () => {
       expect(store.list().find((row) => row.blockId === leaf.id)?.result).toBeUndefined();
     }
   });
+  it('continues Group and Run Always after stopping a command waiting for a duration', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<string>();
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const held: WorkflowActionLeafV1 = { kind: 'action', id: 'held', actionId: 'machines.command.run',
+      input: { command: { kind: 'literal', value: 'sleep 30' } } };
+    const inner: WorkflowActionLeafV1 = { kind: 'action', id: 'inner', actionId: 'machines.list', input: {} };
+    const outer = { ...inner, id: 'outer' };
+    let cleanupCalls = 0;
+    const executor = createTestActionExecutor({
+      // The process transport supplies a real duration wait using the current test runtime on every platform.
+      machineCommandRun: async (_input, { signal }) => {
+        if (!signal) throw new Error('Expected the active Workflow signal');
+        const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setTimeout(() => {}, 30_000)']);
+        const closed = once(child, 'close');
+        const stopProcess = () => { child.kill(); };
+        onTestFinished(stopProcess);
+        signal.addEventListener('abort', stopProcess, { once: true });
+        try {
+          await once(child.stdout, 'data');
+          started.resolve('waiting');
+          await closed;
+          if (!signal.aborted) return { exitCode: 0, stdout: 'ready', stderr: '' };
+          return { ok: false, errorCode: 'command_cancelled', error: 'Command cancelled',
+            details: { exitCode: -1, stdout: 'ready', stderr: '' } };
+        } finally {
+          signal.removeEventListener('abort', stopProcess);
+        }
+      },
+      machinesList: async () => { cleanupCalls += 1; return { items: [] }; },
+    });
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async ({ signal }) => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+        ...(signal ? { signal } : {}),
+        externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
+          project: { machineId: workspace.machineId, directory: workspace.directory } } }),
+        observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
+    const request = { runId: 'stopped-duration', definition: {
+      ...definition([{ kind: 'group', id: 'group', body: [], always: [held, inner] }]), alwaysAtEnd: [outer],
+    }, inputs: {}, executionTarget, authorization, materializedLeaves: [held, inner, outer].map(frozen) };
+    const running = coordinator.run({ ...request, signal: controller.signal });
+    expect(await Promise.race([started.promise, running])).toBe('waiting');
+
+    controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+    expect(store.list().find(row => row.blockId === 'held')).toMatchObject({ lifecycle: 'cancelled', reason: 'command_cancelled' });
+    await expect(coordinator.run({ ...request, cancelCleanup: true })).resolves.toMatchObject({ state: 'cancelled' });
+    expect(store.list().filter(row => row.lifecycle === 'completed').map(row => row.blockId)).toEqual(['inner', 'outer']);
+    expect(cleanupCalls).toBe(2);
+  });
+
   it('keeps a native start with defined outcome-unknown details nonterminal after Stop', async () => {
     const controller = new AbortController();
     const store = createInMemoryWorkflowCoordinatorStore();

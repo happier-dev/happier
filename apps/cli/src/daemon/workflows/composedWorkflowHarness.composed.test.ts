@@ -5105,6 +5105,98 @@ describe('a usage limit in a step', () => {
 });
 
 describe('composed fresh-process reconstruction over durable rows', () => {
+  it.each(['plain', 'e2ee'] as const)('continues the interrupted Group Always suffix and Run Always after stopping at a Wait (%s)', async mode => {
+    const runId = 'c4545454-5454-4454-8454-545454545455';
+    const directory = await projectDirectory();
+    const { encryption, prepare } = await createDirectRunKeyFixture(mode);
+    const { runCrypto, keyCensus } = await prepare(runId, 17);
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [{
+      kind: 'group', id: 'group', body: [step('work')], always: [
+        { kind: 'wait', id: 'held', document: { text: 'Hold cleanup', references: [], attachments: [] } },
+        step('group-cleanup'),
+      ],
+    }], onRunFailure: [step('must-not-run')], alwaysAtEnd: [step('run-cleanup')] };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, runCrypto });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus, hasCleanup: true });
+    const restart = new AbortController();
+    const sessionInput = sessionInputBoundary({ 'run-cleanup': 'failed' }, {
+      onObserve: async label => {
+        if (mode === 'e2ee' && label === 'run-cleanup' && !restart.signal.aborted) {
+          restart.abort(new Error('daemon_restart'));
+          restart.signal.throwIfAborted();
+        }
+      },
+    });
+    const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope };
+    const process = { storage: kit, sessionInput, directory, encryption };
+    const invocation = (id: string) => rowFor(kit, id, runCrypto);
+    await expect(workflowDaemonProcess(process)(claim)).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const held = invocation('held')!;
+    expect(held.lifecycle).toBe('waiting_for_review');
+
+    // Home closes the review leaf and requeues the stopped Run for cleanup.
+    kit.requestControl('cancel_requested');
+    await kit.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: kit.run().revision,
+      state: 'claimed', checkpointEnvelope: kit.checkpointEnvelope()! });
+    const cleanupClaim = { ...claim, attempt: 1, expectedRevision: kit.run().revision };
+    if (mode === 'e2ee') {
+      await expect(workflowDaemonProcess(process)({ ...cleanupClaim, signal: restart.signal, storageSignal: restart.signal })).rejects.toThrow();
+      expect(restart.signal.aborted).toBe(true);
+      expect(invocation('group-cleanup')).toMatchObject({ lifecycle: 'completed' });
+      expect(invocation('run-cleanup')).toMatchObject({ lifecycle: 'running' });
+    }
+    await workflowDaemonProcess(process)({ ...cleanupClaim, expectedRevision: kit.run().revision });
+
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual(['work', 'group-cleanup', 'run-cleanup']);
+    expect(kit.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    expect(kit.calls).toContainEqual(expect.objectContaining({ operation: 'transition', state: 'cancelled', errorCode: 'session_input_failed' }));
+    expect(invocation('held')).toMatchObject({ id: held.id, lifecycle: 'cancelled' });
+    expect(invocation('group-cleanup')).toMatchObject({ lifecycle: 'completed' });
+    const failed = invocation('run-cleanup')!;
+    expect(failed.lifecycle).toBe('failed');
+    expect(openRowProgress(kit, failed, runCrypto)).toMatchObject({ reason: { code: 'session_input_failed' } });
+  });
+
+  it.each(['running', 'waiting_for_approval'] as const)('continues Group and Run Always after stopping an Agent input that is %s', async lifecycle => {
+    const runId = 'c4545454-5454-4454-8454-545454545456';
+    const directory = await projectDirectory();
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [{
+      kind: 'group', id: 'group', body: [step('work')], always: [step('held'), step('group-cleanup')],
+    }], onRunFailure: [step('must-not-run')], alwaysAtEnd: [step('run-cleanup')] };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, hasCleanup: true });
+    const sessionInput = sessionInputBoundary();
+    const ordinaryReply = sessionInput.observe.getMockImplementation()!;
+    const held = Promise.withResolvers<string>();
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    sessionInput.observe.mockImplementation(async request => {
+      if (request.localId !== 'held') return await ordinaryReply(request);
+      if (!request.signal) return { ok: true, sessionId, localId: request.localId, result: { kind: 'cancelled', message: 'Provider stopped the turn' } };
+      await request.onInputMaterialized?.(Date.now());
+      if (lifecycle === 'waiting_for_approval') await request.onAttentionRequired?.('permission');
+      held.resolve('held');
+      const { signal } = request;
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      return { ok: false, code: 'cancelled' };
+    });
+    const running = workflowDaemonProcess({ storage: kit, sessionInput, directory })({ runId, attempt: 0,
+      expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope, signal: stop.signal });
+    expect(await Promise.race([held.promise, running])).toBe('held');
+    expect(rowFor(kit, 'held')).toMatchObject({ lifecycle });
+
+    await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+      .resolves.toMatchObject({ intent: 'cancel_requested' });
+    stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+    expect(rowFor(kit, 'held')).toMatchObject({ lifecycle: 'cancelled' });
+    expect(rowFor(kit, 'group-cleanup')).toMatchObject({ lifecycle: 'completed' });
+    expect(rowFor(kit, 'run-cleanup')).toMatchObject({ lifecycle: 'completed' });
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual(['work', 'held', 'group-cleanup', 'run-cleanup']);
+  });
+
   it.each(['cancelled', 'completed', 'failed'] as const)('answers a hold, admits concurrent holds during confirmation, then Stops and settles running lanes (%s)', async terminal => {
     const runId = '91919191-9191-4191-8191-919191919191';
     const directory = await projectDirectory();

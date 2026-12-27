@@ -164,7 +164,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     expect(witnessRecordIds).toEqual([ordinary?.recordId]);
   });
 
-  it('D-R1: pushed Cancel abort signal runs cleanup and keeps Cancelled even when Group cleanup fails', async () => {
+  it('hands pushed Cancel off to cleanup and reports Group cleanup failure beside Cancelled', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
     const controller = new AbortController();
@@ -198,7 +198,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       },
     });
 
-    const outcome = await coordinator.run({
+    const request = {
       runId: 'd-r1-abort-signal-cleanup-failure',
       definition: workflow,
       authoredDefinition: workflow,
@@ -208,10 +208,13 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       workDepth: 0,
       executionTarget,
       authorization,
-      signal: controller.signal,
-    });
+    };
+    await expect(coordinator.run({ ...request, signal: controller.signal }))
+      .resolves.toMatchObject({ state: 'cancelled' });
+    expect(executed).toEqual(['work']);
+    const outcome = await coordinator.run({ ...request, cancelCleanup: true });
 
-    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled' });
+    expect(outcome).toEqual({ state: 'cancelled', reason: 'cleanup_failed' });
     expect(executed).toEqual(['work', 'group-cleanup', 'run-cleanup']);
     expect(store.list().find((row) => row.blockId === 'group-cleanup')).toMatchObject({
       lifecycle: 'failed',
@@ -305,14 +308,11 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       workDepth: 0,
       executionTarget,
       authorization,
-      ...(mode === 'reclaim with quiet Group cleanup' ? { cancelCleanup: true } : {}),
+      cancelCleanup: true,
     });
 
     expect(cancelled.state).toBe('cancelled');
     expect(executed).toEqual(['work-1', ...expectedCleanup, 'run-cleanup']);
-    if (mode === 'requeued') {
-      expect(baseStore.list().find((row) => row.blockId === 'group')?.lifecycle).toBe('cancelled');
-    }
     expect(baseStore.list().find((row) => row.blockId === groupCleanup.id)?.lifecycle).toBe('completed');
     expect(baseStore.list().some((row) => row.blockId === 'run-failure')).toBe(false);
   });
