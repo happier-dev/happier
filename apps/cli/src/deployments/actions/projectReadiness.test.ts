@@ -23,6 +23,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { logger } from '@/ui/logger';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProjectReadinessActionForHost } from './projectReadiness';
+import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 
 it('preserves an admitted source refusal and adds the readiness step', async () => {
   const errorCode = 'target_mismatch';
@@ -39,7 +40,9 @@ it('preserves an admitted source refusal and adds the readiness step', async () 
 afterEach(() => vi.restoreAllMocks());
 
 function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploymentActionDeps>[0],
-  'acquirePluginRuntimeRegistryLease' | 'executeSourceReadAction'> = {}) {
+  'acquirePluginRuntimeRegistryLease' | 'executeSourceReadAction'> & {
+    readCollector?: () => unknown;
+  } = {}) {
   let recordedTime = 1_800_000_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => recordedTime++);
   const detail = createDeploymentEnvironmentDetailV1();
@@ -55,6 +58,7 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
   const projectSource = ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'account' }, audience: [], createdByAccountId: 'account' });
   const additionalEnvironments = new Map<string, typeof detail>();
   const receipts = new Map<string, DeploymentReceiptDetailV1>();
+  const domains: Array<ReturnType<typeof DeploymentDomainHeaderV1Schema.parse>> = [];
   // Only HTTP and target-daemon routing are replaced. Environment metadata,
   // private Artifact opening, access/scope/revision admission and composition stay real.
   const metadata = vi.spyOn(axios, 'request').mockImplementation(async config => {
@@ -68,14 +72,19 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
       if (!receipt) return { status: 404, data: { ok: false, error: 'deployment_not_found' } };
       return { status: 200, data: { ok: true, deployment: receipt.deployment, cancellable: false } };
     }
+    if (new URL(String(config.url)).pathname.endsWith('/domains')) {
+      return { status: 200, data: { ok: true, environmentId: 'production', revision: 2, domains, nextCursor: null } };
+    }
     metadataReads += 1;
     const environmentId = decodeURIComponent(new URL(String(config.url), 'https://home.test').pathname.split('/').at(-1)!);
     const selected = additionalEnvironments.get(environmentId) ?? detail;
     return { status: 200, data: { ok: true, environment: selected.environment,
       ...(selected.secretScope ? { secretScope: selected.secretScope } : {}),
+      ...(selected.controller ? { controller: selected.controller } : {}),
       targetLinks: selected.targetLinks.map(item => item.targetLink) } };
   });
   vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/machines/collector')) return { status: 200, data: { machine: sourcePorts.readCollector?.() } };
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
     if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     if (new URL(String(url)).pathname === '/v3/automations') { healthSourceReads++; return { status: 200,
@@ -127,8 +136,9 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
     resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
       features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
     actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
-  return { detail, metadata, executor, credentialedExecutor, operations, nativeReads, metadataReads: () => metadataReads,
-    projectSourceReads: () => projectSourceReads, healthSourceReads: () => healthSourceReads, projectSource, additionalEnvironments, receipts };
+  return { detail, metadata, executor, credentialedExecutor, operations, nativeReads, domains, readHomeReadiness: deps.projectReadinessRead,
+    metadataReads: () => metadataReads,
+    readCollectorReadiness: deps.projectReadinessRead, projectSourceReads: () => projectSourceReads, healthSourceReads: () => healthSourceReads, projectSource, additionalEnvironments, receipts };
 }
 
 describe('Project readiness through the public Action', () => {
@@ -143,6 +153,40 @@ describe('Project readiness through the public Action', () => {
     expect(f.healthSourceReads()).toBe(1);
     expect(f.metadataReads()).toBe(1);
     expect(f.nativeReads).toEqual([]);
+  });
+  it('reports the Home’s saved HTTP outcome and requires a separate check for an active Domain', async () => {
+    const f = readinessFixture();
+    const link = createDeploymentTargetLinkHeaderV1({ id: 'runtime', environmentId: 'production' });
+    f.detail.environment.runtimeTargetLinkId = link.id;
+    f.detail.targetLinks = [{ targetLink: link, content: {} }];
+    const subject = { kind: 'environment', environmentId: 'production' };
+    const source = { v: 1, subject, checks: [{ checkId: 'home-http',
+      kind: { pluginId: 'happier.machine.services', localId: 'http' }, binding: { kind: 'healthCheck' },
+      config: { endpoint: 'https://example.test/health', expectStatus: 200 }, periodMs: 300_000,
+      consecutiveFailuresBeforeAlerting: 1 }] };
+    const outcomes: unknown[] = [];
+    for (const status of [undefined, 'up', 'down', 'up']) {
+      if (outcomes.length === 3) f.domains.push(DeploymentDomainHeaderV1Schema.parse({
+        v: 1, id: 'public-domain', environmentId: 'production', targetLinkId: link.id, revision: 1, state: 'active',
+        contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'account',
+        createdAtMs: 1, updatedAtMs: 1,
+      }));
+      const output = await f.readHomeReadiness({ serverId: 'home', machineId: 'controller', projectId: 'project',
+        environments: [{ environmentId: 'production', expectedRevision: 2 }], observeHealthChecks: true },
+      { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' }, async actionId => {
+        if (actionId !== 'workflow.trigger.list') throw new Error('Unexpected Account Action');
+        return { ok: true, result: { sets: [], healthSources: [], homeHealthChecks: status === undefined ? [] : [{
+          automationId: 'monitor', triggerId: 'home-http', enabled: true, source, result: { status, observedAt: 123 },
+        }] } };
+      });
+      outcomes.push('facts' in output ? output.facts.find(fact => fact.kind === 'health') : output);
+    }
+    expect(outcomes).toMatchObject([
+      { status: 'actionNeeded', reason: 'health_checks_required' },
+      { status: 'ready', reason: 'health_checks_observed' },
+      { status: 'actionNeeded', reason: 'health_check_failed' },
+      { status: 'actionNeeded', reason: 'health_domain_coverage_required' },
+    ]);
   });
   it('keeps admitted backup and secret facts when the health source transport fails', async () => {
     const f = readinessFixture();
@@ -165,6 +209,71 @@ describe('Project readiness through the public Action', () => {
       event: 'workflow_action_failure', originalCode: 'ECONNRESET',
     }));
     expect(f.nativeReads).toEqual([]);
+  });
+  it('uses the selected collector’s current presence and exact retained trigger revision', async () => {
+    let online = true;
+    let installationId = 'collector-installation';
+    const f = readinessFixture({ readCollector: () => ({
+      id: 'collector', installationId, storageMode: 'plain', managedMachineRef: null, metadata: null, metadataVersion: 1,
+      daemonState: null, daemonStateVersion: 1, active: online, activeAt: Date.now(), presenceProtocolVersion: 1,
+    }) });
+    f.detail.controller = { machineId: 'controller', state: 'available' };
+    const request = f.metadata.getMockImplementation()!;
+    f.metadata.mockImplementation(async config => new URL(String(config.url)).pathname.endsWith('/domains')
+      ? { status: 200, data: { ok: true, environmentId: 'production', revision: 2, domains: [], nextCursor: null } }
+      : request(config));
+    const { createHealthCheckSourceInstanceIdV1 } = await import('@happier-dev/protocol/deployments/healthCheckSubjectV1');
+    const { workflowTriggerHealthSourceRevisionV1 } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+    const { healthResultCheckpointKey } = await import('@happier-dev/plugins-machine-services/health-results');
+    const subject = { kind: 'environment', environmentId: 'production' } as const;
+    const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+    const saved = { sourceInstanceId, enabled: true, automationId: 'check-automation', triggerId: 'check-trigger',
+      revision: workflowTriggerHealthSourceRevisionV1('check-automation', 'check-trigger', 2),
+      observer: { machineId: 'collector', machineInstallationId: 'collector-installation',
+        pluginId: 'happier.machine.services', materializationId: 'collector-service' },
+      source: { v: 1, subject, checks: [{ checkId: 'key-flow',
+        kind: { pluginId: 'happier.machine.services', localId: 'http' }, binding: { kind: 'healthCheck' },
+        config: { endpoint: 'https://example.test/health', expectStatus: 200 }, periodMs: 60_000,
+        consecutiveFailuresBeforeAlerting: 1 }],
+        alerts: { channels: [{ channelId: 'mail', destination: { connectionId: 'saved-mail' } }], phases: ['open', 'recovered'] } },
+    };
+    const read = async (triggerRevision: number, status: 'up' | 'down') => {
+      const output = await f.readCollectorReadiness({ serverId: 'home', machineId: 'controller', projectId: 'project',
+        environments: [{ environmentId: 'production', expectedRevision: 2 }], observeHealthChecks: true },
+      { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' }, async actionId => {
+        if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [], healthSources: [saved] } };
+        if (actionId !== 'action.invoke') throw new Error('Unexpected Account Action');
+        return { ok: true, result: { items: [{ key: healthResultCheckpointKey(sourceInstanceId), source: { sourceInstanceId, subject },
+          projection: { v: 1, members: [{ automationId: saved.automationId, triggerId: saved.triggerId,
+            triggerRevision, sourceSelectorId: 'selector' }], checks: [{ checkId: 'key-flow', result: {
+              status, observedAt: 123, evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' },
+                author: { kind: 'process' }, text: 'Retained observation' }] },
+            } }] },
+        }] } };
+      });
+      return 'facts' in output ? output.facts.filter(fact => fact.kind === 'health' || fact.kind === 'alerts') : output;
+    };
+    expect(await read(2, 'up')).toMatchObject([
+      { kind: 'health', status: 'ready', reason: 'health_checks_observed' },
+      { kind: 'alerts', status: 'unavailable', reason: expect.not.stringMatching(/^health_observer_|^source_unavailable$/) },
+    ]);
+    expect(await read(1, 'down')).toMatchObject([
+      { kind: 'health', status: 'unavailable', reason: 'health_check_observation_unavailable' },
+      { kind: 'alerts', status: 'unavailable' },
+    ]);
+    installationId = 'replacement-installation';
+    expect(await read(2, 'up')).toMatchObject([
+      { kind: 'health', status: 'unavailable', reason: 'health_observer_presence_unavailable' },
+      { kind: 'alerts', status: 'unavailable', reason: 'health_observer_presence_unavailable' },
+    ]);
+    installationId = 'collector-installation';
+    online = false;
+    for (const status of ['up', 'down'] as const) {
+      expect(await read(2, status)).toMatchObject([
+        { kind: 'health', status: 'unavailable', reason: 'health_observer_offline' },
+        { kind: 'alerts', status: 'unavailable', reason: 'health_observer_offline' },
+      ]);
+    }
   });
   it('spends one retained Account source census for two selected Environments on the admitted controller', async () => {
     const f = readinessFixture();

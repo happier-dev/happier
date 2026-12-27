@@ -113,6 +113,8 @@ import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActi
 import { isApiTokenActionDecidedByEnvironmentV1, isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isOwnApiTokenDeploymentCustody, projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
+import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
+import { isMachineOnlineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
@@ -2413,6 +2415,27 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             }
                         };
                         let observations: ReturnType<typeof readObservations> | undefined;
+                        const authorization = currentContext.externalActionExecutionAuthorization;
+                        const requester = readRequesterAccountActionTransportContext(authorization);
+                        const presenceReads = new Map<string, ReturnType<typeof readPublishedMachineRow>>();
+                        const readRemoteObserverOnline = async (observer: Readonly<{ machineId: string; machineInstallationId: string }>) => {
+                            if (authorization && !requester) return null;
+                            try {
+                                let read = presenceReads.get(observer.machineId);
+                                if (!read) {
+                                    read = runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? host.serverHttpBaseUrl,
+                                        () => readPublishedMachineRow(observer.machineId, requester?.credentials ?? host.credentials, { signal }));
+                                    presenceReads.set(observer.machineId, read);
+                                }
+                                const row = await read;
+                                if (!row || row.installationId !== observer.machineInstallationId || row.replacedByMachineId
+                                    || typeof row.active !== 'boolean') return null;
+                                return isMachineOnlineV1({ ...row, active: row.active });
+                            } catch {
+                                signal.throwIfAborted();
+                                return null;
+                            }
+                        };
                         // This borrowed promise ends with this finite read; destination inspection remains provider-owned.
                         let channelsRead: ReturnType<ReturnType<typeof createCliNotificationCatalogForHost>['readChannels']> | undefined;
                         return await Promise.all(environments.map(async ({ scope, environment: admitted }) => {
@@ -2420,10 +2443,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
                             const source = sources.get(sourceInstanceId)!;
                             const detail = admitted.detail;
-                            const observerMachineId = source.kind === 'available' ? source.observer?.machineId ?? null : null;
+                            const observer = source.kind === 'available' ? source.observer : null;
+                            const observerMachineId = observer?.machineId ?? null;
                             const controllerOnline = detail.controller?.state === 'available' ? true
                                 : detail.controller?.state === 'paused' ? false : null;
-                            const observerOnline = observerMachineId === detail.controller?.machineId ? controllerOnline : null;
                             const unavailable = (reason: string) => ({ status: 'unavailable' as const, reason });
                             const bothUnavailable = (reason: string) => ({ health: unavailable(reason), alerts: unavailable(reason) });
                             if (source.kind === 'available' && !isDeepStrictEqual(source.source.subject, subject)) {
@@ -2431,7 +2454,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             }
                             let lease: PluginRuntimeRegistryLease | null = null;
                             try {
-                                if (source.kind === 'available' && source.enabled && source.observer) {
+                                const observerOnline = observerMachineId === detail.controller?.machineId ? controllerOnline
+                                    : observer && source.kind === 'available' && source.enabled ? await readRemoteObserverOnline(observer) : null;
+                                if (source.kind === 'available' && source.enabled && observerMachineId === host.machineId && observerOnline === true) {
                                     lease = host.acquirePluginRuntimeRegistryLease
                                         ? await host.acquirePluginRuntimeRegistryLease() : tryAcquireAuthoritativePluginRuntimeRegistryLease();
                                     const adopted = lease?.registry.readHealthCheckSource?.(sourceInstanceId, signal);
@@ -2439,8 +2464,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                     if (!isDeepStrictEqual(adopted.source, source.source)) return bothUnavailable('source_unavailable');
                                 }
                                 const readCoverage = async () => {
-                                    if (source.kind !== 'available' || !source.enabled || !source.observer) {
-                                        return readHealthCheckReadiness({ source, observerMachineId, observerOnline, domains: [] });
+                                    const machineSource = source.kind === 'available' && source.enabled && source.observer ? source : undefined;
+                                    const healthInput = { source, observerMachineId, observerOnline, homeChecks: source.homeChecks,
+                                        observeHealthChecks: input.observeHealthChecks };
+                                    if (!machineSource && !source.homeChecks?.some(check => check.enabled)) {
+                                        return readHealthCheckReadiness({ ...healthInput, domains: [] });
                                     }
                                     try {
                                         const domains: DeploymentDomainHeaderV1[] = [];
@@ -2456,24 +2484,23 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                             cursor = page.nextCursor ?? undefined;
                                         } while (cursor);
                                         const link = detail.targetLinks.find(item => item.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink;
-                                        if (domains.length && !link) return unavailable('health_target_unavailable');
-                                        const current = domains.length && link ? await readCurrentHealth({
+                                        if (machineSource && domains.length && !link) return unavailable('health_target_unavailable');
+                                        const current = machineSource?.observer && domains.length && link ? await readCurrentHealth({
                                             serverId: scope.serverId, machineId: host.machineId, environmentId: subject.environmentId,
                                             targetLinkId: link.id, domainIds: domains.map(domain => domain.id),
                                         }, currentContext, {
                                             environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
                                             domains, current: lease?.registry.currentDomainEdgeObservation,
-                                            source: { sourceInstanceId, observerMachineId: source.observer.machineId, checks: source.source.checks },
+                                            source: { sourceInstanceId, observerMachineId: machineSource.observer.machineId, checks: machineSource.source.checks },
                                         }) : undefined;
-                                        const coverage = { source, observerMachineId, observerOnline, domains,
-                                            ...(!current || 'errorCode' in current ? {} : { current }) };
-                                        if (!input.observeHealthChecks || observerOnline !== true || !source.source.checks.length) {
+                                        const coverage = { ...healthInput, domains, ...(!current || 'errorCode' in current ? {} : { current }) };
+                                        if (!machineSource || !input.observeHealthChecks || observerOnline !== true || !machineSource.source.checks.length) {
                                             return readHealthCheckReadiness(coverage);
                                         }
                                         const observed = await (observations ??= readObservations());
                                         if (observed.kind === 'unavailable') return readHealthCheckReadiness({ ...coverage, observation: observed });
                                         const retained = observed.rows.get(healthResultCheckpointKey(sourceInstanceId));
-                                        const observation = readSavedEnvironmentHealthCheckObservation(source, retained);
+                                        const observation = readSavedEnvironmentHealthCheckObservation(machineSource, retained);
                                         return readHealthCheckReadiness({ ...coverage, observation });
                                     } catch (error) {
                                         if (currentContext.signal?.aborted) throw error;

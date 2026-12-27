@@ -9,6 +9,7 @@ export const PROJECT_READINESS_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
   inputHints: { description: 'See the deployment readiness of the selected Project and Environments, including CI, health checks and backups.', fields: [], },
   approval: { result: 'none' }, safety: 'safe', requiredAuthority: 'account_automation', sideEffectClass: 'read', executionPlacement: 'machine',
   originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] },
+  requesterAccountContentDemandForInput: input => ProjectReadinessReadInputV1Schema.safeParse(input).data?.observeHealthChecks === true,
   inputSchema: ProjectReadinessReadInputV1Schema, outputSchema: ProjectReadinessReadResultV1Schema,
   placements: [], surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
   bindings: { mcpToolName: 'projects_readiness_read', voiceClientToolName: 'projects_readiness_read' },

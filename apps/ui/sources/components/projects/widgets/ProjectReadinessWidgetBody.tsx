@@ -76,6 +76,7 @@ export function ProjectReadinessWidgetBody(props: Readonly<{ target: ProjectSurf
   const input = React.useMemo<ProjectReadinessReadInputV1 | null>(() => environment?.controllerMachineId && projectId ? {
     serverId: environment.serverId, machineId: environment.controllerMachineId, projectId,
     environments: [{ environmentId: environment.id, expectedRevision: environment.revision }],
+    observeHealthChecks: true,
   } : null, [environment?.serverId, environment?.controllerMachineId, environment?.id, environment?.revision, projectId]);
   const readiness = useProjectReadiness(lifetime, input, visible);
   const openNewApp = useOpenNewApp();

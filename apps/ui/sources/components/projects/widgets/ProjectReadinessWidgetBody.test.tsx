@@ -70,7 +70,7 @@ async function readinessScreen(facts: readonly ProjectReadinessFactV1[], wrap: (
   homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
   const reads: unknown[] = [];
   await answerExternalActionAccountForHome(homes, serverId, { machineId: 'controller', actionId: 'projects.readiness.read',
-    requesterInvocation: 'none', tokenEpoch: 0, failure, execute: raw => {
+    requesterInvocation: 'required', tokenEpoch: 0, failure, execute: raw => {
       const input = ProjectReadinessReadInputV1Schema.parse(raw);
       reads.push(input);
       return { serverId: identity, projectId: 'project', status: 'actionNeeded', facts };
@@ -119,7 +119,7 @@ it('selects the saved Environment and renders its source evidence without a Sess
     await act(async () => screen.pressByTestId('readiness.ready.header'));
     await vi.waitFor(() => expect(screen.findByTestId('readiness.health')).toBeTruthy());
     expect(reads).toEqual([{ serverId: identity, machineId: 'controller', projectId: 'project',
-      environments: [{ environmentId: 'staging', expectedRevision: 8 }] }]);
+      environments: [{ environmentId: 'staging', expectedRevision: 8 }], observeHealthChecks: true }]);
     expect(screen.findHostByTestId('readiness.health.evidence')?.children.join('')).toContain('saved-source:4');
     expect(screen.findHostByTestId('readiness.health.evidence')?.children.join('')).toContain(formatAsOfTime(1_800_000_000_000));
     expect(screen.findHostByTestId('readiness.secrets.evidence')?.children.join('')).toContain('3');
