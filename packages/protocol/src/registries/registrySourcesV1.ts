@@ -106,6 +106,11 @@ export function deriveRegistrySourceIdV1(url: string, format?: RegistryFormatV1)
   const identity = format === 'design-md' ? `${format}:${normalized}` : normalized;
   return `registry:${bytesToHex(sha256(new TextEncoder().encode(identity))).slice(0, 12)}`;
 }
+/** One address holds one source, except that a repository's Design Systems are a source of their own. */
+export function isRegistrySourceAtV1(source: Pick<RegistrySourceV1, 'url' | 'format'>, url: string, design: boolean): boolean {
+  return (source.format === 'design-md') === design && (source.url === url
+    || source.format === 'happier-catalog' && normalizeRegistrySourceUrlV1(source.url) === url);
+}
 export const HAPPIER_PICKS_SOURCE_ID = deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL);
 export const HAPPIER_COMMUNITY_SOURCE_ID = 'builtin:happier-community';
 export const COMMUNITY_INDEX_HTTP_PATH_V1 = '/v1/community-index';

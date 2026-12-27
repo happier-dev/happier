@@ -415,9 +415,13 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     // The Action carrier admits the requester's Account for private source reads.
                     const actionId = request.op === 'list' ? 'registries.items.list' : 'registries.items.read';
                     const input = request.op === 'list' ? { kind: request.kind, sourceIds: [request.sourceId],
-                        ...(request.query === undefined ? {} : { query: request.query }), ...(request.cursor === undefined ? {} : { cursor: request.cursor }) }
+                        ...(request.query === undefined ? {} : { query: request.query }), ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+                        ...(request.contributionFamily === undefined ? {} : { contributionFamily: request.contributionFamily }) }
                         : { kind: request.kind, sourceId: request.sourceId, itemId: request.itemId,
-                            ...(request.version === undefined ? {} : { version: request.version }) };
+                            ...(request.version === undefined ? {} : { version: request.version }),
+                            ...(request.creatorProfile === undefined ? {} : { creatorProfile: request.creatorProfile }),
+                            ...(request.listingDetails === undefined ? {} : { listingDetails: request.listingDetails }),
+                            ...(request.appMappingCorrection === undefined ? {} : { appMappingCorrection: request.appMappingCorrection }) };
                     const result = await executeOnMachine(machineId, actionId, input,
                         request.op === 'read' ? request.themeContent : undefined);
                     assertAccountStillCurrent(); readSignal?.throwIfAborted();

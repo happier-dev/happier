@@ -5,6 +5,7 @@ import { LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 } from '../../account/settings/r
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PromptStackEntryV1StoredSchema, PromptLibraryStackUpdateInputV1Schema, PromptLibraryStackUpdateResultV1Schema, applyPromptStackIntentV1, type PromptStackEntryV1 } from './promptStacksV1.js';
 import type { ArtifactFolderActionPortV1 } from './promptFolderActionsV1.js';
+import { isRegistrySourceAtV1 } from '../../registries/registrySourcesV1.js';
 import type { RegistrySourcesMutationV1, RegistrySourcesMutationResultV1 } from '../../registries/registrySourcesMutationV1.js';
 import { readStackSkillIdsV1, convertStackSkillEntriesV1, migrateStackSkillRulesV1, unconsumedStackSkillEntriesV1 } from './skills/convertStackSkillEntriesV1.js';
 import { isPromptStackSystemAppendPlacementV1 } from './promptPlacementV1.js';
@@ -432,8 +433,17 @@ export async function updatePromptLibraryRegistrySourcesV1(port: PromptLibrarySt
   if(read.authority === 'inactive' && projection.sourceSettingsVersion === undefined) return {status:'unavailable',reason:'source-currentness-unavailable'};
   const value = { ...read.record.value, sources:[...read.record.value.sources], disabledSourceIds:[...read.record.value.disabledSourceIds] };
   if(mutation.kind === 'create') {
-    if(!value.sources.some(source=>source.id===mutation.source.id || source.url===mutation.source.url)) value.sources.push(mutation.source);
-    else return {status:'updated',revision:read.revision === 'absent' ? 0 : read.revision};
+    const {source}=mutation;
+    const index=value.sources.findIndex(saved=>saved.id===source.id || isRegistrySourceAtV1(saved,source.url,source.format === 'design-md'));
+    if(index<0) value.sources.push(source);
+    else {
+      // Another device saved this address meanwhile: the asked kinds join it, and an equal one needs no write.
+      const saved=value.sources[index]!;
+      if(saved.format !== source.format) return {status:'conflict',revision:read.revision === 'absent' ? 0 : read.revision};
+      const kinds=[...new Set([...saved.kinds,...source.kinds])];
+      if(kinds.length === saved.kinds.length) return {status:'updated',revision:read.revision === 'absent' ? 0 : read.revision};
+      value.sources[index]={...saved,kinds};
+    }
   } else if(mutation.kind === 'setBuiltInEnabled') {
     value.disabledSourceIds=value.disabledSourceIds.filter(id=>id !== mutation.sourceId);
     if(!mutation.enabled) value.disabledSourceIds.push(mutation.sourceId);

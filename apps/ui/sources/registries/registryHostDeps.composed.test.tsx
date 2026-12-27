@@ -34,7 +34,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
+import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { checkRegistryAppUpdatesV1, BUILT_IN_REGISTRY_SOURCES_V1, checkRegistryUpstreamV1, createRegistryHostV1, type RegistryRemoteSourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -945,6 +945,76 @@ it.each([
     expect(await list(chosen)).toEqual(['ok', 'ok']);
     expect(reached()).toEqual(['friend-computer']);
     expect(friendGotSignIn).toBe(true);
+});
+
+it('answers a filtered list and a corrected App from a private registry on the computer like the computer itself', async () => {
+    const accountId = 'registry-filter-requester', serverIdentityId = 'srv_registry_filters', machineId = 'filter-computer';
+    const token = { secretRef: 'happier:shared-secret:v1:requester-secret' as const };
+    const pluginUrl = 'https://filters.example.test/plugins.json', appUrl = 'https://filters.example.test/apps.json';
+    const pluginSourceId = deriveMarketplaceSourceId(pluginUrl);
+    const sources: RegistrySourceV1[] = [
+        { id: pluginSourceId, title: 'Team', format: 'happier-catalog', kinds: ['plugin'], url: pluginUrl, enabled: true, addedAt: 0, token },
+        { id: deriveMarketplaceSourceId(appUrl), title: 'Team apps', format: 'happier-catalog', kinds: ['app'], url: appUrl, enabled: true, addedAt: 0, token },
+    ];
+    const listing = (name: string, contributions: string[]) => ({ pluginId: `acme.${name}`, publisher: { id: 'acme', displayName: 'Acme' },
+        display: { title: name, description: name }, distribution: { kind: 'npm', registryOrigin: 'https://registry.npmjs.org', packageName: `@acme/${name}`,
+            version: '1.0.0', integrity: `sha512-${'A'.repeat(86)}==` }, manifestDigest: `sha256:${'a'.repeat(64)}`,
+        compatibility: { platforms: ['linux'] }, summary: { contributions, requiredHostAccess: [], optionalHostAccess: [], executableRealms: ['daemon'] },
+        review: { status: 'unreviewed', reviewedAt: null }, categories: [], media: [], updatePolicy: 'allowed', links: {} });
+    const app = { schemaVersion: 1, title: 'Web', compose: { document: 'services:\n  web:\n    image: nginx:1\n', services: ['web'], profiles: [] },
+        variables: [], generatedSecrets: [], domains: [], volumes: [] };
+    const values: Readonly<Record<string, unknown>> = {
+        [pluginUrl]: { source: { id: pluginSourceId, title: 'Team', sourceUrl: pluginUrl, kind: 'user' }, freshness: { state: 'fresh', fetchedAtMs: 1 },
+            entries: [listing('helper', ['botTemplates']), listing('tools', ['commands'])], diagnostics: [] },
+        [appUrl]: { schemaVersion: 1, apps: [{ itemId: 'web', app }] },
+    };
+    const unused = async (): Promise<never> => { throw new Error('Unexpected transport'); };
+    // Only the registry's HTTP answer is a stand-in; the computer runs the real registry host.
+    const computer = createRegistryHostV1({ host: 'node', readSources: async () => listRegistrySourcesV1({
+        record: { v: 2, sources, disabledSourceIds: [] }, pluginSources: [] }),
+        http: { getText: unused, getBytes: unused, getJson: async url => ({ ok: true, fetchedAt: 1, value: values[url] }) } });
+    const row = createPlainMachineRowFixture({ id: machineId, accountId, machine: createMachineFixture({ id: machineId, activeAt: Date.now() }) });
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2, sources, disabledSourceIds: [] } }] });
+    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://registry-filters.example.test',
+        accountId, serverIdentityId, currentAccount: true }], route: async request => {
+        const catalogResponse = await catalog.handle(request.path, { method: request.method, headers: request.headers });
+        if (catalogResponse) return catalogResponse;
+        if (request.path.startsWith(SAVED_SECRET_MATERIALS_PATH)) return requesterSecretMaterials(accountId);
+        if (request.path === '/v1/machines') return Response.json([row]);
+        if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body, id => id === machineId ? row : null);
+        if (!request.path.startsWith('/v1/actions/')) return undefined;
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
+        const actionId = request.path.split('/')[3]!;
+        if (actionId !== 'registries.items.list' && actionId !== 'registries.items.read') throw new Error(`Unexpected Action ${actionId}`);
+        return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: envelope.requestId,
+            execution: { ok: true, result: await computer.execute(actionId, envelope.input) } }));
+    } });
+    onTestFinished(async () => { await standardCleanup(); await homes.dispose(); });
+    setRuntimeFetch(async (input, init) => {
+        if (new URL(String(input)).hostname === 'filters.example.test') throw new TypeError('Network request failed');
+        return homes.fetch(input, init);
+    });
+    await setServerProfileIdentityForUrl(homes.homes.home!.serverUrl, serverIdentityId);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const account = await captureLazyActionAccountContext(homes.homes.home!.id);
+    onTestFinished(() => account.dispose());
+    await storage.getState().activateSettingsScope({ serverId: account.serverId, accountId: account.accountId });
+    storage.getState().applySettingsForScope({ serverId: account.serverId, accountId: account.accountId }, storage.getState().settings, 1);
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: machineId, activeAt: Date.now(), ...heldBy(accountId) })]);
+    const host = await createUiRegistryHostV1(account, createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization!,
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+
+    const bots = { kind: 'plugin', sourceIds: [pluginSourceId], contributionFamily: 'botTemplates' };
+    const local = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await computer.execute('registries.items.list', bots));
+    expect(local.pages[0]?.items.map(item => item.itemId)).toEqual(['acme.helper']);
+    expect(await host.execute('registries.items.list', bots)).toEqual({ pages: [{ ...local.pages[0], machineId }] });
+
+    const operand = { kind: 'app', sourceId: sources[1]!.id, itemId: 'web' };
+    const version = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await computer.execute('registries.items.read', operand)).item.summary.version;
+    const corrected = { ...operand, version, appMappingCorrection: { document: JSON.stringify({ ...app, title: 'Reviewed web' }) } };
+    const reviewed = await computer.execute('registries.items.read', corrected);
+    expect(reviewed).toMatchObject({ item: { payload: { state: 'ready', app: { title: 'Reviewed web' } } } });
+    expect(await host.execute('registries.items.read', corrected)).toEqual(reviewed);
 });
 
 it.each(['anonymous refusal', 'browser transport failure'])('previews a requester-only GitHub Skill through the installed Action carrier after %s', async failure => {

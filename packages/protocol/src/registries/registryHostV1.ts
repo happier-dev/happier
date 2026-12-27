@@ -12,7 +12,7 @@ import { claudeMarketplaceRegistryAdapterV1, createClaudeMarketplaceRegistryAdap
 import { couldReadWellKnownSkillsV1, readWellKnownSkillsV1 } from './formats/wellKnownSkills.js';
 import { composeCatalogRegistryAdapterV1 } from './formats/composeCatalog.js';
 import type { RegistryDetectedSourceV1,RegistryFetchContextV1,RegistryHttpV1,RegistryFormatAdapterV1 } from './formats/registryFormatAdapterV1.js';
-import { HAPPIER_PICKS_SOURCE_ID,deriveRegistrySourceIdV1,normalizeRegistrySourceUrlV1,resolveLegacyRegistrySourceRefV1,readBuiltInRegistryAppTemplateHintsV1,registrySourceSupportsKindV1,type RegistrySourceV1,type RegistrySourceDescriptorV1,type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
+import { HAPPIER_PICKS_SOURCE_ID,deriveRegistrySourceIdV1,normalizeRegistrySourceUrlV1,isRegistrySourceAtV1,REGISTRY_FORMAT_KINDS_V1,resolveLegacyRegistrySourceRefV1,readBuiltInRegistryAppTemplateHintsV1,registrySourceSupportsKindV1,type RegistrySourceV1,type RegistrySourceDescriptorV1,type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
 import { DeploymentTemplateV1Schema } from '../plugins/contributions/deploymentTemplates.js';
 import { readRegistryPackageCatalogValueV1 } from './registryPackageContentV1.js';
 import { listHappierStarterCatalogV1, parseStarterCatalogV1, readHappierStarterCatalogItemV1 } from './formats/happierStarterCatalog.js';
@@ -585,31 +585,43 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
         const url = normalizeRegistrySourceUrlV1(args.url);
         const design = args.kinds?.includes('designSystem') === true;
-        const existing = (await deps.readSources()).find(source => !('packageContent' in source) && (source.format === 'design-md') === design && (source.url === url
-          || source.format === 'happier-catalog' && normalizeRegistrySourceUrlV1(source.url) === url));
+        const sources = await deps.readSources();
+        const saved = sources.filter((source): source is RegistryRemoteSourceDescriptorV1 =>
+          !('packageContent' in source) && isRegistrySourceAtV1(source, url, design));
+        // A source the person can't edit answers for the kinds it has; any other kind becomes a source of their own.
+        const existing = saved.find(source => !args.kinds?.some(kind => !registrySourceSupportsKindV1(source, kind)))
+          ?? saved.find(source => source.origin.kind === 'user');
         if (existing) {
           output = { source: existing, existing: true };
-          if (args.kinds || 'packageContent' in existing || existing.origin.kind !== 'user'
-            || existing.format !== 'happier-catalog') break;
+          const asked = args.kinds?.filter(kind => !registrySourceSupportsKindV1(existing, kind));
+          if (existing.origin.kind !== 'user' || asked?.length === 0) break;
+          const addKinds = async (kinds: readonly RegistrySourceV1['kinds'][number][]) => {
+            if (asked?.some(kind => !kinds.includes(kind))) throw new Error('invalid_source_kind');
+            const added = asked ?? kinds.filter(kind => !existing.kinds.includes(kind));
+            if (!added.length) return;
+            await mutate({ kind: 'update', sourceId: existing.id, addKinds: added });
+            output = { source: { ...existing, kinds: [...existing.kinds, ...added] }, existing: true };
+          };
+          // Only a Happier catalog varies in the kinds it carries.
+          if (existing.format !== 'happier-catalog') { await addKinds(REGISTRY_FORMAT_KINDS_V1[existing.format]); break; }
           let detected;
           try {
             const tokenSource = existing.token ? existing : undefined;
             detected = await detectAdmitted(url, design, tokenSource, 'happier-catalog');
           } catch (error) {
             if (error instanceof RegistryTransportFailureV1 && existing.token && deps.createSourceOnDaemon) {
-              output = await deps.createSourceOnDaemon({ url });
+              output = await deps.createSourceOnDaemon({ url, ...(args.kinds ? { kinds: args.kinds } : {}) });
               break;
             }
-            if (error instanceof RegistryTransportFailureV1
-              || (error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable')) break;
+            // Without a named kind the saved source stays as it is; a named one was not added, so say why.
+            if (!asked && (error instanceof RegistryTransportFailureV1
+              || (error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable'))) break;
+            if (error instanceof RegistryTransportFailureV1) throw new RegistryFetchErrorV1({ state: 'unreachable' });
             throw error;
           }
-          if (!detected || 'unsupported' in detected || detected.format !== existing.format) break;
-          const added = detected.kinds.filter(kind => !existing.kinds.includes(kind));
-          if (added.length) {
-            await mutate({ kind: 'update', sourceId: existing.id, addKinds: added });
-            output = { source: { ...existing, kinds: [...existing.kinds, ...added] }, existing: true };
-          }
+          if (detected && !('unsupported' in detected) && detected.format === existing.format) await addKinds(detected.kinds);
+          else if (asked) throw new RegistryFetchErrorV1({ state: detected && 'unsupported' in detected && detected.unsupported === 'unreachable'
+            ? 'unreachable' : 'invalid_source' });
           break;
         }
         const tokenSource:RegistryRemoteSourceDescriptorV1|undefined=args.token?{origin:{kind:'user'},removable:true,id:deriveRegistrySourceIdV1(url, design ? 'design-md' : 'git'),title:url,
@@ -646,6 +658,8 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           kinds: args.kinds ?? [...detected.kinds], enabled: true, addedAt: Date.now(),
           ...(args.token?{token:args.token}:{}),...(args.npmRegistryProfileId?{npmRegistryProfileId:args.npmRegistryProfileId}:{}),
         };
+        // The built-in or company catalog already holds this identity and doesn't offer the kind.
+        if (sources.some(other => other.id === source.id)) throw new Error('invalid_source_kind');
         await mutate({ kind: 'create', source });
         output = { source: { ...source, origin: { kind: 'user' }, removable: true }, existing: false };
         break;
