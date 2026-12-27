@@ -23,6 +23,10 @@ import { readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/p
 import { Modal } from '@/modal';
 import { readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
+import { StoreListingByline } from './community/StoreListingByline';
+import { useStoreListingEngagement } from './community/useStoreListingEngagement';
+import { useStorePublishDestinations } from './publish/useStorePublishDestinations';
+import { storePublishDestinationForSource } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 
 type Opened = ThemeActionOutput<typeof THEME_ACTION_IDS.storeGet>;
 type Listing = Readonly<{ sourceId: string; itemId: string; version?: string }>;
@@ -64,6 +68,9 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     // A revalidation (a reconnect, a new scope) keeps the listing it last opened; only another listing starts empty.
     const [settled, setSettled] = React.useState<Readonly<{ listing: Listing; opened: Opened }> | null>(null);
     const opened = settled?.listing === listing ? settled.opened : null;
+    const { destinations } = useStorePublishDestinations(scope, presented && Boolean(opened));
+    const destination = storePublishDestinationForSource(destinations, source);
+    const { follow } = useStoreListingEngagement(destination, opened?.listing.summary);
     const [failed, setFailed] = React.useState<AcquisitionFailure | null>(null);
     const rejectAcquisition = React.useCallback((failure: ActionExecuteFailure) => {
         const status = readRegistryFailureStatus(failure.details, failure.errorCode);
@@ -156,9 +163,9 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     if (failed?.restriction) return props.children({ kind: 'restricted', status: failed.restriction });
     return props.children({ kind: 'theme', view: {
         name: opened?.listing.summary.title ?? '', kicker: describeStoreThemeModes(faces?.map(face => face.mode) ?? []),
-        publisher: opened?.listing.summary.publisher,
-        meta: opened ? [opened.listing.summary.publisher?.name, source?.title,
-            opened.listing.pointer.version].filter(Boolean).join(' · ') : '',
+        byline: opened ? <StoreListingByline summary={opened.listing.summary} creatorProfile={opened.listing.creatorProfile}
+            follow={follow} showLikes /> : undefined,
+        meta: opened ? [source?.title, opened.listing.pointer.version].filter(Boolean).join(' · ') : '',
         description: opened?.listing.summary.description ?? null,
         faces, facesState: opened ? 'ready' : failed ? 'error' : 'loading', facesError: failed?.message ?? null, tryingFaceId,
         preferredFaceId: preferred?.id ?? null, here: t('themeDevices.here'), installed,

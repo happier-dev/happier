@@ -109,6 +109,10 @@ it('opens an exact listing while browse is pending and restores Discover with th
     let catalogReads = 0;
     let versionReads = 0;
     let listingState: 'restricted' | 'live' = 'live';
+    let avatarVisible = true;
+    const creatorUrl = 'https://profiles.example.test/@creator_profile';
+    const avatarUrl = 'https://profiles.example.test/creator.png';
+    const creator = (surface: Element) => surface.querySelector(`a[href="${creatorUrl}"]`);
     vi.stubGlobal('fetch', async (url: string) => {
         if (url === '/r11/data/store/index.json') {
             return Response.json({ kinds: {}, sources: {}, items: [], total: 0, featured: [], jobs: [], discoveryCopy: {} });
@@ -121,7 +125,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
                 markdownDescription: 'Release checklist',
                 galleryKeys: [firstGalleryKey, 'older-metadata-only-key', coverGalleryKey],
                 cover: coverGalleryKey, creatorAccountId: 'creator-account',
-                creatorProfile: { profileUrl: 'https://profiles.example.test/@creator_profile' },
+                creatorProfile: { profileUrl: creatorUrl, ...(avatarVisible ? { avatarUrl } : {}) },
                 versions: [{ version: '2', changelog: null, createdAt: 1 }],
             });
         }
@@ -205,12 +209,24 @@ it('opens an exact listing while browse is pending and restores Discover with th
         await vi.waitFor(() => expect(sheetStage?.textContent).toContain('Confirm release'));
         expect(sheetStage?.closest('[aria-hidden="true"]')).toBeNull();
         expect(galleryUrls(sheet)).toEqual(expectedGallery);
+        expect(creator(sheet)?.querySelector('img')?.getAttribute('src')).toBe(avatarUrl);
 
         const fullPageLink = sheet.querySelector<HTMLAnchorElement>('[data-open-page]');
         expect(`${fullPageLink?.pathname}${fullPageLink?.hash}`).toBe('/store#page-community-starlight');
         navigateTo(fullPageLink!.hash);
         await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
-        expect(galleryUrls(document.querySelector('[data-page]')!)).toEqual(expectedGallery);
+        const listingPage = document.querySelector('[data-page]')!;
+        expect(galleryUrls(listingPage)).toEqual(expectedGallery);
+        expect(creator(listingPage)?.querySelector('img')?.getAttribute('src')).toBe(avatarUrl);
+
+        avatarVisible = false;
+        navigateTo('#store');
+        navigateTo(fullPageLink!.hash);
+        await vi.waitFor(() => {
+            const byline = creator(listingPage);
+            expect(byline?.querySelector('img')).toBeNull();
+            expect(byline?.querySelector('[aria-hidden="true"]')?.textContent).toBe('CP');
+        });
 
         for (const [id, text] of [['color-guide', 'Tokens'], ['weather-symbols', 'Morning sun']] as const) {
             navigateTo(`#item-community-${id}`);

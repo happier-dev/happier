@@ -573,7 +573,13 @@ it("shows the moderator's restriction when reopening a pinned Home Store theme a
     const version = '1.0.0';
     const exactUrl = communityIndexVersionUrlV1(catalogUrl, itemId, version);
     const reason = 'Under review by this Home’s moderators.';
-    const summary = { kind: 'theme', itemId, sourceId, title: 'Moss', version };
+    const summary = { kind: 'theme', itemId, sourceId, title: 'Moss', version,
+        publisher: { accountId: 'moss-creator', name: 'Moss Creator' } };
+    const profileUrl = 'https://profiles.example.test/moss-creator';
+    const avatarUrl = 'https://profiles.example.test/moss.png';
+    const profileExactUrl = communityIndexVersionUrlV1(catalogUrl, itemId, version, true);
+    let publicAvatar = true;
+    const followRequests: unknown[] = [];
     const face = { key: 'dark', label: 'Dark', mode: 'dark' as const };
     const theme = parseThemeProfileDocument(createThemeProfileDraft({ id: itemId, name: 'Moss', now: '2026-11-16' }));
     if (!theme.ok) throw new Error('Expected a valid fixture theme');
@@ -584,10 +590,19 @@ it("shows the moderator's restriction when reopening a pinned Home Store theme a
     const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(features);
         if (url.href === catalogUrl) return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary }] });
-        if (url.href === exactUrl) {
+        if (url.pathname === '/v1/community-index/listings/moss/engagement') {
+            return Response.json({ liked: false, following: false });
+        }
+        if (url.pathname === '/v1/community-index/creators/moss-creator/follow') {
+            followRequests.push(JSON.parse(String(init?.body)));
+            return Response.json({ recorded: true });
+        }
+        if (url.href === exactUrl || url.href === profileExactUrl) {
             exactStatuses.push(restricted ? 403 : 200);
             return restricted ? Response.json({ status: 'restricted', reason }, { status: 403 })
-                : Response.json({ summary, fetchedAt: 1, payload: { kind: 'theme', state: 'ready', version,
+                : Response.json({ summary, fetchedAt: 1,
+                    ...(url.href === profileExactUrl ? { creatorProfile: { profileUrl, ...(publicAvatar ? { avatarUrl } : {}) } } : {}),
+                    payload: { kind: 'theme', state: 'ready', version,
                     ref: { kind: 'version', version }, listing: { includes: [face] }, themes: [{ ...face, document: theme.document }] } });
         }
         return catalog.handle(`${url.pathname}${url.search}`, init);
@@ -611,11 +626,26 @@ it("shows the moderator's restriction when reopening a pinned Home Store theme a
     const screen = await renderScreen(listing);
     const view = () => screen.findAllByType<typeof StoreThemeListing>(StoreThemeListing)[0]?.props;
     await vi.waitFor(() => expect(view()?.facesState).toBe('ready'));
+    const { Avatar } = await import('@/components/ui/avatar/Avatar');
+    const creatorMark = () => screen.findAllByType(Avatar).find(mark => mark.props.monogram === 'Moss Creator');
+    expect(creatorMark()?.props.imageUrl).toBe(avatarUrl);
+    externalUrlBoundary.mockClear();
+    await screen.pressByTestIdAsync('store.listing.byline.profile');
+    expect(externalUrlBoundary).toHaveBeenCalledWith(profileUrl);
+    await vi.waitFor(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
+    await screen.pressByTestIdAsync('store.listing.follow');
+    await vi.waitFor(() => expect(followRequests).toEqual([{ following: true }]));
     await act(async () => { await view()!.onTryFace(face.key); });
     await act(async () => { await view()!.onInstall(); });
     await vi.waitFor(() => expect(view()?.installed).toBe(true));
     const kept = artifacts.list();
     expect(kept).toHaveLength(1);
+
+    await screen.update(<></>);
+    publicAvatar = false;
+    await screen.update(listing);
+    await vi.waitFor(() => expect(screen.findByTestId('store.listing.byline.profile')).not.toBeNull());
+    expect(creatorMark()?.props).toMatchObject({ monogram: 'Moss Creator', imageUrl: undefined });
 
     await screen.update(<></>);
     restricted = true;

@@ -281,6 +281,8 @@ mark { background: color-mix(in oklab, var(--sun) 24%, transparent); color: inhe
 .lp__title--long { max-width: 26ch; font-size: var(--fs-h2); line-height: 1.08; }
 .lp__title:focus { outline: none; }
 .lp__sub { margin: 14px 0 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; font-size: 15.5px; color: var(--fg-2); }
+.store-byline { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
+.store-byline__mark { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; object-fit: cover; background: var(--line); font-size: 10px; font-weight: 600; }
 .lp__sub .mono { font-size: 13px; color: var(--fg-3); align-self: center; }
 .lp__actions { margin-top: var(--s-5); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .lp__step { width: 44px; height: 44px; border-radius: var(--r-2); display: grid; place-items: center; color: var(--fg-2); transition: color .15s; }

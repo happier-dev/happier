@@ -9,6 +9,7 @@ import { ThemeProfileFileEnvelopeSchema } from '../account/settings/themeProfile
 import { parseThemeImportJsonLikeText } from '../account/settings/themeProfileExternalThemeImportVsCode.js';
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { RegistryItemSummaryV1Schema, RegistryProvenanceV1Schema } from '../registries/registryItemsV1.js';
+import { CommunityIndexCreatorProfileV1Schema } from '../registries/communityIndexCreatorProfileV1.js';
 import { RegistryThemeListingV1Schema } from '../registries/registryThemeV1.js';
 import { SocketRpcAnsweringClientCandidateV1Schema } from '../rpc/answeringClient.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
@@ -92,9 +93,10 @@ const file = lazyZodSchema(() => z.strictObject({ name: z.string(), text: z.stri
 export const ThemeRegistryItemKeySchema = lazyZodSchema(() => z.pick(RegistryItemPointerV1Schema, { sourceId: true, itemId: true }));
 export type ThemeRegistryItemKey = z.infer<typeof ThemeRegistryItemKeySchema>;
 /** Portable selected-listing projection; React detail and current preview stay client-local. */
-export const ThemeStoreListingViewSchema = lazyZodSchema(() => z.strictObject({
+export const ThemeStoreListingViewSchema = lazyZodSchema(() => z.object({
   pointer: RegistryItemPointerV1Schema, summary: RegistryItemSummaryV1Schema,
   metadata: RegistryThemeListingV1Schema, provenance: RegistryProvenanceV1Schema,
+  creatorProfile: z.optional(CommunityIndexCreatorProfileV1Schema),
 }));
 export type ThemeStoreListingView = z.infer<typeof ThemeStoreListingViewSchema>;
 export const ThemeStoreFaceCoverageSchema = lazyZodSchema(() => z.strictObject({

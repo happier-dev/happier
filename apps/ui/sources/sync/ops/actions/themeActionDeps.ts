@@ -57,9 +57,9 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                 switch (request.actionId) {
                     case THEME_ACTION_IDS.storeGet: {
                         const acquired = await lifecycle.get(request.input.listing);
-                        const { summary, payload } = acquired.item;
+                        const { summary, payload, creatorProfile } = acquired.item;
                         return { listing: { pointer: { sourceId: summary.sourceId, itemId: summary.itemId, version: payload.version },
-                            summary, metadata: payload.listing, provenance: acquired.provenance },
+                            summary, metadata: payload.listing, provenance: acquired.provenance, ...(creatorProfile ? { creatorProfile } : {}) },
                             faces: payload.themes.map(face => face.document),
                             coverage: await Promise.all(payload.themes.map(async face => ({ faceId: face.key,
                                 coverage: (await (await loadPrepareThemeCssModule()).prepareThemeProfileCssAsync(face.document.profile)).coverage }))) };

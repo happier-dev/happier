@@ -18,7 +18,7 @@ const registry = createThemeRegistryLifecycle({
             const store = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
             const host = await createUiRegistryHostV1(account, store.organization,
                 { serverId: account.serverId, expectedAccountId: account.accountId, signal: options.signal, surface: 'ui' });
-            return await host.readRegistryTheme(listing);
+            return await host.readRegistryTheme(listing, options.creatorProfile);
         } finally { account.dispose(); }
     },
     readMode: () => resolveThemeRuntimeVisualTheme(getStorage().getState().localSettings.themePreference, readSystemTheme()),

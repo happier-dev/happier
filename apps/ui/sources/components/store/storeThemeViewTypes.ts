@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import type {
@@ -53,8 +54,9 @@ export type StoreThemeListingViewProps = Readonly<{
   name: string;
   /** "Theme · Light and dark". */
   kicker: string;
-  /** Publisher, source, version and review, said once: "mira.sato · Happier catalog · 2.1.0 · Reviewed". */
+  /** Source and version, plus the publisher for listings without a shared byline. */
   meta: string;
+  byline?: ReactNode;
   publisher?: RegistryItemSummaryV1['publisher'];
   description: string | null;
   faces: readonly StoreThemeListingFace[] | null;

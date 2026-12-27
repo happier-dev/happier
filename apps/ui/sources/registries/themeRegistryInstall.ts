@@ -13,7 +13,7 @@ export type { ThemeInstallFaceOutcome, ThemeInstallResult, ThemeRegistryItemKey 
 
 export type AcquiredRegistryTheme = RegistryThemeAcquisitionV1;
 export type AcquiredRegistryThemePreview = AcquiredRegistryTheme & Readonly<{ miniatures: readonly ThemeMiniatureData[] }>;
-export type ThemeRegistryOperationOptions = Readonly<{ expectedScope: AccountSettingsScope | null; signal?: AbortSignal }>;
+export type ThemeRegistryOperationOptions = Readonly<{ expectedScope: AccountSettingsScope | null; signal?: AbortSignal; creatorProfile?: true }>;
 type CachedRegistryThemeAcquisition = { promise: Promise<AcquiredRegistryThemePreview>; failed: boolean; excluded: boolean; value: AcquiredRegistryThemePreview | null };
 
 /** Registry admission/acquisition and MODEL persistence retain their own authorities. */
@@ -96,11 +96,11 @@ export function createThemeRegistryLifecycle(deps: Readonly<{
                 ? acquire(listing, options)
                 : preview;
         }
-        return acquirePreview(pinned, options);
+        return options.creatorProfile ? acquire(listing, options) : acquirePreview(pinned, options);
     };
     const get = async (listing: ThemeRegistryItemKey & Partial<Pick<RegistryItemPointerV1, 'version'>>, options: ThemeRegistryOperationOptions) => {
         releaseOpened(listing, options);
-        const acquired = await acquireForPreview(listing, options);
+        const acquired = await acquireForPreview(listing, { ...options, creatorProfile: true });
         if (!options.signal?.aborted) opened = { acquired, expectedScope: options.expectedScope };
         return acquired;
     };

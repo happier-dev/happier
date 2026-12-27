@@ -670,7 +670,16 @@ function factsHTML(title, rows) {
 const linkTo = (u, label) => { const s = safeUrl(u); return s ? `<a href="${s}" target="_blank" rel="noopener">${esc(label ?? shortUrl(s))}</a>` : null; };
 const publisherByline = (it, fallback) => {
   const label = it.publisher?.name || fallback;
-  return it.creatorProfile?.profileUrl ? linkTo(it.creatorProfile.profileUrl, label) || esc(label) : esc(label);
+  if (!it.publisher?.name) return esc(label);
+  const avatar = safeUrl(it.creatorProfile?.avatarUrl);
+  const url = safeUrl(it.creatorProfile?.profileUrl);
+  const initials = label.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
+  const mark = avatar
+    ? `<img class="store-byline__mark" src="${avatar}" alt="" referrerpolicy="no-referrer">`
+    : `<span class="store-byline__mark" aria-hidden="true">${esc(initials)}</span>`;
+  const name = `${mark}${esc(label)}`;
+  return url ? `<a class="store-byline" href="${url}" target="_blank" rel="noopener">${name}</a>`
+    : `<span class="store-byline">${name}</span>`;
 };
 
 // One listing, everywhere it opens: the overlay and the standalone page both render listingBody(), so no fact can live in one and not the other.

@@ -342,9 +342,12 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     if (response.item.payload.kind !== 'skill') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     return { ...response.item, payload: response.item.payload };
   };
-  const readRegistryTheme = async (pointer: Omit<RegistryItemPointerV1, 'version'> & Partial<Pick<RegistryItemPointerV1, 'version'>>): Promise<RegistryThemeAcquisitionV1> => {
+  const readRegistryTheme = async (
+    pointer: Omit<RegistryItemPointerV1, 'version'> & Partial<Pick<RegistryItemPointerV1, 'version'>>,
+    creatorProfile?: true,
+  ): Promise<RegistryThemeAcquisitionV1> => {
     const source = await sourceById(pointer.sourceId);
-    const response = await fetchRequest({ op: 'read', kind: 'theme', ...pointer, themeContent: true }, source);
+    const response = await fetchRequest({ op: 'read', kind: 'theme', ...pointer, themeContent: true, ...(creatorProfile ? { creatorProfile } : {}) }, source);
     if (response.op !== 'read' || response.item.payload.kind !== 'theme' || response.item.payload.state !== 'ready' || 'packageContent' in source) {
       throw new RegistryFetchErrorV1(response.op === 'error' && response.status.state !== 'ok' ? response.status : { state: 'invalid_source' });
     }
