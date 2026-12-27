@@ -343,7 +343,6 @@ type PtySession = {
   cols: number;
   rows: number;
   pid: number;
-  foregroundPid: number;
   pty: PtyProcess | null;
   disposables: Disposable[];
   byteRing: TerminalByteRing;
@@ -901,8 +900,6 @@ export function createTerminalPtySessionManager(params: Readonly<{
       cols,
       rows,
       pid: pty.pid,
-      foregroundPid: Number.isSafeInteger(pty.ownedProcessGroupId) && pty.ownedProcessGroupId! > 0
-        ? pty.ownedProcessGroupId! : pty.pid,
       pty,
       disposables: [],
       byteRing,
@@ -1670,16 +1667,18 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
   return {
     getLiveWorkProducer,
-    readGuardResources: () => allSessions().filter(session => !session.serviceOwned).map(session => ({
-      terminalId: session.terminalId, terminalKey: session.terminalKey, pid: session.pid, cwd: session.cwd,
-      // Native relays expose their owned shell via the existing private control
-      // port; their carrier's process group does not describe the PTY foreground.
-      foregroundPid: session.foregroundPid,
-      ...(session.sessionId ? { sessionId: session.sessionId } : {}), ...(session.custody ? { custody: session.custody } : {}),
-      lastActivityAtMs: session.lastActivityAtMs, ended: session.ended, finiteHold: session.finiteHold,
-      stopPending: session.stopPending, stopUnconfirmed: session.stopUnconfirmed,
-      ...(session.guardWarning ? { guardWarning: session.guardWarning } : {}),
-    })),
+    readGuardResources: () => allSessions().filter(session => !session.serviceOwned).map(session => {
+      // The relay can report its shell group after the terminal opens.
+      const groupId = session.pty?.ownedProcessGroupId;
+      return {
+        terminalId: session.terminalId, terminalKey: session.terminalKey, pid: session.pid, cwd: session.cwd,
+        foregroundPid: typeof groupId === 'number' && Number.isSafeInteger(groupId) && groupId > 0 ? groupId : session.pid,
+        ...(session.sessionId ? { sessionId: session.sessionId } : {}), ...(session.custody ? { custody: session.custody } : {}),
+        lastActivityAtMs: session.lastActivityAtMs, ended: session.ended, finiteHold: session.finiteHold,
+        stopPending: session.stopPending, stopUnconfirmed: session.stopUnconfirmed,
+        ...(session.guardWarning ? { guardWarning: session.guardWarning } : {}),
+      };
+    }),
     setGuardState: input => {
       const session = input.warning?.kind === 'pending' ? guardCurrent(input) : getSession(input.terminalId);
       if (!session || session.lastActivityAtMs !== input.expectedLastActivityAtMs) return false;

@@ -10545,8 +10545,10 @@ hard-coded idle reaper. The Off-by-default Guard idle-terminal rule skips
 finite holds and pending or unconfirmed stops. Its anchor is actual PTY I/O,
 not output polling or attachment. Prompt-only shells close after the selected
 idle delay; a running foreground command receives the selected warning lead
-and Keep running reanchors the same terminal. Unknown foreground evidence
-is ineligible. Closure uses the PTY owner and records surviving detached work
+and Keep running reanchors the same terminal. The PTY manager census uses the
+shell group reported by the current native relay, including a group reported
+after the terminal opens. Unknown foreground evidence is ineligible. Closure
+uses the PTY owner and records surviving detached work
 with the existing process owner, without a process-tree kill. The
 `closed_terminal` Activity receipt offers Reopen and does not publish a
 rail automatic-action dot.

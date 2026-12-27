@@ -30,7 +30,9 @@ import { createProviderCliAttachSurface } from '@/session/attach/providerCliAtta
 import { probeProcessGroupLiveness } from '@happier-dev/cli-common/process';
 
 import { isPidAlive } from '@/testkit/process/spawn';
+import { readProcessCensus } from '@/processes/census/processCensus';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
+import { createTerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
 import { createTerminalPtySessionManager, type TerminalPtySessionManagerConfig } from './sessions';
 import { createPythonPtyRelayProvider, resolvePythonPtyRelayExecutable } from './pythonRelay';
 import type { PtyExitEvent, PtyProvider } from './provider';
@@ -40,6 +42,34 @@ const config: TerminalPtySessionManagerConfig = {
   urlParseBufferLimit: 32_768, maxWriteChunkBytes: 16_384,
   defaultCols: 80, defaultRows: 24,
 };
+
+it.skipIf(process.platform !== 'linux')('reports the Python PTY shell for native foreground observation after opening a Machine shell', async () => {
+  const native = createPythonPtyRelayProvider({ env: process.env, platform: process.platform });
+  if (!native) throw new Error('POSIX PTY relay is unavailable');
+  let relay: ReturnType<PtyProvider['spawn']> | undefined;
+  const provider: PtyProvider = { spawn: input => (relay = native.spawn(input)) };
+  const manager = createTerminalPtySessionManager({ ptyProvider: provider, config, terminalRegistry: createTerminalProcessRegistry() });
+  try {
+    const opened = await manager.ensure({ terminalKey: 'machine-shell', cwd: process.cwd(),
+      launchProcess: { file: '/bin/bash', args: ['--noprofile', '--norc', '-i'], env: process.env } });
+    if (!opened.ok) throw new Error(opened.errorCode);
+    expect(relay?.ownedProcessGroupId).toBeNull();
+    const shellPid = await relay?.ownedProcessGroupReady;
+    if (!shellPid) throw new Error('Python relay did not report its shell group');
+    expect(shellPid).not.toBe(relay?.pid);
+
+    const foreground = async () => {
+      const resource = manager.readGuardResources().find(row => row.terminalId === opened.terminalId);
+      if (!resource) throw new Error('Machine shell is missing from the Guard census');
+      const snapshot = await readProcessCensus({ freshness: 'fresh', pids: [resource.foregroundPid], fields: [] });
+      const row = snapshot.status === 'ok' ? snapshot.rows.find(row => row.pid === resource.foregroundPid) : undefined;
+      return { pid: resource.foregroundPid, commandRunning: row?.pgid && row.tpgid && row.tpgid > 0 ? row.pgid !== row.tpgid : null };
+    };
+    await expect.poll(foreground).toEqual({ pid: shellPid, commandRunning: false });
+    expect(await manager.input({ terminalId: opened.terminalId, data: 'sleep 300\n' })).toMatchObject({ ok: true });
+    await expect.poll(foreground).toEqual({ pid: shellPid, commandRunning: true });
+  } finally { await manager.dispose(); }
+});
 
 // Real POSIX PTY and process-tree evidence. Native Windows carriers are covered by
 // their platform owner suites and the program's native release checks.
