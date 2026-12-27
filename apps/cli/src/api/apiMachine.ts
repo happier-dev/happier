@@ -2959,10 +2959,19 @@ export class ApiMachineClient {
                 prepareManagedSessionHandoffDirectoryPlacement: async (request, context) => {
                     const signal = context?.signal ?? new AbortController().signal;
                     const prepareMember = createSessionAgentIsolationMemberPreparation({
-                        machineId: this.machine.id, custodianAccountId: readAccountIdFromToken(this.token),
+                        machineId: this.machine.id, custodianAccountId: executionRunRuntimeAccountId,
                         agentIsolation: this.lifecycleDependencies.agentIsolation,
                         resolveCurrentMachineExecutionOriginContext: resolveExternalActionOrigin,
-                    })(context?.requesterSessionBootstrap ? { bootstrap: context.requesterSessionBootstrap } : null, signal);
+                    })(context?.requesterSessionBootstrap ? { bootstrap: context.requesterSessionBootstrap } : null, signal, async sourceSignal => {
+                        const accountId = executionRunRuntimeAccountId;
+                        const admission = context?.machineAdmission;
+                        if (!accountId || admission?.actorAccountId !== accountId || admission.custodianAccountId !== accountId) return undefined;
+                        const installation = readHandoffSourceInstallation();
+                        if (!installation || admission.machineId !== installation.machineId || admission.installationId !== installation.installationId) return undefined;
+                        const origin = await resolveExternalActionOrigin(sourceSignal);
+                        return origin ? { kind: 'freshAccount', origin, hostAccountAgent: { accountId, custodianAccountId: accountId,
+                            machineId: installation.machineId, installationId: installation.installationId } } : undefined;
+                    });
                     const placement = await prepareDaemonAgentIsolationIdentity({ hasAgentRuntime: true,
                         prepareAgentIsolationMember: prepareMember,
                         requesterWorkAttributionV1: context?.requesterSessionBootstrap?.attribution, signal,
