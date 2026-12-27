@@ -3936,6 +3936,11 @@ jobs:
           node apps/server/scripts/preparePublicRendererAssets.mjs
           HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers
 
+      - name: Install Chromium for core journeys
+        uses: ./.github/actions/install-ci-chromium
+        with:
+          working-directory: packages/tests
+
       - name: Run core e2e suite
         if: ${{ needs.journey-select.result != 'success' || github.event_name == 'workflow_dispatch' || needs.journey-select.outputs.fast != '' }}
         env:
@@ -3956,11 +3961,6 @@ jobs:
           else
             pnpm run test:e2e:core:fast
           fi
-
-      - name: Install Chromium for core journeys
-        uses: ./.github/actions/install-ci-chromium
-        with:
-          working-directory: packages/tests
 
       - name: Run selected slow core e2e files
         if: ${{ !cancelled() && needs.journey-select.outputs.slow != '' }}

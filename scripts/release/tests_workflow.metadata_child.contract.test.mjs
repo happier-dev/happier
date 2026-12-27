@@ -36,6 +36,14 @@ test('ordinary source CI admits core E2E and routes UI integration through the a
   }
 });
 
+test('Core E2E provisions Chromium before starting the fast browser journeys', () => {
+  const steps = workflow.jobs['e2e-core'].steps;
+  const installBrowser = steps.findIndex(step => step.uses === './.github/actions/install-ci-chromium');
+  const runFastJourneys = steps.findIndex(step => step.run?.includes('pnpm run test:e2e:core:fast'));
+  assert.ok(runFastJourneys >= 0);
+  assert.ok(installBrowser >= 0 && installBrowser < runFastJourneys, 'the fast suite must start with Chromium installed');
+});
+
 test('the affected gate runs the real UI integration command on the first UI partition', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-gate-ui-integration-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
