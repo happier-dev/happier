@@ -54,6 +54,10 @@ test('the weekly build makes the Server program with the release script', () => 
   assert.ok(workflow('release-build-dry-run').jobs.cli.steps.some(({ run }) => command.test(run ?? '')));
 });
 
+test('the weekly build does not stop because v0.3 has a source before its generated exports', () => {
+  assert.equal(workflow('release-build-dry-run').jobs.cli.env.HAPPIER_PROTOCOL_EXPORTS_REFRESH, '1');
+});
+
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {
   const { jobs } = workflow('release-build-dry-run');
   const { docker } = jobs;

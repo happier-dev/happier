@@ -46,6 +46,8 @@ jobs:
     env:
       HAPPIER_BUILD_DEFAULT_PROFILE_JSON: '{"accountService":{"url":"https://api.happier.dev"},"home":{"url":"https://api.happier.dev","webappUrl":"https://cloud.happier.dev"},"personalHome":{"value":"offer"}}'
       HAPPIER_EMBEDDED_POLICY_ENV: preview
+      # v0.3 receives sources minutes before their generated files; this build publishes nothing.
+      HAPPIER_PROTOCOL_EXPORTS_REFRESH: "1"
       CLI_VERSION: 0.3.0-alpha.1
       CLI_TARGET: ${{ matrix.target }}
     steps:
