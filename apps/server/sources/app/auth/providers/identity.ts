@@ -23,6 +23,7 @@ type ExternalIdentityConnectionParams = {
     accessToken: string;
     refreshToken?: string;
     preferredUsername?: string | null;
+    /** The Home's effective configuration this attempt was checked against; it also resolves the provider. */
     usernamePolicyEnv?: NodeJS.ProcessEnv;
     transferFromAccountId?: string;
 };
@@ -37,15 +38,16 @@ type ExternalIdentityConnectionParams = {
 async function resolveBoundIdentityProvider(params: ExternalIdentityConnectionParams) {
     const providerId = params.providerId.toString().trim().toLowerCase();
     const reference = params.reference;
+    const env = params.usernamePolicyEnv ?? process.env;
     if (!reference) {
-        const provider = (await resolveIdentityRuntimeById(process.env, providerId))?.provider;
+        const provider = (await resolveIdentityRuntimeById(env, providerId))?.provider;
         if (!provider) throw new Error("unsupported-provider");
         return provider;
     }
     if (reference.id !== providerId) throw new Error("auth_provider_configuration_changed");
 
     const input = {
-        env: process.env,
+        env,
         reference,
         purpose: "oauth_finalize",
     } as const;

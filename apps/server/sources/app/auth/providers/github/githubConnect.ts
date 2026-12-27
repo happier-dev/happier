@@ -29,6 +29,7 @@ export async function prepareGithubConnect(
     opts?: { preferredUsername?: string | null; transferFromAccountId?: string; usernamePolicyEnv?: NodeJS.ProcessEnv }
 ): Promise<PreparedIdentityConnection> {
     const userId = ctx.uid;
+    const env = opts?.usernamePolicyEnv ?? process.env;
     const githubUserId = githubProfile.id.toString();
     const githubLogin = githubProfile.login?.toString().trim();
     const githubLoginUsername = githubLogin ? githubLogin.toLowerCase() : null;
@@ -44,7 +45,7 @@ export async function prepareGithubConnect(
     try {
         const avatarUrl = githubProfile.avatar_url?.toString?.() ?? "";
         if (!sameSubject && avatarUrl.trim() && await canBootstrapAccountAvatar(userId)) {
-            const imageResponse = await fetchGitHubAvatar(process.env, avatarUrl);
+            const imageResponse = await fetchGitHubAvatar(env, avatarUrl);
             if (imageResponse.ok) {
                 const imageBuffer = await imageResponse.arrayBuffer();
                 avatarBootstrap = await prepareAccountAvatarBootstrap({ accountId: userId, bytes: Buffer.from(imageBuffer) });
@@ -73,7 +74,7 @@ export async function prepareGithubConnect(
             ...(typeof githubProfile.html_url === 'string' ? { html_url: githubProfile.html_url } : {}),
             ...(typeof githubProfile.bio === 'string' ? { bio: githubProfile.bio } : {}),
         },
-        token: shouldStoreGithubAccessToken({ env: process.env })
+        token: shouldStoreGithubAccessToken({ env })
             ? encryptString(['user', userId, 'github', 'token'], accessToken) : null,
         presentation: { username: opts?.preferredUsername ?? githubLoginUsername, name: githubProfile.name },
         ...(avatarBootstrap ? { avatarBootstrap } : {}),
