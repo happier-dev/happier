@@ -231,18 +231,21 @@ export async function disconnectNativeCaddyNetworks(input: ContainerInput & Read
     return { status: 'ready' };
 }
 
-/** A retired Compose generation can leave its network for the shared Caddy container's next restart. */
+/** A removed app leaves its network to whoever else is on it: another app that joined it, or the
+ * shared Caddy container, whose primary network must survive for its next restart. */
 export async function observeNativeCaddyRetainedNetwork(input: ContainerInput & Readonly<{ networkId: string }>,
     options: NativeOptions = {}): Promise<'retained' | 'needed' | 'unavailable'> {
     const run = nativeDocker(input, options);
     const owned = await inspectOwnedContainer(input, run);
     if (owned.status === 'unavailable') return 'unavailable';
-    if (owned.status === 'needs_setup' || !Object.entries(owned.networks).some(([name, endpoint]) =>
-        object(endpoint)?.NetworkID === input.networkId && isNativeCaddyPrimaryNetwork(owned, name, input.networkId))) return 'needed';
-    // All states matter. A stopped or unrelated container still needs this network.
+    // All states matter. A stopped container still needs this network.
     const holders = await run(['ps', '--all', '--no-trunc', '--filter', `network=${input.networkId}`, '--format', '{{.ID}}']);
     if (holders.code !== 0) return 'unavailable';
-    return holders.stdout.trim() === owned.containerId ? 'retained' : 'needed';
+    const caddyId = owned.status === 'observed' ? owned.containerId : undefined;
+    const holderIds = holders.stdout.trim().split(/\r?\n/u).filter(Boolean);
+    if (holderIds.some(id => id !== caddyId)) return 'retained';
+    return holderIds.length && owned.status === 'observed' && Object.entries(owned.networks).some(([name, endpoint]) =>
+        object(endpoint)?.NetworkID === input.networkId && isNativeCaddyPrimaryNetwork(owned, name, input.networkId)) ? 'retained' : 'needed';
 }
 
 const ownerLabel = 'dev.happier.machine-setup.recipe';

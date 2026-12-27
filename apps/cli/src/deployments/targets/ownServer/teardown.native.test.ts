@@ -901,6 +901,9 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
         const anonymousVolume = 'b'.repeat(64);
         await docker.seedComposeGeneration(historicalProject, undefined, [anonymousVolume]);
         await docker.seedNetwork('owned-hist-net', historicalProject);
+        // Another app that uses this one's database joined its network and still runs.
+        await docker.seedNetwork('shared-hist-net', historicalProject);
+        await docker.setImageContainerReference(`sha256:${'3'.repeat(64)}`, 'running', 'consumer-project', 'shared-hist-net');
         await docker.seedNetwork('foreign-net', 'unrelated-foreign-project');
         const nativeRuntime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'test-token', encryption: null },
             serverId: 'home', serverHttpBaseUrl: 'https://teardown-home.test', machineId: 'machine-a',
@@ -947,7 +950,8 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
         expect(outcome).toMatchObject({ kind: 'proved' });
         expect(await docker.readContainerIds(historicalProject)).toEqual([]);
         expect(await docker.readAnonymousVolumeNames()).toEqual([anonymousVolume]);
-        expect(await docker.readNetworkIds()).toEqual(['foreign-net']);
+        expect(await docker.readNetworkIds()).toEqual(['shared-hist-net', 'foreign-net']);
+        expect(await docker.readContainerIds('consumer-project')).toHaveLength(1);
         const invocations = (await docker.readInvocations()).slice(previewInvocations.length);
         const listingSpawns = invocations.filter(call =>
             call.args[0] === 'ps' || (call.args[0] === 'network' && call.args[1] === 'ls'));

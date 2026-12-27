@@ -345,7 +345,6 @@ export function createOwnServerTeardownForHost(host: Host) {
                         for (const line of networks.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
                             const [id, project] = line.split('\t');
                             if (id && project && projects.has(project)) networkIds.add(id);
-                            if (networkIds.size > 1) return { kind: 'needed' };
                         }
                         const networkStates = await Promise.all([...networkIds].map(networkId =>
                             observeNativeCaddyRetainedNetwork({ networkId }, {

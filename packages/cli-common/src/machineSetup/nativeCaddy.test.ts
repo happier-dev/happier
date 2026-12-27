@@ -890,6 +890,9 @@ it.each(['routed-a', 'primary-network'] as const)('keeps Caddy restartable when 
     expect(await observeNativeCaddyRetainedNetwork({ networkId: 'primary-network' }, {
         run: command => command.args[0] === 'ps'
             ? Promise.resolve(ok([retained.Id, ...(command.args.includes('--all') ? ['stopped-successor'] : [])].join('\n'))) : f.run(command),
+    })).toBe('retained');
+    expect(await observeNativeCaddyRetainedNetwork({ networkId: 'successor-network' }, {
+        run: command => command.args[0] === 'ps' ? Promise.resolve(ok(retained.Id)) : f.run(command),
     })).toBe('needed');
 });
 
