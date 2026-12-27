@@ -49,7 +49,7 @@ export type ManagedDeleteConnections = Pick<ConnectedAccountPurposeTargetSource,
 const DELETE_ROLES: ReadonlySet<string> = new Set(['destroy', 'cleanup', 'inspect', 'reconcile']);
 
 /** A provider that writes its own organization into the resource also names it on each connection; nothing else proves one account. */
-function readRetainedOrganizationId(machine: ManagedMachineFullV1): string | undefined {
+export function readRetainedOrganizationId(machine: ManagedMachineFullV1): string | undefined {
     const operation = readJsonObject(machine.nativeOperationRef?.value);
     const organizationId = readJsonObject(machine.resource?.value ?? operation?.resource)?.organizationId;
     return typeof organizationId === 'string' && organizationId ? organizationId : undefined;

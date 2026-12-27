@@ -1272,7 +1272,9 @@ describe('managed Machine detail', () => {
         }
         await screen.unmount();
     });
-    it.each(['signed out', 'removed'] as const)('names the connection a failed Delete misses and offers to connect it or to remove the computer (%s)', async connection => {
+    it.each(['signed out', 'removed', 'removed, no organization on record'] as const)('names the connection a failed Delete misses, offers to connect it only where that helps, and the way to remove the computer (%s)', async connection => {
+        const removed = connection !== 'signed out';
+        const helps = connection !== 'removed, no organization on record';
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-delete-connection.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_delete_connection');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
@@ -1281,7 +1283,8 @@ describe('managed Machine detail', () => {
         const launch = { provider, schemaVersion: 1, name: 'Work computer', choices: {},
             credentials: [{ purpose: { consumer: provider, purpose: 'compute' }, account }] };
         const machine: ManagedMachineFullV1 = { id: 'delete-connection', homeId: 'srv_managed_delete_connection', custodianAccountId: 'owner',
-            launch, allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
+            launch, allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1,
+                value: { resourceId: 'native-id', ...(connection === 'removed' ? { organizationId: 'org-a' } : {}) } },
             creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 4, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             cleanup: { disposition: 'pending', reason: 'delete_requested' },
             submittedNativeEffect: { requestId: 'earlier-delete', intentRevision: 4, intent: 'delete' },
@@ -1290,7 +1293,7 @@ describe('managed Machine detail', () => {
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
         storage.setState({ profileScope: { serverId, accountId: 'owner' }, profile: { ...storage.getState().profile, id: 'owner',
-            connectedAccountsV4: connection === 'removed' ? [] : [QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'needs_reauth', kind: 'token',
+            connectedAccountsV4: removed ? [] : [QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'needs_reauth', kind: 'token',
                 authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true,
                 configurationRevision: null, scopes: [], displayName: 'Work cloud' })] } });
         const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');
@@ -1321,16 +1324,23 @@ describe('managed Machine detail', () => {
         };
         await press('managed-machine.delete');
         await press('managed-machine.delete-confirm');
-        const card = screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error' && node.props.action)[0];
+        const card = screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error' && node.props.title)[0];
         expect(card?.props.title).toBe(t('managedMachines.creation.signInEnded'));
-        if (connection !== 'removed') expect(card?.props.reason).toBe('Work cloud');
-        expect(card?.props.action.label).toBe(t('managedMachines.actions.reconnect'));
-        await act(async () => card!.props.action.onPress());
-        expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ props: expect.objectContaining({
-            request: { scope: { serverId, accountId: 'owner' }, service: account.service,
-                ...(connection === 'removed' ? { intent: 'link' } : { intent: 'reconnect', account }) } }) }));
-        expect(screen.tree.findAll(node => ['managed-machine.progress:remove', 'managed-machine.remove'].includes(node.props?.testID)
-            && typeof node.props.onPress === 'function')).not.toHaveLength(0);
+        if (!removed) expect(card?.props.reason).toBe('Work cloud');
+        if (helps) {
+            expect(card?.props.action.label).toBe(t('managedMachines.actions.reconnect'));
+            await act(async () => card!.props.action.onPress());
+            expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ props: expect.objectContaining({
+                request: { scope: { serverId, accountId: 'owner' }, service: account.service,
+                    ...(removed ? { intent: 'link' } : { intent: 'reconnect', account }) } }) }));
+        } else expect(card?.props.action).toBeUndefined();
+        const remove = screen.tree.findAll(node => ['managed-machine.progress:remove', 'managed-machine.remove'].includes(node.props?.testID)
+            && typeof node.props.onPress === 'function')[0];
+        await press(remove?.props.testID);
+        // The person reads that the computer may still run and cost money before they accept that.
+        expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.remove-decision')[0]?.props.footnote)
+            .toBe(t('managedCleanup.archiveReview'));
+        expect(screen.findByTestId('managed-machine.remove-confirm')).not.toBeNull();
         await screen.unmount();
     });
     it.each(['provider', 'credential', 'credential-many'] as const)('offers the canonical %s recovery from current native facts without installation retry', async removed => {

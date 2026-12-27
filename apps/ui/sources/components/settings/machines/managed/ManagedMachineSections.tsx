@@ -31,6 +31,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useProfile, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
+import { readRetainedOrganizationId } from '@happier-dev/cli-common/machines/managed';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useOpenManagedMachineApprovalIds } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -876,7 +877,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             { tag: 'ManagedMachineSections.reconnect' });
     };
     const reconnectAction = missesConnection && canMutate && props.binding?.accountId === machine.custodianAccountId
-        // A connection that was removed can't be signed in to again; a new one of the same provider account takes over.
+        // A connection that was removed can't be signed in to again. A new one takes over only where the machine's record
+        // names the provider's organization; elsewhere it would change nothing, and Remove is the way out.
+        && (recordedProfile || readRetainedOrganizationId(machine) !== undefined)
         ? { label: t('managedMachines.actions.reconnect'), onPress: () => connectProviderAccount(recordedProfile ? recordedAccount : undefined) } : undefined;
     // A Setup, installation or Check now failure answers beside the control that was pressed; the others close the page.
     const failureCard = error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
