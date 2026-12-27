@@ -292,6 +292,7 @@ describe('Session permission offered choices', () => {
             permissionBehavior: undefined, canWriteCatalog: true });
         expect(choices).toEqual(nativeChoices.choices.map(choice => ({
             id: choice.id, label: choice.label, decision: choice.decision, scope: choice.scope,
+            ...(choice.id === 'grant-workspace:opaque' ? { changesSessionMode: true } : {}),
             ...(choice.rulePreview ? { rulePreview: choice.rulePreview } : {}),
             response: { nativeChoice: { requirementId: 'requirement-child-2', choiceId: choice.id } },
         })));

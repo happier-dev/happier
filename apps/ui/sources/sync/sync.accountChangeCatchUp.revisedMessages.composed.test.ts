@@ -28,6 +28,7 @@ describe('sync AccountChange catch-up projection · messages changed while the H
         const reads: string[] = [];
         let failReads: boolean | 'all' = false;
         let feedCursor: number | null = null;
+        let pendingVersion: number | null = null;
         await restoreTestAccount({ connectedSocket: true, physicalRequest: raw => {
             const url = new URL(raw);
             if (feedCursor !== null && url.pathname === '/v2/cursor') {
@@ -35,6 +36,9 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             }
             if (feedCursor !== null && url.pathname === '/v2/changes' && Number(url.searchParams.get('after')) < feedCursor) {
                 return Promise.resolve(Response.json({ error: 'cursor-gone', currentCursor: feedCursor }, { status: 410 }));
+            }
+            if (pendingVersion !== null && url.pathname === `/v2/sessions/${id}/pending`) {
+                return Promise.resolve(Response.json({ pending: [], pendingVersion }));
             }
             if (url.pathname !== `/v1/sessions/${id}/messages`) return undefined;
             reads.push(url.search);
@@ -63,6 +67,8 @@ describe('sync AccountChange catch-up projection · messages changed while the H
         reads.length = 0;
         return {
             reads, texts, runtime,
+            setPendingVersion: (version: number) => { pendingVersion = version; },
+            readPendingVersion: () => storage.getState().sessionPending[id]?.mainSnapshot?.version,
             hide: () => markSessionSurfaceHidden(id, serverId),
             show: () => { markSessionSurfaceVisible(id, serverId); runtime.onSessionVisible(id); },
             failReads: (fail: boolean | 'all') => { failReads = fail; },
@@ -265,6 +271,32 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             await session.catchUp(9, { metadataVersion: 2, transcriptRevisedAtCursor: 8 });
             expect(session.texts()).toEqual(['row 1', 'row 2', 'the whole answer']);
             expect(session.runtime.changesCursor).toBe('9');
+        } finally { consoleError.mockRestore(); session.hide(); }
+    });
+
+    it('replays a coalesced transcript revision when the queue converges but the repair read fails', async () => {
+        const session = await openSession();
+        const { loadChangesCursor } = await import('./domains/state/persistence');
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await session.catchUp(1, { metadataVersion: 2 });
+            const cursorScope = session.runtime.getChangesCursorScope();
+            expect(loadChangesCursor(cursorScope)).toBe('1');
+            session.reconnectAfterOutage();
+            session.revise(3, 'the whole answer', 31);
+            session.setPendingVersion(4);
+            session.failReads(true);
+            const hint = { pendingVersion: 4, pendingCount: 0, transcriptRevisedAtCursor: 8 };
+
+            await session.catchUp(9, hint);
+            expect(session.readPendingVersion()).toBe(4);
+            expect(session.texts()).toEqual(['row 1', 'row 2', 'row 3']);
+            expect(loadChangesCursor(cursorScope)).toBe('1');
+
+            session.failReads(false);
+            await session.catchUp(9, hint);
+            expect(session.texts()).toEqual(['row 1', 'row 2', 'the whole answer']);
+            expect(loadChangesCursor(cursorScope)).toBe('9');
         } finally { consoleError.mockRestore(); session.hide(); }
     });
 

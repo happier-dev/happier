@@ -763,9 +763,6 @@ export async function applyPlannedChangeActions(params: {
                     blockedChanges: planned.changes.length - processedChanges,
                 };
             }
-            safeAdvanceCursor = classification.cursor;
-            processedChanges += 1;
-            continue;
         }
 
         if (

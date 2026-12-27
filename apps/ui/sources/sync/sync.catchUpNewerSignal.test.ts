@@ -465,7 +465,7 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
                 return message?.kind === 'agent-text' || message?.kind === 'user-text' ? [message.text] : [];
             });
         };
-        externalTranscriptPageMock.mockResolvedValue({ ok: true, nextCursor: null, tailCursor: 'one', hasMore: false,
+        externalTranscriptPageMock.mockResolvedValueOnce({ ok: true, nextCursor: 'older', tailCursor: 'one', hasMore: true,
             items: [native('q1', 1, 'user', 'First?'), native('a1', 2, 'agent', 'Done.'), native('q2', 3, 'user', 'Second?')] });
         await sync.refreshSessionMessages(SESSION_ID);
 
@@ -475,10 +475,20 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
         await live('live-1', 4, 11, 'Done. All');
         await vi.waitFor(() => expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done. All']));
 
+        const liveRowId = () => storage.getState().sessionMessages[SESSION_ID]?.reducerState.localIds.get('live-1');
+        const originalLiveRowId = liveRowId();
+        expect(originalLiveRowId).toBeDefined();
+        externalTranscriptPageMock.mockResolvedValueOnce({ ok: true, nextCursor: null, hasMore: false,
+            items: [native('older-answer', 0, 'agent', 'Done. All last time.')] });
+        await expect(sync.loadOlderMessages(SESSION_ID)).resolves.toMatchObject({ loaded: 1, hasMore: false });
+        expect(shown()).toEqual(['Done. All last time.', 'First?', 'Done.', 'Second?', 'Done. All']);
+        expect(liveRowId()).toBe(originalLiveRowId);
+
         externalTranscriptReadAfterMock.mockResolvedValueOnce({ ok: true, nextCursor: 'two', truncated: false,
             items: [native('a2', 5, 'agent', 'Done. All of it.')] });
         await sync.refreshSessionMessages(SESSION_ID);
-        expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done. All of it.']);
+        expect(shown()).toEqual(['Done. All last time.', 'First?', 'Done.', 'Second?', 'Done. All of it.']);
+        expect(liveRowId()).toBe(originalLiveRowId);
         // A piece sent before the finished answer was read arrives late.
         await live('live-1', 4, 12, 'Done. All of');
 
@@ -487,14 +497,14 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
             items: [native('q3', 20, 'user', 'Third?'), native('a3', 21, 'agent', 'Beca')] });
         await sync.refreshSessionMessages(SESSION_ID);
         await live('live-2', 22, 30, 'Because it');
-        await vi.waitFor(() => expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done. All of it.', 'Third?', 'Because it']));
+        await vi.waitFor(() => expect(shown()).toEqual(['Done. All last time.', 'First?', 'Done.', 'Second?', 'Done. All of it.', 'Third?', 'Because it']));
         externalTranscriptReadAfterMock.mockResolvedValueOnce({ ok: true, nextCursor: 'four', truncated: false,
             items: [native('a3', 21, 'agent', 'Because it is.')] });
         await sync.refreshSessionMessages(SESSION_ID);
         await live('live-2', 22, 31, 'Because it is');
         // Another answer in the same turn.
         await live('live-3', 40, 32, 'Next');
-        await vi.waitFor(() => expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done. All of it.', 'Third?', 'Because it is.', 'Next']));
+        await vi.waitFor(() => expect(shown()).toEqual(['Done. All last time.', 'First?', 'Done.', 'Second?', 'Done. All of it.', 'Third?', 'Because it is.', 'Next']));
     });
 
     it('flips the signal while a loaded empty external transcript recovers from its server snapshot', async () => {

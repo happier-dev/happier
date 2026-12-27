@@ -258,6 +258,10 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const actions = resolveDesktopActivityOverlayRequestCardActions(card);
         expect(actions.map(action => action.id)).toEqual(flavor === 'codex'
             ? ['allow', 'always_allow', 'deny', 'stop'] : ['allow', 'allow_all_edits', 'deny', 'stop']);
+        expect(actions.find(action => action.id === 'allow')?.label).toBe('Allow once');
+        if (flavor === 'claude') {
+            expect(actions.find(action => action.id === 'allow_all_edits')?.label).toBe(t('claude.permissions.yesAllowAllEdits'));
+        }
         const actionSchema = getActionSpec('session.permission.respond').inputSchema;
         const allow = actionSchema.parse(actions.find(action => action.id === 'allow')?.data);
         expect(buildSessionPermissionRespondRpcParamsV1({ id: allow.requestId ?? '', decision: allow.decision }))

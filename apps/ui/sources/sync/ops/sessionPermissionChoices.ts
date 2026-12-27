@@ -18,6 +18,7 @@ export type SessionPermissionChoice = Readonly<{
     label: string;
     decision?: NativePermissionChoicesV1['choices'][number]['decision'];
     scope?: NativePermissionChoicesV1['choices'][number]['scope'];
+    changesSessionMode?: true;
     rulePreview?: string;
     allowsFeedback?: boolean;
     availability?: NativePermissionChoiceAvailabilityV1;
@@ -79,8 +80,8 @@ export function selectPrimaryPermissionChoice(choices: readonly SessionPermissio
 }
 
 /**
- * The choices' names on a compact surface (the notch's pills): a grant is named by the scope it grants, never
- * by the producer's rule text, which a pill would cut mid-scope. Two lasting grants are told apart by what each
+ * The choices' names on a compact surface (the notch's pills): session grants usually use their scope,
+ * but mode changes keep the label that describes their effect. Two lasting grants are told apart by what each
  * saves: the tool catalog's (every session) or the producer's own (here). Names that would still repeat keep
  * the producer's words. Callers keep `choice.label` as the accessible name so the full consequence is read.
  */
@@ -88,7 +89,9 @@ export function resolveSessionPermissionChoiceShortLabels(choices: readonly Sess
     const lasting = choices.filter(choice => choice.scope === 'localPersistent' && !isRefusingPermissionChoice(choice));
     const short = (choice: SessionPermissionChoice): string => {
         if (isRefusingPermissionChoice(choice)) return choice.label;
-        if (choice.scope === 'session') return t('capabilities.session.ask.allowSession');
+        if (choice.scope === 'session') {
+            return choice.changesSessionMode || choice.response.mode !== undefined ? choice.label : t('capabilities.session.ask.allowSession');
+        }
         if (choice.scope !== 'localPersistent') return choice.label;
         if (lasting.length === 1) return t('settingsDesktop.overlay.notchAlwaysAllow');
         return t(choice.catalog ? 'settingsDesktop.overlay.notchAlwaysAllowEverywhere' : 'settingsDesktop.overlay.notchAlwaysAllowHere');
@@ -260,6 +263,7 @@ export function resolveSessionPermissionChoices(input: SessionPermissionChoicesI
         for (const [index, choice] of choices.entries()) {
             const projected: SessionPermissionChoice = {
                 id: choice.id, label: labels[index]!, decision: choice.decision, scope: choice.scope,
+                ...(choice.scope === 'session' && choice.response.mode !== undefined ? { changesSessionMode: true } : {}),
                 ...(choice.rulePreview !== undefined ? { rulePreview: choice.rulePreview } : {}),
                 ...(choice.allowsFeedback !== undefined ? { allowsFeedback: choice.allowsFeedback } : {}),
                 ...(choice.followUp !== undefined ? { followUp: choice.followUp } : {}),

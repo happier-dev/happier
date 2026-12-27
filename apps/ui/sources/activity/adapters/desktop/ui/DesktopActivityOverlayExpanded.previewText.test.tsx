@@ -5,7 +5,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { invokeTestInstanceHandler, renderScreen as renderWithProviders } from '@/dev/testkit';
 import { activityInstanceKey } from '@/sync/domains/session/sessionAddress';
+import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
 
+import { buildDesktopActivityOverlayExpandedCards } from '../presentation/model/buildDesktopActivityOverlayExpandedCards';
 import type { DesktopActivityOverlayUiModel } from './shared/desktopActivityOverlayUiModel';
 import {
     resolveDesktopActivityOverlayCardActionInstanceTestID,
@@ -97,6 +99,10 @@ vi.mock('@/text', async () => {
                     return 'Allow';
                 case 'notifications.actions.deny':
                     return 'Deny';
+                case 'settingsDesktop.overlay.notchAllowOnce':
+                    return 'Allow once';
+                case 'capabilities.session.offered.allEdits':
+                    return 'Allow all edits for this session';
                 case 'common.open':
                     return 'Open';
                 default:
@@ -473,6 +479,46 @@ describe('DesktopActivityOverlayExpanded', () => {
         expect(onAction).toHaveBeenCalledWith(expect.objectContaining({
             actionIdentifier: 'approve-permission',
             data: { requestId: 'permission-1', sessionId: 'session-1', serverId: 'server-1', decision: 'allow' },
+        }));
+    });
+
+    it('shows the Edit mode change beside Allow once and submits the native choice', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const card = createPermissionRequestCard();
+        const permissionChoices = resolveSessionPermissionChoices({ toolName: 'Edit', nativeChoices: {
+            requirementId: 'edit-requirement', source: 'claude',
+            choices: [
+                { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+                { id: 'allow_all_edits', label: 'Allow all edits for this session', decision: 'approved', scope: 'session',
+                    response: { approved: true, decision: 'approved', mode: 'acceptEdits' } },
+            ],
+        } });
+        const cards = buildDesktopActivityOverlayExpandedCards({
+            version: 1, generatedAt: 1, state: 'content', primary: null, sessions: [], conversation: null,
+            bots: { faces: [], overflowCount: 0 },
+            counts: { unread: 0, permissionRequired: 1, actionRequired: 0, thinking: 0, totalAttention: 1 },
+            summaryCounts: { attentionCount: 1, runningCount: 0, permissionCount: 1 },
+            permissionRequests: [{ ...card, activityInstanceId: card.id, permissionChoices, directOptions: [] }],
+            userQuestions: [], quotaSummaries: [], completionStates: [], defaultTarget: card.openActionIdentifier,
+            labels: { sessionsTitle: 'Sessions', emptyTitle: 'No active sessions' },
+        }, []);
+        const onAction = vi.fn();
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="floating_overlay"
+                model={createModel({ expanded: { title: 'Actions', rows: [], cards } })}
+                onOpenSession={() => {}}
+                onAction={onAction}
+            />,
+        );
+
+        expect(screen.getTextContent()).toContain('Allow once');
+        expect(screen.getTextContent()).toContain('Allow all edits for this session');
+        screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(card.id, 'allow_all_edits'));
+        expect(onAction).toHaveBeenCalledWith(expect.objectContaining({
+            actionIdentifier: 'session.permission.respond',
+            data: { requestId: card.requestId, sessionId: card.sessionId, serverId: card.serverId,
+                nativeChoice: { requirementId: 'edit-requirement', choiceId: 'allow_all_edits' } },
         }));
     });
 

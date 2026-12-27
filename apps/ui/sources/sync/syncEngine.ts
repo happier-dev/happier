@@ -14231,7 +14231,7 @@ class Sync {
                       });
                       let changedMessageIds: readonly string[] = [];
                       if (normalizedMessages.length > 0) {
-                          changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false }).changed;
+                          changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false, olderPage: true }).changed;
                       }
                       if (opaqueGap) {
                           const nextGap = applyTailDiscontinuityOpaqueOlderPage({
@@ -17175,7 +17175,7 @@ class Sync {
         sessionId: string,
         messages: NormalizedMessage[],
         /** `alreadyThere`: the page a Session opens with. Its messages supply Voice context. */
-        options?: { notifyVoice?: boolean; replaceExisting?: boolean; alreadyThere?: boolean; pushedTranscript?: boolean }
+        options?: { notifyVoice?: boolean; replaceExisting?: boolean; alreadyThere?: boolean; pushedTranscript?: boolean; olderPage?: boolean }
     ) => {
         const state = storage.getState();
         const session = state.sessions[sessionId] ?? null;
@@ -17184,7 +17184,7 @@ class Sync {
         const externalSessionLink = readExternalSessionLinkFromSession(session);
         const transcriptAuthority = session && externalSessionLink ? this.resolveTranscriptAuthority(session, externalSessionLink) : null;
         const admittedMessages = transcriptAuthority ? filterExternalSessionTranscriptAuthorityMessages(messages, transcriptAuthority) : messages;
-        const authorityFilteredMessages = transcriptAuthority?.kind === 'live_agent' && options?.replaceExisting !== true
+        const authorityFilteredMessages = transcriptAuthority?.kind === 'live_agent' && options?.replaceExisting !== true && options?.olderPage !== true
             ? placeLiveAgentAnswers(admittedMessages, storage.getState().sessionMessages[sessionId])
             : admittedMessages;
         const result = options?.replaceExisting === true
