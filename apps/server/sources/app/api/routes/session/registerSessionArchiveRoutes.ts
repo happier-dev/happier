@@ -116,8 +116,8 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             throw error;
         });
 
-        if (res === SESSION_MANAGED_TARGET_BUSY_CODE) {
-            return reply.code(409).send({ error: res });
+        if (typeof res === "string") {
+            return reply.code(409).send({ error: SESSION_MANAGED_TARGET_BUSY_CODE });
         }
         if (!res.ok) {
             return reply.code(404).send({ error: "Session not found" });
