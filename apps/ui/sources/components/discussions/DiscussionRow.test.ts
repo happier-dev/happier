@@ -256,10 +256,11 @@ describe('DiscussionRow presentation', () => {
     });
 
     it('provides a semantic unread-mention label for every supported locale', () => {
-        for (const translations of Object.values(sessionCollaborationTranslations)) {
-            const label = translations.discussion.unreadMentionCount({ count: 2 });
-            expect(label).toContain('2');
-            expect(label).not.toBe('@2');
+        for (const [locale, translations] of Object.entries(sessionCollaborationTranslations)) {
+            const { format } = new Intl.NumberFormat(locale);
+            const label = translations.discussion.unreadMentionCount({ count: 2 }, format);
+            expect(label).toContain(format(2));
+            expect(label).not.toBe(`@${format(2)}`);
         }
     });
 
@@ -310,11 +311,12 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
     });
 
     it('is translated in every locale with its count', () => {
-        for (const translations of Object.values(sessionCollaborationTranslations)) {
+        for (const [locale, translations] of Object.entries(sessionCollaborationTranslations)) {
+            const { format } = new Intl.NumberFormat(locale);
             const d = translations.discussion;
-            expect(d.rowFreshOpinions({ count: 3 })).toContain('3');
-            expect(d.rowFreshOpinionsSynthesis({ count: 3 }).length).toBeGreaterThan(d.rowFreshOpinions({ count: 3 }).length);
-            expect(d.rowOpenComments({ count: 3 })).toContain('3');
+            expect(d.rowFreshOpinions({ count: 3 }, format)).toContain(format(3));
+            expect(d.rowFreshOpinionsSynthesis({ count: 3 }, format).length).toBeGreaterThan(d.rowFreshOpinions({ count: 3 }, format).length);
+            expect(d.rowOpenComments({ count: 3 }, format)).toContain(format(3));
             expect(d.rowAnswerReviewSettled.length).toBeGreaterThan(0);
         }
     });
