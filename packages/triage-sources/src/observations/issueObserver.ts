@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import {
   deriveTriageConfiguredSourceInstanceDigestV1, readCurrentTriageConfiguredSourceInstanceV1,
+  type CurrentTriageConfiguredSourceInstanceV1,
 } from '../authorization/configuredSourceCurrentness.js';
 import {
   TriageIssueEventSourceConfigV1Schema, TriageIssueTransitionV1Schema,
@@ -68,9 +69,9 @@ export function createTriageIssueHistoryGapResetV1(
       || source.data.instance.instance.source.pluginId !== provider.pluginId
       || source.data.instance.instance.source.localId !== provider.sourceLocalId
       || source.data.instance.instance.sourceInstanceId !== definition.sourceInstanceId) return { kind: 'stale' };
-    const current = await sourceIsCurrent({ context, source: source.data,
+    const current = await readAttemptSource({ context, source: source.data,
       isCurrent: async () => !context.signal.aborted });
-    return { kind: current ? 'noHistoryGap' : 'stale' };
+    return { kind: current?.kind === 'current' ? 'noHistoryGap' : 'stale' };
   };
 }
 
@@ -83,17 +84,18 @@ function signature(present: Present): string {
   })]);
 }
 
-async function sourceIsCurrent(input: Readonly<{
+async function readAttemptSource(input: Readonly<{
   context: PluginInvocationContext; source: TriageIssueEventSourceConfigV1; isCurrent(): Promise<boolean>;
-}>): Promise<boolean> {
-  if (!await input.isCurrent()) return false;
+}>): Promise<CurrentTriageConfiguredSourceInstanceV1 | null> {
+  if (!await input.isCurrent()) return null;
   const current = await readCurrentTriageConfiguredSourceInstanceV1({
     context: input.context,
     sourceInstanceId: input.source.instance.instance.sourceInstanceId,
     instance: input.source.instance,
     instanceDigest: deriveTriageConfiguredSourceInstanceDigestV1(input.source.instance),
   });
-  return current.kind === 'current' && await input.isCurrent();
+  if (current.kind !== 'current' && current.kind !== 'retired') return current;
+  return await input.isCurrent() ? current : null;
 }
 
 /** One finite scan + candidate. Admission safety, adoption and all wakes stay in the SDK. */
@@ -112,7 +114,11 @@ export function createTriageIssueEventSourceAdapterV1(provider: TriageIssueObser
     async observe(input) {
       const { context, source } = input;
       const next = () => Date.now() + source.checkPeriodMs;
-      if (!await sourceIsCurrent(input)) return { observations: [], complete: false, nextEligibleAt: null };
+      const current = await readAttemptSource(input);
+      if (current?.kind !== 'current') return {
+        observations: [], complete: false, nextEligibleAt: null,
+        ...(current?.kind === 'retired' ? { status: { state: 'attention', code: 'triage_issue_source_removed' } } : {}),
+      };
       const storage = context.services.storage.account;
       if (!storage) throw new PluginError({ code: 'triage_issue_checkpoint_unavailable', message: 'Account checkpoint storage is unavailable.' });
       const presentByFingerprint = new Map<string, Present>();

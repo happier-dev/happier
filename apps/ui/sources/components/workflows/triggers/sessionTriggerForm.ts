@@ -70,11 +70,14 @@ export type SessionLifecycleWhen = {
     }> & (Kind extends 'turnEnds' ? Readonly<{ sourceTurnId?: string }> : object);
 }[keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1];
 
+type PluginEventSourceStatus = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'pluginEvent' }>['sourceStatus'];
+
 export type TriggerWhenValue =
     | AutomationRunLifecycleTrigger
     | AutomationActionTrigger
     | Readonly<{ kind: 'pluginEvent'; value: PluginEventTriggerInput | null; eventRef?: Readonly<{ pluginId: string; localId: string }>;
-        observationOnly?: Readonly<{ kind: 'observationOnly' }>; payloadSchema?: PluginJsonSchemaV2 | null }>
+        observationOnly?: Readonly<{ kind: 'observationOnly' }>; payloadSchema?: PluginJsonSchemaV2 | null;
+        sourceStatus?: PluginEventSourceStatus }>
     | SessionLifecycleWhen
     /** A simple schedule, a raw cron, an interval, or one absolute occurrence. */
     | Readonly<{ kind: 'schedule'; schedule: SimpleSchedule | null; expression: string; everyMs?: number; timezone: string | null;
@@ -552,6 +555,7 @@ export function readTriggerWhen(
     observationOnly?: Readonly<{ kind: 'observationOnly' }>,
 ): TriggerWhenValue | null {
     if (trigger.kind === 'pluginEvent') return { kind: 'pluginEvent', value: null, eventRef: trigger.eventRef,
+        ...(trigger.sourceStatus ? { sourceStatus: trigger.sourceStatus } : {}),
         ...(observationOnly ? { observationOnly } : {}) };
     if (trigger.kind === 'prComment' || trigger.kind === 'ciFailed') {
         const deadline = 'watch' in trigger ? trigger.watch?.deadline

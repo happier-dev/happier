@@ -161,7 +161,7 @@ export async function resolvePosthogEvidenceReference(
         instanceDigest: candidate.instanceDigest,
     });
     if (current.kind === 'unavailable') throw unavailableEvidence('configured-source-unavailable');
-    if (current.kind === 'changed') throw unavailableEvidence('configured-source-changed');
+    if (current.kind !== 'current') throw unavailableEvidence('configured-source-changed');
     const scope = resolvePosthogInvocationScope(current.instance);
     if (!scope.ok) throw unavailableEvidence('configured-source-invalid');
     if (!isPosthogEnvironmentIncluded(scope.configuration, candidate.teamUuid)) throw unavailableEvidence('configured-source-invalid');

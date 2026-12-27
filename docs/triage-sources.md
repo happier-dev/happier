@@ -578,6 +578,11 @@ Event setup states its default of 300 seconds (five minutes) and saves the
 person's explicit period in sourceConfig. Provider retry deadlines can delay
 the next check. Off, unconsumed and wrong-host sources perform no provider work.
 
+When the exact configured-source read confirms retirement, the observer reports
+it through the trigger’s existing source status. The trigger shows **Source
+unavailable** and its editor still offers source selection. An empty or
+temporarily unreadable response supplies no retirement evidence.
+
 The shared Event setup form lists active configured sources by name. Its typed
 options Resource runs on the Event's watcher Machine and calls the Account's
 configured-source read for the Event's source kind. Reopening an Event uses its

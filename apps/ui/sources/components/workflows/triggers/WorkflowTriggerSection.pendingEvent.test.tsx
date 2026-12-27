@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -264,3 +265,41 @@ it.each(['sentence', 'card'] as const)('shows unsaved Folder activation beside a
     && node.props.children === t('workflows.page.saveStatus.unsaved')).length ?? 0).toBeGreaterThan(0);
   await screen.unmount();
 });
+
+it.each(['triage_issue_source_removed', 'deployment_unavailable'] as const)(
+  'shows the owner’s source status in the trigger sentence and Settings (%s)', async (code) => {
+    const eventRef = { pluginId: 'test.issues', localId: 'updated' };
+    const sourceSelectorId = '00000000-0000-4000-8000-000000000001';
+    const reporterMaterializationRef = { pluginId: eventRef.pluginId, machineId: 'event-machine', materializationId: 'watcher' };
+    const watcher = { ...reporterMaterializationRef, machineInstallationId: 'installation' };
+    const set = WorkflowTriggerSetV1Schema.parse({
+      automationId: 'automation-1', revision: 1, enabled: true, health: 'available',
+      target: { kind: 'workflow', ref: '00000000-0000-4000-8000-000000000002' },
+      triggers: [{
+        id: 'trigger-1', kind: 'pluginEvent', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+        eventRef, sourceSelectorId, sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher },
+        sourceCatalogStatus: null, triggerDefinitionEnvelope: 'sealed',
+        sourceStatus: {
+          automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 1, eventRef, sourceSelectorId,
+          reporterMaterializationRef, reporterSourceCustody: { kind: 'development', registeredRootId: 'root' },
+          state: code === 'triage_issue_source_removed' ? 'attention' : 'backingOff', code,
+          observedCount: 0, admittedCount: 0, skippedCount: 0, lastObservedAt: null, lastDispositionAt: null,
+          nextRetryAt: null, revision: 1,
+        },
+      }],
+    });
+    const removed = code === 'triage_issue_source_removed';
+    const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="saved-event" set={set} presentation="sentence"
+      draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()}
+      whereTarget={null} whereSummary={null} inputs={[]} />);
+    try {
+      const unavailable = t('workflows.triggers.activity.history.sourceUnavailable');
+      expect.soft(screen.getTextContent().includes(unavailable)).toBe(removed);
+      await screen.pressByTestIdAsync('saved-event-sentence-trigger:saved:trigger-1-detail');
+      const source = screen.findAll(node => node.props.testID === 'saved-event-trigger:saved:trigger-1-configure-event'
+        && typeof node.props.value === 'string')[0];
+      expect(source?.props.value).toBe(removed ? unavailable : t('automations.form.trigger.sourceConfigured'));
+      expect(typeof source?.props.onPress).toBe('function');
+    } finally { await screen.unmount(); }
+  },
+);

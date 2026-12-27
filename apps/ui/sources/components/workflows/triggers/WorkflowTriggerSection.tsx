@@ -10,6 +10,7 @@ import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/eve
 import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { formatAutomationSourceRemoval } from '@/components/automations/list/automationListFormatting';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Text } from '@/components/ui/text/Text';
@@ -535,7 +536,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             hold={set.enabled ? readTriggerScheduleHold(set, row.triggerId) : undefined}
             triggerName={formatTriggerSummary(row.trigger)} trigger={row.trigger} />;
     };
-    const eventSourceIssues = rows.map(row => {
+    const eventSourceIssues = rows.map((row, index) => {
+        const when = rowWhens[index];
+        const removal = when?.kind === 'pluginEvent' ? formatAutomationSourceRemoval(when.sourceStatus) : null;
+        if (removal) return removal.hint;
         const trigger = row.trigger;
         if (row.kind !== 'saved' || edits[row.key] !== undefined || trigger.kind !== 'pluginEvent'
             || !('observation' in trigger) || trigger.observation.kind === 'durablePush'

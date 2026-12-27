@@ -97,6 +97,16 @@ export function formatAutomationTriggerObservationWarning(
     ].filter(Boolean).join(' · ');
 }
 
+/** Removal is reported by the configured source's observer. */
+export function formatAutomationSourceRemoval(
+    status: Extract<AutomationTriggerListItem, { kind: 'pluginEvent' }>['sourceStatus'] | undefined,
+) {
+    return status?.code === 'triage_issue_source_removed' ? {
+        label: t('workflows.triggers.activity.history.sourceUnavailable'),
+        hint: t('projects.open.sourceUnavailableHint'),
+    } : null;
+}
+
 /** What a source's status or failure code means to the person, or null when it has no words of its own. */
 export function formatAutomationSourceStatusCode(code: string): string | null {
     const key = `settingsPlugins.eventAutomationComposer.sourceStatusCode.${code}`;
@@ -111,6 +121,8 @@ export function formatAutomationSourceStatusWarning(
     status: Extract<AutomationTriggerListItem, { kind: 'pluginEvent' }>['sourceStatus'] | undefined,
 ): string | null {
     if (!status || (status.state !== 'backingOff' && status.state !== 'attention') || status.code === 'historyGap') return null;
+    const removal = formatAutomationSourceRemoval(status);
+    if (removal) return removal.label;
     const codeLabel = status.code === null
         ? null
         : formatAutomationSourceStatusCode(status.code) ?? readDeploymentRefusalRecoveryText(status.code)?.remedy ?? null;

@@ -9,6 +9,7 @@ import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { PluginEventAutomationEditor, type PluginEventEditorPresentation } from '@/components/automations/editor/PluginEventAutomationEditor';
+import { formatAutomationSourceRemoval } from '@/components/automations/list/automationListFormatting';
 import { Item } from '@/components/ui/lists/Item';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -99,7 +100,8 @@ export function TriggerPluginEventRows(props: Readonly<{
     const matchingSeedRead = seedRead.automationId === automationId && seedRead.triggerId === triggerId
         && (props.accountLifetime === undefined || seedRead.lifetime === props.accountLifetime)
         && seedRead.lifetime?.isCurrent() === true ? seedRead : null;
-    const sourceLabel = props.when.value?.displayLabel
+    const removal = formatAutomationSourceRemoval(props.when.sourceStatus);
+    const sourceLabel = removal?.label ?? props.when.value?.displayLabel
         ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;
     const eventRef = props.when.value?.eventRef ?? props.when.eventRef;
     const source = props.when.value;

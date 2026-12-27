@@ -239,7 +239,7 @@ export async function resolveSentryEvidenceReference(
   if (current.kind === 'unavailable') {
     throw unavailableEvidence('configured-source-unavailable');
   }
-  if (current.kind === 'changed') throw unavailableEvidence('configured-source-changed');
+  if (current.kind !== 'current') throw unavailableEvidence('configured-source-changed');
   const instance = current.instance;
   const invoked = decodeSentryLocalInstanceKey(instance.localInstanceKey);
   if (!invoked.ok) throw unavailableEvidence('configured-source-invalid');

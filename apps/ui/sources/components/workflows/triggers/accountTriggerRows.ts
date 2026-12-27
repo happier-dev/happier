@@ -7,6 +7,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { t } from '@/text';
+import { formatAutomationSourceRemoval } from '@/components/automations/list/automationListFormatting';
 
 import { formatTriggerSetSummary } from './formatTriggerSummary';
 import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
@@ -29,6 +30,7 @@ export type AccountTriggerRow = Readonly<{
     off: boolean;
     /** Turned off by the person, but it may still start: the row says so, and its switch turns it off again. */
     turnOffPending?: true;
+    sourceRemovalLabel?: string;
     /** Its Workflow can no longer be opened: the row offers only Remove trigger. */
     sourceGone?: true;
     legacy?: NonNullable<ReturnType<typeof describeLegacyTriggerSet>>;
@@ -121,6 +123,7 @@ export function projectAccountTriggerRows(params: Readonly<{
         // A set with no event is run by hand: "Manual" says nothing that tells one such row from the next, so
         // what it runs leads and "Manual" is the quiet line (a legacy row keeps its own name).
         const leadsWithThen = trigger === null && !legacy;
+        const sourceRemoval = trigger?.kind === 'pluginEvent' ? formatAutomationSourceRemoval(trigger.sourceStatus) : null;
         return {
             automationId: set.automationId,
             triggerId: trigger?.id ?? null,
@@ -129,6 +132,7 @@ export function projectAccountTriggerRows(params: Readonly<{
             subtitle: leadsWithThen ? when : then,
             off: set.turnOffPending !== true && (!set.enabled || trigger?.enabled === false),
             ...(set.turnOffPending ? { turnOffPending: true as const } : {}),
+            ...(sourceRemoval ? { sourceRemovalLabel: sourceRemoval.label } : {}),
             ...(isWorkflowTriggerSourceGone(set) ? { sourceGone: true as const } : {}),
             ...(legacy ? { legacy } : {}),
         };

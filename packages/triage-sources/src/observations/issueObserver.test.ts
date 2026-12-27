@@ -50,7 +50,7 @@ function createMemoryCheckpointCollection() {
 }
 
 describe('createTriageIssueEventSourceAdapterV1 configured-source admission', () => {
-  it('checks sources/read-configured-v1 once per admitted observe->save cycle and fails closed in observe when changed', async () => {
+  it('checks sources/read-configured-v1 once per admitted observe->save cycle and reports confirmed retirement and withholds it for incomplete or missing reads', async () => {
     const fixture = createTriageSourceV1Fixture();
     const instance = fixture.configuredInstance;
     const source = {
@@ -76,7 +76,7 @@ describe('createTriageIssueEventSourceAdapterV1 configured-source admission', ()
       maximumObservationAgeMs: null,
     };
 
-    let configuredActive = true;
+    let configuredLifecycle: 'active' | 'retired' | 'unreadable' | 'missing' = 'active';
     let configuredReads = 0;
     const notificationsSent = vi.fn(async () => ({ deliveries: [], replayed: false, notice: { artifactId: 'n-1', changed: true, opened: true } }));
     const { collection, rows } = createMemoryCheckpointCollection();
@@ -95,8 +95,9 @@ describe('createTriageIssueEventSourceAdapterV1 configured-source admission', ()
               configuredReads += 1;
               return {
                 kind: 'read',
-                status: 'complete',
-                instances: configuredActive ? [{ v: 1, lifecycle: 'active', configured: instance }] : [],
+                status: configuredLifecycle === 'unreadable' ? 'truncated' : 'complete',
+                instances: configuredLifecycle === 'missing' || configuredLifecycle === 'unreadable'
+                  ? [] : [{ v: 1, lifecycle: configuredLifecycle, configured: instance }],
               };
             }
             throw new Error(`Unexpected action ${String(action)}`);
@@ -129,11 +130,20 @@ describe('createTriageIssueEventSourceAdapterV1 configured-source admission', ()
     expect(configuredReads).toBe(1);
 
     // If the configured source is retired before the next cycle, observe() fails closed without scanning.
-    configuredActive = false;
+    configuredLifecycle = 'retired';
     const retired = await adapter.observe(attempt);
-    expect(retired).toEqual({ observations: [], complete: false, nextEligibleAt: null });
+    expect(retired).toEqual({
+      observations: [], complete: false, nextEligibleAt: null,
+      status: { state: 'attention', code: 'triage_issue_source_removed' },
+    });
+    for (const lifecycle of ['unreadable', 'missing'] as const) {
+      configuredLifecycle = lifecycle;
+      await expect(adapter.observe(attempt)).resolves.toEqual({
+        observations: [], complete: false, nextEligibleAt: null,
+      });
+    }
     expect(scan).toHaveBeenCalledTimes(1);
-    expect(configuredReads).toBe(2);
+    expect(configuredReads).toBe(4);
   });
 
   it('skips save side effects when the cycle is no longer current', async () => {
