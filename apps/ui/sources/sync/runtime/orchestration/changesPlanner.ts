@@ -891,6 +891,10 @@ export function planSyncActionsFromChanges(
                 invalidateSessionFolderAssignments = true;
                 organizationRefresh = true;
                 for (const folderId of readHintStringArray(change, 'folderIds')) organizationFolderIds.add(folderId);
+                const toFolderId = isRecord(change.hint) && typeof change.hint.toFolderId === 'string'
+                    ? change.hint.toFolderId.trim()
+                    : '';
+                if (toFolderId) organizationFolderIds.add(toFolderId);
                 continue;
             }
             const organizationHint = readSessionOrganizationHint(change);
