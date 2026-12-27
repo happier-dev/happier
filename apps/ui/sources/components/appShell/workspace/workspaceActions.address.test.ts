@@ -4,7 +4,7 @@ import { createWorkspaceActionAdapter, selectWorkspaceTabsToClose } from './work
 import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
 import type { AppPaneContextValue } from '../panes/AppPaneContext';
-import { appPaneReduce, createAppPaneState } from '../panes/model/appPaneReducer';
+import { appPaneReduce, createAppPaneState, type AppPaneAction } from '../panes/model/appPaneReducer';
 import { activatePaneWindowTab, closePaneWindowTab, listPaneWindowTabs, movePaneWindowTab } from '../panes/paneTabWindowTransfer';
 import { createPaneOverlayFocusReturnOwner } from '../panes/paneOverlayFocusReturn';
 import { createFileFindSeedHandoff } from '../panes/fileFindSeedHandoff';
@@ -18,7 +18,7 @@ describe('workspace Action qualified addresses', () => {
         const scopeId = 'workspace:pane:workspace-session:session:address:home-a:pane-session';
         const otherScope = 'workspace:pane:other:session:address:home-b:pane-session';
         let paneState = createAppPaneState({ maxScopesInMemory: 2 });
-        const dispatch: AppPaneContextValue['dispatch'] = action => { paneState = appPaneReduce(paneState, action); };
+        const dispatch: AppPaneContextValue['dispatch'] = (action: AppPaneAction) => (paneState = appPaneReduce(paneState, action));
         for (const id of [scopeId, otherScope]) for (const key of ['file:a.ts', 'file:b.ts']) dispatch({ type: 'openDetailsTab', scopeId: id,
             tab: { key, kind: 'file', title: key, resource: { path: key.slice(5) } }, openAs: 'pinned' });
         const original = paneState.scopes[scopeId].details.focusedGroupId!;
@@ -37,7 +37,7 @@ describe('workspace Action qualified addresses', () => {
                 listTabs: () => listPaneWindowTabs(context, { ...owner, scopeIds: [scopeId, otherScope] }),
                 activateTab: address => activatePaneWindowTab(context, address),
                 closeTab: address => closePaneWindowTab(context, address),
-                moveTab: (address, group) => movePaneWindowTab(context, address, group),
+                moveTab: (address, group, beforeTabId) => movePaneWindowTab(context, address, group, beforeTabId),
             } });
         const address = { kind: 'paneTab' as const, ...owner, scopeId, tabKey: 'file:a.ts' };
         const listed = WorkspaceTabsListOutputSchema.parse(await execute('workspace.tabs.list', {}));
@@ -47,6 +47,13 @@ describe('workspace Action qualified addresses', () => {
         expect(paneState.scopes[scopeId].details.groupsById[original].activeTabKey).toBe('file:a.ts');
         expect(await execute('workspace.tabs.move', { address, targetGroupId })).toEqual({ ok: true });
         expect(paneState.scopes[scopeId].details.groupsById[targetGroupId].tabKeys).toContain('file:a.ts');
+        // The place asked for is kept, from another group and inside the same one.
+        const tabId = (key: string) => listed.tabs.find(tab => tab.address?.kind === 'paneTab' && tab.address.tabKey === key)!.id;
+        const order = () => paneState.scopes[scopeId].details.groupsById[targetGroupId].tabKeys;
+        expect(await execute('workspace.tabs.move', { address: { ...address, tabKey: 'file:b.ts' }, targetGroupId, beforeTabId: tabId('file:a.ts') })).toEqual({ ok: true });
+        expect(order().indexOf('file:b.ts')).toBe(order().indexOf('file:a.ts') - 1);
+        expect(await execute('workspace.tabs.move', { address, targetGroupId, beforeTabId: tabId('file:b.ts') })).toEqual({ ok: true });
+        expect(order().indexOf('file:a.ts')).toBe(order().indexOf('file:b.ts') - 1);
         let decision: 'keepEditing' | 'discard' = 'keepEditing';
         const release = registerMountedTabUnsavedChangesGuard(detailsTabNavigationKey(scopeId, address.tabKey), {
             tag: 'pane-file', isDirtyRef: { current: true }, requestDecision: async () => decision,

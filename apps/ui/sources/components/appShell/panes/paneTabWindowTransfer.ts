@@ -182,11 +182,14 @@ export async function preparePaneTabWindowClose(context: AppPaneContextValue, ad
 }
 
 export async function movePaneWindowTab(context: AppPaneContextValue, address: PaneTabAddress, targetGroupId: string,
-    beforeMove?: () => Promise<boolean>): Promise<boolean> {
+    beforeTabId?: string | null, beforeMove?: () => Promise<boolean>): Promise<boolean> {
     const details = context.getReadState().scopes[address.scopeId]?.details;
     if (!details?.tabsByKey[address.tabKey] || !details.groupsById[targetGroupId]) return false;
+    // Callers name the anchor by the id the tab list gave it.
+    const beforeTabKey = beforeTabId ? listPaneWindowTabs(context, { ...address, scopeIds: [address.scopeId] })
+        .find(tab => tab.id === beforeTabId)?.tabKey : beforeTabId;
     if (beforeMove && !await beforeMove()) return false;
     const tabKey = setPaneTabWindowPresentation(context, address, null);
-    context.dispatch({ type: 'moveDetailsTabToGroup', scopeId: address.scopeId, tabKey, targetGroupId });
+    context.dispatch({ type: 'moveDetailsTabToGroup', scopeId: address.scopeId, tabKey, targetGroupId, beforeTabKey });
     return true;
 }

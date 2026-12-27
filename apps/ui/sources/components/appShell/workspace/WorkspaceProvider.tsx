@@ -488,7 +488,7 @@ export function WorkspaceProvider(props: Readonly<{
                 },
                 activateTab: address => activatePaneWindowTab(paneSubscription.getSnapshot(), address),
                 closeTab: address => closePaneWindowTab(paneSubscription.getSnapshot(), address),
-                moveTab: (address, groupId) => movePaneWindowTab(paneSubscription.getSnapshot(), address, groupId),
+                moveTab: (address, groupId, beforeTabId) => movePaneWindowTab(paneSubscription.getSnapshot(), address, groupId, beforeTabId),
             } } : {}),
             ...(nativeWindows?.kind === 'available' && latest.current.scope ? { appWindows: {
                 scope: latest.current.scope,
@@ -905,7 +905,7 @@ export function WorkspaceProvider(props: Readonly<{
                 clearPresentations: windowId => clearPaneTabWindowPresentations(paneSubscription.getSnapshot(), windowId),
                 activate: address => activatePaneWindowTab(paneSubscription.getSnapshot(), address),
                 close: address => closePaneWindowTab(paneSubscription.getSnapshot(), address, { prepared: true }),
-                move: (address, groupId, beforeMove) => movePaneWindowTab(paneSubscription.getSnapshot(), address, groupId, beforeMove),
+                move: (address, groupId, beforeTabId, beforeMove) => movePaneWindowTab(paneSubscription.getSnapshot(), address, groupId, beforeTabId, beforeMove),
             } } : {}),
             activateTab: tabId => {
                 const group = Object.values(latest.current.owner.getState().groups).find(group => group.tabIds.includes(tabId));

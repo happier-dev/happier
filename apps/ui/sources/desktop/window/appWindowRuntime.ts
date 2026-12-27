@@ -46,7 +46,8 @@ type WorkspaceOwner = Readonly<{
         clearPresentations: (windowId: string) => void;
         activate: (address: PaneTabAddress) => void;
         close: (address: PaneTabAddress) => Promise<boolean>;
-        move: (address: PaneTabAddress, targetGroupId: string, beforeMove?: () => Promise<boolean>) => Promise<boolean>;
+        move: (address: PaneTabAddress, targetGroupId: string, beforeTabId: string | null | undefined,
+            beforeMove?: () => Promise<boolean>) => Promise<boolean>;
     }>;
     placementMetrics: Readonly<{ cascadeOffset: number; screenInset: number }>;
     onRestoreError?: (error: unknown, retry?: () => void) => void;
@@ -462,7 +463,7 @@ export async function moveDesktopAppWindowTab(address: WorkspaceTabAddress, targ
     if (address.kind === 'paneTab') {
         const record = paneWindow(address);
         if (!record) return false;
-        return await workspace?.panes?.move(address, targetGroupId, () => returnWindow(record.windowId)) ?? false;
+        return await workspace?.panes?.move(address, targetGroupId, beforeTabId, () => returnWindow(record.windowId)) ?? false;
     }
     const sourceCandidate = readSourceLayout(address.serverId, address.accountId, address.layoutId);
     const source = sourceCandidate?.state.tabs[address.tabId] ? sourceCandidate : undefined;

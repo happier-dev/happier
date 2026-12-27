@@ -274,7 +274,7 @@ export function createWorkspaceActionAdapter(input: Readonly<{
         listTabs: () => readonly WorkspaceListTab[];
         activateTab: (address: PaneTabAddress) => void;
         closeTab: (address: PaneTabAddress) => Promise<boolean>;
-        moveTab: (address: PaneTabAddress, targetGroupId: string) => Promise<boolean>;
+        moveTab: (address: PaneTabAddress, targetGroupId: string, beforeTabId?: string | null) => Promise<boolean>;
     }>;
     appWindows?: WorkspaceAppWindowActions;
 }>) {
@@ -324,7 +324,7 @@ export function createWorkspaceActionAdapter(input: Readonly<{
                 if (request.actionId === 'workspace.tabs.activate') { panes.activateTab(explicit); return { ok: true }; }
                 if (request.actionId === 'workspace.tabs.close') return await panes.closeTab(explicit)
                     ? { ok: true } : workspaceActionFailure('workspace_navigation_cancelled');
-                return await panes.moveTab(explicit, request.data.targetGroupId)
+                return await panes.moveTab(explicit, request.data.targetGroupId, request.data.beforeTabId)
                     ? { ok: true } : workspaceActionFailure('workspace_group_not_found');
             })();
         }

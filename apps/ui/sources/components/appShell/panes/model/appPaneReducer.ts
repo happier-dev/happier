@@ -161,7 +161,7 @@ export type AppPaneAction =
         placement?: DetailsWorkspacePlacement;
     }
     | { type: 'setDetailsSplitRatio'; scopeId: string; splitId: string; ratio: number }
-    | { type: 'moveDetailsTabToGroup'; scopeId: string; tabKey: string; targetGroupId: string }
+    | { type: 'moveDetailsTabToGroup'; scopeId: string; tabKey: string; targetGroupId: string; beforeTabKey?: string | null }
     | { type: 'focusDetailsGroup'; scopeId: string; groupId: string }
     | { type: 'setMaximizedDetailsGroup'; scopeId: string; groupId: string | null }
     | { type: 'closeDetailsGroup'; scopeId: string; groupId: string };
@@ -755,7 +755,7 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
             ));
         case 'moveDetailsTabToGroup':
             return updateScopeDetails(state, action.scopeId, (details) => (
-                applyMoveDetailsTabToGroup(details, { tabKey: action.tabKey, targetGroupId: action.targetGroupId })
+                applyMoveDetailsTabToGroup(details, { tabKey: action.tabKey, targetGroupId: action.targetGroupId, beforeTabKey: action.beforeTabKey })
             ));
         case 'focusDetailsGroup':
             return updateScopeDetails(state, action.scopeId, (details) => (
