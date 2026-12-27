@@ -1994,10 +1994,11 @@ function doesPendingExternalStateMatchServer(
 
 function enrichPendingExternalServerContext<T extends PendingExternalServerContext>(
     value: T,
-    options: Readonly<{ populateMissingServerUrl: boolean }>,
+    options: Readonly<{ populateMissingServerUrl: boolean; preserveServerUrl?: boolean }>,
 ): T {
     const pendingServerId = normalizeServerId(typeof value.serverId === 'string' ? value.serverId : null);
-    const pendingServerUrl = normalizeUrl(typeof value.serverUrl === 'string' ? value.serverUrl : '');
+    const suppliedServerUrl = typeof value.serverUrl === 'string' ? value.serverUrl : '';
+    const pendingServerUrl = normalizeUrl(suppliedServerUrl);
     const activeServerUrl = normalizeUrl(getActiveServerUrl());
     const enriched: Record<string, unknown> = { ...value };
     const exactActiveServerId =
@@ -2012,7 +2013,7 @@ function enrichPendingExternalServerContext<T extends PendingExternalServerConte
     }
 
     if (pendingServerUrl) {
-        enriched.serverUrl = pendingServerUrl;
+        enriched.serverUrl = options.preserveServerUrl ? suppliedServerUrl : pendingServerUrl;
     } else if (options.populateMissingServerUrl && activeServerUrl) {
         enriched.serverUrl = activeServerUrl;
     }
@@ -4508,7 +4509,8 @@ export const TokenStorage = {
                 const storedValue =
                     enrichPendingExternalServerContext(
                         value,
-                        { populateMissingServerUrl: false },
+                        // Certificate returns compare the original approved address, including its literal host.
+                        { populateMissingServerUrl: false, preserveServerUrl: value.provider === 'mtls' },
                     );
                 const globalKey =
                     getPendingExternalAuthGlobalKey();

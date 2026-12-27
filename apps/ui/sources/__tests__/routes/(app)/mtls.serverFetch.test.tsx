@@ -42,7 +42,7 @@ await loadSyncSingletonForTests();
 const { RootLayoutRedirectGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
 const [
     { AuthProvider, getCurrentAuth, setCurrentAuth }, { default: Route },
-    { adoptHomeProfile, setActiveServerId, getActiveServerUrl, removeServerProfile },
+    { adoptHomeProfile, setActiveServerId, getActiveServerUrl, removeServerProfile, resetServerProfilesRuntimeForTests },
     { TokenStorage }, { storage }, { createDirectoryHttpFixture },
     { disconnectActiveServerConnection }, { stopAllEndpointSupervisorsForTests },
     { apiSocket }, { clearPersistence }, { resetSessionDraftRepositoryForTests },
@@ -247,6 +247,94 @@ describe('MtlsCallbackScreen', () => {
         expect(asked.filter((url) => url.endsWith('/v1/auth/mtls/claim'))).toEqual([`${kept}/v1/auth/mtls/claim`]);
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
+    it.each([
+        { scenario: 'keeps the approved gateway', changedAddress: null },
+        { scenario: 'refuses a different path on the same gateway', changedAddress: 'https://127.0.0.1:8443/other' },
+        { scenario: 'refuses a foreign Home address', changedAddress: 'https://foreign.example.test/a' },
+        { scenario: 'refuses another name for the same computer', changedAddress: 'https://localhost:8443/a' },
+    ])('$scenario after reloading the cross-origin enrollment callback', async ({ changedAddress }) => {
+        await TokenStorage.clearPendingExternalAuth({ serverId: home.id, serverUrl: home.serverUrl });
+        const own = 'https://127.0.0.1:8443';
+        const entered = own + '/a';
+        const identity = 'srv_gateway_enrollment';
+        const saveHome = (reported: string, selected: string) => adoptHomeProfile({
+            descriptor: { serverUrl: reported, canonicalServerUrl: reported, homeServerIdentityId: identity },
+            source: 'manual',
+            addressSelection: { serverIdentityId: identity, enteredUrl: selected, canonicalServerUrl: reported, useCanonical: false },
+        });
+        home = await saveHome(own, entered);
+        const saved = { kind: 'saved_profile', profileRef: home.id } as const;
+        const action = { id: 'provision', mode: 'keyed' } as const;
+        const method = {
+            method: { id: 'mtls', enabledActions: [action] }, action, execution: { kind: 'mtls' },
+            authority: { purpose: 'home', target: saved }, intendedHome: saved,
+        } satisfies WelcomeAuthenticationMethod;
+        const app = 'https://app.example.test';
+        const assign = vi.fn<(url: string) => void>();
+        const location = { origin: app, pathname: '/', search: '?server=' + encodeURIComponent(entered), assign };
+        const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+        const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+        Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
+        Object.defineProperty(globalThis, 'window', { configurable: true, value: { ...globalThis.window, location, localStorage: globalThis.localStorage } });
+        try {
+            const { executeHomeAuthentication } = await import('@/auth/flows/executeHomeAuthentication');
+            await expect(executeHomeAuthentication({
+                request: method, loginWithCredentials: vi.fn(), returnTo: '/setup/wizard',
+            })).resolves.toEqual({ kind: 'handled' });
+            expect(assign).toHaveBeenCalledOnce();
+            const start = new URL(assign.mock.calls[0]![0]);
+            expect(start.origin + start.pathname).toBe(entered + '/v1/auth/mtls/start');
+            expect(start.searchParams.get('purpose')).toBe('mtls_account_enrollment');
+            const returnTo = new URL(start.searchParams.get('returnTo')!);
+            expect(returnTo.href).toBe(app + '/mtls');
+
+            if (changedAddress) {
+                const changed = await saveHome(changedAddress, changedAddress);
+                expect(changed.id).toBe(home.id);
+                expect(changed.serverUrl).toBe(changedAddress);
+            }
+            // The browser leaves the app and returns to a new page without the launch query.
+            location.pathname = returnTo.pathname;
+            location.search = '?code=' + boundary.params.code;
+            resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+
+            const claimUrls: string[] = [];
+            const respond = request.getMockImplementation()!;
+            request.mockImplementation(async (input, init) => {
+                const url = new URL(String(input));
+                if (url.pathname.endsWith('/v1/auth/mtls/claim')) {
+                    claimUrls.push(url.origin + url.pathname);
+                    // The claim is the trust boundary. No recovery key can be issued for this account.
+                    return json({ error: 'restore-required' }, 409);
+                }
+                if (url.pathname.endsWith('/v1/features')) {
+                    return json(createRootLayoutFeaturesResponse({
+                        capabilities: { serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: own } },
+                    }));
+                }
+                return await respond(input, init);
+            });
+            await mountRoute();
+            await vi.waitFor(() => expect(
+                Boolean(screen?.findByTestId('mtls-callback-problem')) || boundary.replace.mock.calls.length > 0,
+            ).toBe(true));
+            if (changedAddress) {
+                expect(claimUrls).toEqual([]);
+                expect(screen?.getTextContent()).toContain('errors.homeAddressNotConfirmed');
+                expect(boundary.replace).not.toHaveBeenCalled();
+                expect(login).not.toHaveBeenCalled();
+            } else {
+                expect(claimUrls).toEqual([entered + '/v1/auth/mtls/claim']);
+                expect(boundary.replace).toHaveBeenCalledWith('/restore');
+                expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+            }
+        } finally {
+            if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
+            else Reflect.deleteProperty(globalThis, 'location');
+            if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+            else Reflect.deleteProperty(globalThis, 'window');
+        }
     });
     it('finishes certificate sign-in when the Home takes longer than 15 seconds to answer', async () => {
         const release = createDeferred<void>();
