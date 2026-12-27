@@ -16,7 +16,11 @@ const repository = {
 const headSha = 'a'.repeat(40);
 
 describe('GitLab resolved branch target', () => {
-  it('reads a Project Source repository and branch through the registered Account action', async () => {
+  it.each([
+    { ref: 'release/current', branchName: 'release/current' },
+    { ref: 'refs/heads/main', branchName: 'main' },
+  ])('reads Project Source ref $ref through the registered Account action', async ({ ref, branchName }) => {
+    const branchUrl = `${configuredBase}/api/v4/projects/702/repository/branches/${encodeURIComponent(branchName)}`;
     const transport = createStubGitlabTransport({ origin: configuredBase, respond: request => {
       if (request.url === `${configuredBase}/api/v4/projects/platform%2Fnested%2Fapp`) {
         return {
@@ -29,8 +33,8 @@ describe('GitLab resolved branch target', () => {
           },
         };
       }
-      if (request.url === `${configuredBase}/api/v4/projects/702/repository/branches/release%2Fcurrent`) {
-        return { status: 200, body: { name: 'release/current', commit: { id: headSha } } };
+      if (request.url === branchUrl) {
+        return { status: 200, body: { name: branchName, commit: { id: headSha } } };
       }
       return undefined;
     } });
@@ -43,19 +47,19 @@ describe('GitLab resolved branch target', () => {
     try {
       await expect(kit.invokeAction(GITLAB_RESOLVE_REF_ACTION_ID, {
         repository,
-        ref: 'release/current',
+        ref,
       }, { surface: 'plugin' })).resolves.toEqual({
         kind: 'value',
         value: {
           repository,
-          branch: 'release/current',
+          branch: ref,
           headSha,
           repositoryIds: { repositoryId: 702, ownerId: 301 },
         },
       });
       expect(transport.requests.map(request => request.url)).toEqual([
         `${configuredBase}/api/v4/projects/platform%2Fnested%2Fapp`,
-        `${configuredBase}/api/v4/projects/702/repository/branches/release%2Fcurrent`,
+        branchUrl,
       ]);
       expect(transport.materializeCount()).toBe(1);
     } finally {

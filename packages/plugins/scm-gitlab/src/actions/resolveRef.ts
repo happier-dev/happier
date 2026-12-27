@@ -95,7 +95,7 @@ async function readGitlabResolveRefTarget(input: Readonly<{
   const defaultBranch = projectBody === null || typeof projectBody.default_branch !== 'string'
     ? null
     : projectBody.default_branch;
-  const branch = input.ref ?? defaultBranch;
+  const branch = input.ref?.replace(/^refs\/heads\//u, '') ?? defaultBranch;
   if (projectId === null || namespaceId === null || repositoryPath !== input.repository.repository || !branch) {
     return { kind: 'unavailable' as const, failure: unsupported('gitlab_resolve_ref_unavailable') };
   }
@@ -130,7 +130,7 @@ async function readGitlabResolveRefTarget(input: Readonly<{
     kind: 'value' as const,
     value: {
       repository: input.repository,
-      branch,
+      branch: input.ref ?? branch,
       headSha,
       repositoryIds: repositoryIds.data,
     },
