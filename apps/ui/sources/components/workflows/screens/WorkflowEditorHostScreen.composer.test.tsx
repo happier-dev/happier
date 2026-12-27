@@ -1998,6 +1998,49 @@ describe('editor workflow composer', () => {
         await phone.unmount();
     });
 
+
+    it('only offers eligible editor views to shell and palette commands from a phone Sentence', async () => {
+        const { PresentedDetailNavigationProvider } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
+        const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+        const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000005';
+        await seedSavedDefinition(definitionId);
+        viewport.width = 390;
+        const editor = () => <AppPaneProvider><PresentedDetailNavigationProvider>
+            <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />
+        </PresentedDetailNavigationProvider></AppPaneProvider>;
+        const screen = await renderScreen(editor(), { wrapper: await createMountedCurrentUiContextWrapper() });
+        const localSettings = getStorage().getState().localSettings;
+        const commands = () => readCurrentUiContextActionReader({ surface: 'agent' })!.readCurrentUiContext()!.commands.map(command => command.title);
+        try {
+            await screen.pressByTestIdAsync('workflow-editor-view:sentence');
+            for (const uiMultiPanePanelsEnabled of [true, false]) {
+                await act(async () => getStorage().setState({ localSettings: { ...localSettings, uiMultiPanePanelsEnabled } }));
+                expect(screen.findByTestId('workflow-editor-view:flow')).toBeNull();
+                expect.soft(await invokeScopeAction('shell.column.get', { column: 'main' })).toMatchObject({
+                    activeTab: 'sentence', items: expect.not.arrayContaining([expect.objectContaining({ id: 'flow' })]),
+                });
+                expect.soft(await invokeScopeAction('shell.column.get', { column: 'side' })).toMatchObject({
+                    items: expect.not.arrayContaining([expect.objectContaining({ id: 'flow' })]),
+                });
+                expect(commands()).toContain('workflows.tabs.sentence');
+                expect.soft(commands()).not.toContain('workflows.tabs.canvas');
+            }
+            viewport.width = 1280;
+            await screen.update(editor());
+            expect(commands()).toContain('workflows.tabs.canvas');
+            expect(await invokeScopeAction('shell.column.get', { column: 'main' })).toMatchObject({
+                items: expect.arrayContaining([expect.objectContaining({ id: 'flow' })]),
+            });
+            await act(async () => { await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' }); });
+            expect(screen.findByTestId('workflow-editor-flow-starts-when')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+            await act(async () => getStorage().setState({ localSettings }));
+        }
+    });
+
     it('offers the Agent Reply only in Settings on a phone', async () => {
         viewport.width = 390;
         const definitionId = '8fab3a81-5e64-4000-8000-000000000001';

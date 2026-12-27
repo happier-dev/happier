@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { resolveDetailNavigationItems, type DetailPageNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
+import { resolveDetailNavigationItems, resolveDetailNavigationProjection, type DetailPageNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
 import { selectPresentedDetailNavigationItem, usePresentedDetailNavigation } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
 import type { PaneMainColumnState } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import type { ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
@@ -30,7 +30,10 @@ export function useWorkflowNavigation(input: Readonly<{
     const sideId = input.companion?.activeId ?? null;
     const sideIds = React.useMemo(() => input.companion?.activeIds ?? (sideId ? [sideId] : []), [input.companion?.activeIds, sideId]);
     const locale = usePreferredLanguage();
-    const items = React.useMemo(() => resolveDetailNavigationItems({ scope: input.pageKind }), [input.pageKind, locale]);
+    const items = React.useMemo(() => {
+        const catalog = resolveDetailNavigationItems({ scope: input.pageKind });
+        return input.phone ? resolveDetailNavigationProjection(catalog, 'mobile').phone : catalog;
+    }, [input.pageKind, input.phone, locale]);
     const mainControls = React.useRef<PaneMainColumnState | null>(null);
     const onMainColumnControlsChange = React.useCallback((controls: PaneMainColumnState | null) => { mainControls.current = controls; }, []);
     const chromeRevision = React.useMemo(() => ({ sideIds, phoneStepOpen: input.phoneStepOpen }), [sideIds, input.phoneStepOpen]);

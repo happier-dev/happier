@@ -55,8 +55,13 @@ it.each(['workflowEditor', 'workflowRun'] as const)('detail-navigation.%s resolv
     function Fixture() {
         const [, bump] = React.useReducer(n => n + 1, 0);
         rerender = bump;
+        const [shownPage, setShownPage] = React.useState(activeId);
+        const select = React.useCallback((id: string) => {
+            selectPage(id);
+            setShownPage(id);
+        }, []);
         const navigation = useWorkflowNavigation({ pageKind, identity: 'one', scope: null, phone: true, presented: true,
-            activeId, selectPage, companion: pageKind === 'workflowEditor' ? { activeId: null, select: selectCompanion, close: closeCompanion } : undefined });
+            activeId: shownPage, selectPage: select, companion: pageKind === 'workflowEditor' ? { activeId: null, select: selectCompanion, close: closeCompanion } : undefined });
         model = navigation.model;
         presentation = useWorkflowCockpitBarPresentation({ model, onSelect: () => {} }, true);
         return <WorkflowPageNavigation navigation={navigation} phone onSelect={() => {}} testIDPrefix="workflow-pages" />;
@@ -81,8 +86,16 @@ it.each(['workflowEditor', 'workflowRun'] as const)('detail-navigation.%s resolv
     await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: activeId });
     // The canonical main-column owner preserves nested route state when its active page is reselected.
     expect(selectPage).not.toHaveBeenCalled();
-    await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: activeId === 'steps' ? 'flow' : 'steps' });
-    expect(selectPage).toHaveBeenCalledExactlyOnceWith(activeId === 'steps' ? 'flow' : 'steps');
+    if (pageKind === 'workflowRun') {
+        expect(read).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id: 'flow', available: true })]) });
+        await act(async () => { await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'steps' }); });
+        await act(async () => { await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' }); });
+        expect(selectPage.mock.calls).toEqual([['steps'], ['flow']]);
+    } else {
+        const refused = await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' });
+        expect(refused).toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+        expect(selectPage).not.toHaveBeenCalled();
+    }
     expect(selectCompanion).not.toHaveBeenCalled();
     expect(closeCompanion).not.toHaveBeenCalled();
     expect(resolve).toHaveBeenCalledTimes(1);
