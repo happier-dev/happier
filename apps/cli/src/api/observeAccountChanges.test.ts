@@ -128,6 +128,7 @@ describe('Entity-scoped Account observation cost', () => {
     const subscription = observeAccountChangeRows({ token: 'requester-token', serverUrl: 'https://exact-home.test',
       kinds: ['artifact'] }, {
       onRows: rows => { if (rows.some(row => row.kind === 'artifact' && row.entityId === 'view')) wake(); },
+      onReconnected: wake,
       onError: error => { throw error; },
     });
     const emit = (kind: string, entityId: string, cursor: number) => wire.emit('update', {

@@ -222,6 +222,11 @@ describe("nested host Actions inside a requester agent Session's contributed Act
                 expect(invalidate).toHaveBeenCalledTimes(0);
                 await emit('artifact', artifactId, 3);
                 expect(invalidate).toHaveBeenCalledTimes(1);
+                // A View saved while the connection was down is read again once it is back.
+                const reconnected = new Promise<void>(resolve => channel.server.once('connection', () => resolve()));
+                peer.conn.close();
+                await reconnected;
+                await vi.waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2), { timeout: 5_000 });
                 await subscription.dispose();
             } finally { await channel.close(); }
             return;

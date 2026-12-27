@@ -779,6 +779,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                         onRows(rows) {
                             if (rows.some(row => row.kind === 'artifact' && row.entityId === artifactId)) observation.invalidate();
                         },
+                        onReconnected: () => observation.invalidate(),
                         onError: () => observation.retire?.(),
                     }));
                     return { status: 'executed', value: null };
