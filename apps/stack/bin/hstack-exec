@@ -606,7 +606,8 @@ serve() { # checkout-id folder wait size places needs command...
   (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | sed 's,^\./,,' \
     | LC_ALL=C sort | LC_ALL=C comm -23 - "$list/names" | tar -cf - -T -) | tar -C "$run" -xf -
   if cp --version >/dev/null 2>&1; then link='cp -al --update=none'; else link='cp -Rpcn'; fi
-  $link "$installed/files/." "$run/" || exit 1
+  # The one of macOS also ends with 1, without a word, when a file is already there.
+  words=$($link "$installed/files/." "$run/" 2>&1) || [ -z "$words" ] || { printf '%s\n' "$words" >&2; exit 1; }
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
   ln -s "$installed" "$run/node_modules/.installed"
   # Generating the database clients writes into this one.
