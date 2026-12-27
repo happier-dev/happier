@@ -225,7 +225,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
         bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true,
           result: { targetId, sessionId, mine: true } });
       } else if (frame.kind === 'cdp_command') {
-        if (frame.method === 'Page.navigate' || frame.method === 'Page.reload') commandSent.resolve(frame.requestId);
+        if (frame.method === 'Page.navigate' || frame.method === 'Page.reload') commandSent.resolve(String(frame.requestId));
         else bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: {} });
       }
     });
