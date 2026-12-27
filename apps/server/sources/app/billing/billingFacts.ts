@@ -119,6 +119,13 @@ export function readSandboxSupporterRefs(env: NodeJS.ProcessEnv): ReadonlySet<st
     return new Set((env.HAPPIER_BILLING__SANDBOX_SUPPORTER_REFS ?? "").split(",").map((ref) => ref.trim()).filter(Boolean));
 }
 
+/** When a store subscription stops giving access: its period's end, or a later grace end outside the sandbox. */
+export function readStoreCoverageEnd(subscription: RevenueCatSubscriber['subscriptions'][string]): Date | null {
+    const expiry = subscription.expires_date ? new Date(subscription.expires_date) : null;
+    const grace = subscription.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
+    return !subscription.is_sandbox && grace && expiry && grace > expiry ? grace : expiry;
+}
+
 /**
  * Entitlement ids identify Happier products. Only production purchases earn a permanent number.
  * `sandboxEarnsSupporter` is the operator's exception for named test accounts, so the whole
@@ -149,7 +156,7 @@ export function deriveRevenueCatFacts(
         const expiry = subscription?.expires_date ? new Date(subscription.expires_date) : null;
         const grace = subscription?.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
         const sandbox = subscription?.is_sandbox === true;
-        const endsAt = !sandbox && grace && expiry && grace > expiry ? grace : expiry;
+        const endsAt = subscription ? readStoreCoverageEnd(subscription) : null;
         const live = Boolean(subscription && !subscription.refunded_at && (endsAt ? endsAt > now : !sandbox));
         const store = subscription?.store === "play_store" ? "play" : "app_store";
         const productionSubscription = plan && qualifies && subscription && (sandboxEarns || !sandbox) ? subscription : null;

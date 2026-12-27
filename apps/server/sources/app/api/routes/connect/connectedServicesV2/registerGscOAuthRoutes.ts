@@ -3,6 +3,7 @@ import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
 import type { Fastify } from '../../../types';
 import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 
 const grant = z.discriminatedUnion('kind', [
@@ -31,7 +32,8 @@ export function registerGscOAuthRoutes(app: Fastify): void {
         if (!client) return reply.code(503).send({ error: 'gsc_oauth_unavailable' });
         if (client.clientId !== request.body.clientId) return reply.code(403).send({ error: 'reconnect_required' });
         try {
-            return await exchangeGscOAuthGrant({ client, grant: request.body.grant, fetcher: globalThis.fetch });
+            return await exchangeGscOAuthGrant({ client, grant: request.body.grant, fetcher: globalThis.fetch,
+                signal: createRequestAbortSignal(reply) });
         } catch (error) {
             return reply.code(503).send({ error: isPluginError(error) ? error.code : 'gsc_unavailable' });
         }

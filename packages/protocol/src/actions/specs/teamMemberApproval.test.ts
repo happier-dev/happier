@@ -19,7 +19,7 @@ describe('Team member seat charge in the question', () => {
   const billingActions = { portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true };
   const invitation = { v: 1, teamId: input.teamId, role: 'member', historyAccess: 'from_membership', recipientEmail: null, requestKey: 'invite' };
   it.each([
-    { say: 'what an invited person will cost, not a charge today', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats, expected: ['$24 a month', 'charged when they join'], never: ['today', 'renews', 'set to end'] },
+    { say: 'what an invited person will cost, not a charge today', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats, expected: ['$24 a month', 'charged when they join unless a paid seat is free'], never: ['today', 'renews', 'set to end'] },
     { say: 'that an invitation to an ending plan is asked about again', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats: { ...seats, billingActions }, expected: ['$24 a month', 'set to end', 'asked again when they join'], never: ['charged when', 'today', 'renews'] },
     { say: 'no price for an invitation that waits for an owner', action: 'teams.invitations.create', input: invitation, seats, expected: [], never: ['$'] },
     { say: 'the price today and each month', input: { ...input, approveSeat: true }, seats, expected: ['$24 a month', 'about $12 today'], never: ['renews'] },

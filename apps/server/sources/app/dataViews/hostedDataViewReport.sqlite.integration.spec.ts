@@ -5,7 +5,7 @@ import { freezePluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins
 
 import { renderReportSnapshotHtml } from '@/app/reports/reportHtmlRenderer';
 import { initEncrypt } from '@/modules/encrypt';
-import { freezeHostedDataViewReport, readHostedDataViewReport } from './hostedDataViewReport';
+import { freezeHostedDataViewReport, hostedDataViewDigestText, readHostedDataViewReport } from './hostedDataViewReport';
 import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 beforeAll(async () => {
@@ -64,6 +64,12 @@ it('renders a native breakdown digest with only its saved measure', async () => 
     expect(rendered.html).toContain('cid:board-report-chart.png');
     expect(rendered.html).not.toContain('Unique actors');
     expect(rendered.html).not.toContain('998877');
+    expect(hostedDataViewDigestText(report!.snapshot)).toBe('Scheduled Data View digest\nEvents');
+
+    const limited = freezeHostedDataViewReport(view, scheduledFor, { sourceKind: 'analytics_view', projection: { ...projection, hasMore: true } },
+        { kind: 'analytics', definition: { operation: 'breakdown', measure: 'events', input: {} } });
+    expect((await renderReportSnapshotHtml(limited!.snapshot)).html).toContain('Events (only the first 1)');
+    expect(hostedDataViewDigestText(limited!.snapshot)).toContain('Events (only the first 1)');
     expect(rendered.attachments).toEqual([expect.objectContaining({ mime: 'image/png' })]);
 });
 

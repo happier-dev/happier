@@ -27,10 +27,10 @@ export function registerHomeBillingResetTokenRoutes(app: Fastify): void {
             503: HomeGovernanceErrorV1Schema,
         } },
     }, async (request, reply) => {
-        const meter = request.body.meter;
-        if (request.validationError || !isResettableUsageMetric(meter)) {
+        if (request.validationError || !isResettableUsageMetric(request.body.meter)) {
             return await reply.code(400).send({ error: 'invalid_home_input' as const });
         }
+        const { meter } = request.body;
         const env = await readRequestHomeEnv(request);
         if (!isServerFeatureEnabledForRequest('plans.paid', env)) {
             return await reply.code(404).send({ error: 'home_plans_unavailable' as const });

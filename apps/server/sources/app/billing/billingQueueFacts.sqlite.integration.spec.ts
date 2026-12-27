@@ -89,6 +89,21 @@ describe("Billing queue facts", () => {
         } });
         expect(row?.issueReasons).not.toContain("duplicate_subscriptions");
 
+        const readStoreHealth = async (at: Date, grace: string | null) => {
+            const lapsing: RevenueCatClient = { readSubscriber: async () => {
+                const subscriber = await revenueCat.readSubscriber(account.id);
+                const subscription = subscriber!.subscriptions[storeProductId]!;
+                return { ...subscriber!, subscriptions: { [storeProductId]: { ...subscription, grace_period_expires_date: grace } } };
+            } };
+            await reconcileBillingForRef(account.id, { env, revenueCat: lapsing, now: () => at });
+            const [current] = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
+            return current?.provider.revenueCat;
+        };
+        const afterExpiry = new Date(Date.parse(expires) + 86_400_000);
+        const graceEnd = new Date(Date.parse(expires) + 3 * 86_400_000).toISOString();
+        expect(await readStoreHealth(afterExpiry, graceEnd)).toMatchObject({ cancelling: true, cancelAt: graceEnd });
+        expect(await readStoreHealth(afterExpiry, null)).toMatchObject({ cancelling: false, cancelAt: null });
+
         const polar: PolarClient = {
             listSubscriptionsForRef: async () => [{
                 id: "sub_polar_plus", status: "active", recurring_interval: "month",

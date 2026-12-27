@@ -685,6 +685,11 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
             ),
         ).toEqual({ sourceKind: 'database_query', projection: sampleProjection });
 
+        // The query no longer returns the charted column: there is no report to send, so nothing is kept.
+        projection = { ...sampleProjection, columns: sampleProjection.columns.map(column => ({ ...column, name: `renamed_${column.name}` })) };
+        expect(await runPrivateHostedDataView(fixture.view, claim, BASE_ENV, new AbortController().signal, true))
+            .toEqual({ ok: false, code: 'data_view_result_unavailable', cleanupCode: undefined });
+
         projection = hourlyProjection(fixture.dueAt, true);
         expect(hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection })).toBeGreaterThan(HOSTED_DATA_VIEW_LIMITS.outputBytesLimit);
         const oversized = await runPrivateHostedDataView(fixture.view, claim, BASE_ENV, new AbortController().signal, true);

@@ -5,7 +5,9 @@ type LimitReduction = Readonly<{ path: string; from: number | null; to: number }
 
 export function findLimitReductions(path: string, previous: AccountLimitsV1, next: AccountLimitsV1): LimitReduction[] {
     const reductions: LimitReduction[] = [];
-    for (const [key, raw] of Object.entries(previous)) {
+    // Without a probe budget, due probes run without a monthly limit.
+    const { serverMonitorProbesPerMonth = null, ...declared } = previous;
+    for (const [key, raw] of Object.entries({ ...declared, serverMonitorProbesPerMonth })) {
         const candidate = next[key as keyof AccountLimitsV1];
         const from = key === 'pinnedSessions' ? effectivePinnedSessionsLimit(previous.pinnedSessions) : raw;
         const to = key === 'pinnedSessions' ? effectivePinnedSessionsLimit(next.pinnedSessions) : candidate;

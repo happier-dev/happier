@@ -192,6 +192,7 @@ describe("Cloud deployment product mappings", () => {
         { values: { graceDays: catalog.config.graceDays - 1 }, field: "graceDays" },
         { values: { plans: { pro: { pinnedSessions: 0 } } }, field: "plans.pro.limits.pinnedSessions" },
         { values: { plans: { pro: { toolOutputRetentionDays: 1 } } }, field: "plans.pro.limits.toolOutputRetentionDays" },
+        { values: { plans: { pro: { serverMonitorProbesPerMonth: 0 } } }, field: "plans.pro.limits.serverMonitorProbesPerMonth" },
     ])("refuses a Cloud deployment reduction of $field before any provider I/O", ({ values, field }) => {
         const check = () => assertCloudBillingStartup({
             ...validCloudEnv,

@@ -20023,7 +20023,7 @@ const polish: TeamsTranslationRoot = {
             requestAdding: 'Zatwierdzone · dodawanie do faktury',
             seatPriceUnknown: "Dodanie tej osoby może oznaczać zakup płatnego miejsca. Nie udało się teraz odczytać ceny.",
             approveSeatOnWeb: "To płatne miejsce. Zatwierdź je w aplikacji webowej lub na komputerze.",
-            invitedSeat: "Miejsce zostanie naliczone, gdy ta osoba dołączy, bez ponownego pytania.",
+            invitedSeat: "Gdy ta osoba dołączy, miejsce zostanie naliczone, chyba że jest wolne opłacone miejsce. Bez ponownego pytania.",
             autoApproveTitle: 'Dodawaj nowe miejsca automatycznie',
             autoApproveBody: 'Opłata za każdą nową osobę jest pobierana od razu, bez pytania właściciela.',
             paymentOverdueTitle: 'Ostatnia płatność nie powiodła się',

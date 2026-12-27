@@ -336,7 +336,7 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
     app.addHook("onClose", async () => { await discord.close(); });
     const authorize = (supporterDiscord: z.infer<typeof supporterDiscordRecordBindingSchema> | null) =>
         createExternalAuthorizeUrl({ flow: "connect", purpose: "supporter_discord", providerId: "discord", provider: discord, env, supporterDiscord });
-    const resultUrl = (result: "supporter" | "contributor" | "none") => `https://happier.dev/supporters?linked=${result}`;
+    const resultUrl = (result: "supporter" | "contributor" | "none") => `https://happier.dev/supporters?via=discord&linked=${result}`;
 
     app.post("/v1/supporter/discord/start", {
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "supporter.lookup") },

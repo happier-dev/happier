@@ -52,7 +52,8 @@ function nativeChart(definition: HostedAnalyticsViewSource, projection: unknown,
     if (operation === 'breakdown') {
         const result = breakdown.result.safeParse(projection);
         if (!result.success) return null;
-        return displayChart(label, 'bar', projectNativeAnalyticsBreakdownChart(result.data, measure).rows);
+        const { rows, hasMore } = projectNativeAnalyticsBreakdownChart(result.data, measure);
+        return displayChart(hasMore ? `${label} (only the first ${rows.length})` : label, 'bar', rows);
     }
     return null;
 }
@@ -96,10 +97,10 @@ export function readHostedDataViewReport(view: View, bytes: Uint8Array<ArrayBuff
     return snapshot.view.id === view.id && snapshot.view.revision === view.revision ? snapshot : null;
 }
 
-/** The chat message beside the attached report; it repeats that a table was shortened. */
+/** The chat message beside the attached report; it repeats the title that says when rows were left out. */
 export function hostedDataViewDigestText({ preview: { document: { root } } }: Report) {
-    const shortened = root.kind === 'table' && typeof root.label === 'string' ? root.label : null;
-    return ['Scheduled Data View digest', shortened].filter(line => line !== null).join('\n');
+    const title = 'label' in root && typeof root.label === 'string' ? root.label : null;
+    return ['Scheduled Data View digest', title].filter(line => line !== null).join('\n');
 }
 
 /** Freeze the admitted, bounded source output through the same declarative data contract as a Board report. */

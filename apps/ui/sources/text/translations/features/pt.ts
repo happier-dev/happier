@@ -19980,7 +19980,7 @@ const portuguese: TeamsTranslationRoot = {
             requestAdding: 'Aprovado · a ser adicionado à fatura',
             seatPriceUnknown: "Adicionar esta pessoa pode comprar um lugar pago. Não foi possível ler o preço neste momento.",
             approveSeatOnWeb: "É um lugar pago. Aprova-o na app web ou para computador.",
-            invitedSeat: "O lugar é cobrado quando a pessoa entra, sem perguntar de novo.",
+            invitedSeat: "Um lugar é cobrado quando a pessoa entra, a menos que haja um já pago livre. Não se pergunta de novo.",
             autoApproveTitle: 'Adicionar lugares novos automaticamente',
             autoApproveBody: 'Cada pessoa nova é cobrada de imediato, sem perguntar a um proprietário.',
             paymentOverdueTitle: 'O último pagamento não foi concluído',

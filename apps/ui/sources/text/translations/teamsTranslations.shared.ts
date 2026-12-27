@@ -49,7 +49,7 @@ export const english = {
             requestAdding: 'Approved · being added to the bill',
             seatPriceUnknown: "Adding this person can buy a paid seat. The price couldn’t be read just now.",
             approveSeatOnWeb: "This is a paid seat. Approve it in the web or desktop app.",
-            invitedSeat: "Their seat is charged when they join, without asking again.",
+            invitedSeat: "A seat is charged when they join, unless a paid one is free. You aren’t asked again.",
             autoApproveTitle: 'Add new seats automatically',
             autoApproveBody: 'Each new person is charged at once, without asking an owner.',
             paymentOverdueTitle: 'The last payment didn’t go through',

@@ -20008,7 +20008,7 @@ const catalan: TeamsTranslationRoot = {
             requestAdding: 'Aprovat · s’està afegint a la factura',
             seatPriceUnknown: "Afegir aquesta persona pot comprar una plaça de pagament. Ara no s’ha pogut llegir el preu.",
             approveSeatOnWeb: "És una plaça de pagament. Aprova-la a l’aplicació web o d’escriptori.",
-            invitedSeat: "La plaça es cobra quan la persona s’hi uneix, sense tornar a preguntar.",
+            invitedSeat: "Es cobra una plaça quan la persona s’hi uneix, tret que n’hi hagi una de pagada lliure. No es torna a preguntar.",
             autoApproveTitle: 'Afegeix places noves automàticament',
             autoApproveBody: 'Cada persona nova es cobra de seguida, sense preguntar a un propietari.',
             paymentOverdueTitle: 'L’últim pagament no s’ha completat',

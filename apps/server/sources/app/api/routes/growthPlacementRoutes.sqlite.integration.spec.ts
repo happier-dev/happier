@@ -485,6 +485,8 @@ function growthCredentialActions(token: string, ref: QualifiedConnectedAccountRe
 }
 
 // The plugin testkit bridges App host transport to Home using the Action's own recipe and schedule.
+let submittedSchedule: { method: 'POST'; url: string; headers: { authorization: string };
+    payload: Record<string, unknown> & { cloudGrowth: object } } | undefined;
 async function submitGrowthSchedule(token: string, raw: unknown) {
     const input = WorkflowTriggerAddRequestV1Schema.parse(raw);
     if (!('cloudGrowth' in input) || !input.cloudGrowth || input.target?.kind !== 'inline' || !input.project || !input.display?.name) {
@@ -492,7 +494,7 @@ async function submitGrowthSchedule(token: string, raw: unknown) {
     }
     const automationId = randomUUID();
     const triggerId = randomUUID();
-    const saved = await app.inject({
+    submittedSchedule = {
         method: 'POST', url: '/v3/automations', headers: { authorization: `Bearer ${token}` },
         payload: { automationId, name: input.display.name, enabled: true, assignments: [],
             termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
@@ -502,7 +504,8 @@ async function submitGrowthSchedule(token: string, raw: unknown) {
             },
             cloudGrowth: input.cloudGrowth, triggers: [{ triggerId, trigger: input.trigger }],
         },
-    });
+    };
+    const saved = await app.inject(submittedSchedule);
     expect(saved.statusCode, saved.body).toBe(200);
     return { set: { automationId, revision: 1 }, triggerId };
 }
@@ -645,6 +648,12 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         }, invoke) as { site: { workflowTriggers: { daily: { automationId: string; triggerId: string } } } };
         expect(saved.site).toMatchObject({ cloudGscSecret: secret, syncGscDaily: true });
         const original = saved.site.workflowTriggers.daily;
+        const schedule = submittedSchedule!;
+        expect(schedule.payload.automationId).toBe(original.automationId);
+        expect((await app.inject(schedule)).statusCode).toBe(200);
+        const otherProperty = await app.inject({ ...schedule, payload: { ...schedule.payload,
+            cloudGrowth: { ...schedule.payload.cloudGrowth, gscProperty: 'sc-domain:other.example' } } });
+        expect(otherProperty.statusCode, otherProperty.body).toBe(409);
         await seoHost.invokeAction(seo.SEO_ACTION_IDS.keywordsSave, {
             name: 'Tracked', siteId, terms: [{ id: 'term', keyword: 'growth', priority: 1, source: 'manual' }],
         }, invoke).catch(error => { throw bridgeFailure ?? new Error(error.code, { cause: error }); });
@@ -1031,6 +1040,7 @@ it('authenticates and completes revision-bound moves in both directions for the 
     expect(complete.statusCode).toBe(200);
     expect(complete.json()).toEqual({ ok: true, revision: 5, placement: machine });
     expect((await post(machineImport, ownerToken)).json()).toEqual(complete.json());
+    expect((await post(toMachine, ownerToken)).json()).toEqual(complete.json());
     expect((await post({ ...machineImport, transfer: { kind: 'machine', revision: 2 } }, ownerToken)).statusCode).toBe(409);
     expect(await store.readPlacement(siteId)).toEqual({ revision: 5, placement: machine });
 });

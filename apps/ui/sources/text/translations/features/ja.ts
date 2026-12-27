@@ -19931,7 +19931,7 @@ const japanese: TeamsTranslationRoot = {
             requestAdding: '承認済み · 請求に追加中',
             seatPriceUnknown: "この人を追加すると、有料シートが購入される場合があります。現在、価格を読み取れません。",
             approveSeatOnWeb: "これは有料シートです。Webアプリまたはデスクトップアプリで承認してください。",
-            invitedSeat: "シートの料金は参加した時点で請求され、再確認はありません。",
+            invitedSeat: "支払い済みの空きシートがなければ、参加した時点でシートの料金が請求されます。再確認はありません。",
             autoApproveTitle: '新しいシートを自動で追加',
             autoApproveBody: '新しいメンバーごとに、オーナーへの確認なしですぐに請求されます。',
             paymentOverdueTitle: '前回の支払いが完了しませんでした',

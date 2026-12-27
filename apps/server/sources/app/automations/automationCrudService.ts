@@ -14,7 +14,7 @@ import { listAutomationAttachedTriggers } from './automationAttachedTriggerQuery
 import { legacyAutomationSessionSelectionWhere, legacyAutomationSessionSelectionSelect,
     readLegacyAutomationSessionSelection, migrateLegacyAutomationSessionSelectionsTx } from './automationSessionLifecycleMigration';
 import { AutomationCloudGrowthLearningTargetSchema, AutomationLegacySessionLifecycleSelectionsV1Schema, type AutomationDefinitionListRequest,
-    type AutomationDefinitionPatchRequest, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
+    type AutomationCloudGrowthTarget, type AutomationDefinitionPatchRequest, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import { automationActionIndexSelect } from './automationActionIndex';
 import { randomUUID } from "node:crypto";
 import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationInTx,
@@ -1212,6 +1212,26 @@ async function publishRaisedAutomationRuleCapInTx(tx: Tx, params: Readonly<{
     }
 }
 
+/** The stored form of a Cloud Growth target. */
+function projectCloudGrowthTarget(target: AutomationCloudGrowthTarget) {
+    const social = target.jobKind === 'social_publish' ? target : null;
+    return {
+        cloudSiteId: target.siteId, cloudJobKind: target.jobKind,
+        cloudScheduledPostId: social ? social.scheduledPostId : null,
+        cloudTeamId: social ? social.teamId : null,
+        cloudGrowthTarget: target.jobKind !== 'social_publish' ? target
+            : target.additionalScheduledPostIds ? { additionalScheduledPostIds: target.additionalScheduledPostIds } : null,
+    };
+}
+
+function automationMatchesCloudGrowthTarget(existing: AutomationListItem, target: AutomationCloudGrowthTarget | undefined): boolean {
+    if (!target) return existing.cloudGrowthTarget === null && existing.cloudSiteId === null;
+    const { cloudGrowthTarget, ...columns } = projectCloudGrowthTarget(target);
+    return existing.cloudSiteId === columns.cloudSiteId && existing.cloudJobKind === columns.cloudJobKind
+        && existing.cloudScheduledPostId === columns.cloudScheduledPostId && existing.cloudTeamId === columns.cloudTeamId
+        && createCanonicalJsonSigningInput(existing.cloudGrowthTarget) === createCanonicalJsonSigningInput(cloudGrowthTarget);
+}
+
 async function automationMatchesCurrentCreateInput(
     tx: Tx,
     existing: AutomationListItem,
@@ -1228,6 +1248,7 @@ async function automationMatchesCurrentCreateInput(
         || existing.templateCiphertext !== serialized.serialized
         || existing.cloudDataViewId !== (requested.cloudDataView?.dataViewId ?? null)
         || existing.cloudDataViewRevision !== (requested.cloudDataView?.revision ?? null)
+        || !automationMatchesCloudGrowthTarget(existing, requested.cloudGrowth)
     ) return false;
 
     const triggersById = new Map(existing.triggers.map((trigger) => [trigger.id, trigger] as const));
@@ -5867,6 +5888,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             templateVersion: 1, cloudDataView, grant: currentUpsert.restrictedArmingGrant, termsAcceptance: params.termsAcceptance,
         })
         : undefined;
+    const growthTarget = cloudGrowth ? projectCloudGrowthTarget(cloudGrowth) : null;
     const created = await tx.automation.create({
         data: {
             id: automationId,
@@ -5874,16 +5896,11 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             name: params.input.name,
             description: params.input.description ?? null,
             enabled: params.input.enabled,
-            cloudSiteId: cloudGrowth?.siteId ?? null,
-            cloudJobKind: cloudGrowth?.jobKind ?? (cloudDataView ? 'data_view_run' : null),
+            ...(growthTarget ? { ...growthTarget, cloudGrowthTarget: growthTarget.cloudGrowthTarget ?? undefined }
+                : cloudDataView ? { cloudJobKind: 'data_view_run' } : {}),
             cloudDataViewId: cloudDataView?.dataViewId ?? null,
             cloudDataViewRevision: cloudDataView?.revision ?? null,
-            cloudScheduledPostId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
-            cloudTeamId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
             cloudMediaHandoffs: cloudGrowth ? storedCloudMediaHandoffs : undefined,
-            cloudGrowthTarget: cloudGrowth?.jobKind === 'social_publish'
-                ? cloudGrowth.additionalScheduledPostIds && { additionalScheduledPostIds: cloudGrowth.additionalScheduledPostIds }
-                : cloudGrowth,
             ...automationDispatchChanges(params.input),
             targetType: definition.targetType,
             workflowDefinitionId: params.input.workflowDefinitionId ?? null,
@@ -6839,13 +6856,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             }
         }
         const cloudTargetUpdate = cloudGrowth
-            ? { cloudSiteId: cloudGrowth.siteId, cloudJobKind: cloudGrowth.jobKind,
-                cloudScheduledPostId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
-                cloudTeamId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
-                cloudMediaHandoffs: storedCloudMediaHandoffs,
-                cloudGrowthTarget: cloudGrowth.jobKind === 'social_publish'
-                    ? cloudGrowth.additionalScheduledPostIds ? { additionalScheduledPostIds: cloudGrowth.additionalScheduledPostIds } : null
-                    : cloudGrowth,
+            ? { ...projectCloudGrowthTarget(cloudGrowth), cloudMediaHandoffs: storedCloudMediaHandoffs,
                 cloudDataViewId: null, cloudDataViewRevision: null }
             : cloudDataView
                 ? { cloudSiteId: null, cloudJobKind: 'data_view_run',

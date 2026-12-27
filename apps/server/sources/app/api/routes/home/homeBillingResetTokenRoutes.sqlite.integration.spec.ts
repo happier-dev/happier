@@ -30,6 +30,10 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         const payload = { accountId: target.id, meter: 'hosted_ingress_events', amount: 120, reason: 'One-time reset' };
         const issue = (actorId: string) => app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
             headers: { 'x-test-user-id': actorId }, payload });
+        const empty = await app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
+            headers: { 'x-test-user-id': owner.id } });
+        expect(empty.statusCode).toBe(400);
+        expect(empty.json()).toEqual({ error: 'invalid_home_input' });
         const denied = await issue(member.id);
         expect(denied.statusCode).toBe(403);
         expect(denied.json()).toEqual({ error: 'home_governance_forbidden' });

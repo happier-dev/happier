@@ -1286,6 +1286,24 @@ export async function admitHostedAnalyticsEventsBatchInTx(
     return results;
 }
 
+/** The month's Analytics events the plan includes. The usage bucket adds granted events when it reserves. */
+export async function readHostedAnalyticsEventsAllowanceInTx(
+    tx: Tx,
+    owner: string | Readonly<{ teamId: string }>,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    if (typeof owner !== 'string') {
+        const hosted = await readHostedTeamLimitsInTx(tx, owner.teamId, env, now);
+        return hosted.ok ? { ok: true, allowance: hosted.value.pooledAllowances.hostedAnalyticsEventsPerMonth } : hosted;
+    }
+    const hosted = await readHostedAccountLimitsInTx(tx, owner, env, now);
+    return hosted.ok ? { ok: true, allowance: hosted.allowances.hostedAnalyticsEventsPerMonth } : hosted;
+}
+
 /** Canonical `hostedAnalyticsEventsPerMonth` admission owner. */
 export async function admitHostedAnalyticsEventsInTx(
     tx: Tx,
@@ -1295,35 +1313,15 @@ export async function admitHostedAnalyticsEventsInTx(
     env: NodeJS.ProcessEnv,
     now = new Date(),
 ): Promise<HostedCapAdmissionResult> {
-    const table = resolveLimitTable(env);
-    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
-    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
-    if (typeof owner !== 'string') {
-        const hosted = await readHostedTeamLimitsInTx(tx, owner.teamId, env, now);
-        if (!hosted.ok) return hosted;
-        const base = hosted.value.pooledAllowances.hostedAnalyticsEventsPerMonth;
-        const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, { ownerKind: 'team', ownerId: owner.teamId,
-            period: formatUtcUsagePeriod(now), metric: 'analytics_events' },
-            base.kind === 'limited' ? base.value : base.kind === 'unlimited' ? Infinity : 0, now);
-        const allowance = base.kind === 'unlimited' ? base : { kind: 'limited' as const, value: effectiveLimit };
-        const admission = checkFiniteAllowance(allowance,
-            currentMonthEvents, Math.max(1, requestedEvents), 'hosted_analytics_events_limit');
-        return admission.ok ? { ok: true as const, allowance: base } : admission;
-    }
-    const hosted = await readHostedAccountLimitsInTx(tx, owner, env, now);
-    if (!hosted.ok) return hosted;
-    const base = hosted.allowances.hostedAnalyticsEventsPerMonth;
-    const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, { ownerKind: 'account', ownerId: owner,
-        period: formatUtcUsagePeriod(now), metric: 'analytics_events' },
-        base.kind === 'limited' ? base.value : base.kind === 'unlimited' ? Infinity : 0, now);
-    const allowance = base.kind === 'unlimited' ? base : { kind: 'limited' as const, value: effectiveLimit };
-    const admission = checkFiniteAllowance(
-        allowance,
-        currentMonthEvents,
-        Math.max(1, requestedEvents),
-        'hosted_analytics_events_limit',
-    );
-    return admission.ok ? { ok: true as const, allowance: base } : admission;
+    const base = await readHostedAnalyticsEventsAllowanceInTx(tx, owner, env, now);
+    if (!base.ok || base.allowance.kind === 'unlimited') return base;
+    const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, {
+        ...(typeof owner === 'string' ? { ownerKind: 'account' as const, ownerId: owner } : { ownerKind: 'team' as const, ownerId: owner.teamId }),
+        period: formatUtcUsagePeriod(now), metric: 'analytics_events',
+    }, base.allowance.kind === 'limited' ? base.allowance.value : 0, now);
+    const admission = checkFiniteAllowance({ kind: 'limited', value: effectiveLimit },
+        currentMonthEvents, Math.max(1, requestedEvents), 'hosted_analytics_events_limit');
+    return admission.ok ? base : admission;
 }
 
 /** Batched grace-start across one or more Accounts leaving a Team, resolving env, DB clock, entitlements & writes in sets. */

@@ -13,7 +13,7 @@ import { readAnalyticsOverview, createAnalyticsEventNormalizer, createAnalyticsI
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfiguration';
-import { admitHostedAnalyticsEventsInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
+import { readHostedAnalyticsEventsAllowanceInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
@@ -395,13 +395,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
 
             // The bucket atomically settles the delta for newly claimed events in the same commit that authorizes the insert.
             if (newChargeKeys.length) {
-                const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
-                    0, newChargeKeys.length, env, now);
+                const allowance = await readHostedAnalyticsEventsAllowanceInTx(tx,
+                    owner.kind === 'account' ? owner.accountId : owner, env, now);
                 if (!allowance.ok) {
                     return {
                         kind: 'refused',
-                        response: refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
-                            allowance.error, { limit: allowance.limit, current: allowance.current }),
+                        response: refuse(503, allowance.error, { limit: allowance.limit, current: allowance.current }),
                     } as const;
                 }
                 const limit = allowance.allowance.kind === 'unlimited' ? Infinity

@@ -34,7 +34,7 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, readStoreCoverageEnd, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { latestDate } from "./subscriberPeriods";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
@@ -229,7 +229,7 @@ export function deriveBillingFacts(input: Readonly<{
 function deriveQueueProviderFacts(input: Readonly<{
     subscriptions: readonly PolarSubscription[]; subscriber: RevenueCatSubscriber | null;
     polarVerifiedAt: Date | null; revenueCatVerifiedAt: Date | null;
-    plans: PlansConfigV1['plans'];
+    plans: PlansConfigV1['plans']; now: Date;
 }>): QueueProviderFacts {
     const earliest = (values: readonly (string | null | undefined)[]) => values
         .map(toDate).filter((value): value is Date => value !== null)
@@ -251,11 +251,14 @@ function deriveQueueProviderFacts(input: Readonly<{
             return plan && subscription && !subscription.is_sandbox && !subscription.refunded_at
                 && isMonthlyRevenueCatPlanProduct(plan, subscription.store, productId) ? [subscription] : [];
         });
-    const cancellingStore = storeSubscriptions.filter(subscription => subscription.unsubscribe_detected_at);
+    const cancellingStore = storeSubscriptions.flatMap(subscription => {
+        const endsAt = readStoreCoverageEnd(subscription);
+        return subscription.unsubscribe_detected_at && (!endsAt || endsAt > input.now) ? [{ endsAt }] : [];
+    });
     const revenueCat: QueueProviderHealth | null = input.revenueCatVerifiedAt ? {
         lastVerifiedAt: input.revenueCatVerifiedAt.toISOString(), statuses: null, livePlanSubscriptionCount: null, pastDue: null,
         cancelling: cancellingStore.length > 0,
-        cancelAt: earliest(cancellingStore.map(subscription => subscription.expires_date)),
+        cancelAt: earliest(cancellingStore.map(({ endsAt }) => endsAt?.toISOString())),
     } : null;
     return { polar, revenueCat };
 }
@@ -416,7 +419,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
         const providerPlans = [...polar.planCandidates, ...revenueCat.planCandidates];
-        const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans,
+        const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans, now,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
         const subscriberFacts = {
             terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],

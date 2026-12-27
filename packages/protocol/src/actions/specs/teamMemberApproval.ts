@@ -17,7 +17,7 @@ export type TeamMemberApprovalPresentation = Readonly<{
 /** What the seat costs the Team, read when the question was asked. */
 export type TeamMemberSeatApproval = Readonly<{ teamId: string; priceUnknown: true }>
   | Readonly<{ teamId: string; priceUnknown?: undefined; monthlyMinor: number; currency: string; dueNowMinor?: number; renewsPlan: boolean;
-    /** An invited person's seat: charged when they join, or asked about again then because the plan is set to end. */
+    /** An invited person's seat: charged when they join if no paid seat is free, or asked about again then because the plan is set to end. */
     onJoin?: 'charged' | 'asked' }>;
 
 /** The person may not decide seats, or the Home sells none: approving here buys nothing. */
@@ -79,7 +79,7 @@ export function describeTeamMemberSeatApproval(seat: TeamMemberSeatApproval): st
     minimumFractionDigits: minor % 100 === 0 ? 0 : 2 }).format(minor / 100);
   const today = seat.dueNowMinor === undefined ? '' : seat.dueNowMinor === 0 ? ', nothing today' : `, about ${amount(seat.dueNowMinor)} today before tax`;
   if (seat.onJoin) return `The seat costs the Team ${amount(seat.monthlyMinor)} a month${seat.onJoin === 'charged'
-    ? ', charged when they join.' : '. The plan is set to end, so an owner is asked again when they join.'}`;
+    ? ', charged when they join unless a paid seat is free.' : '. The plan is set to end, so an owner is asked again when they join.'}`;
   return `The seat costs the Team ${amount(seat.monthlyMinor)} a month${today}.${seat.renewsPlan ? ' The plan is set to end and renews again.' : ''}`;
 }
 

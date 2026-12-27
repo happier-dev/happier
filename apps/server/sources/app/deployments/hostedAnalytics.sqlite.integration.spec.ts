@@ -1087,6 +1087,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         };
         expect((await ingest(f, { origin }, two)).statusCode).toBe(200);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+        onInsert = undefined;
+        const four = ['a', 'b', 'c', 'd'].map(name => ({ name, actorId }));
+        const larger = await ingest(f, { origin }, four);
+        expect(larger.statusCode).toBe(429);
+        expect(larger.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 2 });
     });
 
     it.each(['469', '16'])('refunds a confirmed ClickHouse rejection with exception code %s before replay', async code => {

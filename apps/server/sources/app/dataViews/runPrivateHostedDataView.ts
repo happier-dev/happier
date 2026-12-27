@@ -75,11 +75,14 @@ export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput,
         const ciphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, { sourceKind: result.kind, projection });
         return ciphertext.byteLength <= view.outputBytesLimit ? { projection, ciphertext, snapshot: undefined } : null;
     };
-    const table = result.kind === 'database_query' && isTable
-        ? (digest ? fitHostedTable(result.projection, report) : null) ?? fitHostedTable(result.projection, raw)
-        : undefined;
-    const kept = table === undefined ? report(result.projection) ?? raw(result.projection) : table;
-    if (!kept) return refuse('data_view_output_limit_exceeded', result.cleanupCode);
+    // A digest keeps only the report it can send. A bare source would be output nobody can open.
+    const keep = <P extends typeof result.projection>(projection: P) => digest ? report(projection) : raw(projection);
+    const table = result.kind === 'database_query' && isTable ? fitHostedTable(result.projection, keep) : undefined;
+    const kept = table === undefined ? keep(result.projection) : table;
+    if (!kept) {
+        return refuse(digest && raw(result.projection) ? 'data_view_result_unavailable' : 'data_view_output_limit_exceeded',
+            result.cleanupCode);
+    }
     return {
         ok: true as const,
         projectionCiphertext: kept.ciphertext,
