@@ -417,6 +417,7 @@ import {
     getVisibleSessionSurfaces,
     isSessionListRowVisible,
     isSessionSurfaceVisible,
+    retainVisibleSessionListSurfaces,
 } from './domains/session/sessionSurfaceVisibility';
 import { getSessionListScrollActive, publishSessionListScrollActivity } from './domains/session/listing/sessionListScrollActivity';
 import { clearMountedSessionRealtimeScmConsumerScopes } from './runtime/sessionRealtimeScmConsumers';
@@ -770,7 +771,7 @@ import { clearEmbedBrowserRecords } from '@/sync/domains/state/browserRecordStor
 import { fetchEmbedSessionApprovalArtifacts } from '@/sync/domains/artifacts/embedSessionApprovalArtifacts';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { createSessionAttachmentTransferRouting, type SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
-import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { isSessionContentReadable, isSessionContentUnsettled, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { buildFailedHydrationUnavailableRenderablePatch } from './engine/sessions/sessionSnapshot';
 import {
     buildUpdatedSessionFromSocketUpdate,
@@ -8973,9 +8974,23 @@ class Sync {
                         state.applyServerScopedSessionListRows(serverId, unchanged.filter(row => !rows[row.sessionId])
                             .map(row => ({ ...buildSessionListRenderableFromCacheEntry(row), origin: row.origin })),
                         { source: 'rowOnly', mode: 'append' });
-                        sessionIds = [...unchanged.map(row => row.sessionId), ...changed];
+                        const candidates = [...unchanged.map(row => row.sessionId), ...changed];
+                        // A Follow choice matches opened content only. A changed row, and one another list
+                        // read first, stand here unopened; no page read follows that would open them.
+                        const restoredRows = storage.getState().sessionListRowsByServerId[serverId] ?? {};
+                        const unopened = candidates.filter(id => restoredRows[id] && isSessionContentUnsettled(restoredRows[id]))
+                            .map(sessionId => ({ serverId, sessionId }));
+                        if (unopened.length > 0) {
+                            const release = retainVisibleSessionListSurfaces(unopened, 'list-display');
+                            // The complete read opens its candidates too, so it recovers a failed opening.
+                            try { await this.hydrateSessionListRows(unopened, { contentDemand: 'list-display' }); }
+                            catch { gap = true; }
+                            finally { release(); }
+                            if (!isCurrent()) return null;
+                        }
+                        if (!gap) sessionIds = candidates;
                         cursor = result.nextCursor;
-                        if (changes.size === 0 && sessionIds.length === retained.sessionIds.length) {
+                        if (sessionIds && changes.size === 0 && unopened.length === 0 && sessionIds.length === retained.sessionIds.length) {
                             const nextCursor = cursor;
                             return { sessionIds, save: async () => {
                                 if (nextCursor !== coverage.cursor && isCurrent()) {

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -21,8 +22,10 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
+import { changesRoutes } from '../../../../server/sources/app/api/routes/changes/changesRoutes';
 import { registerSessionFilteredListingRoute } from '../../../../server/sources/app/api/routes/session/registerSessionFilteredListingRoute';
 import { registerSessionFollowRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionFollowRoutes';
+import { registerSessionListingRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionReadBatchRoute } from '../../../../server/sources/app/api/routes/session/registerSessionReadBatchRoute';
 import { markAccountChanged } from '../../../../server/sources/app/changes/markAccountChanged';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
@@ -210,6 +213,11 @@ it('admits unread built-in Follow through the narrowed Home query into Inbox and
 }, 30_000);
 
 it.each(['Team default', 'authored rule'] as const)('brings a new answer of a never opened encrypted Session into the Inbox through the %s', async choice => {
+    // The browser keeps the Follow candidates and brings them up to date from the Home's Changes.
+    vi.stubGlobal('window', globalThis);
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
     const secret = tweetnacl.randomBytes(32);
     const contentKeys = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret));
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
@@ -239,9 +247,10 @@ it.each(['Team default', 'authored rule'] as const)('brings a new answer of a ne
     await db.accountSessionReadState.create({ data: { accountId: recipient.id, sessionId, lastViewedSessionSeq: 1 } });
 
     const app = createAuthenticatedTestApp();
-    registerSessionFilteredListingRoute(app);
+    registerSessionListingRoutes(app);
     registerSessionFollowRoutes(app);
     registerSessionReadBatchRoute(app);
+    changesRoutes(app);
     await app.ready();
     const serverUrl = `https://activity-encrypted-${choice === 'Team default' ? 'default' : 'rule'}.test`;
     const credentials = { token: createAccountTokenForTests(recipient.id, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
@@ -266,17 +275,21 @@ it.each(['Team default', 'authored rule'] as const)('brings a new answer of a ne
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
-        for (const path of ['/v2/sessions', '/v2/sessions/active']) homes.answer(serverId, path, { body: { sessions: [], hasNext: false, nextCursor: null } });
+        let candidateReads = 0;
+        // Stored once, as on a device: a reload keeps the sign-in and what the browser saved for it.
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, credentials);
         const startApp = async () => {
             getStorage().setState(initialStorage, true);
             primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-            const connection = await restoreServerAccountForTest({ serverUrl, accountId: recipient.id, credentials,
+            const connection = await restoreServerAccountForTest({ serverUrl, accountId: recipient.id, credentials, credentialsFromStorage: true,
                 configureSocket: configureConnectedServerSocketBoundary,
                 request: async (url, init) => {
                     const incoming = new URL(String(url));
-                    if (!['/v2/sessions/query', '/v2/sessions/read-batch', '/v2/account/session-follow-preferences',
+                    if (!['/v2/sessions', '/v2/sessions/active', '/v2/cursor', '/v2/changes', '/v2/sessions/query', '/v2/sessions/read-batch', '/v2/account/session-follow-preferences',
                         '/v2/account/session-follow-rules', '/v2/account/session-delivery-mutes'].includes(incoming.pathname)) return homes.request(url, init);
                     const payload = typeof init?.body === 'string' ? init.body : undefined;
+                    if (incoming.pathname === '/v2/sessions/query' && payload && JSON.parse(payload).accountFollowCandidates) candidateReads += 1;
                     const response = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: incoming.pathname + incoming.search,
                         headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-test-user-id': recipient.id,
                             ...(payload ? { 'content-type': 'application/json' } : {}) }, ...(payload ? { payload } : {}) });
@@ -305,22 +318,29 @@ it.each(['Team default', 'authored rule'] as const)('brings a new answer of a ne
             });
         };
 
+        const { listBrowserRecords } = await import('@/sync/domains/state/browserRecordStorage');
+        const savedCandidates = async () => [...(await listBrowserRecords('session-list-query-warm-cache-v1')).values()]
+            .map(record => JSON.parse(record)).find(record => record.serverId === serverId)?.sessionIds;
+
         const running = await startApp();
         try {
             await vi.waitFor(() => expect(running.status()).toBe('ready'));
-            await vi.waitFor(() => expect(running.candidates()).toBeDefined());
+            await vi.waitFor(async () => expect(await savedCandidates()).toBeDefined());
             expect(running.ready()).toEqual([]);
             await publishAnswer();
             await act(async () => { publishHomeAccountChange(serverId); });
             await vi.waitFor(() => expect(running.candidates()).toEqual([sessionId]));
             await vi.waitFor(() => expect(running.ready(), 'running App').toEqual([sessionId]));
+            await vi.waitFor(async () => expect(await savedCandidates()).toEqual([sessionId]));
         } finally { await running.close(); }
         const restarted = await startApp();
         try {
             await vi.waitFor(() => expect(restarted.candidates()).toEqual([sessionId]));
             await vi.waitFor(() => expect(restarted.ready(), 'fresh start').toEqual([sessionId]));
         } finally { await restarted.close(); }
+        expect(candidateReads, 'full candidate reads').toBe(1);
     } finally {
         await app.close();
+        vi.unstubAllGlobals();
     }
 }, 60_000);
