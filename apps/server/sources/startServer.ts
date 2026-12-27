@@ -238,12 +238,6 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         log({ module: 'server-keyring', level: 'warn' }, 'Server keyrings are incomplete. Legacy master-secret protection is in use.');
     }
     // Light defaults also locate the database and local files before the Home settings overlay.
-    // Parse the one Collection deployment policy before opening external
-    // resources. Feature projection, activation, and mutation all consume
-    // this same reader; startup must not defer a malformed policy until a
-    // later write path.
-    readPluginsFeatureEnv(process.env);
-
     let sqliteMigrationUsesSampleMasterSecret: boolean | undefined;
     if (dbProvider === 'postgres') {
         // initDbPostgres is synchronous (unlike other provider initializers).
@@ -385,6 +379,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             readStored: () => readStoredHomeSettingsForStartup(),
             log: (line) => log({ module: 'home-settings' }, line),
         }), process.env);
+        // Reject malformed Collection limits before readiness, using the effective restart configuration.
+        readPluginsFeatureEnv(process.env);
         const cloudCatalog = isCloudPlansCatalog(process.env);
         if (cloud && !cloudCatalog) {
             throw Object.assign(new Error('Happier Cloud requires HAPPIER_PLANS__CONFIG=cloud'), {

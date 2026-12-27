@@ -795,21 +795,35 @@ function readWebhookIngressPolicyV1(env: NodeJS.ProcessEnv): WebhookIngressPolic
   });
 }
 
-function readCollectionDeploymentPositiveInt(input: Readonly<{
-  env: NodeJS.ProcessEnv;
-  key: FeatureEnvKey;
-  fallback: number;
-  maximum: number;
-}>): number {
-  const raw = input.env[input.key];
-  if (raw === undefined) return input.fallback;
+const COLLECTION_DEPLOYMENT_LIMIT_PROPERTIES = {
+  maxRowEncodedBytes: 'collectionMaxRowEncodedBytes',
+  maxBatchBytes: 'collectionMaxBatchBytes',
+  maxBatchRows: 'collectionMaxBatchRows',
+  maxAccountRows: 'collectionMaxAccountRows',
+  maxAccountBytes: 'collectionMaxAccountBytes',
+} as const satisfies Record<keyof PluginDataCollectionsCapabilities, FeatureEnvProperty>;
+
+export const COLLECTION_DEPLOYMENT_LIMIT_KEYS: ReadonlySet<string> = new Set(
+  Object.values(COLLECTION_DEPLOYMENT_LIMIT_PROPERTIES).map(property => FEATURE_ENV_KEYS[property]),
+);
+
+export class CollectionDeploymentLimitsError extends Error {}
+
+function readCollectionDeploymentPositiveInt(
+  env: NodeJS.ProcessEnv,
+  property: typeof COLLECTION_DEPLOYMENT_LIMIT_PROPERTIES[keyof typeof COLLECTION_DEPLOYMENT_LIMIT_PROPERTIES],
+): number {
+  const key = FEATURE_ENV_KEYS[property];
+  const config = FEATURE_READER_DEFAULTS[property];
+  const raw = env[key];
+  if (raw === undefined) return config.default;
   const value = raw.trim();
   if (!/^[1-9][0-9]*$/u.test(value)) {
-    throw new Error(`${input.key} must be a positive safe integer.`);
+    throw new CollectionDeploymentLimitsError(`${key} must be a positive safe integer.`);
   }
   const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed > input.maximum) {
-    throw new Error(`${input.key} must be at most ${input.maximum}.`);
+  if (!Number.isSafeInteger(parsed) || parsed > config.bounds.max) {
+    throw new CollectionDeploymentLimitsError(`${key} must be at most ${config.bounds.max}.`);
   }
   return parsed;
 }
@@ -819,46 +833,19 @@ function readCollectionDeploymentPositiveInt(input: Readonly<{
  * feature projection, activation readiness, and mutation enforcement; none
  * of those consumers parses environment variables independently.
  */
-function readPluginDataCollectionsDeploymentLimits(env: NodeJS.ProcessEnv): PluginDataCollectionsCapabilities {
+export function readPluginDataCollectionsDeploymentLimits(env: NodeJS.ProcessEnv): PluginDataCollectionsCapabilities {
+  const properties = COLLECTION_DEPLOYMENT_LIMIT_PROPERTIES;
   const limits = {
-    maxRowEncodedBytes: readCollectionDeploymentPositiveInt({
-      env,
-      key: FEATURE_ENV_KEYS.collectionMaxRowEncodedBytes,
-      fallback: FEATURE_READER_DEFAULTS.collectionMaxRowEncodedBytes.default,
-      maximum: FEATURE_READER_DEFAULTS.collectionMaxRowEncodedBytes.bounds.max,
-    }),
-    maxBatchBytes: readCollectionDeploymentPositiveInt({
-      env,
-      key: FEATURE_ENV_KEYS.collectionMaxBatchBytes,
-      fallback: FEATURE_READER_DEFAULTS.collectionMaxBatchBytes.default,
-      maximum: FEATURE_READER_DEFAULTS.collectionMaxBatchBytes.bounds.max,
-    }),
-    maxBatchRows: readCollectionDeploymentPositiveInt({
-      env,
-      key: FEATURE_ENV_KEYS.collectionMaxBatchRows,
-      fallback: FEATURE_READER_DEFAULTS.collectionMaxBatchRows.default,
-      maximum: FEATURE_READER_DEFAULTS.collectionMaxBatchRows.bounds.max,
-    }),
-    maxAccountRows: readCollectionDeploymentPositiveInt({
-      env,
-      key: FEATURE_ENV_KEYS.collectionMaxAccountRows,
-      fallback: FEATURE_READER_DEFAULTS.collectionMaxAccountRows.default,
-      maximum: FEATURE_READER_DEFAULTS.collectionMaxAccountRows.bounds.max,
-    }),
-    maxAccountBytes: readCollectionDeploymentPositiveInt({
-      env,
-      key: FEATURE_ENV_KEYS.collectionMaxAccountBytes,
-      fallback: FEATURE_READER_DEFAULTS.collectionMaxAccountBytes.default,
-      maximum: FEATURE_READER_DEFAULTS.collectionMaxAccountBytes.bounds.max,
-    }),
+    maxRowEncodedBytes: readCollectionDeploymentPositiveInt(env, properties.maxRowEncodedBytes),
+    maxBatchBytes: readCollectionDeploymentPositiveInt(env, properties.maxBatchBytes),
+    maxBatchRows: readCollectionDeploymentPositiveInt(env, properties.maxBatchRows),
+    maxAccountRows: readCollectionDeploymentPositiveInt(env, properties.maxAccountRows),
+    maxAccountBytes: readCollectionDeploymentPositiveInt(env, properties.maxAccountBytes),
   } satisfies PluginDataCollectionsCapabilities;
   const parsed = PluginDataCollectionsCapabilitiesSchema.safeParse(limits);
   if (!parsed.success) {
-    throw new Error(
-      'HAPPIER_COLLECTION_MAX_ROW_ENCODED_BYTES, HAPPIER_COLLECTION_MAX_BATCH_BYTES, '
-      + 'HAPPIER_COLLECTION_MAX_BATCH_ROWS, HAPPIER_COLLECTION_MAX_ACCOUNT_ROWS, and '
-      + 'HAPPIER_COLLECTION_MAX_ACCOUNT_BYTES must form a coherent Collection deployment policy.',
-    );
+    const issues = parsed.error.issues.map(issue => issue.message).join(' ');
+    throw new CollectionDeploymentLimitsError(`${issues} Check ${[...COLLECTION_DEPLOYMENT_LIMIT_KEYS].join(', ')}.`);
   }
   return Object.freeze(parsed.data);
 }

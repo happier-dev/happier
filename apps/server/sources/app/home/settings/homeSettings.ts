@@ -1,5 +1,5 @@
 import * as privacyKit from "privacy-kit";
-import type { HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidReasonV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidErrorV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_CERTIFICATE_SETTING_KEYS, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
@@ -14,7 +14,13 @@ import {
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
-import { readAuthMtlsFeatureEnv, type AuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import {
+    COLLECTION_DEPLOYMENT_LIMIT_KEYS,
+    CollectionDeploymentLimitsError,
+    readAuthMtlsFeatureEnv,
+    readPluginDataCollectionsDeploymentLimits,
+    type AuthMtlsFeatureEnv,
+} from "@/app/features/catalog/readFeatureEnv";
 import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
@@ -365,7 +371,7 @@ export type HomeSettingsSetResult =
     | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "revision_conflict" }>
-    | Readonly<{ status: "invalid"; key: string; reason: HomeSettingsInvalidReasonV1 }>
+    | Readonly<{ status: "invalid" } & Omit<HomeSettingsInvalidErrorV1, "error">>
     /** The write asked for a discard together with values or secrets (the route answers `invalid_home_input`). */
     | Readonly<{ status: "invalid_input" }>;
 
@@ -624,6 +630,22 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
     } else if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
         return { status: "revision_conflict" };
+    }
+
+    const collectionChange = changes.find(change => COLLECTION_DEPLOYMENT_LIMIT_KEYS.has(change.key));
+    if (collectionChange) {
+        const restart = buildStartupHomeEnv({
+            env: readHomeDeploymentEnv(),
+            stored: { values, secrets: {} },
+            registry,
+            now: new Date(),
+        });
+        try {
+            readPluginDataCollectionsDeploymentLimits(restart.env);
+        } catch (error) {
+            if (!(error instanceof CollectionDeploymentLimitsError)) throw error;
+            return { status: "invalid", key: collectionChange.key, reason: "out_of_bounds", message: error.message };
+        }
     }
 
     // The retention reader is strict (a deleting mode needs its days): refuse a write that would

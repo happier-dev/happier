@@ -10,6 +10,7 @@ import { inTx } from "@/storage/inTx";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { resolveFeaturesFromEnv } from "@/app/features/registry";
+import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { OAUTH_CALLBACK_ROUTE } from "@/app/oauth/oauthCallbackUrl";
 
 import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from "./startupHomeEnv";
@@ -52,6 +53,37 @@ afterEach(async () => {
 });
 
 describe("Home settings owner", () => {
+    it("refuses an Account Collection row limit below the default batch and preserves the revision", async () => {
+        const { collectionMaxAccountRows, collectionMaxBatchRows } = FEATURE_ENV_KEYS;
+        harness.resetEnv({ [collectionMaxAccountRows]: undefined, [collectionMaxBatchRows]: undefined });
+        const owner = await createAccount("owner");
+
+        const refused = await setHomeSettings({
+            actorAccountId: owner,
+            write: { expectedRevision: 0, values: { [collectionMaxAccountRows]: 50 } },
+        });
+
+        expect.soft(refused).toMatchObject({
+            status: "invalid",
+            key: collectionMaxAccountRows,
+            reason: "out_of_bounds",
+            message: expect.stringContaining(collectionMaxBatchRows),
+        });
+        expect((await inTx(tx => readHomeSettingsInTx(tx))).revision).toBe(0);
+    });
+
+    it("refuses a saved Collection pair when deployment pins a larger batch row limit", async () => {
+        const { collectionMaxAccountRows, collectionMaxBatchRows } = FEATURE_ENV_KEYS;
+        harness.resetEnv({ [collectionMaxAccountRows]: undefined, [collectionMaxBatchRows]: "75" });
+        const owner = await createAccount("owner");
+
+        await expect(setHomeSettings({
+            actorAccountId: owner,
+            write: { expectedRevision: 0, values: { [collectionMaxAccountRows]: 50, [collectionMaxBatchRows]: 50 } },
+        })).resolves.toMatchObject({ status: "invalid", reason: "out_of_bounds" });
+        expect((await inTx(tx => readHomeSettingsInTx(tx))).revision).toBe(0);
+    });
+
     it("reads legacy unversioned hard deletion as cloud-copy removal until the owner re-saves it", async () => {
         const owner = await createAccount("owner");
         await db.homeSettings.create({ data: { id: "home", revision: 1, values: {

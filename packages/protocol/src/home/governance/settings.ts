@@ -181,6 +181,8 @@ export const HomeSettingsInvalidErrorV1Schema = lazyZodSchema(() => z.strictObje
   error: z.literal('home_settings_invalid'),
   key: z.string().check(z.minLength(1)),
   reason: HomeSettingsInvalidReasonV1Schema,
+  /** Safe operator detail for a refusal involving multiple settings. */
+  message: z.optional(z.string()),
 }));
 
 export type HomeSettingsInvalidErrorV1 = z.infer<typeof HomeSettingsInvalidErrorV1Schema>;

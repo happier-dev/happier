@@ -86,7 +86,12 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
                         .code(homeGovernanceErrorHttpStatusV1("home_settings_revision_conflict"))
                         .send({ error: "home_settings_revision_conflict" as const });
                 case "invalid":
-                    return await reply.code(400).send({ error: "home_settings_invalid" as const, key: outcome.key, reason: outcome.reason });
+                    return await reply.code(400).send({
+                        error: "home_settings_invalid" as const,
+                        key: outcome.key,
+                        reason: outcome.reason,
+                        ...(outcome.message === undefined ? {} : { message: outcome.message }),
+                    });
                 case "invalid_input":
                     return await reply.code(400).send({ error: "invalid_home_input" as const });
                 case "applied":

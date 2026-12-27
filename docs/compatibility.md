@@ -14220,6 +14220,13 @@ Home, and App readers because an earlier strict development reader rejects the
 new field. The released 0.2 App, CLI, and server at `df39da7b4599` have no
 corresponding Home Settings route or projection. Updated readers accept omission.
 
+In unreleased 0.3, a Home Settings write that would leave incompatible Collection
+limits at restart returns HTTP 400 with `home_settings_invalid` and an optional
+`message` naming the limits. Older strict development clients still receive the
+HTTP refusal and may omit the field-level explanation. Home applies deployment
+overrides before checking these limits, so operators can still use an override
+to start a Home with an incompatible pair saved earlier.
+
 In unreleased 0.3, Home admits a forced Provider model refresh on a shared
 Machine for a person who may use that Machine, as it admits the ordinary model
 read. The daemon runs it with the requester's own connection. The HTTP error code

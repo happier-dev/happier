@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { auth } from "@/app/auth/auth";
+import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
 import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { createIdentityProviderInstanceInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
@@ -731,6 +732,25 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
             expect(staleApply.json()).toEqual({ error: 'home_settings_revision_conflict' });
             expect((await readRevision()).fields.find(field => field.path === path)?.effectiveValue).toBe(110);
         } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('sends the conflicting Collection settings in a save refusal', async () => {
+        const { collectionMaxAccountRows, collectionMaxBatchRows } = FEATURE_ENV_KEYS;
+        harness.resetEnv({ [collectionMaxAccountRows]: undefined, [collectionMaxBatchRows]: undefined });
+        const app = createTestApp();
+        const owner = await createAccount('owner');
+        const refused = await post(app, '/v1/home/settings/set', owner.token, {
+            expectedRevision: 0, values: { [collectionMaxAccountRows]: 50 },
+        });
+        expect(refused.statusCode, refused.body).toBe(400);
+        const body = refused.json();
+        expect(body).toMatchObject({
+            error: 'home_settings_invalid',
+            key: collectionMaxAccountRows,
+            reason: 'out_of_bounds',
+            message: expect.stringContaining(collectionMaxBatchRows),
+        });
+        expect(body.message).toContain(collectionMaxAccountRows);
     });
 
     it('reserves the commerce config for its owners and still saves unrelated Home settings', async () => {
