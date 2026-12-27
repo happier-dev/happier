@@ -454,7 +454,7 @@ export function listWorkflowConversationProducerOptions(
   consumerBlockId: WorkflowReferenceConsumerTarget,
 ): readonly WorkflowProducerOption[] {
   return listWorkflowProducerOptions(draft, consumerBlockId)
-    .filter(option => findWorkflowBlock(draft, option.blockId)?.kind === 'step');
+    .filter(option => option.blockId !== consumerBlockId && findWorkflowBlock(draft, option.blockId)?.kind === 'step');
 }
 
 /**

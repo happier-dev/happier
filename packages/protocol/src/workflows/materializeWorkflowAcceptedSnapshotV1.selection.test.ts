@@ -46,6 +46,43 @@ function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Inp
 }
 
 describe('accepted Workflow selection bindings', () => {
+  it.each(['step', 'default'] as const)('accepts an Action as a result and Workspace source but refuses its conversation (%s)', async placement => {
+    const producer = { blockId: 'list', scope: { kind: 'current' } };
+    const action = { kind: 'action', id: 'list', actionId: 'workflow.trigger.list',
+      input: { scope: { kind: 'literal', value: 'account_all' } } };
+    const consumer = { ...definition.blocks[0], input: [{ kind: 'result', producer, path: [] }],
+      execution: { workspace: { kind: 'from_step', producer } } };
+    let contractReads = 0;
+    const effects = { resolveTargetAvailability: available, readActionContract: async () => {
+      contractReads += 1;
+      return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('workflow.trigger.list')));
+    } };
+    expect(await materialize({ definition: { ...definition, blocks: [action, consumer] }, effects }))
+      .toMatchObject({ ok: true });
+    expect(contractReads).toBeGreaterThan(0);
+    contractReads = 0;
+    const conversation = { kind: 'from_step', producer };
+    const authored = placement === 'default'
+      ? { ...definition, defaults: { ...definition.defaults, conversation }, blocks: [action, consumer] }
+      : { ...definition, blocks: [action, { ...consumer, execution: { ...consumer.execution, conversation } }] };
+    expect(await materialize({ definition: authored, effects })).toMatchObject({ ok: false, error: { code: 'invalid_input',
+      issues: expect.arrayContaining([expect.objectContaining({ code: 'invalid_reference_scope', blockId: 'work' })]),
+    } });
+    expect(contractReads).toBe(0);
+  });
+
+  it('refuses a step continuing its own previous round at validation', async () => {
+    const repetition = { kind: 'count', count: { kind: 'literal', value: 2 } };
+    const producer = { blockId: 'work', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } };
+    expect(await materialize({ definition: { ...definition, blocks: [{
+      kind: 'loop', id: 'rounds', repetition, body: [{ ...definition.blocks[0],
+        execution: { conversation: { kind: 'from_step', producer } },
+      }],
+    }] } })).toMatchObject({ ok: false, error: { code: 'invalid_input',
+      issues: [expect.objectContaining({ code: 'invalid_reference_scope', blockId: 'work' })],
+    } });
+  });
+
   it('leaves a composed Review starter to its concrete child materialization', async () => {
     const address = { serverId: 'home', sessionId: 'origin' };
     const result = await materialize({ definition: REVIEW_AND_CONVERGE_WORKFLOW_V1,

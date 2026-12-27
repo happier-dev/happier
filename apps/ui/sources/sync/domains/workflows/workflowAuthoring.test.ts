@@ -9,6 +9,7 @@ import {
   buildWorkflowDefinitionCandidate,
   buildWorkflowRunStartInputs,
   firstBlockingWorkflowIssue,
+  listWorkflowConversationProducerOptions,
   listWorkflowFinalOutputOptions,
   listWorkflowProducerOptions,
   listWorkflowStepOverriddenFields,
@@ -335,6 +336,15 @@ describe('Session lineage behind an inherited approval profile', () => {
 });
 
 describe('reference vocabulary', () => {
+  it('offers later previous-round conversations without offering the step itself', () => {
+    const draft = draftWith([{ kind: 'loop', id: 'rounds', repetition: {
+      kind: 'count', count: { kind: 'literal', value: 2 },
+    }, body: [step('first'), step('later')] }]);
+    expect(listWorkflowConversationProducerOptions(draft, 'first')).toEqual([
+      expect.objectContaining({ blockId: 'later', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } }),
+    ]);
+  });
+
   it('offers only producers that complete before the consumer in its own scope', () => {
     const draft = draftWith([step('a', '\n  Analyze the repository  \nmore detail'), step('b'), step('c')]);
     expect(listWorkflowProducerOptions(draft, 'b')).toEqual([expect.objectContaining({

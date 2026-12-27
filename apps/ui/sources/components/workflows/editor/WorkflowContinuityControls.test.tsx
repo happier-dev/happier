@@ -370,7 +370,6 @@ describe('WorkflowContinuityControls continuation disclosure', () => {
     expect(titles).toEqual([
       'workflows.conversation.fromStep:{"block":"Fix"}',
       'workflows.conversation.fromStep:{"block":"Fix · workflows.input.scopePreviousIteration"}',
-      'workflows.conversation.fromStep:{"block":"Check · workflows.input.scopePreviousIteration"}',
     ]);
     await act(async () => { field.props.onSelect(field.props.items[1].id); });
     const previous = onChangeConversation.mock.calls[1]![0];

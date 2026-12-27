@@ -20,6 +20,7 @@ import {
   workflowRootHandlerStartV1,
   type WorkflowActionFieldBindingV1,
   type WorkflowBlock,
+  type WorkflowEvaluatorLeafV1,
   type WorkflowInputDefinition,
   type WorkflowDefinitionV1,
   type WorkflowIngressContextV1,
@@ -396,7 +397,7 @@ type ScopeLevel = Readonly<{
   availableProducers?: ReadonlySet<string>;
   /** Authored loop mode used by the canonical lexical selector. */
   loop?: WorkflowLexicalScope['loop'];
-  evaluatorId?: string;
+  evaluator?: WorkflowEvaluatorLeafV1;
 }>;
 
 type WalkState = {
@@ -492,7 +493,7 @@ function validateValueReference(
   reference: WorkflowValueReference,
   path: string,
   blockId: string | undefined,
-  options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean }>,
+  options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean; conversationProducer?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
     state.issues.push(issue('invalid_reference_scope', path, 'Optional results require an Agent input or an entire Action field.', blockId));
@@ -602,8 +603,9 @@ function validateValueReference(
         ));
         return;
       }
-      if (!(resolved.previous && resolved.level.evaluatorId === reference.producer.blockId)
-        && !isProducerAvailableAt(resolved.level, resolved.exclusivePosition, reference.producer.blockId)) {
+      const evaluator = resolved.previous && resolved.level.evaluator?.id === reference.producer.blockId
+        ? resolved.level.evaluator : undefined;
+      if (!evaluator && !isProducerAvailableAt(resolved.level, resolved.exclusivePosition, reference.producer.blockId)) {
         const known = state.seenIds.has(reference.producer.blockId);
         state.issues.push(known
           ? issue(
@@ -620,8 +622,21 @@ function validateValueReference(
           ));
         return;
       }
-      if (reference.kind === 'result') validateClosedResultField(state, reference, path, blockId);
       const sourcePosition = producerPositionsByLevel.get(resolved.level)?.get(reference.producer.blockId);
+      if (options?.conversationProducer) {
+        const producer = evaluator ?? (sourcePosition === undefined ? undefined : resolved.level.blocks[sourcePosition]);
+        if (reference.producer.blockId === blockId) {
+          state.issues.push(issue('invalid_reference_scope', joinPath(path, 'producer', 'blockId'),
+            `"${blockId}" does not complete before this block in the selected scope.`, blockId));
+          return;
+        }
+        if (producer?.kind !== 'step') {
+          state.issues.push(issue('invalid_reference_scope', joinPath(path, 'producer', 'blockId'),
+            'Bind Action or Workflow inputs directly; a Session conversation belongs to an Agent step.', blockId));
+          return;
+        }
+      }
+      if (reference.kind === 'result') validateClosedResultField(state, reference, path, blockId);
       const handlerStart = state.handlerStarts.get(resolved.level);
       if (workflowProducerMayNotHaveRunV1(sourcePosition, handlerStart)
         && !options?.allowUnrunProducer && !state.levels.some(level => level.availableProducers?.has(reference.producer.blockId))) {
@@ -767,12 +782,13 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     ));
   }
 
-  if (execution?.conversation?.kind === 'from_step') {
+  if (effectiveConversation?.kind === 'from_step') {
     validateValueReference(
       state,
-      { kind: 'result', producer: execution.conversation.producer, path: [] },
+      { kind: 'result', producer: effectiveConversation.producer, path: [] },
       joinPath(path, 'execution', 'conversation'),
       step.id,
+      { conversationProducer: true },
     );
   }
   if (execution?.workspace !== undefined) {
@@ -1021,7 +1037,7 @@ function validateLeafInputContract(
 function buildScopeLevel(
   blocks: readonly WorkflowBlock[],
   loop: NonNullable<WorkflowLexicalScope['loop']> | null,
-  evaluatorId?: string,
+  evaluator?: WorkflowEvaluatorLeafV1,
 ): ScopeLevel {
   const branchIdsByIndex = new Map<number, readonly string[]>();
   blocks.forEach((block, index) => {
@@ -1033,7 +1049,7 @@ function buildScopeLevel(
     blocks,
     branchIdsByIndex,
     ...(loop ? { loop } : {}),
-    ...(evaluatorId ? { evaluatorId } : {}),
+    ...(evaluator ? { evaluator } : {}),
   };
 }
 
@@ -1282,7 +1298,7 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
           blockId: block.id,
           kind: repetition.kind,
           ...(repetition.kind === 'items' ? { execution: repetition.execution } : {}),
-        }, repetition.kind === 'evaluate' ? repetition.evaluator.id : undefined);
+        }, repetition.kind === 'evaluate' ? repetition.evaluator : undefined);
         if (repetition.kind === 'until' || repetition.kind === 'evaluate') {
           pending.push({ kind: 'loop_continuation', level: bodyLevel, block, repetitionPath });
         }

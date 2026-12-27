@@ -1103,6 +1103,25 @@ describe('workflow container policies', () => {
     }
   });
 
+  it('accepts a previous-round Agent evaluator as a conversation producer', () => {
+    const result = validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [{
+        kind: 'loop', id: 'rounds', repetition: {
+          kind: 'evaluate', maxIterations: 2, history: 'none',
+          evaluator: textStep('judge-step', 'decide', { result: { kind: 'decision', decisions: ['continue', 'done'] } }),
+        },
+        body: [textStep('work', 'continue', {
+          onlyWhen: { kind: 'compare', operator: 'gt', left: { kind: 'iteration', field: 'index' }, right: { kind: 'literal', value: 0 } },
+          execution: { conversation: { kind: 'from_step', producer: {
+            blockId: 'judge-step', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' },
+          } } },
+        })],
+      }],
+    });
+    expect(result.issues).toEqual([]);
+  });
+
   it('rejects statically impossible repetition bounds', () => {
     const zeroCount = validateWorkflowDefinition({
       defaults: { agentTarget: CLAUDE_AGENT_TARGET },
