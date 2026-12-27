@@ -1,4 +1,7 @@
 import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { registerMachineSessionRpcHandlers } from '@/api/machine/rpcHandlers.sessions';
+import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
@@ -271,6 +274,47 @@ it.each(['alice', 'bob'])('keeps Workflow startup operation reads and recovery c
   } finally {
     finish(); await execution; await transport.dispose(); await prepared.cleanupOnFailure();
   }
+});
+
+it('retains shared Workflow requester custody after the mounted Sessions role changes endpoint', async () => {
+  const host = await home();
+  const retiredHome = fastify();
+  retiredHome.setNotFoundHandler((_request, reply) => reply.code(503).send({ error: 'home_unavailable' }));
+  const retiredOrigin = await retiredHome.listen({ host: '127.0.0.1', port: 0 });
+  onTestFinished(() => retiredHome.close());
+  let endpoint = retiredOrigin;
+  vi.stubEnv('HAPPIER_HOME_DIR', directory!);
+  reloadConfiguration();
+  onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
+  await ensureLocalMachineId({ accountId: 'alice', initialMachineId: 'machine' });
+  await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: 'installation', createdAt: 1,
+    publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'), privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
+  const launch = vi.fn(async () => ({ type: 'success' as const, sessionId: 'unexpected' }));
+  const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
+    authorizeRequest: async () => ({ ok: true }) });
+  runWithServerHttpBaseUrl(retiredOrigin, () => registerMachineSessionRpcHandlers({ rpcHandlerManager: rpc,
+    handlers: { spawnSession: launch, stopSession: async () => ({ status: 'stopped' }), requestShutdown: () => {} },
+    deps: { currentMachineId: 'machine', currentServerId: attribution.serverId,
+      getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_workflow_home' } } }) }),
+      requesterBootstrapBoundary: { serverId: attribution.serverId, get serverHttpBaseUrl() { return endpoint; },
+        happyHomeDir: directory!, getObservedServerIdentityId: () => 'srv_workflow_home' },
+    },
+  }));
+  endpoint = origin;
+  const request = sealSessionRequesterBootstrapRpcRequestV1({ request: { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
+    input: { executionTarget: { serverId: attribution.serverId, machineId: 'machine' }, scopeId: 'moved-endpoint', operation: 'retain' },
+    requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: credentials.token } },
+  }, installationId: 'installation', ...installationRecipientFixture(host.keyPair), randomBytes: tweetnacl.randomBytes });
+
+  const result = await rpc.invokeLocal(RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY, request, { rpcContext: {
+    callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
+      installationId: 'installation', role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true,
+  } });
+
+  expect(result).toEqual({ ok: true });
+  expect(host.requests).toContainEqual(expect.objectContaining({ path: '/v1/account/profile', bearer: `Bearer ${credentials.token}` }));
+  expect(launch).not.toHaveBeenCalled();
 });
 
 it('retains and retires sealed Workflow trigger custody for Machine Use without spawning a Session', async () => {
