@@ -152,7 +152,9 @@ can't start a Review yet: start it in Happier, or use a full-access token.
 
 A limited token can start or continue a Run in one of your Sessions, or in the
 background on your own computer, if its Actions and computers allow it and the Run's
-model and permission mode are within the token's limits. A message to any other Run
+model and permission mode are within the token's limits. In a Session somebody shared
+with you, a token with model limits can continue a Run; one that limits permission
+modes can't. A message to any other Run
 isn't delivered: it's blocked with `model_not_granted` or
 `permission_mode_not_granted`, and the Run goes on without it. A token that may list,
 read or stop background Runs can do so with all of your background Runs on that

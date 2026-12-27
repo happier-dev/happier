@@ -269,14 +269,20 @@ describe("Pending HTTP credential authority (integration)", () => {
                 callerInputConstraints: { models: null, permissionModes: ["read-only"] },
             } });
 
-            // In a collaborator's receipt a token's limits can't be told from what sharing allows.
+            const models = [{ agentTargetKey: "agent:other:agent", providerConnectionId: null, modelId: "other-model" }];
+            const modelLimited = await send(await mint(editor.id, { models }));
+            expect(modelLimited.response.statusCode, modelLimited.response.body).toBe(200);
+            expect(await receiptOf(modelLimited.localId)).toMatchObject({ targetExecutionRunId: "run-a", inputAdmissionReceipt: {
+                sessionRelationship: "sharedEditor", callerInputConstraints: { models } } });
+
+            // In a collaborator's receipt a token's permission modes can't be told from what sharing allows.
             const collaborator = await send(await mint(editor.id, readOnly));
             expect(collaborator.response.statusCode, collaborator.response.body).toBe(403);
             const withoutSend = await send(await mint(fixture.accountId, { actions: { families: [], ids: ["session.transcript.get"] } }));
             expect(withoutSend.response.statusCode, withoutSend.response.body).toBe(403);
             const runner = await send(fixture.token);
             expect(runner.response.statusCode, runner.response.body).toBe(403);
-            expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(1);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(2);
 
             const person = await auth.createToken(editor.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const editorInput = await send(person);

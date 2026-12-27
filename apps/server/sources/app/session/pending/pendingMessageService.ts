@@ -1025,9 +1025,9 @@ export async function enqueuePendingMessage(
     });
     if (decision.status !== "allowed") return projectPendingInputAccessFailure(decision.status);
     const limits = params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant;
-    if (params.targetExecutionRunId && decision.access.level !== "owner" && (limits?.models || limits?.permissionModes)) {
+    if (params.targetExecutionRunId && decision.access.level !== "owner" && limits?.permissionModes) {
         // The Run compares a token's limits with its own mode and model. In a collaborator's receipt
-        // they can't be told from what sharing allows, so the Run could not.
+        // the modes can't be told from what sharing allows, so the Run could not. Sharing never limits models.
         return { ok: false, error: "forbidden", admissionRejectionCode: "session_input_unauthorized" };
     }
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;

@@ -185,7 +185,8 @@ it.each([
     { sender: 'unverified owner', modes: ['read-only'], models: null, refused: 'permission_mode_not_granted' },
     { sender: 'unverified owner', modes: null, models: [{ agentTargetKey: 'agent:other:agent', providerConnectionId: null, modelId: 'other-model' }], refused: 'model_not_granted' },
     { sender: 'unverified owner', modes: ['read-only', 'safe-yolo'], models: null, refused: null },
-    // A collaborator's receipt carries what sharing allows, which has never been compared with the Run.
+    // Sharing never limits models, so a collaborator's receipt names a token's; its modes may be what sharing allows.
+    { sender: 'shared editor', modes: ['read-only'], models: [{ agentTargetKey: 'agent:other:agent', providerConnectionId: null, modelId: 'other-model' }], refused: 'model_not_granted' },
     { sender: 'shared editor', modes: ['read-only'], models: null, refused: null },
     { sender: 'shared editor', modes: NON_BYPASSING_SESSION_PERMISSION_MODES, models: null, refused: null },
 ] as const)('takes a message with limits (%j) only within them, and keeps the Run open', { timeout: 75_000 }, async limits => {
