@@ -35,9 +35,11 @@ const predecessor = {
   },
 };
 
-function harness(options: { unreadableRules?: boolean; interruptVoice?: boolean; artifactUnavailable?: boolean } = {}) {
+function harness(options: { unreadableRules?: boolean; interruptVoice?: boolean; artifactUnavailable?: boolean; loseReadAfterMigration?: boolean } = {}) {
   const rows: Extract<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>, { status: 'listed' }>['rows'] = [];
   if (options.unreadableRules) rows.push({ key: 'skill-rules', revision: 1, content: { t: 'plain', v: { broken: true } } });
+  if (options.loseReadAfterMigration) rows.push({ key: 'registry-sources', revision: 1, content: { t: 'plain', v: { broken: true } } });
+  let readUnavailable = false;
   let raw: Readonly<Record<string, unknown>> = { promptStacksV1: predecessor, unrelated: 'keep' };
   const writes: PromptLibraryRecordV1[] = [];
   let interrupted = false;
@@ -56,10 +58,14 @@ function harness(options: { unreadableRules?: boolean; interruptVoice?: boolean;
     const row = { key: input.record.key, revision, content: wire.content };
     if (index < 0) rows.push(row); else rows[index] = row;
     writes.push(input.record);
+    if (options.loseReadAfterMigration && input.sourceSettingsVersion === undefined) readUnavailable = true;
     return PromptLibraryRowMutationResponseV1Schema.parse({ status: 'updated', revision, cursor: writes.length });
   };
   const load = () => loadPromptLibraryCatalogV1({ mode: 'plain', material: null,
-    readRows: async () => ({ status: 'listed', rows }),
+    readRows: async () => {
+      if (readUnavailable) throw new Error('Rows are unavailable after the write');
+      return { status: 'listed', rows };
+    },
     nowMs: () => 100,
     skillMigration: { writeRecord,
       readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => options.artifactUnavailable ? null : ({ header: {
@@ -128,6 +134,19 @@ describe('predecessor stack → canonical skill destinations', () => {
       expect(destination.value.rules.some(rule => rule.skillId === 'session-control-skill')).toBe(false);
       expect(writes).toBe(afterRemoval);
     }
+  });
+  it('returns both acknowledged migrations and preserves unrelated diagnostics when reads go offline', async () => {
+    const catalog = await harness({ loseReadAfterMigration: true }).load();
+    expect(catalog).toMatchObject({
+      status: 'partial',
+      rows: expect.arrayContaining([
+        { revision: 2, record: { key: 'skill-rules', value: expect.objectContaining({ rules: expect.arrayContaining([
+          expect.objectContaining({ skillId: 'lint' }),
+        ]) }) } },
+        { revision: 2, record: { key: 'voice', value: expect.objectContaining({ entries: [] }) } },
+      ]),
+      diagnostics: [{ key: 'registry-sources', revision: 1, reason: 'invalid-stored-content' }],
+    });
   });
   it('adds deterministic Account rules, keeps inert legacy rows, drops voice and keeps generic content', async () => {
     const h = harness();

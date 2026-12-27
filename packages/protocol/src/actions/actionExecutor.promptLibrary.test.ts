@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { deriveAccountPrivateArtifactCreateIdentityV1 } from '../artifacts/idScope.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { readHostActionDiscoveryDefinition } from './actionCatalog.js';
 import { projectConfirmedActionHttpRefusal } from './executor/actionFailureEnvelope.js';
 import { RpcError } from '../rpc/errors.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from './actionExecutionResult.js';
@@ -1652,6 +1653,12 @@ describe('createActionExecutor (prompt library actions)', () => {
     }) };
     const result = await executor.execute('prompt_registry.install', input, context);
     expect(result).toMatchObject({ ok: true, result: { ok: true, artifactId: 'artifact-1', exported: false, skillIds: ['artifact-1'] } });
+    const discovery = readHostActionDiscoveryDefinition(getActionSpec('prompt_registry.install'), { surface, includeOutputSchema: false });
+    expect(discovery.inputSchema.properties).toEqual({
+      machineId: expect.objectContaining({ type: 'string' }),
+      sourceId: expect.objectContaining({ type: 'string' }),
+      itemId: expect.objectContaining({ type: 'string' }),
+    });
     expect(artifacts.get('artifact-1')?.header).toMatchObject({ skillLock: { provenance: { kind: 'registry', registry: { ref: { commit: 'abc' } } } } });
     if (surface === 'agent') expect(rules).toEqual([]);
     else expect(rules).toMatchObject([{ skillId: 'artifact-1', enabled: true }]);

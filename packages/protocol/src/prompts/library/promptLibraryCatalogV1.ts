@@ -201,16 +201,13 @@ async function migrateStackSkills(input: PromptLibraryLoadInputV1,
   initial: Extract<PromptLibraryCatalogSnapshotV1, { rows: unknown }>): Promise<PromptLibraryCatalogSnapshotV1> {
   const migration = input.skillMigration;
   if (!migration) return initial;
-  let catalog: PromptLibraryCatalogSnapshotV1 = initial;
-  let codingMigrationDiagnostic: PromptLibraryCatalogDiagnosticV1 | undefined;
+  let catalog = initial;
   const source = initial.rows.find(row => row.record.key === 'coding');
   if (source && hasLegacyCodingSkills(source.record)) {
     const destination = readPromptLibraryCatalogRecordV1({ catalog: initial, key: 'skill-rules' });
-    const unavailable = (): PromptLibraryCatalogSnapshotV1 => {
-      codingMigrationDiagnostic = { key: 'coding', revision: source.revision,
-        reason: input.signal?.aborted ? 'cancelled' : 'unreachable' };
-      return { ...initial, status: 'partial', diagnostics: [...initial.diagnostics, codingMigrationDiagnostic] };
-    };
+    const unavailable = (): typeof initial => ({ ...initial, status: 'partial',
+      diagnostics: [...initial.diagnostics, { key: 'coding', revision: source.revision,
+        reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }] });
     if (destination.status !== 'ready' || destination.record.key !== 'skill-rules' || destination.revision === 'absent') catalog = unavailable();
     else {
       const entries = unconsumedStackSkillEntriesV1(source.record.value.entries, { kind: 'account' }, destination.record.value.consumedLegacyEntryIds);
@@ -222,19 +219,18 @@ async function migrateStackSkills(input: PromptLibraryLoadInputV1,
           { kind: 'account' }, { ...classified, nowMs: (input.nowMs ?? Date.now)() });
         if (value !== destination.record.value) {
           try {
-            const receipt = await migration.writeRecord({ record: { key: 'skill-rules', value },
-              expectedRevision: destination.revision });
-            catalog = receipt.status === 'updated' ? await readCatalog(input) : unavailable();
+            const record = { key: 'skill-rules', value } as const;
+            const receipt = await migration.writeRecord({ record, expectedRevision: destination.revision });
+            if (receipt.status === 'updated' && input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+            catalog = receipt.status === 'updated'
+              ? { ...catalog, rows: catalog.rows.map(row => row.record.key === record.key ? { record, revision: receipt.revision } : row) }
+              : unavailable();
           } catch { catalog = unavailable(); }
         }
       }
     }
   }
-  if (catalog.status !== 'ready' && catalog.status !== 'partial') return catalog;
-  const result = await dropVoiceStackSkills(input, catalog);
-  if (!codingMigrationDiagnostic || (result.status !== 'ready' && result.status !== 'partial')) return result;
-  // A successful independent Voice CAS rereads rows, not the failed coding migration.
-  return { ...result, status: 'partial', diagnostics: [...result.diagnostics.filter(item => item.key !== 'coding'), codingMigrationDiagnostic] };
+  return dropVoiceStackSkills(input, catalog);
 }
 
 /** D32 has no destination identity: drop voice skills through the existing load/transfer CAS. */
@@ -254,8 +250,12 @@ async function dropVoiceStackSkills(input: PromptLibraryLoadInputV1, initial: Ex
   const converted = convertStackSkillEntriesV1(entries, { kind: 'voice' }, read);
   if (converted.remainingEntries.length === entries.length) return initial;
   try {
-    const receipt = await migration.writeRecord({ record: { key: 'voice', value: { ...source.record.value, entries: converted.remainingEntries } }, expectedRevision: source.revision });
-    return receipt.status === 'updated' ? readCatalog(input) : initial;
+    const record = { key: 'voice', value: { ...source.record.value, entries: converted.remainingEntries } } as const;
+    const receipt = await migration.writeRecord({ record, expectedRevision: source.revision });
+    if (receipt.status === 'updated' && input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+    return receipt.status === 'updated'
+      ? { ...initial, rows: initial.rows.map(row => row.record.key === record.key ? { record, revision: receipt.revision } : row) }
+      : initial;
   } catch {
     return unavailable();
   }

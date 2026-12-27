@@ -7,7 +7,6 @@ import { PromptLibrarySaveOrganizationFieldsV1, isPromptLibrarySaveFolderAssignm
 import { PromptLibraryStackUpdateInputV1Schema, PromptLibraryStackUpdateResultV1Schema } from '../../prompts/library/promptStacksV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { PromptAssetInstallModeV1Schema, PromptAssetScopeV1Schema } from '../../prompts/library/promptAssetsV1.js';
 import { StrictJsonValueSchema, projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import type { HostReviewedChildrenPlanV1 } from '../executor/types.js';
@@ -62,13 +61,6 @@ export const PromptRegistryInstallCanonicalInputSchema = lazyZodSchema(() => z.s
   machineId: z.string().check(z.minLength(1)),
   sourceId: z.string().check(z.minLength(1)),
   itemId: z.string().check(z.minLength(1)),
-  installTarget: z.optional(z.strictObject({
-    assetTypeId: z.string().check(z.minLength(1)),
-    scope: PromptAssetScopeV1Schema,
-    directory: z.optional(z.string().check(z.minLength(1))),
-    targetName: z.string().check(z.minLength(1)),
-    installMode: z.optional(PromptAssetInstallModeV1Schema),
-  })),
 }));
 
 export const PromptRegistryInstallInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw: z.input<typeof PromptRegistryInstallCanonicalInputSchema>) => {

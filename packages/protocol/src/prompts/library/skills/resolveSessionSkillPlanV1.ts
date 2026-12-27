@@ -55,13 +55,16 @@ export function resolveSessionSkillPlanV1(input: {
     .map(item => [item.name, item]));
   const newest = new Map<string, SkillLibraryItemV1>();
   const newestFolder = new Map<string, SkillLibraryItemV1>();
+  const rank = (map: Map<string, SkillLibraryItemV1>, key: string, item: SkillLibraryItemV1) => {
+    const previous = map.get(key);
+    if (!previous || (item.updatedAt ?? 0) > (previous.updatedAt ?? 0)
+      || (item.updatedAt ?? 0) === (previous.updatedAt ?? 0) && item.skillId.localeCompare(previous.skillId) > 0) map.set(key, item);
+  };
   for (const item of input.items) {
-    if (!selection.get(item.skillId)?.selected) continue;
-    for (const [map, key] of [[newest, item.name], [newestFolder, (item.sourceFolderName ?? item.name).toLowerCase()]] as const) {
-      const previous = map.get(key);
-      if (!previous || (item.updatedAt ?? 0) > (previous.updatedAt ?? 0)
-        || (item.updatedAt ?? 0) === (previous.updatedAt ?? 0) && item.skillId.localeCompare(previous.skillId) > 0) map.set(key, item);
-    }
+    if (selection.get(item.skillId)?.selected && !activeNative.has(item.name)) rank(newest, item.name, item);
+  }
+  if (plan === 'session_dir') {
+    for (const item of newest.values()) rank(newestFolder, (item.sourceFolderName ?? item.name).toLowerCase(), item);
   }
   const items: SessionSkillPlanV1['items'] = input.items.map(item => {
     const selected = selection.get(item.skillId);
