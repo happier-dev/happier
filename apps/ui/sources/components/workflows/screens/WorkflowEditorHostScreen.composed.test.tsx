@@ -4546,25 +4546,34 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.creates).toHaveLength(0);
     });
 
-    it.each(['action', 'native'] as const)('retains an order-only schema edit through %s, undo/redo and Save', async (entry) => {
+    it.each([
+        ['action', 'blocks'], ['native', 'blocks'], ['native', 'onRunFailure'],
+        ['native', 'alwaysAtEnd'], ['native', 'code'],
+    ] as const)('retains an order-only schema edit through %s in %s, Undo and Save', async (entry, placement) => {
+        const list = placement === 'code' ? 'blocks' : placement;
+        const contract = (reverse: boolean) => {
+            const field = { type: 'string' as const };
+            return { kind: 'json' as const, schema: { type: 'object' as const,
+                properties: reverse ? { commits: field, issues: field } : { issues: field, commits: field } } };
+        };
+        const editableBlock = (reverse: boolean) => placement === 'code'
+            ? { kind: 'code' as const, id: 'gather', code: 'return { issues: "none", commits: "none" };', input: [], output: contract(reverse) }
+            : { kind: 'step' as const, id: 'gather',
+                document: { text: 'Gather changes', references: [], attachments: [] }, input: [], result: contract(reverse) };
+        const block = editableBlock(false);
+        const reordered = editableBlock(true);
         const definition = createWorkflowDefinitionFixture({ defaults: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        }, blocks: [{ kind: 'step', id: 'gather',
-            document: { text: 'Gather changes', references: [], attachments: [] }, input: [],
-            result: { kind: 'json', schema: { type: 'object', properties: {
-                issues: { type: 'string' }, commits: { type: 'string' },
-            } } } }] });
+        }, [list]: [block] });
         const boundary = await serveMountedDraftActionHome(definition);
-        await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        const source = { kind: 'saved' as const, definitionId: SAVED_TRIGGER_WORKFLOW_ID };
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
         const original = readBodyProps()!.draftStore.get();
-        const block = original.blocks[0]!;
-        if (block.kind !== 'step') throw new Error('Expected the schema-bearing step');
-        const reordered = { ...block, result: { kind: 'json' as const, schema: { type: 'object' as const,
-            properties: { commits: { type: 'string' as const }, issues: { type: 'string' as const } } } } };
         const fieldOrder = () => {
-            const current = readBodyProps()!.draftStore.get().blocks[0]!;
-            if (current.kind !== 'step' || current.result?.kind !== 'json') throw new Error('Missing result schema');
-            return Object.keys(current.result.schema.properties ?? {});
+            const current = readBodyProps()!.draftStore.get()[list]?.[0];
+            const result = current?.kind === 'code' ? current.output : current?.kind === 'step' ? current.result : undefined;
+            if (result?.kind !== 'json') throw new Error('Missing result schema');
+            return Object.keys(result.schema.properties ?? {});
         };
         await saveDirectlyFromUi();
         expect(boundary.updates).toHaveLength(0);
@@ -4579,7 +4588,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(result).toMatchObject({ status: 'applied' });
         } else {
             // Stage and commit as a native input does; pending history must retain order too.
-            await act(async () => { readBodyProps()!.onChange({ ...original, blocks: [reordered] }, 'Reorder fields', false); });
+            await act(async () => { readBodyProps()!.onChange({ ...original, [list]: [reordered] }, 'Reorder fields', false); });
             await act(async () => { readBodyProps()!.onCommitChange?.(); });
         }
         expect(fieldOrder()).toEqual(['commits', 'issues']);
@@ -4588,12 +4597,15 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.history?.undoLabel).not.toBeNull();
         const sameOrderOwner = readBodyProps()!.mountedDraftActions!;
         const beforeNoop = sameOrderOwner.getSnapshot()!;
+        const sameOrderContract = { kind: 'json' as const,
+            schema: { properties: contract(true).schema.properties, type: 'object' as const } };
+        const sameOrderBlock = reordered.kind === 'code'
+            ? { ...reordered, output: sameOrderContract } : { ...reordered, result: sameOrderContract };
         let noop: unknown;
         await act(async () => { noop = await sameOrderOwner.execute('workflow.authoring.draft.edit', {
             scope: beforeNoop.scope, draftId: beforeNoop.draftId, expectedDraftRevision: beforeNoop.draftRevision,
             // Reordering schema keywords is semantic-only; declared properties retain their order.
-            ops: [{ kind: 'replace_block', blockId: block.id, block: { ...reordered,
-                result: { schema: { properties: reordered.result.schema.properties, type: 'object' }, kind: 'json' } } }],
+            ops: [{ kind: 'replace_block', blockId: block.id, block: sameOrderBlock }],
         }); });
         expect(noop).toMatchObject({ status: 'unchanged', draftRevision: beforeNoop.draftRevision });
         await act(async () => { readBodyProps()!.history!.undo(); });
@@ -4605,15 +4617,16 @@ describe('WorkflowEditorHostScreen composition', () => {
         await saveDirectlyFromUi();
         expect(boundary.updates, JSON.stringify({ saveStatus: readBodyProps()!.saveStatus,
             requests: boundary.requests.map(({ path, method }) => ({ path, method })) })).toHaveLength(1);
-        const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
-        const { ArtifactBodyEnvelopeV1Schema } = await import('@happier-dev/protocol/artifacts/artifactBinaryV1');
-        const { WorkflowDefinitionArtifactBodyV1ReadSchema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
-        const envelope = ArtifactBodyEnvelopeV1Schema.parse(decodePlainArtifactStoredContent(boundary.updates[0]!.body));
-        if (typeof envelope.body !== 'string') throw new Error('Workflow Artifact is not a document');
-        const savedBlock = WorkflowDefinitionArtifactBodyV1ReadSchema.parse(JSON.parse(envelope.body)).definition.blocks[0]!;
-        if (savedBlock.kind !== 'step' || savedBlock.result?.kind !== 'json') throw new Error('Missing saved result schema');
-        expect(Object.keys(savedBlock.result.schema.properties ?? {})).toEqual(['commits', 'issues']);
+        expect(boundary.artifact.bodyVersion).toBe(2);
         expect(readBodyProps()!.saveStatus?.kind).toBe('saved');
+        await screen.unmount();
+        const reopened = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        try {
+            expect(fieldOrder()).toEqual(['commits', 'issues']);
+            expect(readBodyProps()!.saveStatus?.kind).toBe('saved');
+        } finally {
+            await reopened.unmount();
+        }
     });
 
     it('mounted saved draft discard applies without confirmation and preserves undo and redo', async () => {

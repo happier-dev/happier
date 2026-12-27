@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { sameWorkflowResultFieldOrderV1 } from '@happier-dev/protocol/workflows';
+import { sameWorkflowResultFieldOrderV1, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
 type WorkflowEditorHistorySnapshot = WorkflowEditorDraft | Readonly<{ draft: WorkflowEditorDraft }>;
@@ -14,8 +14,8 @@ export function workflowEditorSnapshotsEqual(
     if (left === null || right === null) return false;
     if (!pluginJsonValuesEqual(left, right)) return false;
     return sameWorkflowResultFieldOrderV1(
-        ('draft' in left ? left.draft : left).blocks,
-        ('draft' in right ? right.draft : right).blocks,
+        workflowDefinitionInvocationBlocksV1('draft' in left ? left.draft : left),
+        workflowDefinitionInvocationBlocksV1('draft' in right ? right.draft : right),
     );
 }
 
