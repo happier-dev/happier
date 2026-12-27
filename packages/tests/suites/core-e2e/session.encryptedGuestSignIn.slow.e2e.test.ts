@@ -1429,7 +1429,8 @@ it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s
   await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
 
   const shared = await shareComputer('review-json', workspaceDir, { mode });
-  const { owner, guest, machine } = shared;
+  const { owner, guest, machine, connectedServices } = shared;
+  const guestSignInId = connectedServices.bindingsByServiceId[buildQualifiedPluginContributionKey(SERVICE)]?.profileId;
   expect(accountIdOf(guest)).not.toBe(accountIdOf(owner));
   const secretName = 'SHOP_TOKEN';
   const savePreset = (person: Person, name: string, value: string, compatibilityByTargetKey: Record<string, boolean>) =>
@@ -1438,6 +1439,10 @@ it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s
       const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name,
         preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now(),
         compatibilityByTargetKey, envVarRequirements: [{ name: secretName, kind: 'secret', required: true }],
+        ...(person === guest && guestSignInId ? { connectedAccounts: [{
+          purpose: { consumer: agentTarget.identity, purpose: 'model_upstream_api_key' },
+          choice: { account: 'personal', target: { kind: 'account', account: { service: SERVICE, accountId: guestSignInId } } },
+        }] } : {}),
       });
       const created = await act('launch_profiles.create', { profile, expectedRevision: 'absent' });
       if (!created || typeof created !== 'object' || !('revision' in created) || typeof created.revision !== 'number') {
@@ -1464,18 +1469,43 @@ it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s
     person.withPersonActionClient(async execute => {
       const result = await execute('review.start', {
         target: { kind: 'detached' }, cwd: workspaceDir, instructions, changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
-        reviewers: [preset ? { kind: 'agent', choice: preset, placement } : { kind: 'model', launch: { ...placement, agentTarget } }],
+        reviewers: [preset ? { kind: 'agent', choice: preset, placement } : {
+          kind: 'model', launch: { ...placement, agentTarget, ...(guestSignInId ? { connectedServices } : {}) },
+        }],
       }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
       if (!result.ok) throw new Error(`Start review refused (${instructions}): ${result.errorCode} ${JSON.stringify(result.details)}`);
       const started = readReviewWorkflowStartActionResultV1(result);
       if (!started?.reviewRound) throw new Error(`Start review omitted the detached Workflow (${instructions})`);
       const { act } = guestCalls(execute, shared);
-      const record = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: started.workflow.runId }));
-      expect(record.run).toMatchObject({ id: started.workflow.runId, ownerAccountId: accountIdOf(person) });
+      const { runId } = started.workflow;
+      const waited = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
+        runId, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+      }));
+      if (waited.run.state !== 'succeeded') {
+        const listed = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+          runId, includeContent: true,
+        }));
+        const outcomes = listed.invocationDetails?.map(({ progress }) => ({
+          block: progress.invocationPath.blockId, reason: progress.reason?.code,
+          action: progress.execution?.kind === 'action' ? progress.execution.actionId : undefined,
+        }));
+        throw new Error(`${instructions} ${waited.run.state}: ${JSON.stringify(outcomes)}`);
+      }
+      expect(waited.run).toMatchObject({ id: runId, ownerAccountId: accountIdOf(person) });
+      const { reviewId } = started.reviewRound;
+      const comments = ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId }));
+      const finding = comments.items.find(item => item.findingId && typeof item.body === 'string'
+        && item.body.includes('Fake finding summary'));
+      if (!finding) throw new Error('The reviewer’s finding was missing from the Review owner’s record');
+      return { reviewId, commentId: finding.id };
     }, { confirmation: 'direct' });
 
-  await expect.soft(start(guest, 'Review with the guest Preset.', guestPreset), 'guest Preset').resolves.toBeUndefined();
-  await start(guest, 'Review without a Preset.');
-  await start(owner, 'Review with the owner Preset.', ownerPreset);
+  const otherReview = await start(owner, 'Review with the owner Preset.', ownerPreset);
+  await guest.withPersonActionClient(async execute => {
+    const result = await execute('reviews.comments.get', otherReview);
+    expect(result).toMatchObject({ ok: false });
+  }, { confirmation: 'direct' });
+  await expect.soft(start(guest, 'Review with the guest Preset.', guestPreset), 'guest Preset').resolves.toBeDefined();
+  await expect.soft(start(guest, 'Review without a Preset.'), 'guest without a Preset').resolves.toBeDefined();
   expect(await filesContaining(machine.homeDir, [ownerSecret, guestSecret])).toEqual([]);
 }, 480_000);
