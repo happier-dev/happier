@@ -85,4 +85,16 @@ describe('native machine Agent sign-in execution', () => {
     expect(await opening).toMatchObject({ ok: false, errorCode: 'sign_in_cancelled' });
     expect(operations.closeTerminal).toHaveBeenCalledWith('late-terminal');
   });
+
+  it('leaves a joined sign-in running when the joining device cancels', async () => {
+    const operations = boundary();
+    const abort = new AbortController();
+    operations.ensureTerminal.mockImplementationOnce(async () => {
+      abort.abort();
+      return { ok: true, terminalId: 'other-device', reused: true, agentLoginLaunchMatched: true };
+    });
+    expect(await startMachineAgentSignIn({ machineId: 'machine', agentId: 'fixture/agent' }, { ...operations, signal: abort.signal }))
+      .toMatchObject({ ok: false, errorCode: 'sign_in_cancelled' });
+    expect(operations.closeTerminal).not.toHaveBeenCalled();
+  });
 });

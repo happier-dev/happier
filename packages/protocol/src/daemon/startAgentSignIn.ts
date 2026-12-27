@@ -54,6 +54,8 @@ export async function startMachineAgentSignIn(
   }
   if (!ensured.ok) return ensured;
   if (operations.signal?.aborted) {
+    // A joined sign-in belongs to the device that started it.
+    if (ensured.reused) return cancelled;
     const closed = await operations.closeTerminal(ensured.terminalId);
     return closed.ok ? cancelled : closed;
   }
