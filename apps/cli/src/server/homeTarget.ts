@@ -79,14 +79,16 @@ export async function resolveRetainedCliHomeEnrollmentTarget(descriptor: HomeCon
   return (await resolveCliHomeTargetWithProfile(await readSavedCliHomeProfile(configuration.activeServerId), descriptor)).target;
 }
 
-export async function resolveCurrentCliHomeTargetWhenIrohOnly(): Promise<ResolvedHomeTarget | undefined> {
+/** The carrier policy chooses between this target's declared HTTPS address and Iroh. */
+export async function resolveCurrentCliHomeTargetWithIroh(): Promise<ResolvedHomeTarget | undefined> {
   const profile = await readSavedCliHomeProfile(configuration.activeServerId);
   const descriptor = profile?.homeConnectionDescriptor;
-  if (!descriptor || resolveDescriptorApplicationOrigin(descriptor) !== null) return undefined;
+  if (!descriptor?.endpoints.some(endpoint => endpoint.kind === 'iroh')) return undefined;
 
   const { target, applicationUrl } = await resolveCliHomeTargetWithProfile(profile, null);
   // The profile can separately select a direct local forward for ordinary requests.
-  return applicationUrl === target.canonicalAuthUrl ? target : undefined;
+  const declaredUrl = resolveDescriptorApplicationOrigin(descriptor) ?? target.canonicalAuthUrl;
+  return createServerAddressComparableKey(applicationUrl) === createServerAddressComparableKey(declaredUrl) ? target : undefined;
 }
 
 export async function resolveCurrentCliHomeTarget(): Promise<ResolvedHomeTarget> {

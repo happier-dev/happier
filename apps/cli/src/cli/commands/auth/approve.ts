@@ -9,7 +9,7 @@ import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { applyResolvedServerSelection, resolveServerSelectionFromArgs, type EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { parseHomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWhenIrohOnly } from '@/server/homeTarget';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWithIroh } from '@/server/homeTarget';
 import { inspectHomeQrPairLink } from '@happier-dev/cli-common/homeEnrollment';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
@@ -197,7 +197,7 @@ export async function handleAuthApprove(
   try {
     if (!homeTargetFromRequestJson && (requestJsonFile || requestJsonStdin)
       && (selection ?? explicitServerSelection)?.homeTarget.authority !== 'manual_url') {
-      target = await resolveCurrentCliHomeTargetWhenIrohOnly();
+      target = await resolveCurrentCliHomeTargetWithIroh();
     }
     await approveTerminalAuthRequest({
       publicKey: String(publicKeyRaw),

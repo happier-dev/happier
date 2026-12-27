@@ -176,7 +176,7 @@ describe('runWithRunnerHomeTransport', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(['private connection', 'saved local address', 'native cleanup failure'] as const)(
+  it.each(['private connection', 'private connection beside an unreachable address', 'saved local address', 'native cleanup failure'] as const)(
     'approves a saved Home sign-in with a %s',
     async (scenario) => {
       const { writeFile } = await import('node:fs/promises');
@@ -187,6 +187,13 @@ describe('runWithRunnerHomeTransport', () => {
       const { createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
       const { writeCredentialsTokenOnlyForServerId } = await import('@/persistence');
       const { captureStdoutJsonOutput } = await import('@/testkit/logger/captureOutput');
+      const descriptor = scenario === 'private connection beside an unreachable address'
+        ? HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR,
+          endpoints: [{ kind: 'https', url: DESCRIPTOR.canonicalServerUrl }, ...DESCRIPTOR.endpoints] })
+        : DESCRIPTOR;
+      await updateSettings(settings => ({ ...settings, servers: { ...settings.servers,
+        [SERVER_ID]: { ...settings.servers![SERVER_ID], homeConnectionDescriptor: descriptor } } }));
+      reloadConfiguration();
       const token = 'fixture-approval-controller';
       await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token });
       const requester = tweetnacl.box.keyPair();
@@ -213,7 +220,7 @@ describe('runWithRunnerHomeTransport', () => {
           return;
         }
         if (request.url === '/v1/features/authenticated' && scenario !== 'saved local address') {
-          response.end(JSON.stringify({ ...features, homeConnectionDescriptor: DESCRIPTOR }));
+          response.end(JSON.stringify({ ...features, homeConnectionDescriptor: descriptor }));
         } else if (request.url === '/v1/account/encryption/currentness') {
           response.end(JSON.stringify(createAccountEncryptionCurrentnessFixture({ mode: 'plain' })));
         } else if (request.url === '/v1/auth/response' && request.method === 'POST') {

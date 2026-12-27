@@ -1025,7 +1025,8 @@ link private.
 `auth request`, `auth approve`, and `auth wait` remain JSON protocol primitives for operator tooling and released compatibility. They are not the routine onboarding recipe: use `happier setup` for this computer and `happier auth pair-remote --ssh user@host` for a remote machine. If you build custom transport around the primitives, treat the complete request envelope as a short-lived secret and keep every step bound to the same selected Home.
 
 In 0.3 development builds, `auth approve --request-json-file` opens the private
-connection when the saved Home is reachable only over Iroh. Select the Home with
+connection when it can't use the saved Home's own address and the Home is also
+reachable over Iroh. Select the Home with
 `--server PROFILE` or use the currently selected Home.
 
 Current approvals produce one authenticated terminal-v3 result. Plain Homes persist a token-only
