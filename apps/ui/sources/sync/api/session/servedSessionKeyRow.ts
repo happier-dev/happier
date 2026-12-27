@@ -1,7 +1,22 @@
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
+import { readSessionBatchForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
+import { readSessionDetailAccessProjectionVersion } from './sessionDetailAccessProjection';
 
 import type { ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
+
+/** The decrypted-content inputs for sharing, fetched without turns or messages. */
+export function readServedSessionKeyRows(params: Readonly<{
+    authority: ServerAccountRequestAuthority;
+    sessionIds: readonly string[];
+    signal?: AbortSignal;
+    assertCurrent(): void;
+}>) {
+    return readSessionBatchForAuthority({
+        ...params, ownerMetadataOnly: true, includeSnapshot: true, includeTurns: false, includeMessages: false,
+        accessProjectionVersion: readSessionDetailAccessProjectionVersion(params.authority.scope.serverId),
+    });
+}
 
 /** Standalone key refresh when no admitted Session detail is already available. */
 export async function readServedSessionKeyRow(params: Readonly<{

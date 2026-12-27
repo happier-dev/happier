@@ -19,7 +19,6 @@ import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestrat
 import { createOperationAccountCurrentnessSource } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { encryptDataKeyForPublicShare } from '@/sync/encryption/publicShareEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
@@ -114,9 +113,12 @@ async function withdrawFromShareStatement(params: Readonly<{
         const snapshot = await params.readSnapshot();
         params.check();
         if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') return;
-        const key = await readTransferableSessionKey({
+        const key = await readOwnTransferableSessionKey({
+            authority: params.authority,
+            sessionId: params.sessionId,
             session: snapshot.servedKeyRow ?? null,
-            encryption: params.authority.context.encryption,
+            check: params.check,
+            signal: params.signal,
         });
         params.check();
         if (!key) {

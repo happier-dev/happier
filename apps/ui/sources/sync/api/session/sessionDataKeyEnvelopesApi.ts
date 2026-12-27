@@ -31,7 +31,6 @@ import {
     SessionSnapshotReadError,
 } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
-import { readSessionBatchForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 
@@ -39,8 +38,7 @@ import type { SessionAccessRequestOptions } from './sessionAccessApi';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
 import { openOwnSessionOwnerMetadata, readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
 import { createEnvelopeTransport, readSessionDataKeyEnvelopeDuePage, runWithSessionEnvelopeAuthority, type SessionEnvelopeAuthorityOptions, type BoundEnvelopeAuthority, type BoundEnvelopeCollection, type SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
-import { readServedSessionKeyRow } from './servedSessionKeyRow';
-import { readSessionDetailAccessProjectionVersion } from './sessionDetailAccessProjection';
+import { readServedSessionKeyRow, readServedSessionKeyRows } from './servedSessionKeyRow';
 export type { SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
 
 /**
@@ -89,9 +87,7 @@ export async function readOwnSessionKeysOnMachine({ authority, sessionIds, machi
 }>): Promise<Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>>> {
     const { encryption, credentials } = authority.context;
     if (!encryption || sessionIds.length === 0) return [];
-    const rows = await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
-        includeSnapshot: true, includeTurns: false, includeMessages: false, signal,
-        accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent });
+    const rows = await readServedSessionKeyRows({ authority, sessionIds, signal, assertCurrent });
     const contentRoot = await encryption.copyCurrentAccountContentRoot();
     const keys: Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>> = [];
     try {
@@ -190,9 +186,9 @@ export function deliverDueSessionDataKeyEnvelopes(
             check();
             if (page.items.length > 0 || page.embeds.length > 0) {
                 const sessionIds = [...new Set(page.items.map(item => item.sessionId))];
-                const rows = sessionIds.length > 0 ? await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
-                    includeSnapshot: true, includeTurns: false, includeMessages: false, signal: guard.signal,
-                    accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent: check }) : undefined;
+                const rows = sessionIds.length > 0 ? await readServedSessionKeyRows({
+                    authority, sessionIds, signal: guard.signal, assertCurrent: check,
+                }) : undefined;
                 const keys = new Map<string, ReturnType<typeof readOwnTransferableSessionKey>>();
                 const deliver = async (
                     items: SessionDataKeyEnvelopeDuePageV1['items'],

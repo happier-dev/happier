@@ -104,8 +104,8 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
             accountCurrentnessSource: params.accountCurrentnessSource,
             getExistingSession: params.getExistingSession,
             onSessionObservation: params.includeServedKeyRow ? ({ session }) => {
-                const { dataEncryptionKey, metadata, metadataLayoutVersion, ownerMetadata } = session;
-                servedKeyRow = { dataEncryptionKey, metadata, metadataLayoutVersion, ownerMetadata };
+                const { dataEncryptionKey, metadata, metadataLayoutVersion, ownerMetadata, effectiveAccess, share } = session;
+                servedKeyRow = { dataEncryptionKey, metadata, metadataLayoutVersion, ownerMetadata, effectiveAccess, share };
             } : undefined,
         });
     } catch (error) {

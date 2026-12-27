@@ -31,8 +31,8 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
  * owns no access decision — eligibility, the history horizon, and the recipient's key readiness are
  * all resolved by their canonical owners and consumed here as a worklist.
  *
- * It performs no fallback of any kind: a caller envelope that will not open is surfaced as repair
- * work, never replaced by Account-scoped material, which is not transferable to another Account.
+ * When a page copy will not open, the host may renew the caller's own Session copy through
+ * the Session key owner. Items still unavailable are surfaced as repair work.
  *
  * One process-local resumable pass only: no durable job, ledger, worker or scheduler. Committed
  * pages survive interruption because the worklist is derived from canonical access plus
@@ -108,6 +108,8 @@ export type PrepareMembershipHistoryParams = Readonly<{
     transport: MembershipSessionDataKeyEnvelopeTransport;
     /** The canonical Account key-opening owner; it owns Protocol/native routing and telemetry. */
     encryption: MembershipHistoryPreparationEncryption;
+    /** The host can recover owned Session keys from earlier recovery keys under the pass's scope. */
+    recoverOwnDataKeys?: (sessionIds: readonly string[], isCurrent: () => boolean) => Promise<ReadonlyMap<string, Uint8Array>>;
     /** Home/Account/membership authority captured by the host when the operation started. */
     isHostScopeCurrent: () => boolean;
     onProgress?: (progress: SessionDataKeyPreparationProgress) => void;
@@ -210,8 +212,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
             const targetBinding = binding;
             if (!targetBinding) return { entries: [], failedItemKeys: items.map((item) => item.sessionId) };
 
-            // One batched open for the whole page: the client never depends on a warm Session cache
-            // and never issues a Session-detail request per item.
+            // One batched open for the whole page, independent of the Session cache.
             let openedKeys: Array<Uint8Array | null>;
             try {
                 openedKeys = await encryption.decryptEncryptionKeys(
@@ -222,6 +223,15 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                 // A cancelled opening needs no repair: the pass reads the scope change next.
                 if (isDataKeyOpeningCancelled(error) && !isScopeCurrent()) return { entries: [], failedItemKeys: [] };
                 throw error;
+            }
+            if (!isScopeCurrent()) return { entries: [], failedItemKeys: [] };
+            const unopenedIds = items.flatMap((item, index) => openedKeys[index] ? [] : [item.sessionId]);
+            if (unopenedIds.length > 0 && params.recoverOwnDataKeys) {
+                const recovered = await params.recoverOwnDataKeys(unopenedIds, isScopeCurrent);
+                if (!isScopeCurrent()) return { entries: [], failedItemKeys: [] };
+                for (const [index, item] of items.entries()) {
+                    openedKeys[index] ??= recovered.get(item.sessionId) ?? null;
+                }
             }
 
             const batchOptions = {
