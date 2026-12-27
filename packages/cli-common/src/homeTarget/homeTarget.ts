@@ -378,7 +378,6 @@ export function parseResolvedHomeTarget(value: unknown): ResolvedHomeTarget {
       || identity !== null
       || credentialDestination !== null
       || preferredTransport !== 'https'
-      || canonicalAuthUrl !== applicationUrl
     )
   ) {
     throw new HomeTargetResolutionError('invalid_target', 'Manual Home target projection is inconsistent');

@@ -754,71 +754,66 @@ describe('handleMachineCommand', () => {
     });
   });
 
-  it('retains released URL target flags as a thin Home target for remote machine setup', async () => {
-    const start = vi.fn(async () => ({ taskId: 'task-3' }));
-    const poll = vi.fn().mockResolvedValue({
-      events: [],
-      nextCursor: 1,
-      result: {
-        protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
-        taskId: 'task-3',
-        ok: true,
-        data: {
-          machineId: 'machine-3',
+  it('enrolls over SSH with separate guest and controller Home addresses', async () => {
+    const { createRemoteSshBootstrapMachineTaskKind, createSystemTasksRunner } = await import('@happier-dev/cli-common/systemTasks');
+    const publicUrl = 'https://stack.example.test';
+    const localUrl = 'http://127.0.0.1:53545';
+    const approve = vi.fn(async () => {});
+    const runRemoteCommand = vi.fn(async ({ label }: { label: string }) => {
+      if (label !== 'auth.status') throw new Error(`Unexpected SSH command: ${label}`);
+      return { ok: true, data: { authenticated: true, credentialState: 'valid',
+        machineRegistrationState: 'server-confirmed', machineId: 'machine-3' } };
+    });
+    const kind = createRemoteSshBootstrapMachineTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }),
+      installRemoteCli: async () => {},
+      approveLocalAuthRequest: approve,
+      runRemoteCommand,
+      createRemoteEnrollmentExecutor: ({ parsed }) => ({
+        runHappierJson: async () => { throw new Error('Unexpected guest JSON command'); },
+        runHappierText: async (_args, options) => {
+          expect(parsed.relay.relayUrl).toBe(publicUrl);
+          expect(JSON.parse(String(options?.input).split('\n')[0])).toEqual({ kind: 'https_url', url: publicUrl });
+          const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
+            publicKey: Buffer.alloc(32, 1).toString('base64'), homeServerIdentityId: 'srv_test_home',
+            pairing: { secretB64Url: Buffer.alloc(32, 2).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 },
+            supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'guest-home' };
+          const result = { kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
+            homeServerIdentityId: 'srv_test_home', machineId: 'machine-3', encryptionType: 'tokenOnly',
+            pairingAuthentication: 'v3', remoteProfileId: 'guest-home' };
+          const stdout = `${JSON.stringify(request)}\n${JSON.stringify(result)}\n`;
+          options?.onStdoutChunk?.(stdout);
+          return { status: 0, stdout, stderr: '' };
         },
-      } satisfies SystemTaskResult,
-      pendingPrompt: null,
+      }),
+    });
+    const runner = createSystemTasksRunner({ kinds: { 'remote.ssh.bootstrapMachine.v1': kind } });
+
+    await handleMachineCommand([
+      'enroll', '--server-url', publicUrl, '--local-server-url', localUrl,
+      '--ssh', 'dev@example.test', '--service-mode', 'none', '--yes', '--json',
+    ], {
+      createRunner: () => ({
+        ...runner,
+        start: ({ spec }) => runner.start({ taskId: 'task-3', kind: spec.kind, params: spec.params }),
+      }),
+      readRelaySelection: () => ({
+        relayUrl: 'https://active.example.test', webappUrl: 'https://active-app.example.test',
+      }),
+      isInteractiveTerminal: () => false,
+      sleep: async () => undefined,
     });
 
-    await handleMachineCommand(
-      [
-        'enroll',
-        '--server-url',
-        'https://stack.example.test',
-        '--local-server-url',
-        'http://127.0.0.1:53545',
-        '--ssh',
-        'dev@example.test',
-        '--json',
-      ],
-      {
-        createRunner: () => ({
-          start,
-          poll,
-          respond: vi.fn(async () => undefined),
-        }),
-        readRelaySelection: () => ({
-          relayUrl: 'https://stack.example.test',
-          webappUrl: 'https://app.example.test',
-        }),
-        promptInput: async () => {
-          throw new Error('prompt should not be used');
-        },
-        promptSecret: async () => {
-          throw new Error('promptSecret should not be used');
-        },
-        isInteractiveTerminal: () => false,
-        sleep: async () => undefined,
-      },
-    );
-
-    expect(start).toHaveBeenCalledWith({
-      spec: {
-        protocolVersion: 1,
-        kind: 'remote.ssh.bootstrapMachine.v1',
-        params: expect.objectContaining({
-          relay: {
-            relayUrl: 'http://127.0.0.1:53545',
-            webappUrl: 'https://app.example.test',
-            publicRelayUrl: 'https://stack.example.test',
-          },
-          homeTarget: expect.objectContaining({
-            authority: 'manual_url',
-            applicationUrl: 'http://127.0.0.1:53545',
-          }),
-        }),
-      },
+    const result = JSON.parse(stdoutChunks.join('').trim().split('\n').at(-1) ?? 'null');
+    expect(result, result?.error?.message).toMatchObject({
+      ok: true, data: { machineId: 'machine-3' },
     });
+    expect(approve).toHaveBeenCalledWith(expect.objectContaining({
+      parsed: expect.objectContaining({
+        relay: expect.objectContaining({ relayUrl: localUrl, publicRelayUrl: publicUrl }),
+        homeTarget: expect.objectContaining({ applicationUrl: localUrl, canonicalAuthUrl: publicUrl }),
+      }),
+    }));
   });
 
   it('answers SSH trust prompts interactively in text mode', async () => {
