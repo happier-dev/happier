@@ -3988,16 +3988,18 @@ function deferActionPort<T>(create: () => T): () => T {
             accountContext?.assertCurrent();
             openActionOperationDetail({ serverId: address.serverId, snapshot: address.operation });
           },
-          copyOutput: async output => {
+          copyOutput: async (output, followingPages) => {
             throwIfAborted(signal);
             accountContext?.assertCurrent();
             const decoder = createTerminalUtf8ProjectionDecoder();
             let text = '';
-            for (const frame of output.frames) {
-              if (frame.t === 'gap') {
-                decoder.reset();
-                text += TERMINAL_OUTPUT_GAP_MARKER;
-              } else if (frame.t === 'bytes') text += decoder.decode(decodeTerminalStreamBytesFrame(frame));
+            for (const page of [output, ...followingPages]) {
+              for (const frame of page.frames) {
+                if (frame.t === 'gap') {
+                  decoder.reset();
+                  text += TERMINAL_OUTPUT_GAP_MARKER;
+                } else if (frame.t === 'bytes') text += decoder.decode(decodeTerminalStreamBytesFrame(frame));
+              }
             }
             text += decoder.flush();
             if (!await (opts?.writeReservedClipboardText ?? setClipboardStringSafe)(text)) return { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
