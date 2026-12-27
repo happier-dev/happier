@@ -918,6 +918,7 @@ jobs:
           sudo mkswap "$swapfile" >/dev/null
           sudo swapon "$swapfile"
       - name: Check the CLI source and test projects
+        id: cli_typecheck
         if: matrix.part == 'cli'
         env:
           HAPPIER_TYPESCRIPT_COMPILER: microsoft
@@ -936,7 +937,8 @@ jobs:
           mkdir -p "$HAPPIER_TYPECHECK_REPORT_DIR"
           pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=host-rest
       # Shared preparation also serves Server and test jobs.
-      - if: matrix.part == 'cli' || matrix.part == 'web' || matrix.part == 'public-packages'
+      - id: omit_fsl
+        if: ${{ !cancelled() && (success() || steps.cli_typecheck.outcome == 'failure') && (matrix.part == 'cli' || matrix.part == 'web' || matrix.part == 'public-packages') }}
         uses: ./.github/actions/omit-fsl-workspaces
       - name: Build the public SDK packages and Channels Protocol without FSL sources
         if: matrix.part == 'public-packages'
@@ -949,7 +951,7 @@ jobs:
           pnpm exec turbo run api:finite "${filters[@]}"
           pnpm --filter @happier-dev/channels-protocol run build
       - name: Build the CLI distribution without FSL sources
-        if: matrix.part == 'cli'
+        if: ${{ !cancelled() && matrix.part == 'cli' && steps.omit_fsl.outcome == 'success' }}
         # The strict build checks tsconfig.build.json and hands its declarations to the bundler.
         run: pnpm --filter @happier-dev/cli run build:prepared
       - name: Load the prepared Iroh native runtime
