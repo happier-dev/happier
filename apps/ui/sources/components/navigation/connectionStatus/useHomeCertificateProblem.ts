@@ -33,14 +33,14 @@ export function useHomeCertificateProblem(profile: ServerProfile | null, reason:
     const originalFailure = readHomeClientCertificateFailureCode(reason ?? undefined);
     const address = originalFailure && profile ? resolveHomeConnectionAddress(profile) : '';
     const profileId = profile?.id;
-    const [repairFailure, setRepairFailure] = useState<{
-        address: string;
-        profileId: typeof profileId;
-        reason: typeof reason;
-        failure: HomeClientCertificateFailure;
-    } | null>(null);
-    const failure = repairFailure && repairFailure.profileId === profileId && repairFailure.address === address && repairFailure.reason === reason
-        ? repairFailure.failure : originalFailure;
+    const [repair, setRepair] = useState(() => ({
+        target: { address, profileId, reason },
+        failure: null as HomeClientCertificateFailure | null,
+    }));
+    const { target } = repair;
+    const sameTarget = target.address === address && target.profileId === profileId && target.reason === reason;
+    if (!sameTarget) setRepair({ target: { address, profileId, reason }, failure: null });
+    const failure = (sameTarget ? repair.failure : null) ?? originalFailure;
     const { availability, locked } = useHomeClientCertificate({ address, mode: 'saved', enabled: address !== '', observeBinding: false });
     const remedy = resolveHomeCertificateRemedy(failure, availability, locked);
     const problem = describeHomeCertificateProblem(remedy);
@@ -56,7 +56,7 @@ export function useHomeCertificateProblem(profile: ServerProfile | null, reason:
                 try {
                     const { executeSavedHomeCertificateChange } = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
                     result = await executeSavedHomeCertificateChange({ address, operation: 'replace', attempt });
-                    setRepairFailure(result ? { address, profileId, reason, failure: result } : null);
+                    setRepair(current => current.target === target ? { target, failure: result ?? null } : current);
                 } finally {
                     if (result !== null) await cancelHomeClientCertificateAttempt(address, attempt).catch(() => {
                         console.warn('[home-auth] Could not release the rejected certificate choice');

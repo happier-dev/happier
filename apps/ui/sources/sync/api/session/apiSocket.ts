@@ -423,7 +423,7 @@ class ApiSocket {
     private reconnectedListeners: Set<() => void | Promise<unknown>> = new Set();
     private sessionConsumptionAdmittedListeners = new Set<(event: Readonly<{ serverId: string; sessionIds: readonly string[] }>) => void>();
     private statusListeners: Set<(status: ApiSocketStatus) => void> = new Set();
-    private connectionStateListeners: Set<(state: ManagedConnectionState) => void> = new Set();
+    private connectionStateListeners: Set<(state: ManagedConnectionState, scope?: object) => void> = new Set();
     private errorListeners: Set<(error: Error | null) => void> = new Set();
     private currentStatus: ApiSocketStatus = 'disconnected';
     private currentConnectionState: ManagedConnectionState = {
@@ -847,9 +847,9 @@ class ApiSocket {
         return () => this.statusListeners.delete(listener);
     };
 
-    onConnectionStateChange = (listener: (state: ManagedConnectionState) => void) => {
+    onConnectionStateChange = (listener: (state: ManagedConnectionState, scope?: object) => void) => {
         this.connectionStateListeners.add(listener);
-        listener(this.currentConnectionState);
+        listener(this.currentConnectionState, this.config ?? undefined);
         return () => this.connectionStateListeners.delete(listener);
     };
 
@@ -2641,7 +2641,7 @@ class ApiSocket {
     private applyManagedConnectionState(state: ManagedConnectionState) {
         this.currentConnectionState = state;
         for (const listener of this.connectionStateListeners) {
-            listener(state);
+            listener(state, this.config ?? undefined);
         }
         switch (state.phase) {
             case 'connecting':

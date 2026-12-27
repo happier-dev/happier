@@ -14,7 +14,7 @@ type EndpointConnectivityStateLike = Pick<
     'phase' | 'reason' | 'attempt' | 'nextRetryAt' | 'lastConnectedAt' | 'lastDisconnectedAt' | 'lastErrorMessage' | 'failure'
 >;
 
-type EndpointConnectivityStateSubscription = (listener: (state: EndpointConnectivityStateLike) => void) => () => void;
+type EndpointConnectivityStateSubscription = (listener: (state: EndpointConnectivityStateLike, scope?: object) => void) => () => void;
 
 /**
  * `shutting_down` is the supervisor's own teardown phase: it is published whenever WE stop supervision —
@@ -52,7 +52,9 @@ export function bindEndpointConnectivityStateToRealtimeStore(params: Readonly<{
     let publishedStatus: EndpointConnectivityStatus | null = null;
     let onlineRetained = false;
 
-    return params.subscribe((state) => {
+    let certificateFailure: { scope: object | undefined } | null = null;
+
+    return params.subscribe((state, scope) => {
         if (pause) {
             if (state.phase === 'online') {
                 pause.resume();
@@ -75,6 +77,11 @@ export function bindEndpointConnectivityStateToRealtimeStore(params: Readonly<{
         // A timer-driven retry of an outage already shown is not news; its outcome is the next publication.
         if (isRetryOfKnownFailure(state, publishedStatus === 'offline')) return;
 
+        // A foreground reconnect can start while the native picker is open. Keep the same Home's repair
+        // visible until its gateway gives another verdict, including when a different certificate works.
+        if (certificateFailure && certificateFailure.scope === scope
+            && (state.phase === 'shutting_down' || state.phase === 'idle' || state.phase === 'connecting')) return;
+
         // Our own teardown and its restart carry no evidence, so the last verdict (online) stands until the next one.
         onlineRetained = state.phase === 'shutting_down' ? publishedStatus === 'online' || onlineRetained
             : state.phase === 'connecting' && onlineRetained;
@@ -92,6 +99,8 @@ export function bindEndpointConnectivityStateToRealtimeStore(params: Readonly<{
             lastErrorMessage: sanitizeEndpointErrorMessage(state.lastErrorMessage),
         };
         publishedStatus = snapshot.status;
+        certificateFailure = snapshot.status === 'offline' && state.failure?.retryable === false
+            && readHomeClientCertificateFailureCode(state.failure.code) ? { scope } : null;
         storage.getState().setEndpointConnectivity(snapshot);
     });
 }
