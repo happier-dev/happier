@@ -8,7 +8,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import type { StoredCredentials } from '@/persistence';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createManagedPresetHydrator } from './presetHydration';
-import { ManagedMachinePresetGetResultV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ManagedMachinePresetGetResultV1Schema, ManagedMachinePresetRefusedV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { machinePresetActionEndpointPathV1, type MachinePresetActionInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 
 type ManagedAccountRead = Readonly<{
@@ -18,7 +18,8 @@ type ManagedAccountRead = Readonly<{
 }>;
 export type ReadManagedMachineInput = ManagedAccountRead & ManagedMachineActionInputV1<'machines.managed.get'>;
 
-async function readManagedAccountResource(input: ManagedAccountRead, path: string, body: unknown): Promise<unknown> {
+async function readManagedAccountResource(input: ManagedAccountRead, path: string, body: unknown,
+  refusalSchema?: typeof ManagedMachinePresetRefusedV1Schema): Promise<unknown> {
   const http = input.authorization?.requesterHttpProjection;
   const requesterHeaders = http && http.serverIdentityId === input.homeId && await http.isCurrent()
     ? await http.createRequestHeaders({ effectActionId: input.effectActionId ?? input.authorization!.binding.actionId,
@@ -33,7 +34,8 @@ async function readManagedAccountResource(input: ManagedAccountRead, path: strin
   );
   if (http && !await http.isCurrent()) throw Object.assign(new Error('Managed Machine requester authority is unavailable'), { code: 'workspace_sync_child_unavailable' });
   if (response.status < 200 || response.status >= 300) {
-    const refusal = ManagedErrorV1Schema.safeParse(response.data);
+    const typedRefusal = refusalSchema?.safeParse(response.data);
+    const refusal = typedRefusal?.success ? typedRefusal : ManagedErrorV1Schema.safeParse(response.data);
     throw Object.assign(new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'managed_request_failed'),
       { status: response.status });
   }
@@ -51,7 +53,7 @@ export async function readManagedMachineRead(input: ReadManagedMachineInput): Pr
 /** Preset placement uses the same requester-owned Account read boundary. */
 export async function readManagedMachinePreset(input: ManagedAccountRead & MachinePresetActionInputV1<'machines.presets.get'>): Promise<ManagedMachinePresetV1> {
   const result = ManagedMachinePresetGetResultV1Schema.parse(await readManagedAccountResource(input,
-    machinePresetActionEndpointPathV1('machines.presets.get'), { homeId: input.homeId, id: input.id }));
+    machinePresetActionEndpointPathV1('machines.presets.get'), { homeId: input.homeId, id: input.id }, ManagedMachinePresetRefusedV1Schema));
   if (result.kind !== 'found') throw new ManagedMachineControllerError(result.code);
   return result.preset;
 }

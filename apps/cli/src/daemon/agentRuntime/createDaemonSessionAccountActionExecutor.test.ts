@@ -2504,6 +2504,28 @@ describe('daemon Session Account authority', () => {
     expect(network).toHaveBeenCalled();
   });
 
+  it.each([[404, 'preset_not_found'], [403, 'permission_denied']] as const)(
+    'preserves a preset placement refusal from Home (HTTP %i)', async (status, code) => {
+      vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord() } });
+      const readPreset = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+        expect(new URL(String(url)).pathname).toBe('/v1/machines/presets/get');
+        expect(body).toEqual({ homeId: 'srv_home', id: 'chosen-preset' });
+        expect(options?.headers?.Authorization).toBe('Bearer alice-daemon-token');
+        return { status, data: { kind: 'refused', code } };
+      });
+      const prepare = vi.fn(async () => { throw new Error('A refused preset cannot be placed'); });
+      const harness = createHarness(prepare);
+      const acquire: Operation = { ...operation, actionId: 'machines.managed.acquire', input: {
+        selection: { kind: 'preset', homeId: 'srv_home', id: 'chosen-preset', revision: 1 },
+        agentStart: { creationKey: 'first-message', directory: { kind: 'managed' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'fixture.agent', localId: 'agent' } } },
+      } };
+      expect(await harness.execute(acquire, { sessionId: 'bob-session', isCurrent: async () => true }))
+        .toMatchObject({ ok: false, errorCode: code });
+      expect(readPreset).toHaveBeenCalledOnce();
+      expect(prepare).not.toHaveBeenCalled();
+    });
+
   it('refuses the originating Account creation preference before minting its managed Action proof', async () => {
     const serverHttpBaseUrl = 'https://source-home.test';
     const token = 'source-account-token';
