@@ -8,7 +8,7 @@ import { readArtifactFolderCatalogV1 } from '../promptFolderActionsV1.js';
 import { readPromptLibraryCatalogRecordV1 } from '../promptLibraryCatalogV1.js';
 import { computePromptBundleDigestV1 } from '../promptLibraryDigests.js';
 import { createPromptBundleInLibrary, updatePromptBundleInLibrary, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '../promptLibraryActionOperations.js';
-import { readSkillBundleContentV1, readReadOnlySkillContentV1, validatePromptBundleBodyV1AgainstSchemaId, projectPromptBundleActionEntriesV1 } from '../promptBundleSchemas.js';
+import { readSkillBundleContentV1, readSkillBundleMarkdownV1, readReadOnlySkillContentV1, validatePromptBundleBodyV1AgainstSchemaId, projectPromptBundleActionEntriesV1 } from '../promptBundleSchemas.js';
 import { mutateSkillRulesV1, removeSkillRulesV1, type SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
 import { isMigratedReachRuleIdV1, reachRulesToDraftsV1, resolveCreateReachV1 } from '../../../reach/reachRulesChangeV1.js';
 import type { ReachRuleV1 } from '../../../reach/reachRuleV1.js';
@@ -87,8 +87,7 @@ export async function readSkillUsageCatalogV1(port: Pick<SkillRulesActionPortV1,
 }
 const text = (file: SkillFileInputV1) => new TextDecoder().decode(decodeBase64(file.contentBase64, 'base64'));
 function skillMarkdown(files: readonly SkillFileInputV1[]): string {
-  const file = files.find(file => file.path === 'SKILL.md' && file.contentKind === 'utf8');
-  return file ? text(file) : fail('missing_required_entry');
+  return readSkillBundleMarkdownV1(files) ?? fail('missing_required_entry');
 }
 function validateFiles(files: readonly SkillFileInputV1[], now: number): void {
   const result = validatePromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: 'skills.skill_md_v1',

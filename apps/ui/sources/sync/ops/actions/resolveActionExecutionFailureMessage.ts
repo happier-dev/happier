@@ -287,6 +287,10 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     const authorship = describeSavedContentAuthorshipRefusal(code, record.details);
     if (authorship) return authorship;
+    if (code === 'invalid_skill_name' && options?.detailsAudience !== 'recipient') {
+        const name = asRecord(record.details)?.skillTitle;
+        if (typeof name === 'string') return t('botTemplates.invalidSkillName', { name });
+    }
     if (code === 'attachment_too_large') return describeUploadFailure('tooLarge', '');
     if (code === 'session_crew_unavailable') return t('crews.sessionEditUnavailable');
     if (code === SESSION_ROLE_NOT_SAVED_V1) return t('crews.roleNotSaved');

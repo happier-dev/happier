@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import { BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectBotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplateDisclosure, BotTemplatePreview } from './BotTemplatePreview';
@@ -349,7 +350,8 @@ function ReleaseControls(props: BodyProps & Readonly<{ children: (controls: Reac
                         expectedRevision: state.revision, version: releaseOptions.version, changelog: releaseOptions.changelog,
                         share: { recipients: [...selection.recipients], ...(selection.signedInLink ? { signedInLink: true } : {}) } },
                         { confirmed: true, executorOptions: { onPublicLinkIssued: issued => { shareUrl = issued.url; } } });
-                    if (!result.ok || !BotTemplateActionOutputSchemasV1['template.release'].safeParse(result.result).success)
+                    if (!result.ok) throw createActionExecuteFailureError(result);
+                    if (!BotTemplateActionOutputSchemasV1['template.release'].safeParse(result.result).success)
                         throw new Error('template_release_failed');
                     setReleasedHere(true);
                     return { ...(shareUrl ? { shareUrl } : {}) };

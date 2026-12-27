@@ -11,7 +11,9 @@ import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
 import { RegistryItemPointerV1Schema } from '../../registries/registryContentRefV1.js';
-import { PromptBundleActionEntryV1Schema, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
+import { PromptBundleActionEntryV1Schema, readSkillBundleMarkdownV1, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
+import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../../registries/registryCopyLineageV1.js';
 import {
   SetupNeedsV1Schema, SetupNeedV1Schema, SetupSoftwareNeedV1Schema as BotTemplateSoftwareNeedV1Schema,
@@ -138,7 +140,15 @@ export const BotTemplateReleaseV1Schema = lazyZodSchema(() => z.strictObject({ v
 export type BotTemplateReleaseV1 = z.infer<typeof BotTemplateReleaseV1Schema>;
 export const BotTemplateReleaseV1AuthoringSchema = lazyZodSchema(() => z.safeExtend(BotTemplateReleaseV1Schema, {
   content: BotTemplateContentV1AuthoringSchema,
-}));
+}).check(z.superRefine((release, context) => {
+  for (const [index, skill] of release.content.startsAs.skills.entries()) {
+    const markdown = readSkillBundleMarkdownV1(skill.entries);
+    if (markdown === null || readSkillFrontmatterV1(markdown).name) continue;
+    context.addIssue({ code: 'custom', path: ['content', 'startsAs', 'skills', index, 'entries'],
+      message: `Add a valid name to SKILL.md for “${skill.title}”.`,
+      params: { skillKey: skill.key, skillTitle: skill.title, entryPath: 'SKILL.md' } });
+  }
+})));
 export const BotTemplateReleasedArtifactV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), state: z.literal('released'), release: BotTemplateReleaseV1Schema }));
 export const BotTemplateArtifactV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [BotTemplateDraftV1Schema, BotTemplateReleasedArtifactV1Schema]));
 export type BotTemplateArtifactV1 = z.infer<typeof BotTemplateArtifactV1Schema>;
@@ -230,8 +240,15 @@ export function projectBotTemplateContentV1(draft: BotTemplateDraftV1): BotTempl
 export function projectBotTemplateReleaseV1(draft: BotTemplateDraftV1,
   metadata: Pick<BotTemplateReleaseV1, 'version' | 'releasedAtMs' | 'changelog'>): BotTemplateReleaseV1 {
   const { content, removed } = projectBotTemplateDraftPublicationV1(draft);
-  return { v: 1, ...metadata, content: BotTemplateContentV1AuthoringSchema.parse(content),
-    ...(removed.length ? { omittedSetup: removed } : {}) };
+  const parsed = BotTemplateReleaseV1AuthoringSchema.safeParse({ v: 1, ...metadata, content,
+    ...(removed.length ? { omittedSetup: removed } : {}) });
+  if (parsed.success) return parsed.data;
+  for (const issue of parsed.error.issues) {
+    if (issue.code === 'custom' && issue.params?.skillKey) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_skill_name', error: issue.message, details: issue.params });
+    }
+  }
+  throw parsed.error;
 }
 
 export function projectBotTemplateArtifactHeaderV1(artifact: BotTemplateArtifactV1): BotTemplateArtifactHeaderV1 {

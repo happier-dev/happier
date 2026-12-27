@@ -110,16 +110,20 @@ export function validatePromptBundleEntriesV1(
   return { ok: true };
 }
 
+export function readSkillBundleMarkdownV1(entries: readonly PromptBundleEntryV1[]): string | null {
+  const entry = entries.find(item => item.path === 'SKILL.md' && item.contentKind === 'utf8');
+  return entry ? utf8Decoder.decode(decodeBase64(entry.contentBase64, 'base64')) : null;
+}
+
 /** Shared structured projection for an already-parsed skills bundle body. */
 export function readAdmittedSkillBundleContentV1(
   body: PromptBundleBodyV1,
   readFrontmatter: (skillMd: string) => ReturnType<typeof readStoredSkillFrontmatterV1> = readStoredSkillFrontmatterV1,
 ): SkillBundleContentV1 | null {
   if (!validatePromptBundleEntriesV1('skills.skill_md_v1', body, false).ok) return null;
-  const entry = body.entries.find(item => item.path === 'SKILL.md' && item.contentKind === 'utf8');
-  if (!entry) return null;
   try {
-    const skillMd = utf8Decoder.decode(decodeBase64(entry.contentBase64, 'base64'));
+    const skillMd = readSkillBundleMarkdownV1(body.entries);
+    if (skillMd === null) return null;
     const frontmatter = readFrontmatter(skillMd);
     return frontmatter.name ? { body, skillMd, frontmatter: { ...frontmatter, name: frontmatter.name },
       digest: computePromptBundleDigestV1(body) } : null;

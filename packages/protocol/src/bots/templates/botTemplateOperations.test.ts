@@ -9,6 +9,7 @@ import { normalizeActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { setSessionCapabilityV1 } from '../../actions/executor/sessionCapabilities.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../../actions/executor/types.js';
 import { createSkillActionExecuteV1 } from '../../prompts/library/skills/skillActionOperations.js';
+import { skillFileFromBytesV1 } from '../../prompts/library/skills/skillZipV1.js';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/skillActionSchemasV1.js';
 import { SkillReadResultV1Schema } from '../../prompts/library/skills/skillReadV1.js';
 import { readSkillInLibrary, type PromptLibraryStoredArtifact } from '../../prompts/library/promptLibraryActionOperations.js';
@@ -437,6 +438,38 @@ describe('template Actions through the executor', () => {
     expect(row).toHaveProperty('savedBy', null);
     expect(row.header).not.toHaveProperty('sourceSessionRef');
     expect(f.events.at(-1)).toBe(`grant:${releaseId}:view`);
+  });
+
+  it('keeps a nameless General copy editable but refuses to release it until named', async () => {
+    const f = fixture();
+    const entries = (markdown: string) => [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode(markdown))];
+    const original = entries('---\nname: original\n---\nOriginal instructions');
+    const invalid = entries('---\ndescription: Help with reviews\n---\nCheck the changed files.');
+    const candidates = (entries: ReturnType<typeof skillFileFromBytesV1>[]) => ({ memoryRules: [], skills: [{
+      key: 'guide', title: 'Private guide', bundleSchemaId: 'skills.skill_md_v1', entries: original, selection: 'general_copy',
+      generalCopy: { title: 'Review guide', entries },
+    }] });
+    const firstRevision = { headerVersion: 1, bodyVersion: 1 };
+    expect(await f.run('template.draft', { sourceSessionRef, content, candidates: candidates(invalid) }))
+      .toMatchObject({ ok: true, result: { draftArtifactId: draftId, revision: firstRevision } });
+    const draft = await f.boundary.transport.read(draftId);
+    expect(draft && readBotTemplateArtifactV1(draft)).toMatchObject({ state: 'draft', candidates: candidates(invalid) });
+    const releaseInput = { draftArtifactId: draftId, version: '1.0.0', changelog: '',
+      share: { recipients: [{ kind: 'account', accountId: 'recipient' }] } };
+    expect(await f.run('template.release', { ...releaseInput, expectedRevision: firstRevision })).toMatchObject({
+      ok: false, errorCode: 'invalid_skill_name',
+      details: { skillKey: 'guide', skillTitle: 'Review guide', entryPath: 'SKILL.md' },
+    });
+    expect(await f.boundary.transport.read(releaseId)).toBeNull();
+    expect(f.events).toEqual([`ref:${draftId}`, `create:${draftId}`]);
+
+    const corrected = entries('---\nname: reviews\ndescription: Help with reviews\n---\nCheck the changed files.');
+    const secondRevision = { headerVersion: 2, bodyVersion: 2 };
+    expect(await f.run('template.draft', { sourceSessionRef, content, candidates: candidates(corrected), expectedRevision: firstRevision }))
+      .toMatchObject({ ok: true, result: { revision: secondRevision } });
+    expect(await f.run('template.release', { ...releaseInput, expectedRevision: secondRevision })).toMatchObject({
+      ok: true, result: { release: { content: { startsAs: { skills: [{ key: 'guide', title: 'Review guide', entries: corrected }] } } } },
+    });
   });
 
   it('retains a Store listing locator on its same draft and release Artifacts through normal saves', async () => {

@@ -3,6 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { presentSharePrincipal, sharePrincipalKey } from '../sharePrincipalPresentation';
@@ -37,7 +38,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     const [signedInLink, setSignedInLink] = React.useState(false);
     const [pending, setPending] = React.useState(false);
     const [shared, setShared] = React.useState(false);
-    const [failed, setFailed] = React.useState(false);
+    const [failureMessage, setFailureMessage] = React.useState<string | null>(null);
     const [shareUrl, setShareUrl] = React.useState<string | null>(null);
     const editable = !pending && !shared;
     const directory = useSessionAccessDirectory({ scope: props.scope, availability: 'available', contextTeams: EMPTY_TEAMS,
@@ -79,16 +80,17 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     };
     const submit = async () => {
         if (!editable || (!selected.length && !signedInLink)) return;
-        setPending(true); setFailed(false);
+        setPending(true); setFailureMessage(null);
         try {
             const result = await props.reviewedSelection.onSubmit({ recipients: selected.map(row => row.ref), signedInLink });
             setShareUrl(result?.shareUrl ?? null);
             setShared(true);
-        } catch { setFailed(true); }
-        finally { setPending(false); }
+        } catch (error) {
+            setFailureMessage(resolveActionExecutionErrorMessage(error, t('botTemplates.unavailable'), { closedCodesOnly: true }));
+        } finally { setPending(false); }
     };
     return <View style={styles.root}>
-        {failed ? <AttentionBanner testID="document-share-error" tone="danger" title={t('botTemplates.unavailable')} /> : null}
+        {failureMessage ? <AttentionBanner testID="document-share-error" tone="danger" title={failureMessage} /> : null}
         <ShareSheet host={SHARE_SHEET_HOST} presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose}
             testID={props.testID ?? 'document-share-editor'} adapter={adapter} actions={actions}
             // Share is the sheet's one commit. Once shared, the sheet's own quiet Done ends it, like every share sheet
