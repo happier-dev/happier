@@ -250,6 +250,9 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   const lifetime = new AbortController();
   const signal = input.signal ? AbortSignal.any([lifetime.signal, input.signal]) : lifetime.signal;
   const listeners = new Set<LiveWorkListenerV1>();
+  const publishActivity: LiveWorkListenerV1 = change => { for (const listener of listeners) listener(change); };
+  const attribution = { serverId: input.homeId, accountId: input.accountId,
+    machineId: input.machineId, installationId: input.installationId };
   const runId = input.managedEnrollment?.requestId;
   let inFlight: Promise<void> | undefined;
   let received = false;
@@ -275,7 +278,9 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
         return;
       }
       if (paused || signal.aborted) return;
-      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal, creationSetupRun, interruptedBefore, onActive: run => { active = run; } });
+      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal, creationSetupRun, interruptedBefore,
+        onActive: run => { active = run; publishActivity(); },
+      });
       transportUnknown = false;
       if (result === null) {
         if (announcedInFlight) dispatchPending = true;
@@ -304,15 +309,25 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
       active = null;
       inFlight = undefined;
       if (dispatchPending) start();
-      for (const listener of listeners) listener('observation');
+      publishActivity('observation');
     });
-    for (const listener of listeners) listener();
+    publishActivity('observation');
   };
   return {
     liveWorkProducer: {
       read: async () => {
-        await inFlight;
-        return { coverage: transportUnknown ? 'unknown' : 'complete', items: [] };
+        // A pending claim may still acquire work. Once held, coordination is live activity.
+        if (inFlight && !active) await new Promise<void>(resolve => {
+          const observed = () => {
+            if (inFlight && !active) return;
+            listeners.delete(observed);
+            resolve();
+          };
+          listeners.add(observed);
+        });
+        return { coverage: transportUnknown ? 'unknown' : 'complete',
+          items: active ? [{ category: 'workflow_run', ownerRef: active.runId, attribution, state: 'active' }] : [],
+        };
       },
       subscribe: listener => {
         listeners.add(listener);

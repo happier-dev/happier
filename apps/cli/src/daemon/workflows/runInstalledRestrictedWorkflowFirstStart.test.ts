@@ -13,6 +13,7 @@ import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/m
 
 import type { WorkflowClaimForCoordination } from './worker';
 import { createInstalledRestrictedWorkflowFirstStartWorker, describeRestrictedStartError } from './runInstalledRestrictedWorkflowFirstStart';
+import { createManagedActivityInventory } from '../lifecycle/managedActivity';
 
 const random = (length: number) => new Uint8Array(randomBytes(length));
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
@@ -30,7 +31,7 @@ type Home = { attempt: number; state: string; heldUntil: number; begun: boolean;
 /** A computer that the Home made for one Run. The Home and the steps are stand-ins; the claim is opened for real. */
 async function createComputer(
   coordinate: (claim: WorkflowClaimForCoordination, home: Home) => Promise<unknown>,
-  canStart: () => boolean = () => true,
+  canStart: () => boolean | Promise<boolean> = () => true,
   acceptReport: (errorCode?: string | null) => boolean = () => true,
 ) {
   const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId: 'account-1', machineId: 'machine-1', installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
@@ -79,12 +80,42 @@ async function createComputer(
     home.state = 'queued';
     worker.handleServerUpdate({ id: 'dispatch', seq: 1, createdAt: 1, body: { t: 'automation-run-updated', runId, automationId: scope.automationId, state: 'queued',
       scheduledAt: 1, startedAt: null, finishedAt: null, updatedAt: 1, machineId: null, attempt: home.attempt, targetMachineId: machineId } });
-    await worker.liveWorkProducer.read();
+    await vi.advanceTimersByTimeAsync(0);
   };
   await worker.catchUp();
-  await worker.liveWorkProducer.read();
+  await vi.advanceTimersByTimeAsync(0);
   return { home, worker, claimRun, failRun, results, errors, starts, giveOut };
 }
+
+it('reports managed activity while a restricted Workflow holds its claim', async () => {
+  const canStart = Promise.withResolvers<boolean>();
+  const finish = Promise.withResolvers<void>();
+  const { worker, starts } = await createComputer(async () => {
+    await finish.promise;
+    return { state: 'succeeded' };
+  }, () => canStart.promise);
+  const inventory = createManagedActivityInventory({ producers: [worker.liveWorkProducer] });
+  const decision = vi.fn();
+  const reading = inventory.readDecision().then(decision);
+  try {
+    expect(starts).toHaveLength(0);
+    expect(decision).not.toHaveBeenCalled();
+    canStart.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(starts).toHaveLength(1);
+    expect(decision).toHaveBeenCalledWith({ kind: 'busy', reasons: ['workflow_run'] });
+    await expect(inventory.readDecision()).resolves.toEqual({ kind: 'busy', reasons: ['workflow_run'] });
+    finish.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(inventory.readDecision()).resolves.toMatchObject({ kind: 'idle' });
+  } finally {
+    canStart.resolve(false);
+    finish.resolve();
+    await reading;
+    await worker.stop();
+    inventory.dispose();
+  }
+});
 
 it('ends the Run with the Home\'s own reason when the Home refuses the start', async () => {
   const { home, failRun, results, errors, worker } = await createComputer(async () => { throw answered(403, 'content_unavailable'); });
