@@ -862,14 +862,28 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     const [tabRects, setTabRects] = React.useState<Readonly<Record<string, TabRect>>>({});
     const [tabRefs] = React.useState(() => ({ current: new Map<T, React.ElementRef<typeof Pressable> | null>() }));
 
-    const handleTabLayout = React.useCallback((tabId: string, event: LayoutChangeEvent) => {
-        const { x, width } = event.nativeEvent.layout;
+    const recordTabRect = React.useCallback((tabId: string, { x, width }: TabRect) => {
         setTabRects((current) => {
             const existing = current[tabId];
             if (existing && existing.x === x && existing.width === width) return current;
             return { ...current, [tabId]: { x, width } };
         });
     }, []);
+
+    // On web a View reports layout only when its own size changes. A tab that arrives, grows or leaves before the
+    // chosen one moves it without a report, so its place is read again whenever the row or a measured tab changed.
+    const [tabPlaces] = React.useState(() => new Map<string, unknown>());
+    const rowSignature = visibleTabs.map((tab) => tab.id).join('\u0000');
+    React.useLayoutEffect(() => {
+        const activeTabId = props.activeTabId;
+        const node = Platform.OS === 'web' && activeTabId !== null && tabRects[activeTabId] ? tabPlaces.get(activeTabId) : null;
+        if (activeTabId === null || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) return;
+        const row = node.parentElement;
+        // A hidden pane has no boxes; the last known place stays until it is shown again.
+        if (!row || node.offsetWidth === 0) return;
+        const x = node.offsetParent === row ? node.offsetLeft : node.offsetLeft - row.offsetLeft;
+        recordTabRect(activeTabId, { x, width: node.offsetWidth });
+    }, [props.activeTabId, recordTabRect, rowSignature, tabPlaces, tabRects]);
 
     const activeRect = props.activeTabId === null ? null : tabRects[props.activeTabId] ?? null;
     // Roving tabindex: the active segment takes focus; when the value names no enabled segment (a
@@ -1010,15 +1024,13 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     const webKeyDownProps = Platform.OS === 'web'
                         ? ({ onKeyDown: (event: any) => handleTabKeyDown(tabIndex, event) } as Record<string, unknown>)
                         : {};
-                    // A kept tab moves when the tabs before it change; on web a View reports layout only when its
-                    // own size changes, so it remounts at each new place and the thumb follows it there.
-                    const tabKey = keptPastFit && tabIndex === visibleTabs.length - 1 ? `${tab.id}@${fit.visibleCount}` : tab.id;
                     const tabNode = (
                         <SegmentedTabPressable
-                            key={tabKey}
+                            key={tab.id}
                             ref={(node) => {
                                 if (node) tabRefs.current.set(tab.id, node);
                                 else tabRefs.current.delete(tab.id);
+                                if (!props.wrapTab) tabPlaces.set(tab.id, node);
                                 // React Native Web filters title props before rendering the host press target.
                                 if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && node instanceof HTMLElement) {
                                     if (pointerTitle === undefined) node.removeAttribute('title');
@@ -1045,7 +1057,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                             onBlur={() => setFocusedTabId((current) => (current === tab.id ? null : current))}
                             {...webKeyDownProps}
                             onLayout={(slidingThumb || props.onTabLayout) && !props.wrapTab ? (event) => {
-                                if (slidingThumb) handleTabLayout(tab.id, event);
+                                if (slidingThumb) recordTabRect(tab.id, event.nativeEvent.layout);
                                 props.onTabLayout?.(tab.id, event.nativeEvent.layout);
                             } : undefined}
                             style={[
@@ -1160,8 +1172,8 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     );
                     // A wrapped tab is measured at its wrapper, the item that sits in the row, so the thumb lands on it.
                     return props.wrapTab ? (
-                        <View key={tabKey} onLayout={slidingThumb || props.onTabLayout ? (event) => {
-                            if (slidingThumb) handleTabLayout(tab.id, event);
+                        <View key={tab.id} ref={(node) => { tabPlaces.set(tab.id, node); }} onLayout={slidingThumb || props.onTabLayout ? (event) => {
+                            if (slidingThumb) recordTabRect(tab.id, event.nativeEvent.layout);
                             props.onTabLayout?.(tab.id, event.nativeEvent.layout);
                         } : undefined}>
                             {props.wrapTab(tab.id, tabNode)}
