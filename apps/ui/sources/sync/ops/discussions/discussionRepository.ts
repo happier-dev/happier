@@ -108,7 +108,7 @@ function isInterruptedDiscussionRequest(cause: ActionFailureCauseV1 | undefined)
 }
 
 function isDiscussionHomeOffline(code: string | undefined): boolean {
-    return code === 'endpoint_offline' || code === 'server_unreachable';
+    return code === 'endpoint_offline' || code === 'server_unreachable' || code === 'transport_unavailable';
 }
 
 function waitsForDiscussionReconnect(mutation: DiscussionRepositoryMutation | undefined): boolean {

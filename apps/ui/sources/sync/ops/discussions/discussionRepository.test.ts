@@ -11,6 +11,7 @@ import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/
 import { DiscussionListResultV1Schema, DiscussionDetailsResultV1Schema,
     DiscussionReadResultV1Schema, DiscussionReactionMutationResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { createDiscussionActionAdapter, readDiscussionExactMessages, readDiscussionAttentionPage, readDiscussionSummaries, type DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
 import { Encryption } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
@@ -2404,10 +2405,13 @@ describe('Discussion repository', () => {
         expect(read.mock.calls[1]?.[1]).toEqual({ beforeSeq: 3 });
     });
 
-    it.each((['plain', 'e2ee'] as const).flatMap(accountMode =>
-        (['mounted reconnect', 'unmounted reconnect', 'connected reopen', 'reopen with reconnect'] as const)
-            .map(recovery => ({ accountMode, recovery })),
-    ))('delivers an offline opening and post in $accountMode mode via $recovery', async ({ accountMode, recovery }) => {
+    it.each([
+        ...(['plain', 'e2ee'] as const).flatMap(accountMode =>
+            (['mounted reconnect', 'unmounted reconnect', 'connected reopen', 'reopen with reconnect'] as const)
+                .map(recovery => ({ accountMode, recovery, offlinePostError: 'fetch' as const })),
+        ),
+        { accountMode: 'e2ee', recovery: 'unmounted reconnect', offlinePostError: 'transport unavailable' },
+    ] as const)('delivers an offline opening and post in $accountMode mode via $recovery ($offlinePostError)', async ({ accountMode, recovery, offlinePostError }) => {
         const creationLocalId = 'offline-create';
         const messageLocalId = 'offline-first';
         const discussionId = deriveDiscussionIdV1({ createdByAccountId: scope.accountId, creationLocalId })!;
@@ -2441,7 +2445,10 @@ describe('Discussion repository', () => {
             if (url.pathname.endsWith('/messages') && init?.method === 'POST') {
                 const body = DiscussionPostRequestV1Schema.parse(JSON.parse(String(init.body)));
                 writes.push(body.localId!);
-                if (!online) throw new TypeError('Network request failed');
+                if (!online) {
+                    if (offlinePostError === 'transport unavailable') throw new ServerScopedTransportUnavailableError();
+                    throw new TypeError('Network request failed');
+                }
                 const message = { ...storedMessage(discussionId, rows.length + 1), content: body.content, localId: body.localId };
                 rows.push(message);
                 if (loseResponseAfterCommit) {
