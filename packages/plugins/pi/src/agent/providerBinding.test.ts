@@ -126,7 +126,7 @@ describe('Pi selected Provider binding', () => {
       api: 'openai-responses', baseUrl: input.binding.endpoint.normalizedUrl,
       apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}', headers: { 'x-source': 'selected', 'x-literal': '$!do-not-execute $$HOME' },
       models: [{ id: modelId, name: 'Selected model', reasoning: true, contextWindow: 65536,
-        ...(imageInput ? { input: ['text', 'image'] } : {}) }],
+        input: ['text', 'image'] }],
     } } });
     expect(materialized.env).toContainEqual({ name: 'HAPPIER_PI_PROVIDER_API_KEY', value: 'fake-downstream-only', source: 'provider' });
     // The key stands in no other variable: one the program also signs in to its own service with would take it there.

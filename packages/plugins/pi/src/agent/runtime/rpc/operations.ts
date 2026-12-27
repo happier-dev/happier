@@ -13,6 +13,7 @@ import { parsePiModelId } from '../../models/catalog.js';
 
 import type {
   AgentExecutionRunConversationSendOptionsV1,
+  AgentModelImageInput,
   AgentSessionCompactRequest,
   AgentSessionConfigurationSnapshot,
   AgentSessionInputFilesService,
@@ -215,7 +216,7 @@ type PiRuntimeOperationsParams = Readonly<{
   providerModelId?: string;
   nativeModelServices?: ReadonlyMap<string, ConnectedAccountServiceKey>;
   providerConnectionId?: string;
-  providerModelAcceptsImageInput?: boolean;
+  providerModelImageInput?: AgentModelImageInput;
   unsetEnvKeys?: readonly string[];
   permissionMode?: PiPermissionMode;
   workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
@@ -1513,7 +1514,7 @@ export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent
 function createPiConversationRuntime(params: Readonly<{
   operations: PiRuntimeTurnOperations;
   inputFiles?: AgentSessionInputFilesService;
-  providerModelAcceptsImageInput?: boolean;
+  readModelImageInput(): Promise<AgentModelImageInput>;
   permissionMode?: PiPermissionMode;
   workspaceWrites?: PiRuntimeOperationsParams['workspaceWrites'];
   logger: PluginLoggerService;
@@ -1582,9 +1583,11 @@ function createPiConversationRuntime(params: Readonly<{
       }
       let accepted = false;
       try {
+        options?.signal?.throwIfAborted();
+        const modelImageInput = references?.length && params.inputFiles ? await params.readModelImageInput() : undefined;
         const verified = await resolveVerifiedAgentInputImages(references, params.inputFiles, {
           signal: options?.signal,
-          acceptsImageInput: params.providerModelAcceptsImageInput,
+          modelImageInput,
         });
         options?.signal?.throwIfAborted();
         const images = verified.map((image): PiRpcImage => ({ type: 'image', data: image.base64, mimeType: image.mimeType }));
@@ -2245,18 +2248,27 @@ async function createPiConversationRuntimeOperations(
   const unsubscribeProcessExit = rpc.onExit((result) => {
     operations?.handleProcessExit(result);
   });
+  async function readNativeModel() {
+    const state = await rpc.send({ type: 'get_state' }).then(response => response.data, () => undefined);
+    return isRecord(state) && isRecord(state.model) ? state.model : undefined;
+  }
   const runtime = createPiConversationRuntime({
     operations,
     inputFiles: params.inputFiles,
-    providerModelAcceptsImageInput: params.providerModelAcceptsImageInput,
+    async readModelImageInput() {
+      if (params.providerModelId !== undefined) return params.providerModelImageInput;
+      const input = (await readNativeModel())?.input;
+      if (!Array.isArray(input)) return undefined;
+      if (input.includes('image')) return 'supported';
+      return input.length === 1 && input[0] === 'text' ? 'unsupported' : undefined;
+    },
     permissionMode: params.permissionMode,
     workspaceWrites: params.workspaceWrites,
     logger: params.logger,
     reportStartupExit,
     async readNativeModelService() {
       if (!params.nativeModelServices?.size) return undefined;
-      const state = await rpc.send({ type: 'get_state' }, 30_000).then(response => response.data, () => undefined);
-      const provider = isRecord(state) && isRecord(state.model) ? readString(state.model.provider) : null;
+      const provider = readString((await readNativeModel())?.provider);
       return provider ? params.nativeModelServices.get(provider) : undefined;
     },
     resumeSessionSelector: readString(params.resumeSessionSelector),
@@ -2354,7 +2366,7 @@ export async function createPiRuntimeOperations(params: PiRuntimeOperationsParam
     runtimeCapabilities: {
       sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
       backend: { session: { media: { acceptsImageInput: {
-        supported: params.inputFiles !== undefined && params.providerModelAcceptsImageInput !== false,
+        supported: params.inputFiles !== undefined && params.providerModelImageInput !== 'unsupported',
       } } } },
     },
     dispose: async () => await conversation.dispose(),

@@ -1,5 +1,4 @@
 import type { AgentProviderBindingAdapter } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentModelDescriptor } from '@happier-dev/plugin-sdk/agents';
 import { projectAnthropicNativeBasePath, readAnthropicNativeCredentialOptionV1, readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
 import { PI_CONNECTED_ACCOUNT_MODEL_ENV, PI_DIRECT_AUTH_ENV_KEYS, PI_PROVIDER_SECRET_ENV_KEY } from './launchEnvironment.js';
 import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV } from './auth/services/requestAuth/env.js';
@@ -17,15 +16,6 @@ export const PI_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
 function nativeLiteral(value: string): string {
   const escaped = value.replaceAll('$', () => '$$');
   return escaped.startsWith('!') ? `$${escaped}` : escaped;
-}
-
-export function readPiProviderModelImageSupport(
-  binding?: Readonly<{ model: AgentModelDescriptor; connectionId?: string }>,
-): boolean | undefined {
-  if (!binding) return undefined;
-  const imageInput = binding.model.capabilities?.imageInput;
-  // Pi removes images for text-only entries. A person's connection can try images when the capability is unstated.
-  return imageInput === 'supported' || (imageInput !== 'unsupported' && binding.connectionId !== undefined);
 }
 
 export const PI_PROVIDER_BINDING_ADAPTER = {
@@ -61,7 +51,8 @@ export const PI_PROVIDER_BINDING_ADAPTER = {
         models: [{
           id: model.id,
           name: model.name,
-          ...(readPiProviderModelImageSupport(input.binding.selection) ? { input: ['text', 'image'] } : {}),
+          // Pi filters images unless the native model file lists the image modality.
+          ...(model.capabilities?.imageInput !== 'unsupported' ? { input: ['text', 'image'] } : {}),
           ...(model.capabilities?.reasoningControls === 'supported' ? { reasoning: true }
             : model.capabilities?.reasoningControls === 'unsupported' ? { reasoning: false } : {}),
           ...(thinkingLevelMap ? { thinkingLevelMap } : {}),

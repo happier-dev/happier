@@ -30,7 +30,6 @@ import {
 import { readPiToolListRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
 import { readPiNativeTurnFork } from './rpc/turnFork.js';
 import { readStrictCanonicalPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
-import { readPiProviderModelImageSupport } from '../providerBinding.js';
 
 export {
   piExternalSessionsContribution,
@@ -153,7 +152,7 @@ async function openPiConversation(
       env: prepared.launchEnvironment.values,
       nativeModelServices: prepared.nativeModelServices,
       providerModelId: request.providerBinding?.model.id,
-      providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding),
+      providerModelImageInput: request.providerBinding?.model.capabilities?.imageInput,
       unsetEnvKeys: prepared.launchEnvironment.unset,
       permissionMode,
       resumeSessionSelector: session ? resolvePiResumeSessionSelector(session.request) : resumeId,
