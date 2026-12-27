@@ -269,7 +269,6 @@ export function MachineNetworkView(
         machineName={machine}
         controls={props.controls}
         canReview={canReview}
-        onConnectAccount={props.onConnectAccount}
       />
       <PortsGroup
         network={network}
@@ -383,7 +382,7 @@ function ManagementGroup(
   };
   const recovery =
     observation.recovery ?? posture?.management.independentRecovery ?? null;
-  // Ways in the person configured but this Machine is not on yet; each joins through the same reviewed change.
+  // Private networks this Machine can join but is not on yet; each joins through the same reviewed change.
   const join = (props.network.facts.access ?? projectMachineNetworkAccessFacts(props.network.facts))?.privateNetworkJoin;
   // Joining needs no saved posture, unlike changing one.
   const addable = props.canReview && props.controls.review.kind === 'idle' && props.controls.draft === null
@@ -526,7 +525,7 @@ function ManagementGroup(
   );
 }
 
-/** "Add a way in": the configured private networks this Machine can join, each opening the reviewed Join. */
+/** "Add a way in": the private networks this Machine can join, each opening the reviewed Join. */
 function AddWayInMenu(
   props: Readonly<{
     selections: readonly AccessProviderSelectionV1[];
@@ -771,7 +770,6 @@ function PrivateNetworksGroup(
     machineName: string;
     controls: ReviewControls;
     canReview: boolean;
-    onConnectAccount?: () => void;
   }>,
 ) {
   const facts = props.network.facts;
@@ -784,11 +782,6 @@ function PrivateNetworksGroup(
     <ItemGroup
       title={t('machineDetailPage.network.privateTitle')}
       description={t('machineDetailPage.network.privateDescription')}
-      // Not on one and nothing configured to join: connect the provider's account first.
-      action={entries.length === 0 && props.canReview && join?.kind !== 'available' && props.onConnectAccount ? (
-        <SectionActionButton testID="machine-network-private-connect" icon="plus"
-          title={t('machineDetailPage.network.connectAccount')} onPress={props.onConnectAccount} />
-      ) : undefined}
     >
       {entries.length === 0 ? (
         <Item
@@ -1114,7 +1107,7 @@ function NetworkReviewFoot(
   }
   if (review.kind === 'failed') {
     const planChanged = review.failure.errorCode === 'plan_changed';
-    const nativeFailure = describeNetworkReviewRefusal(review.failure.errorCode) ?? describeMachineNativeFailureCode(review.failure.errorCode, review.failure.details)
+    const nativeFailure = describeNetworkReviewRefusal(review.failure.errorCode, machine) ?? describeMachineNativeFailureCode(review.failure.errorCode, review.failure.details)
       ?? describeActionExecutionPrerequisite(review.failure.errorCode)?.message;
     // The firewall owner's closed result: a verified restoration means the Machine is back as it was.
     const details = MachineReachabilityConfigureFailureDetailsV1Schema.safeParse(review.failure.details);
@@ -1506,11 +1499,14 @@ const SETTLED_KEYS = {
 } as const;
 
 /**
- * A joined network's own refusals, stopped before anything changed on a Machine whose Agent user is separate. The
- * reachable code is shared with Agent isolation's other checks; a network review only ever means Tailscale's socket.
+ * A joined network's own refusals, stopped before anything changed: its app needs something on the Machine first, or
+ * the Agent user is separate. The reachable code is shared with Agent isolation's other checks; a network review only ever means Tailscale's socket.
  */
-function describeNetworkReviewRefusal(code: unknown): string | null {
+function describeNetworkReviewRefusal(code: unknown, machine: string): string | null {
   switch (code) {
+    case 'needsAuth': return t('machineDetailPage.network.joinNeedsSignIn', { machine });
+    case 'provider_not_installed': return t('machineDetailPage.network.joinNotInstalled', { machine });
+    case 'provider_unreachable': return t('machineDetailPage.network.joinNotRunning', { machine });
     case 'local_admin_api_accessible': return t('machineDetailPage.network.tailscaleSocketReachable');
     case 'local_admin_api_containment_unavailable': return t('machineDetailPage.network.tailscaleSocketUnverified');
     default: return null;

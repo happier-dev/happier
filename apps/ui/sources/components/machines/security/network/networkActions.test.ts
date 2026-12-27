@@ -387,6 +387,41 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     }
   });
 
+  it('joins the first private network from a Machine with nothing saved, through the page and its review', async () => {
+    const inspectId = 'machines.reachability.inspect';
+    const configureId = 'machines.reachability.configure';
+    const unsaved = { ...observed, posture: null, selections: [] };
+    const join = { kind: 'privateNetwork', intent: 'join',
+      selection: { provider: { kind: 'builtin', id: 'tailscale' }, config: {}, credentialRefs: [] } } as const;
+    const joinPlan = MachineReachabilityPlanV1Schema.parse({ reviewedPlanDigest: 'b'.repeat(64), basis: {
+      ...plan.basis, currentPostureRevision: null, change: join } });
+    const page = await loadNetworkPage();
+    execution = { ok: true, result: unsaved };
+    const screen = await renderScreen(page(true));
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('machine-network-private-join-0')).not.toBeNull());
+      execution = { ok: false, errorCode: 'needsAuth', error: 'needsAuth', effectAttempted: false };
+      await screen.pressByTestIdAsync('machine-network-private-join-0');
+      const { t } = await import('@/text');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineDetailPage.network.joinNeedsSignIn', { machine: 'Network Machine' })));
+      expect(requests.filter(request => request.actionId === configureId)).toEqual([]);
+
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      await act(async () => { screen.root.findByProps({ testID: 'machine-network-review-failed', kind: 'error' }).props.secondaryAction.onPress(); });
+      execution = { ok: true, result: { ...unsaved, plan: joinPlan } };
+      await screen.pressByTestIdAsync('machine-network-private-join-0');
+      await vi.waitFor(() => expect(screen.findByTestId('machine-network-change-private-network')).not.toBeNull());
+      expect(requests.at(-1)).toMatchObject({ actionId: inspectId, input: { change: join } });
+
+      execution = { ok: true, result: { ...unsaved, selections: [join.selection], status: 'applied' } };
+      await screen.pressByTestIdAsync('machine-network-apply');
+      await vi.waitFor(() => expect(screen.root.findAllByType(SurfaceStateCard)
+        .some(card => card.props.testID === 'machine-network-settled' && card.props.kind === 'success')).toBe(true));
+      expect(requests.at(-1)).toMatchObject({ actionId: configureId, input: { change: join, reviewedPlanDigest: 'b'.repeat(64) } });
+      expect(personAsked).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
   it('reads only on visible demand and reconnect, keeps pushed facts, and joins explicit in-flight refreshes', async () => {
     const base = createMachineFixture({ id: observed.machineId, daemonState: { status: 'running', reachability: observed.observation } });
     const machine = { ...base, metadata: { ...base.metadata!, reachabilityPosture: plan.basis.change.kind === 'posture'

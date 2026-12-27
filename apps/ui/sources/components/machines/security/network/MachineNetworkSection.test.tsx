@@ -938,7 +938,7 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     expect(findTestInstanceByTypeWithProps(inFlow, RoundButton, { testID: 'machine-network-review' })).toBeTruthy();
   });
 
-  it('leads an owner with nothing configured to the existing Connected services entry from both dead-end sections', async () => {
+  it('leads an owner with nothing configured to the existing Connected services entry from the service ingress, and to Join from the private networks', async () => {
     const { MachineNetworkView } = await import('./MachineNetworkSection');
     const onConnectAccount = vi.fn();
     const empty = { ...facts, selections: [], observation: { ...observation, privateNetworks: [] } };
@@ -948,12 +948,11 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     const screen = await renderScreen(React.createElement(MachineNetworkView, {
       onOpenSecurity: vi.fn(),
       network, machineName: 'shop-prod', online: true, controls, onConnectAccount }));
-    for (const title of ['machineDetailPage.network.ingressTitle', 'machineDetailPage.network.privateTitle']) {
-      const action = findTestInstanceByTypeWithProps(screen, ItemGroup, { title })?.props.action;
-      expect(action?.props.title).toBe('machineDetailPage.network.connectAccount');
-      action?.props.onPress();
-    }
-    expect(onConnectAccount).toHaveBeenCalledTimes(2);
+    const action = findTestInstanceByTypeWithProps(screen, ItemGroup, { title: 'machineDetailPage.network.ingressTitle' })?.props.action;
+    expect(action?.props.title).toBe('machineDetailPage.network.connectAccount');
+    action?.props.onPress();
+    expect(onConnectAccount).toHaveBeenCalledTimes(1);
+    expect(findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-network-private-join-0' })?.props.disabled).toBe(false);
     // A Use member has nothing to connect here.
     const read: MachineNetworkRead = { kind: 'unrequested' };
     const use = await renderScreen(React.createElement(MachineNetworkView, {

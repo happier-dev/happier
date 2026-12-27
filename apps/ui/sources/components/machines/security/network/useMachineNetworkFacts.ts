@@ -36,12 +36,11 @@ export function useMachineNetworkFacts(input: Readonly<{
   const observation = !publishedObservation || inspection && inspection.observation.revision > publishedObservation.revision
     ? inspection?.observation ?? publishedObservation : publishedObservation;
   const lastAnsweredAtMs = useMachineLastAnsweredAt(input.scope, input.machineId, input.enabled);
-  const needsPluginChoices = input.enabled && Boolean(selections?.some(selection => !('kind' in selection.provider)));
   // The visible provider-title reader owns catalog demand. This field projection
   // only observes that same cache; it never starts another Machine read.
   const providerReader = useMemo(() => captureDaemonMergedProjectionReader({
-    machineId: needsPluginChoices ? input.machineId : null, serverId: input.serverId, sections: ACCESS_PROVIDER_SECTIONS,
-  }), [needsPluginChoices, input.machineId, input.serverId]);
+    machineId: input.enabled ? input.machineId : null, serverId: input.serverId, sections: ACCESS_PROVIDER_SECTIONS,
+  }), [input.enabled, input.machineId, input.serverId]);
   const readAccessProviders = useCallback(() => {
     const entry = providerReader.readCached();
     return entry?.kind === 'ready' ? readPublishedDaemonProjectionFamily(entry.inputs, 'accessProviders') : null;

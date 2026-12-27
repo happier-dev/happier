@@ -18,7 +18,7 @@ const observation = MachineReachabilityObservationV1Schema.parse({ revision: 4,
 });
 
 describe('Network admitted access facts', () => {
-  it('offers only retained Machine private-network selections for Join when native memberships are empty', () => {
+  it('offers retained Machine private-network selections, and the declared provider itself for the first Join', () => {
     const network = { ...selection, config: {} };
     const ingress = { ...network, provider: { kind: 'builtin' as const, id: 'tailscaleServe' } };
     const missing = { ...network, provider: { kind: 'builtin' as const, id: 'missing-provider' } };
@@ -27,8 +27,8 @@ describe('Network admitted access facts', () => {
     expect(result?.privateNetworkJoin).toEqual({ kind: 'available',
       actionId: 'machines.reachability.configure', selections: [network] });
     if (result?.privateNetworkJoin.kind === 'available') expect(result.privateNetworkJoin.selections[0]).toBe(network);
-    expect(projectMachineNetworkAccessFacts({ posture, selections: [], observation })?.privateNetworkJoin)
-      .toEqual({ kind: 'none', reason: 'no_joinable_private_networks' });
+    expect(projectMachineNetworkAccessFacts({ posture, selections: [ingress], observation })?.privateNetworkJoin)
+      .toEqual({ kind: 'available', actionId: 'machines.reachability.configure', selections: [network] });
     expect(projectMachineNetworkAccessFacts({ posture, selections: null, observation })?.privateNetworkJoin)
       .toEqual({ kind: 'unavailable', reason: 'selections_unavailable' });
   });
@@ -41,16 +41,24 @@ describe('Network admitted access facts', () => {
         'example.network/netbird': { id: 'example.network/netbird', pluginId: 'example.network', pluginVersion: '1.0.0',
           definition: { ...relayAccessProviderDescriptorsById.tailscale!.definition, id: 'netbird',
             actions: { inspect: 'inspect', join: 'join', leave: 'leave' } } },
+        'keyed.network/vpn': { id: 'keyed.network/vpn', pluginId: 'keyed.network', pluginVersion: '1.0.0',
+          definition: { ...relayAccessProviderDescriptorsById.tailscale!.definition, id: 'vpn',
+            credentialPurposes: [{ purpose: 'network.join', required: true }],
+            actions: { inspect: 'inspect', join: 'join', leave: 'leave' } } },
       } },
     } });
     const input = { posture, selections: [other, network], observation };
+    const tailscale = { provider: selection.provider, config: {}, credentialRefs: [] };
     expect(projectMachineNetworkAccessFacts(input)?.privateNetworkJoin)
-      .toEqual({ kind: 'unavailable', reason: 'provider_catalog_unavailable' });
+      .toEqual({ kind: 'available', actionId: 'machines.reachability.configure', selections: [tailscale] });
     const result = projectMachineNetworkAccessFacts({ ...input, accessProviders: providerProjection.familiesById.accessProviders });
     expect(result?.privateNetworkJoin).toEqual({ kind: 'available',
-      actionId: 'machines.reachability.configure', selections: [network] });
+      actionId: 'machines.reachability.configure', selections: [network, tailscale] });
     if (result?.privateNetworkJoin.kind === 'available') expect(result.privateNetworkJoin.selections[0]).toBe(network);
     expect(result?.privateNetworks).toEqual([]);
+    // Nothing saved yet: a declared provider is there for the first Join, except one that needs a key first.
+    expect(projectMachineNetworkAccessFacts({ ...input, selections: [], accessProviders: providerProjection.familiesById.accessProviders })
+      ?.privateNetworkJoin).toMatchObject({ selections: [tailscale, network] });
   });
 
   it('builds an explicit user-attested console confirmation for the existing review Action without changing access policy', () => {

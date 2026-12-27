@@ -14,15 +14,9 @@ const TITLE_SECTIONS = ['familiesById.accessProviders', 'familiesById.pluginUi']
 export function useMachineNetworkProviderTitle(input: Readonly<{
   serverId: string; machineId: string; enabled: boolean; facts: MachineNetworkFacts;
 }>): MachineNetworkProviderTitle {
-  const { posture, observation, selections } = input.facts;
-  const saved = posture?.defaultServiceIngress;
-  const needsPluginTitles = (saved?.kind === 'provider' && !('kind' in saved.selection.provider))
-    || selections?.some(selection => !('kind' in selection.provider))
-    || observation?.management.providers.some(entry => !('kind' in entry.provider))
-    || observation?.ingress.some(entry => !('kind' in entry.provider))
-    || observation?.privateNetworks.some(entry => !('kind' in entry.provider));
+  // The first Join offers what this Machine's plugins declare, so an observed Machine's catalog is read.
   const { inputs } = useDaemonMergedProjectionInputs({ serverId: input.serverId, machineId: input.machineId,
-    enabled: input.enabled && Boolean(needsPluginTitles), sections: TITLE_SECTIONS });
+    enabled: input.enabled && input.facts.observation !== null, sections: TITLE_SECTIONS });
   const locale = usePreferredLanguage();
   const pluginUiProjection = inputs?.pluginUiProjection;
   const localize = React.useMemo(() => createPluginLocalizedTextResolver({ projection: pluginUiProjection, locale }), [pluginUiProjection, locale]);

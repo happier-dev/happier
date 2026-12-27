@@ -7,8 +7,7 @@ import type {
 import { accessProviderRefsEqualV1, type AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { MachineReachabilityChangeV1 } from '@happier-dev/protocol';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createBuiltinRelayAccessSelection, relayAccessProviderDescriptors } from '@happier-dev/cli-common/relayAccess/catalog';
+import { createBuiltinRelayAccessSelection, parseRelayAccessConfig, relayAccessProviderDescriptors, type AccessProviderCatalogEntry } from '@happier-dev/cli-common/relayAccess/catalog';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 
 export const builtinTailscaleMembershipSelection = createBuiltinRelayAccessSelection('tailscale');
@@ -21,12 +20,11 @@ type Input = Readonly<{
   accessProviders?: PluginProjectionV2['familiesById']['accessProviders'] | null;
 }>;
 
-/** Saved choices feed the existing reviewed configure Action; they do not assert native membership. */
+/** Saved and catalogue choices feed the existing reviewed configure Action; they do not assert native membership. */
 export type MachineNetworkPrivateNetworkJoin =
   | Readonly<{ kind: 'available'; actionId: typeof MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1;
       selections: readonly AccessProviderSelectionV1[] }>
-  | Readonly<{ kind: 'none'; reason: 'no_joinable_private_networks' }>
-  | Readonly<{ kind: 'unavailable'; reason: 'selections_unavailable' | 'provider_catalog_unavailable' }>;
+  | Readonly<{ kind: 'unavailable'; reason: 'selections_unavailable' }>;
 
 export type MachineNetworkAccessFacts = Readonly<{
   recovery: MachineReachabilityRecoveryV1 | null;
@@ -49,24 +47,30 @@ export type MachineNetworkAccessFacts = Readonly<{
   privateNetworkJoin: MachineNetworkPrivateNetworkJoin;
 }>;
 
+/**
+ * What this Machine can join: its saved choices, then each declared provider without one, for the first Join. Such a
+ * provider is offered only when it needs no settings or key before its review.
+ */
+function readJoinableSelections(saved: readonly AccessProviderSelectionV1[], accessProviders: Input['accessProviders']): readonly AccessProviderSelectionV1[] {
+  const catalog: readonly AccessProviderCatalogEntry[] = [...relayAccessProviderDescriptors, ...Object.values(accessProviders?.entriesById ?? {})
+    .map(entry => ({ provider: { pluginId: entry.pluginId, localId: entry.definition.id }, definition: entry.definition }))]
+    .filter(({ definition }) => definition.targets.includes('machine') && definition.capabilities.includes('privateNetwork'));
+  const isProvider = (provider: AccessProviderSelectionV1['provider']) => (entry: Pick<AccessProviderCatalogEntry, 'provider'>) =>
+    accessProviderRefsEqualV1(entry.provider, provider);
+  return [...saved.filter(selection => catalog.some(isProvider(selection.provider))),
+    ...catalog.filter(entry => !saved.some(isProvider(entry.provider)) && !entry.definition.credentialPurposes.some(({ required }) => required))
+      .flatMap(entry => parseRelayAccessConfig({ provider: entry.provider, config: {}, credentialRefs: [] }, [entry]) ?? [])];
+}
+
 /** Joins admitted fields for Network; native and desired authorities remain separate. */
 export function projectMachineNetworkAccessFacts({ posture, selections, observation, accessProviders }: Input): MachineNetworkAccessFacts | null {
   if (!posture && !observation && selections === null) return null;
   const state = observation?.management.publicSsh ?? 'unknown';
   const native = observation?.nativeFirewall;
   const ingress = posture?.defaultServiceIngress;
-  const joinable = selections?.filter(selection => {
-    const definition = 'kind' in selection.provider
-      ? relayAccessProviderDescriptors.find(entry => accessProviderRefsEqualV1(entry.provider, selection.provider))?.definition
-      : accessProviders?.entriesById[buildQualifiedPluginContributionKey(selection.provider)]?.definition;
-    return definition?.targets.includes('machine') && definition.capabilities.includes('privateNetwork');
-  });
-  const privateNetworkJoin: MachineNetworkPrivateNetworkJoin = !joinable
-    ? { kind: 'unavailable', reason: 'selections_unavailable' }
-    : joinable.length ? { kind: 'available', actionId: MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1, selections: joinable }
-      : !accessProviders && selections?.some(selection => !('kind' in selection.provider))
-        ? { kind: 'unavailable', reason: 'provider_catalog_unavailable' }
-        : { kind: 'none', reason: 'no_joinable_private_networks' };
+  const privateNetworkJoin: MachineNetworkPrivateNetworkJoin = selections
+    ? { kind: 'available', actionId: MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1, selections: readJoinableSelections(selections, accessProviders) }
+    : { kind: 'unavailable', reason: 'selections_unavailable' };
   return {
     recovery: posture?.management.independentRecovery ?? null,
     ssh: {

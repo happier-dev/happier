@@ -405,13 +405,13 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             return useMachineNetworkFacts({ ...projectionScope, enabled: true });
         });
         try {
-            expect(hook.getCurrent().access?.privateNetworkJoin)
-                .toEqual({ kind: 'unavailable', reason: 'provider_catalog_unavailable' });
+            const tailscale = { ...selection, provider: { kind: 'builtin', id: 'tailscale' } };
+            const joins = (...selections: readonly unknown[]) => ({ kind: 'available', actionId: 'machines.reachability.configure', selections });
+            expect(hook.getCurrent().access?.privateNetworkJoin).toEqual(joins(tailscale));
             expect(network.requests).toHaveLength(0);
             await act(async () => { await loadDaemonMergedProjectionCacheEntry({ ...projectionScope,
                 accountLifetime: account.lifetime, sections: ['familiesById.accessProviders'] }); });
-            expect(hook.getCurrent().access?.privateNetworkJoin).toEqual({ kind: 'available',
-                actionId: 'machines.reachability.configure', selections: [selection] });
+            expect(hook.getCurrent().access?.privateNetworkJoin).toEqual(joins(selection, tailscale));
             const initial = hook.getCurrent().access;
             renders = 0;
             snapshot = snapshotFor(2, true);
@@ -422,8 +422,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             snapshot = snapshotFor(3, false);
             await act(async () => { await loadDaemonMergedProjectionCacheEntry({ ...projectionScope,
                 accountLifetime: account.lifetime, sections: ['familiesById.accessProviders'], reuseFreshReady: false }); });
-            expect(hook.getCurrent().access?.privateNetworkJoin)
-                .toEqual({ kind: 'unavailable', reason: 'provider_catalog_unavailable' });
+            expect(hook.getCurrent().access?.privateNetworkJoin).toEqual(joins(tailscale));
             expect(renders).toBe(1);
         } finally { await hook.unmount(); }
     });
