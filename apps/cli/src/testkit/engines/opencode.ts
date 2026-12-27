@@ -1,7 +1,8 @@
 import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
+import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../../../../packages/plugins/opencode/src/agent/systemTool';
 import { createContextFixture, managedServiceHandle, unsetAccountSettings } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
-import type { ManagedServiceHandle, ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
+import type { ManagedServiceHandle, ManagedServiceRequest, ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { fillRecording } from './recordings/fill';
 import { createUnreadEventReport } from './recordings/unreadEvents';
@@ -45,7 +46,11 @@ export type OpenCodeVendor = SimulatedVendor & {
 export type OpenCodeQuestion = Readonly<{ header: string; question: string; multiple?: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
 
 /** OpenCode's own server: requests over HTTP, and one event stream for everything that happens. */
-export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>) => withTempDir('happier-engine-opencode-', async cwd => {
+export const withOpenCodeEngine = (
+  run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>,
+  dualSurfaceV1?: 'attached' | 'managed',
+) => withTempDir('happier-engine-opencode-', async cwd => {
+  const baseUrl = 'http://127.0.0.1:4096';
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const conversations = new Map<string, Message[]>();
@@ -193,7 +198,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     return answer(true);
   };
 
-  const supervise = async (): Promise<ManagedServiceHandle> => {
+  const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
     const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
     let alive = true;
     let explicitlyStopped = false;
@@ -216,6 +221,15 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     const request = async ({ pathAndQuery, method = 'GET', body, signal }: ManagedServiceRequest) => {
       if (!alive) throw new Error('The connection was refused');
       const path = pathAndQuery.split('?')[0]!;
+      if (dualSurfaceV1 && path === '/global/health') {
+        if (spec.mode.kind === 'attach') throw new DOMException('The operation timed out', 'TimeoutError');
+        return answer({ healthy: true, version: '1.19.6' });
+      }
+      if (dualSurfaceV1 && path === '/api/health') return answer({ healthy: true });
+      if (dualSurfaceV1 && path.startsWith('/api/')) {
+        // Prefix of the OpenCode 1.19.6 web fallback captured from an unknown route.
+        return { ...answer(null), headers: { 'content-type': 'text/html' }, body: new Response('<!doctype html>\n<html lang="en">').body };
+      }
       const read = <T>() => JSON.parse(new TextDecoder().decode(body)) as T;
       const [, area, id, action] = path.split('/');
       if (frozen?.server === server) {
@@ -275,12 +289,27 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
       if (path === '/global/config') return answer({});
       return answer([]);
     };
-    const handle = managedServiceHandle({ baseUrl: 'http://127.0.0.1:4096', state: () => alive ? 'healthy' : explicitlyStopped ? 'stopped' : 'failed', onDispose: () => server.stop(), request });
+    const handle = managedServiceHandle({ baseUrl, state: () => alive ? 'healthy' : explicitlyStopped ? 'stopped' : 'failed', onDispose: () => server.stop(), request });
     return { ...handle, async stop() { explicitlyStopped = true; server.stop(); return { status: 'stopped' }; } };
   };
 
   const unreadEvents = createUnreadEventReport('OpenCode');
-  const { exec, logger: fixtureLogger, storage } = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:4096' });
+  const { exec, logger: fixtureLogger, storage } = createContextFixture({ managedServerBaseUrl: baseUrl });
+  const engineExec: Pick<typeof exec, 'systemTools' | 'run'> = dualSurfaceV1 ? {
+    systemTools: { ...exec.systemTools, async resolve(request) {
+      return { ...await exec.systemTools.resolve(request), executable: { kind: 'systemTool', id: OPEN_CODE_SYSTEM_TOOL_ID } };
+    } },
+    async run(spec) {
+      if (spec.args?.join(' ') !== '--version') throw new Error('Expected the OpenCode version command');
+      return {
+        termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+        stdout: new TextEncoder().encode('1.19.6\n'),
+        stderr: new Uint8Array(),
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      };
+    },
+  } : exec;
   const logger = { ...fixtureLogger, debug(message: string, fields?: Readonly<Record<string, unknown>>) {
     if (message === 'Unread OpenCode server event') unreadEvents.observe(fields?.type);
   } };
@@ -289,7 +318,8 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     return { dispose: () => undefined };
   } };
   await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
-    agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec, logger, settings: unsetAccountSettings, storage, connectedAccounts, managedServices: { supervise } },
+    agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec: engineExec, logger, settings: unsetAccountSettings, storage, connectedAccounts, managedServices: { supervise } },
+    ...(dualSurfaceV1 === 'attached' ? { configOptions: { opencodeServerBaseUrl: baseUrl } } : {}),
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       freeze() {

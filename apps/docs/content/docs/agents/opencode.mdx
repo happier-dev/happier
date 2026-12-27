@@ -168,7 +168,7 @@ A conversation made with OpenCode 2 can't be opened by version 1. Switch back to
 
 ### Managed vs external OpenCode servers
 
-When Happier starts an `opencode2` or released `opencode` 2.x server itself, it detects the version and uses V2 automatically with no extra configuration. For a server you run yourself, **Auto** probes the authenticated server before choosing V2 or V1 and fails rather than guessing on an unexpected response. You can also require V2 via the setting or session launch environment:
+When Happier starts an `opencode2` or released `opencode` 2.x server itself, it detects the version and uses V2 automatically with no extra configuration. For a server you run yourself, **Auto** probes the server. It selects V2 when the replies identify a V2 server and uses V1 when the result is inconclusive. You can also require V2 via the setting or session launch environment:
 
 ```bash
 HAPPIER_OPENCODE_SERVER_DIALECT=v2

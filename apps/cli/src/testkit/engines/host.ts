@@ -242,7 +242,14 @@ const services = (engine: SimulatedEngine) => async (input: Readonly<{ signal: A
     isOccurrenceCurrent: () => true, readActiveTurnAdmissionWitness: input.readActiveTurnAdmissionWitness,
     requester: { pluginId: readAgent(engine).pluginId, contributionId: engine.agentId, occurrenceId: 'engine-test', invocationId: 'engine-test' } }) } : {}) }) as PluginServices;
 
-const options = ({ effort, effortOption }: SimulatedEngine) => ({ v: 1 as const, updatedAt: 1, overrides: effort === null ? {} : { [effortOption]: { value: effort, updatedAt: 1 } } });
+const options = ({ effort, effortOption, configOptions }: SimulatedEngine) => ({
+  v: 1 as const,
+  updatedAt: 1,
+  overrides: {
+    ...(effort === null ? {} : { [effortOption]: { value: effort, updatedAt: 1 } }),
+    ...Object.fromEntries(Object.entries(configOptions ?? {}).map(([id, value]) => [id, { value, updatedAt: 1 }])),
+  },
+});
 
 function normalizeEngineTranscriptRow(row: unknown, index: number): NormalizedMessage[] {
   if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];

@@ -263,6 +263,10 @@ type OpenCodeHealthProbe = Readonly<{
   body: unknown;
 }>;
 
+function isOpenCodeRouteAbsent(status: number | null): boolean {
+  return status === 404 || status === 405;
+}
+
 async function probeOpenCodeHealth(
   fetch: OpenCodeRuntimeFetch,
   path: string,
@@ -299,7 +303,9 @@ async function probeOpenCodeHealth(
  *    answers — only the stable binary mounts the legacy group, and it mounts
  *    the `/api/*` groups alongside it, so this correctly claims both the
  *    legacy-only and the both-generations server;
- * 2. otherwise a healthy `/api/health` means preview V2; when that route is
+ * 2. a healthy `/api/health` means preview V2 only when `/global/health`
+ *    explicitly reports that the legacy route is absent. V1 can return the
+ *    same preview marker after a failed legacy probe. When `/api/health` is
  *    absent, a shaped `/api/info` answer means released V2;
  * 3. anything else is V1.
  *
@@ -325,14 +331,14 @@ export async function detectOpenCodeServerDialect(params: Readonly<{
     return { dialect: 'v1', requested: params.requested, probe: legacy.probe };
   }
   const current = await probeOpenCodeHealth(params.fetch, OPEN_CODE_V2_HEALTH_PATH);
-  if (current.probe.status === 404 || current.probe.status === 405) {
+  if (isOpenCodeRouteAbsent(current.probe.status)) {
     const info = await probeOpenCodeHealth(params.fetch, OPEN_CODE_V2_INFO_PATH);
     if (readsOpenCodeV2ServerInfo(info.body)) {
       return { dialect: 'v2', requested: params.requested, probe: info.probe };
     }
   }
   return {
-    dialect: readsOpenCodeHealthyMarker(current.body) ? 'v2' : 'v1',
+    dialect: isOpenCodeRouteAbsent(legacy.probe.status) && readsOpenCodeHealthyMarker(current.body) ? 'v2' : 'v1',
     requested: params.requested,
     probe: current.probe,
   };

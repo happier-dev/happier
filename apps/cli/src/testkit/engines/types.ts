@@ -88,6 +88,7 @@ export type SimulatedEngine = Readonly<{
   env?: Readonly<Record<string, string>>;
   launchSecret?: Readonly<{ name: string; value: string }>;
   model: string;
+  configOptions?: Readonly<Record<string, string>>;
   /** The Provider the model comes from, for a conversation that a Provider serves. */
   providerBinding?: SessionProviderBindingMetadataV1;
   /** The person's choice; null when they made none. */

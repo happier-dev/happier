@@ -124,9 +124,33 @@ function healthProbeFetch(
 }
 
 describe('detectOpenCodeServerDialect', () => {
-  it('detects released OpenCode 2.0.15 from authenticated /api/info when /api/health is absent', async () => {
+  it('keeps transitional OpenCode 1.19.6 on V1 when legacy health times out', async () => {
+    const fetch = vi.fn<OpenCodeRuntimeFetch>(async ({ url }) => {
+      if (url === OPEN_CODE_V1_HEALTH_PATH) throw new DOMException('The operation timed out', 'TimeoutError');
+      return jsonResponse(200, { healthy: true });
+    });
+
+    await expect(detectOpenCodeServerDialect({ fetch, requested: 'auto' }))
+      .resolves.toMatchObject({ dialect: 'v1' });
+    expect(fetch.mock.calls.map(([request]) => request.url)).toEqual([
+      OPEN_CODE_V1_HEALTH_PATH,
+      OPEN_CODE_V2_HEALTH_PATH,
+    ]);
+  });
+
+  it('detects released OpenCode 2.6.0 through its web fallback, missing preview route and authenticated identity', async () => {
     const fetch = healthProbeFetch({
-      '/api/info': jsonResponse(200, { version: '2.0.15', pid: 123, urls: [], paths: { tmp: '/tmp' } }),
+      [OPEN_CODE_V1_HEALTH_PATH]: {
+        ...jsonResponse(200, null),
+        headers: { 'content-type': 'text/html' },
+        text: async () => '<!doctype html>\n<html lang="en">',
+        json: async () => { throw new SyntaxError('Unexpected token <'); },
+      },
+      [OPEN_CODE_V2_HEALTH_PATH]: { ...jsonResponse(404, null), headers: {}, text: async () => '' },
+      [OPEN_CODE_V2_INFO_PATH]: jsonResponse(200, {
+        version: '2.6.0', pid: 123, hostname: 'localhost',
+        urls: ['http://127.0.0.1:4096'], paths: { tmp: '/tmp' },
+      }),
     });
     await expect(detectOpenCodeServerDialect({ fetch, requested: 'auto' }))
       .resolves.toMatchObject({ dialect: 'v2', probe: { path: '/api/info', status: 200 } });
@@ -200,7 +224,7 @@ describe('detectOpenCodeServerDialect', () => {
 
   it('stays on v1 for a legacy-only server', async () => {
     const fetch = healthProbeFetch({
-      [OPEN_CODE_V1_HEALTH_PATH]: jsonResponse(200, { healthy: true, version: '1.14.0' }),
+      [OPEN_CODE_V1_HEALTH_PATH]: jsonResponse(200, { healthy: true, version: '1.14.41' }),
     });
 
     const detection = await detectOpenCodeServerDialect({ fetch, requested: 'auto' });

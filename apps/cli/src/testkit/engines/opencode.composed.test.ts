@@ -86,6 +86,22 @@ async function withPicture(engine: SimulatedEngine, text: string, recordRejectio
 }
 
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('OpenCode as a %s', (surface, start) => {
+  it.each(['attached', 'managed'] as const)('answers the first message with %s dual-surface OpenCode 1.19.6', mode => withOpenCodeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      const outcome = conversation.outcome();
+      await Promise.race([
+        outcome.then(value => expect(value).toEqual(COMPLETED)),
+        vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1)),
+      ]);
+      await engine.vendor.say('An answer from OpenCode 1.');
+      await engine.vendor.finishTurn();
+      expect(await outcome).toEqual(COMPLETED);
+      expect(conversation.shown()).toContain('An answer from OpenCode 1.');
+    } finally {
+      await conversation.dispose();
+    }
+  }, mode));
   it('stops a silent OpenCode and answers the next message in the same conversation', () => withOpenCodeEngine(async engine => {
     const { vendor } = engine;
     const conversation = await start(engine, 'First message');
