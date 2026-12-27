@@ -44,6 +44,13 @@ describe('Network joins admitted service, membership and installed Domain facts'
       .toEqual({ kind: 'open', ports: [9443], ssh: false, services: resolveMachineNetworkProviderTitle(provider) });
   });
 
+  it('says when another Environment or a further page was not read', () => {
+    expect(projectMachineNetworkExposureFacts(input).incomplete).toBeUndefined();
+    expect(projectMachineNetworkExposureFacts({ ...input, hasUnreadPages: true }).incomplete).toBe(true);
+    const other = { ...environments[0]!, environment: { ...environment, id: 'other-environment' } };
+    expect(projectMachineNetworkExposureFacts({ ...input, environments: [...environments, other] }).incomplete).toBe(true);
+  });
+
   it('does not promote wildcard bindings, capability requirements or an old installation to Internet exposure', () => {
     expect(projectMachineNetworkExposureFacts({ ...input, domains: [] })).toMatchObject({ domains: [],
       ports: [{ audience: 'unknown', port: '49153' }] });

@@ -8,7 +8,7 @@ const NO_ENVIRONMENTS: MachineNetworkExposureInput['environments'] = Object.free
 
 /** One Machine inventory page and one selected Environment's Domain page, shared with other visible consumers.
  * Continuations remain explicit. No inventory crawl or one request per service/Environment. */
-export function useMachineNetworkExposure(input: Omit<MachineNetworkExposureInput, 'environments' | 'domains' | 'domainEnvironmentId'> & Readonly<{
+export function useMachineNetworkExposure(input: Omit<MachineNetworkExposureInput, 'environments' | 'domains' | 'domainEnvironmentId' | 'hasUnreadPages'> & Readonly<{
   serverId: string; enabled: boolean; needsManage: boolean; environmentId?: string | null;
 }>) {
   const { binding: lifetime } = useServerCredentialAccountScopeBinding(input.serverId);
@@ -20,9 +20,10 @@ export function useMachineNetworkExposure(input: Omit<MachineNetworkExposureInpu
   const selected = environmentId && environments.some(item => item.environment.id === environmentId) ? environmentId : null;
   const domains = useDeploymentEnvironmentDomains(inventory.controller, selected, demand);
   const items = domains.snapshot.value?.items ?? null;
+  const hasUnreadPages = inventory.hasNextPage || inventory.snapshot.value?.coverage === 'partial' || domains.hasNextPage;
   const { posture, selections, observation, access } = input.facts;
   const facts = React.useMemo(() => projectMachineNetworkExposureFacts({ machineId: input.machineId,
-    facts: { posture, selections, observation, access }, environments, domains: items, domainEnvironmentId: selected, services: input.services }),
-  [input.machineId, posture, selections, observation, access, environments, items, selected, input.services]);
+    facts: { posture, selections, observation, access }, environments, domains: items, domainEnvironmentId: selected, hasUnreadPages, services: input.services }),
+  [input.machineId, posture, selections, observation, access, environments, items, selected, hasUnreadPages, input.services]);
   return { facts, inventory, domains, environmentId: selected };
 }

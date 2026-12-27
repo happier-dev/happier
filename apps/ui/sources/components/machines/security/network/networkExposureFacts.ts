@@ -12,6 +12,8 @@ export type MachineNetworkExposureInput = Readonly<{
   environments: DeploymentEnvironmentReadCollectionV1['items'];
   domains: readonly DeploymentDomainReadItemV1[] | null;
   domainEnvironmentId: string | null;
+  /** The Environment or Domain list goes on past what was read. */
+  hasUnreadPages?: boolean;
   services: readonly MachineServiceRowV1[] | null;
 }>;
 
@@ -31,6 +33,8 @@ export type MachineNetworkPortFact = Readonly<{
 }>;
 export type MachineNetworkExposureFacts = Readonly<{
   domains: readonly DomainFact[] | null;
+  /** Another Environment or a further page was not read, so `ports` can lack some. */
+  incomplete?: true;
   ports: readonly MachineNetworkPortFact[];
   services: readonly Readonly<{ service: MachineServiceRowV1; bindings: NonNullable<MachineServiceRowV1['configuration']>['ports'] | null;
     domainIds: readonly string[] | null }>[] | null;
@@ -109,5 +113,7 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
     return { service, bindings, domainIds: domains === null || service.environmentId !== input.domainEnvironmentId
       ? null : [...matched ?? []] };
   }) ?? null;
-  return { domains, ports, services };
+  const incomplete = input.hasUnreadPages
+    || input.environments.some(item => item.environment.id !== input.domainEnvironmentId);
+  return { domains, ports, services, ...(incomplete ? { incomplete: true as const } : {}) };
 }

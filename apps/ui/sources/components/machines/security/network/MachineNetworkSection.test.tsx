@@ -612,6 +612,12 @@ describe('Machine → Network page', () => {
     expect(findTestInstanceByTypeWithProps(read, Item, { testID: 'machine-network-ports-unread' })).toBeFalsy();
     expect(findTestInstanceByTypeWithProps(read, Item, { testID: 'machine-network-ports-none' })).toBeTruthy();
 
+    // Read in part: another Environment or a further page can hold more ports, so "none" would be a guess.
+    const partial = await render({ ...model({ kind: 'settled' }, true),
+      facts: { ...facts, exposure: { domains: [], services: [], ports: [], incomplete: true } } }, true);
+    expect(findTestInstanceByTypeWithProps(partial, Item, { testID: 'machine-network-ports-none' })).toBeFalsy();
+    expect(findTestInstanceByTypeWithProps(partial, Item, { testID: 'machine-network-ports-unread' })).toBeTruthy();
+
     // Read, except that the Machine could not say whether SSH is open: that is not "none" either.
     const noSsh = await render({ ...model({ kind: 'settled' }, true), facts: { ...facts,
       observation: { ...facts.observation!, management: { ...facts.observation!.management, publicSsh: 'unknown' } },

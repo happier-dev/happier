@@ -74,6 +74,7 @@ describe('Network exposure through the shared admitted Deployment reads', () => 
         .toMatchObject([{ state: 'unavailable', reason: 'route_absent' }]));
       expect(hook.getCurrent().left?.inventory.snapshot.value).toMatchObject({ coverage: 'partial', hasNextPage: true });
       expect(hook.getCurrent().left?.domains.hasNextPage).toBe(true);
+      expect(hook.getCurrent().left?.facts.incomplete).toBe(true);
       expect([inventoryReads, domainReads]).toEqual([1, 1]);
       const inventoryRequest = homes.requests.find(request => request.path.startsWith('/v1/deployments/environments?'));
       expect(new URLSearchParams(inventoryRequest?.path.split('?')[1]).get('machineId')).toBe('machine-a');

@@ -922,7 +922,7 @@ function PortsGroup(
   const machine = props.machineName;
   const audiences = groupPortsByAudience(exposure);
   // Services, Domains or SSH that nobody has read leave ports unaccounted for; say so instead of implying "none".
-  const unread = !exposure || exposure.services === null || exposure.domains === null
+  const unread = !exposure || exposure.services === null || exposure.domains === null || exposure.incomplete
     || props.network.facts.observation.management.publicSsh === 'unknown';
   return (
     <ItemGroup
