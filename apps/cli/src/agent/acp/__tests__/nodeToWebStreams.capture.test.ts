@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
@@ -50,6 +51,10 @@ describe('nodeToWebStreams (ACP IO capture)', () => {
         const capturedOutPath = join(dir, 'acp.stdout.raw')
         await waitForFileToContain(capturedInPath, stdinPayload, { timeoutMs: 2_000, intervalMs: 10 })
         await waitForFileToContain(capturedOutPath, stdoutPayload, { timeoutMs: 2_000, intervalMs: 10 })
+        if (process.platform !== 'win32') {
+          expect(statSync(capturedInPath).mode & 0o777).toBe(0o600);
+          expect(statSync(capturedOutPath).mode & 0o777).toBe(0o600);
+        }
       } finally {
         envScope.restore();
       }

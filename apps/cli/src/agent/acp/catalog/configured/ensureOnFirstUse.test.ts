@@ -117,7 +117,7 @@ describe('admitted configured ACP launch on first use', () => {
         { status: 'ready', revision: 1, record });
       if (!backend) throw new Error('Missing configured backend');
       const resolved = await resolveAcpRuntimeLaunch({ cwd: root, definition: normalizeConfiguredAcpDefinition({
-        backend, launch, launchEnv: materializeConfiguredAcpEnvironment(withSavedSecretMaterializer({ backend, accountSettings: {}, processEnv: params.env })),
+        backend, launch, launchEnv: materializeConfiguredAcpEnvironment(withSavedSecretMaterializer({ backend, accountSettings: {}, processEnv: params.env })).env,
       }) });
       const result = await promisify(execFile)(resolved.command, [...resolved.args], { env: { ...params.env, ...resolved.env } });
       expect(result.stdout).toBe('archive-ready:--acp:0:1');

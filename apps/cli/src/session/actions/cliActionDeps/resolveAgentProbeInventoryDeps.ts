@@ -1,3 +1,4 @@
+import { resolveAgentProbeRuntimeCacheKey } from '@/capabilities/probes/agentProbeRuntimeCacheKey';
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import type { probeAgentModelsBestEffort as probeModels, ProbedAgentModelsResult } from '@/capabilities/probes/agentModelsProbe';
 import type { probeAgentModesBestEffort as probeModes, ProbedAgentModesResult } from '@/capabilities/probes/agentModesProbe';
@@ -10,7 +11,9 @@ export async function probeAgentModelsBestEffort(
   return await withAgentPreflightCatalog(args, async (catalog) => await mod.probeAgentModelsBestEffort({
     ...args,
     catalogEntry: catalog.catalogEntry,
-    runtimeCacheKey: catalog.runtimeCacheKey,
+    runtimeCacheKey: resolveAgentProbeRuntimeCacheKey(
+      catalog.runtimeCacheKey, args.savedSecretOperationContext?.credentials ?? args.credentials,
+    ),
   }));
 }
 

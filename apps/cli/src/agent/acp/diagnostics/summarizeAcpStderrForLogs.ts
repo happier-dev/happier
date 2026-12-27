@@ -65,27 +65,38 @@ function summarizeWithState(raw: string, state: AcpStderrLogSummarizerState): Ac
   }
 
   const searchText = `${state.trailingText}${trimmed}`;
-  const openedHarnessContext = OPEN_SENSITIVE_MARKERS.some((marker) => searchText.includes(marker));
-  const insideHarnessContext = state.insideHarnessContext || openedHarnessContext;
-  const closedHarnessContext = insideHarnessContext
-    && CLOSE_SENSITIVE_MARKERS.some((marker) => searchText.includes(marker));
+  let lastOpening = -1;
+  for (const marker of OPEN_SENSITIVE_MARKERS) {
+    lastOpening = Math.max(lastOpening, searchText.lastIndexOf(marker));
+  }
+  let lastClosing = -1;
+  let closingEnd = 0;
+  for (const marker of CLOSE_SENSITIVE_MARKERS) {
+    const index = searchText.lastIndexOf(marker);
+    if (index > lastClosing) {
+      lastClosing = index;
+      closingEnd = index + marker.length;
+    }
+  }
+  const insideHarnessContext = state.insideHarnessContext || lastOpening >= 0;
+  const trailingText = trimTrailingMarkerWindow(searchText.slice(closingEnd));
 
   if (insideHarnessContext) {
     return {
       summary: '[redacted harness context]',
       nextState: {
-        insideHarnessContext: !closedHarnessContext,
-        trailingText: trimTrailingMarkerWindow(searchText),
+        insideHarnessContext: lastClosing < 0 || lastOpening > lastClosing,
+        trailingText,
       },
     };
   }
 
-  if (hasTrailingSensitiveMarkerPrefix(trimTrailingMarkerWindow(searchText))) {
+  if (hasTrailingSensitiveMarkerPrefix(trailingText)) {
     return {
       summary: null,
       nextState: {
         insideHarnessContext: false,
-        trailingText: trimTrailingMarkerWindow(searchText),
+        trailingText,
       },
     };
   }
@@ -97,7 +108,7 @@ function summarizeWithState(raw: string, state: AcpStderrLogSummarizerState): Ac
       summary: null,
       nextState: {
         insideHarnessContext: false,
-        trailingText: trimTrailingMarkerWindow(searchText),
+        trailingText,
       },
     };
   }
@@ -111,7 +122,7 @@ function summarizeWithState(raw: string, state: AcpStderrLogSummarizerState): Ac
     summary: normalized.length <= MAX_DEBUG_CHARS ? normalized : `${normalized.slice(0, MAX_DEBUG_CHARS)}…`,
     nextState: {
       insideHarnessContext: false,
-      trailingText: trimTrailingMarkerWindow(searchText),
+      trailingText,
     },
   };
 }

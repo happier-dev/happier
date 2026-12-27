@@ -754,6 +754,7 @@
     "src/capabilities/probes/agentModelsProbe.ts",
     "src/capabilities/probes/agentModesProbe.ts",
     "src/capabilities/probes/agentPreflight.ts",
+    "src/capabilities/probes/agentProbeRuntimeCacheKey.ts",
     "src/capabilities/probes/agentRuntimeInputCapacity.ts",
     "src/capabilities/probes/cliBase.ts",
     "src/capabilities/probes/configuredAcpProbeBackend.ts",

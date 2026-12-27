@@ -24,7 +24,7 @@ import { AcpCatalogUnavailableError, requireReadyAcpCatalog, resolveConfiguredAc
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
 import { configuredAcpRuntimeConfiguration, normalizeConfiguredAcpDefinition, type ConfiguredAcpDefinitionShape } from '@/agent/acp/runtime/definition/configured';
 import {
-  listConfiguredAcpLaunchSecretValues, projectConfiguredAcpLaunchFacts, projectConfiguredAcpLaunchMaterial,
+  projectConfiguredAcpLaunchFacts, projectConfiguredAcpLaunchMaterial,
   type AdmittedConfiguredAcpLaunch, type ConfiguredAcpLaunchFactsV1, type ConfiguredAcpLaunchMaterialV1,
 } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 import { ensureAcpLaunchForSession } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
@@ -159,7 +159,7 @@ export async function resolveAccountConfiguredAcpLaunch(
       explicitEnv: request.launchEnvironment?.values,
       unsetEnvKeys: request.launchEnvironment?.unset,
     });
-    const launchEnv = materializeConfiguredAcpEnvironment({
+    const { env: launchEnv, secretValues } = materializeConfiguredAcpEnvironment({
         processEnv: source.mayReadNativeEnvironment ? processEnv : { ...request.launchEnvironment?.values },
         backend: configuredBackend, accountSettings: launchInputs.snapshot.settings,
         ...(launchInputs.credentials ? { credentials: launchInputs.credentials } : {}),
@@ -176,7 +176,7 @@ export async function resolveAccountConfiguredAcpLaunch(
     await assertAccountCurrent();
     return Object.freeze({
       material: projectConfiguredAcpLaunchMaterial(resolved, launchEnv),
-      secretValues: listConfiguredAcpLaunchSecretValues(configuredBackend, launchEnv),
+      secretValues,
     });
   };
   const resolveHostLaunch: PublicAcpHostLaunchResolver = async (request) => {

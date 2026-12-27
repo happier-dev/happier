@@ -23,6 +23,7 @@ import { setActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, com
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createProviderRedactionLease, PROVIDER_REDACTION_REPLACEMENT } from '@/providers/spawn/redaction';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createCustomAcpAdmittedRuntimeFixture } from '@/plugins/testkit/customAcp';
@@ -907,6 +908,32 @@ describe('Account-configured ACP composed Session journey', () => {
       await expectAcpChildExited(readObserved(dir).pid);
     });
   }, 40_000);
+
+  it.each([
+    ['plain-runtime-secret', PROVIDER_REDACTION_REPLACEMENT],
+    ['clear-text-fixture', 'clear-text-fixture'],
+  ])('projects transcript text after admitting an ACP environment template (%#)', async (text, expected) => {
+    await withTempDir('happier-configured-acp-template-', async dir => {
+      setConfiguredAcpAccountSettings(writeConfiguredAcpAgentScript(dir));
+      const catalog = getActiveAccountSettingsSnapshot()!.acpCatalog;
+      if (catalog?.status !== 'ready') throw new Error('Expected ready configured catalog');
+      catalog.record.definitions[0]!.env = {
+        CONFIGURED_ACP_SECRET: { t: 'template', template: '{prefix} {key}', vars: {
+          prefix: { t: 'literal', v: 'clear-text-fixture' },
+          key: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1('acp-secret-resource') },
+        } },
+      };
+      const launch = await resolveAccountConfiguredAcpLaunch(BACKEND_ID);
+      const admitted = await launch.admitLaunch({ cwd: dir });
+      expect(admitted.material.launchEnv.CONFIGURED_ACP_SECRET).toBe('clear-text-fixture plain-runtime-secret');
+      const redaction = createProviderRedactionLease({ values: [...admitted.secretValues] });
+      try {
+        expect(redaction.redact(text)).toBe(expected);
+      } finally {
+        redaction.close();
+      }
+    });
+  });
 
   it('refuses a configured launch after Home revokes its template credential without a local notification', async () => {
     await withTempDir('happier-configured-acp-revoked-launch-', async (dir) => {

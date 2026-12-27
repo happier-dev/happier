@@ -56,7 +56,6 @@
     "src/agent/acp/__tests__/createAcpClientHandlers.permissionDecision.test.ts",
     "src/agent/acp/__tests__/createAcpFilteredStdoutReadable.multiline.test.ts",
     "src/agent/acp/__tests__/createAcpFilteredStdoutReadable.parseCount.test.ts",
-    "src/agent/acp/__tests__/createAcpNdJsonStream.captureScope.test.ts",
     "src/agent/acp/__tests__/createAcpNdJsonStream.test.ts",
     "src/agent/acp/__tests__/kimiWireSource.test.ts",
     "src/agent/acp/__tests__/legacyToolRuntimeFixture.ts",

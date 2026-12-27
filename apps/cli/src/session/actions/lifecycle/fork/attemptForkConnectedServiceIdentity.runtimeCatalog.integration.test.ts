@@ -178,7 +178,7 @@ describe('fork connected-service child materialization identity', () => {
         ownerMetadata: result.value.ownerMetadata,
       });
     });
-    mocks.materializeConfiguredAcpEnvironment.mockReturnValue({});
+    mocks.materializeConfiguredAcpEnvironment.mockReturnValue({ env: {}, secretValues: [] });
   });
 
   it('adds a fresh child identity to provider-native fork spawn options and metadata', async () => {

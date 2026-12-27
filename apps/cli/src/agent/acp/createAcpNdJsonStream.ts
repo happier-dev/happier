@@ -1,7 +1,4 @@
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
-import { createWriteStream, type WriteStream } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 import type { SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
 import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
@@ -20,7 +17,6 @@ export function createAcpNdJsonStream(
   output: WritableStream<Uint8Array>,
   input: ReadableStream<Uint8Array>,
   options?: Readonly<{
-    captureMessages?: true;
     onMessageReading?: (message: AnyMessage) => void;
     onMessageWriting?: (message: AnyMessage) => void;
     onMessageWritten?: (message: AnyMessage) => void;
@@ -37,10 +33,6 @@ export function createAcpNdJsonStream(
 ): Stream & Readonly<{ sessionHolderAdoption: SessionHolderAdoption | null }> {
   const textEncoder = new TextEncoder();
   const textDecoder = new TextDecoder();
-  const messageCapture: WriteStream | null =
-    options?.captureMessages
-      ? createWriteStream(join(tmpdir(), 'acp.client.messages.raw'), { flags: 'a' })
-      : null;
 
   let adoption: SessionHolderAdoption | null = null;
   // A held request's answer settles when the SDK reads past every frame before it, the
@@ -184,7 +176,6 @@ export function createAcpNdJsonStream(
         return;
       }
       const content = JSON.stringify(message) + '\n';
-      messageCapture?.write(content);
       options?.onMessageWriting?.(message);
       await getOutputWriter().write(textEncoder.encode(content));
       options?.onMessageWritten?.(original);
@@ -194,7 +185,6 @@ export function createAcpNdJsonStream(
       try {
         await writer.close();
       } finally {
-        messageCapture?.end();
         releaseOutputWriter();
       }
     },
@@ -203,7 +193,6 @@ export function createAcpNdJsonStream(
       try {
         await writer.abort(reason);
       } finally {
-        messageCapture?.end();
         releaseOutputWriter();
       }
     },

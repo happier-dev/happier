@@ -33,7 +33,7 @@ import { getAgentModelConfig } from '@happier-dev/agents/models';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { readDeclaredCatalogConnectedServiceIds, resolveCatalogAgentConnectedServiceIds, readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveProbeBackendContext } from '@/rpc/handlers/capabilitiesProbeContext';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAgentProbeRuntimeCacheKey } from './agentProbeRuntimeCacheKey';
 import {
     admitConnectedServiceAuthForSpawn,
     resolveConnectedServiceAuthForSpawn,
@@ -487,11 +487,9 @@ export async function invokeCliPreflightMethod(
     const acpCatalogSnapshot = dependencies.savedSecretOperationContext?.readSnapshot()?.acpCatalog;
     // Cache evidence per Account without changing the executable occurrence
     // supplied to the invocation-services owner for native preparation.
-    const runtimeCacheKey = probeContext.credentials || privateHomeRequester
-        ? JSON.stringify([dependencies.agentRuntimeCacheKey ?? null,
-            probeContext.credentials ? resolveAccountSettingsScopeKey(probeContext.credentials) : null,
-            ...(privateHomeRequester ? [privateHomeRequester] : [])])
-        : dependencies.agentRuntimeCacheKey;
+    const runtimeCacheKey = resolveAgentProbeRuntimeCacheKey(
+        dependencies.agentRuntimeCacheKey, probeContext.credentials, privateHomeRequester,
+    );
     const modelConfig = method === 'probeModels' ? getAgentModelConfig(agentId) : null;
     if (method === 'probeModels' && !isDynamicModelProbeEnabled({
         modelConfig,

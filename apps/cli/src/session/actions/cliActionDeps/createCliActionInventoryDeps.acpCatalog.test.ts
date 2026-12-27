@@ -1,4 +1,6 @@
+import { writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
+import { join } from 'node:path';
 import { once } from 'node:events';
 import axios from 'axios';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -61,6 +63,7 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   initialRecord?: AcpCatalogRecordV1;
   initialRowAbsent?: boolean;
   admitPurposes?: boolean; beforeRowRead?: () => Promise<void>;
+  accountToken?: string;
 }> = {}) {
   const requests: string[] = [];
   const writes: unknown[] = [];
@@ -68,9 +71,10 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   let revision = options.initialRowAbsent ? -1 : options.initialRevision ?? 4;
   let current = true;
   let purposeStatus: 'ready' | 'unavailable' | 'absent' = 'ready';
+  const credentials = { token: options.accountToken ?? 'requester-acp', encryption: null } as const;
   const server = createServer(async (request, response) => {
     requests.push(`${request.method} ${request.url}`);
-    expect(request.headers.authorization, request.url).toBe('Bearer requester-acp');
+    expect(request.headers.authorization, request.url).toBe(`Bearer ${credentials.token}`);
     response.setHeader('Content-Type', 'application/json');
     if (request.url === '/v1/account/encryption/currentness') {
       response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
@@ -110,7 +114,6 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing loopback address');
-  const credentials = { token: 'requester-acp', encryption: null } as const;
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 99,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'daemon-acp', encryption: null }) });
   const incumbent = getActiveAccountSettingsSnapshot();
@@ -456,6 +459,60 @@ describe('ACP Action inventory row authority', () => {
       expect(requests).toContain(`GET ${ACP_CATALOG_ROWS_ROUTE_V1}`);
       expect(requests.some(request => request.startsWith('POST'))).toBe(false);
       expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
+    });
+  });
+
+  it.each(['model list', 'Source Control summary'] as const)('scopes configured ACP models in the %s to the requesting Account', async surface => {
+    await withTempDir('happier-acp-account-models-', async dir => {
+      const modelFile = join(dir, 'model.txt');
+      const script = writeAcpTestAgentScript({ dir, fileName: 'account-models.mjs', source: `
+        import { readFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        const model = readFileSync(process.argv[2], 'utf8');
+        createInterface({ input: process.stdin }).on('line', line => {
+          const { id, method } = JSON.parse(line);
+          if (id === undefined) return;
+          const result = method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
+            : method === 'session/new' ? { sessionId: 'fixture', models: {
+                currentModelId: model, availableModels: [{ id: model, name: model }],
+              } } : {};
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+        });
+      ` });
+      const initialRecord = { v: 1, definitions: [{ ...record.definitions[0],
+        launch: { kind: 'command', command: process.execPath, args: [script, modelFile] },
+      }] } satisfies AcpCatalogRecordV1;
+      const summary = surface === 'Source Control summary';
+      const machineId = 'shared-machine';
+      const readModels = async (accountToken: string) => {
+        const { credentials, operationContext } = await createInventory('ready', {
+          initialRecord, accountToken, admitPurposes: summary,
+        });
+        if (summary) {
+          const snapshot = operationContext.readSnapshot();
+          if (!snapshot) throw new Error('Requester snapshot retired');
+          await operationContext.replaceAccountSettings({ ...snapshot, settingsVersion: snapshot.settingsVersion + 1, settings: accountSettingsParse({
+            backendEnabledByTargetKey: Object.fromEntries([...readCurrentContributionRegistry().agentDefinitionsById.values()]
+              .flatMap(entry => entry.identity ? listAgentExecutionTargetsV1(entry.identity).map(target => [buildBackendTargetKeyV2(target), false]) : [])),
+          }) });
+        }
+        const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
+          savedSecretOperationContext: operationContext, sessionId: 'requester-session', mode: 'plain', ctx: null,
+          machineActionDirectTargetTransport: { machineId, invoke: async () => { throw new Error('Unexpected Machine RPC'); } },
+        }));
+        return executor.execute('agents.models.list', summary
+          ? { purpose: 'scm_diff_summary', machineId } : { backendTargetKey: targetKey },
+        { surface: 'cli', authority: 'account_automation' });
+      };
+      const expectedModel = (model: string) => summary ? { ok: true, result: { scmDiffSummaryCatalog: {
+        profiles: expect.arrayContaining([expect.objectContaining({ modelSelector: { backendTargetKey: targetKey, modelId: model } })]),
+      } } } : { ok: true, result: { source: 'dynamic', items: [{ id: 'default', label: 'Default' }, { id: model, label: model }] } };
+
+      await writeFile(modelFile, 'first-account-model');
+      expect(await readModels('first-model-account')).toMatchObject(expectedModel('first-account-model'));
+      await writeFile(modelFile, 'second-account-model');
+      expect(await readModels('second-model-account')).toMatchObject(expectedModel('second-account-model'));
+      expect(await readModels('first-model-account')).toMatchObject(expectedModel('first-account-model'));
     });
   });
 

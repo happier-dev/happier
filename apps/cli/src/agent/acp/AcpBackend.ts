@@ -1242,7 +1242,7 @@ export class AcpBackend implements CatalogAcpBackend {
       })();
 
       try {
-        const stream = createWriteStream(join(baseDir, 'acp.stdout.dropped.jsonl'), { flags: 'a' });
+        const stream = createWriteStream(join(baseDir, 'acp.stdout.dropped.jsonl'), { flags: 'a', mode: 0o600 });
         let written = 0;
         stream.on('error', (error) => {
           logger.debug('[AcpBackend] Ignoring dropped-stdout capture stream error', error);
