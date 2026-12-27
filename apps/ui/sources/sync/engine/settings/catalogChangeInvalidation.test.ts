@@ -50,6 +50,13 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import type { InvalidateSync } from '@/utils/sessions/sync';
+import { accountSettingsScopeKeySuffix, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+
+/** A device asks earlier Settings for 0.2 tags once, outside the reads these cases count. */
+function settleReleasedTagImport(scope: AccountSettingsScope): void {
+    getPersistenceStorage().set(`session-organization:legacy-import:v1:${accountSettingsScopeKeySuffix(scope)}`, '1');
+}
 
 installDisconnectedServerSocketBoundary();
 beforeAll(loadSyncSingletonForTests);
@@ -226,6 +233,7 @@ describe('private catalog Account-change admission', () => {
         const home = await upsertAndActivateServer({ serverUrl: `https://${domain.toLowerCase()}-kind-wakes.example.test`, name: domain });
         const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
         await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
+        settleReleasedTagImport({ serverId: home.id, accountId });
         await restoreConnectionToActiveServer(credentials);
         await getSyncSingleton().awaitBootstrapForegroundAcquisition();
         const scope = { serverId: home.id, accountId };
@@ -325,6 +333,7 @@ describe('private catalog Account-change admission', () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://held-prompt-uses.example.test', name: 'held-prompt-uses' });
         const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
         await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
+        settleReleasedTagImport({ serverId: home.id, accountId });
         await restoreConnectionToActiveServer(credentials);
         await getSyncSingleton().awaitBootstrapForegroundAcquisition();
         const scope = { serverId: home.id, accountId };
@@ -428,6 +437,7 @@ describe('private catalog Account-change admission', () => {
             const home = await upsertAndActivateServer({ serverUrl: `https://${domain}-wakes.example.test`, name: domain });
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
             await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
+            settleReleasedTagImport({ serverId: home.id, accountId });
             await restoreConnectionToActiveServer(credentials);
             await getSyncSingleton().awaitBootstrapForegroundAcquisition();
             const sync = getSyncSingleton();

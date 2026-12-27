@@ -355,6 +355,56 @@ function runningAccountPass(params: HistoryNormalizationParams) {
         && sameHistoryNormalizationAccount(pass.params, params));
 }
 
+/**
+ * The newest earlier Settings that `matches`; `null` when there are none, which only holds once every version could be
+ * opened. Takes its turn among the passes above and shares their rows, so a device still loads each one once.
+ */
+export async function readNewestAccountSettingsHistory(params: Readonly<{
+    credentials: AuthCredentials; encryption: Encryption | null; settingsScope: AccountSettingsScope;
+    request: ServerFetch; signal?: AbortSignal; isCurrent(): boolean; matches(raw: Record<string, unknown>): boolean;
+}>): Promise<Record<string, unknown> | null> {
+    const account = { credentials: params.credentials, encryption: params.encryption, settingsScope: params.settingsScope,
+        destinationAuthority: { activeTransferredRoots: [] } };
+    const fetched: HistoryNormalizationPass['fetched'] = new Map();
+    for (let running = runningAccountPass(account); running; running = runningAccountPass(account)) {
+        await running.result.catch(() => undefined);
+        running.fetched.forEach((response, path) => fetched.set(path, response));
+    }
+    if (!params.isCurrent()) throwStaleRestoreScope();
+    const read = async () => {
+        const response = await params.request('/v2/account/settings/history');
+        if (!response.ok) throw new AccountSettingsHistoryRestoreUnavailableError(response.status, 'Settings history unavailable');
+        const versions = AccountSettingsV2HistoryListResponseSchema.parse(await response.json()).snapshots.map(row => row.version).sort((a, b) => b - a);
+        const recorded = await Promise.all(versions.map(async version => {
+            const path = `/v2/account/settings/history/${version}`;
+            const handed = fetched.get(path);
+            if (handed) return AccountSettingsV2HistoryDetailResponseSchema.parse(handed.data);
+            const data = await fetchHistorySnapshot(params.request, version, params.isCurrent);
+            fetched.set(path, { status: 200, data });
+            return data;
+        }));
+        const reader = createAccountSettingsStoredContentReader(params.encryption, params.signal);
+        try {
+            let unopened = false;
+            for (const { content } of recorded) {
+                if (!content) continue;
+                const opened = await reader.open({ content }).catch(() => null);
+                if (!opened) unopened = true;
+                else if (params.matches(opened.raw)) return opened.raw;
+            }
+            if (unopened) throw new AccountSettingsHistoryRestoreUnavailableError(0, 'Earlier Settings could not be opened');
+            return null;
+        } finally { reader.dispose(); }
+    };
+    const result = read();
+    // Started before every trigger: a pass waits for these rows, but is never served by this read.
+    const turn: HistoryNormalizationPass = { params: account, isCurrent: params.isCurrent, latestTrigger: 0, startedAt: 0,
+        roots: new Set(), fetched, result: result.then(() => ({ status: 'complete' as const })) };
+    turn.result.catch(() => undefined);
+    historyNormalizationPasses.add(turn);
+    try { return await result; } finally { historyNormalizationPasses.delete(turn); }
+}
+
 // A history row is immutable except for normalize/purge, which only remove transferred content,
 // so "read and found clean under these verdict inputs" stays true for that version on later app
 // starts. Device-local reuse of that verdict spares re-reading every retained row per launch; new

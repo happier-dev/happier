@@ -477,6 +477,50 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
         }
     }, timeout);
 
+    it('brings the Session tags 0.2 failed to bring and then dropped at a later change of Settings', async () => {
+        const [failed, done] = [await createAccount(mode), await createAccount(mode)];
+        const readTags = async (account: TestAccount) => ({
+            tags: (await db.sessionOrganizationTag.findMany({ where: { accountId: account.id }, select: { id: true } })).map(({ id }) => id).sort(),
+            assigned: await db.sessionTagAssignment.count({ where: { accountId: account.id } }), pins: await db.sessionPin.count({ where: { accountId: account.id } }),
+        });
+        for (const account of [failed, done]) {
+            const session = await db.session.create({ data: { accountId: account.id, tag: `${account.id}-a`, metadata: mode === 'plain' ? '{}' : 'sealed', encryptionMode: mode } });
+            // Every save of 0.2 took the old choices out of Settings, whether or not the Home had them by then.
+            await writeVersions(account, [{ sessionTagsV1: { [session.id]: ['urgent', `Only ${account.id}`] }, pinnedSessionKeysV1: [session.id] }, { analyticsOptOut: true }]);
+            if (account === done) await db.sessionOrganizationTag.create({ data: { id: `Only ${account.id}`, accountId: account.id, tagKey: `Only ${account.id}`, tagHash: 'released' } });
+            const before = await readTags(account);
+            if (account === failed && mode === 'e2ee') {
+                // Settings this App can't open yet say nothing about tags: the device asks again at its next start.
+                const [earlier] = await db.accountSettingsSnapshot.findMany({ where: { accountId: account.id } });
+                const where = { id: earlier!.id };
+                const other = await createAccount(mode);
+                await writeVersions(other, [{ sessionTagsV1: {} }, {}]);
+                const [unopened] = await db.accountSettingsSnapshot.findMany({ where: { accountId: other.id } });
+                await db.accountSettingsSnapshot.update({ where, data: { settingsDbValue: unopened!.settingsDbValue } });
+                await openApp(account);
+                await nextSync();
+                expect(await readTags(account)).toEqual(before);
+                await closeApp();
+                await db.accountSettingsSnapshot.update({ where, data: { settingsDbValue: earlier!.settingsDbValue } });
+            }
+            let saves = 0;
+            intercept = async (path, _init, forward) => { if (path === '/v2/session-organization/import') saves += 1; return await forward(); };
+            await openApp(account);
+            await nextSync();
+            if (account === failed) {
+                await vi.waitFor(async () => expect(await readTags(account)).toMatchObject({ tags: [expect.any(String), expect.any(String)], assigned: 2, pins: 1 }), { timeout: 30_000 });
+            } else {
+                // Its tag is there, so 0.2 had brought them; what the person changed since then stays.
+                expect(await readTags(account)).toEqual(before);
+            }
+            const settled = saves;
+            await nextSync();
+            expect(saves).toBe(settled);
+            intercept = null;
+            await closeApp();
+        }
+    }, timeout);
+
     it('applies the settings of the Home while the conversion still runs', async () => {
         const account = await createAccount(mode);
         await writeVersions(account, releasedVersions(account));

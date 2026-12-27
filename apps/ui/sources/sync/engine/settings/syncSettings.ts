@@ -771,11 +771,23 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         }
 
         try {
-            const initialPlan = buildLegacySessionOrganizationImportPlan({
-                serverId: settingsScope.serverId,
-                rawSettings,
-            });
-            if (!initialPlan.hasLegacyOrganizationSettings) return false;
+            const { serverId } = settingsScope;
+            let legacySettings = rawSettings;
+            let initialPlan = buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: legacySettings });
+            const fromHistory = !initialPlan.hasLegacyOrganizationSettings;
+            if (fromHistory) {
+                const opening = params.upgradeReleasedSettings;
+                if (opening?.state !== 'ready' || opening.earlierTagsAsked) return false;
+                opening.earlierTagsAsked = true;
+                // 0.2 took these choices out of Settings at every save, also when the Home had refused them. The person's
+                // earlier Settings still hold them. The answer is kept on this device like a finished import.
+                const { readNewestAccountSettingsHistory } = await import('./accountSettingsHistoryRestore');
+                const earlier = await readNewestAccountSettingsHistory({ credentials, encryption, settingsScope, signal: params.signal, isCurrent: isSettingsScopeActive,
+                    request: (path, init) => request(path, { ...init, headers: { ...init?.headers, Authorization: `Bearer ${credentials.token}` } }),
+                    matches: raw => buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: migrateRawServerIdentityKeys(raw).raw }).request.tags.length > 0 });
+                legacySettings = (earlier && migrateRawServerIdentityKeys(earlier).raw) ?? {};
+                initialPlan = buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: legacySettings });
+            }
             if (!initialPlan.hasImportableLegacyOrganization) {
                 markLegacySessionOrganizationImportComplete(settingsScope);
                 legacySessionOrganizationImportCompletedThisRun = true;
@@ -803,8 +815,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             if (existingSnapshot.tags.some(tag => tag.displayState.status === 'locked' && tag.displayState.reason === 'account_key_unavailable')) {
                 throw new Error('Session tag names are not open yet');
             }
-            const plan = buildLegacySessionOrganizationImportPlan({ serverId: settingsScope.serverId, rawSettings, existingSnapshot });
-            if (plan.hasImportableLegacyOrganization) {
+            const plan = buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: legacySettings, existingSnapshot });
+            // Everything is brought in one step. Earlier Settings whose tags are on the Home, even one of them, were brought.
+            const alreadyBrought = fromHistory && plan.request.tags.length < initialPlan.request.tags.length;
+            if (plan.hasImportableLegacyOrganization && !alreadyBrought) {
                 if (openingScope) await refreshWriteMaterial();
                 await importLegacySessionOrganizationOp({
                     credentials,
@@ -1268,9 +1282,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         remoteAlertPolicyWriteSupported: fetched.remoteAlertPolicyWriteSupported,
         remainingPendingSettings: pendingLatest,
     });
-    await maybeImportLegacySessionOrganization(decryptedSettings);
     // A write already converted, before it was sent.
     if (prefetchedFinalBaseline) await upgradeSettingsBaseline(prefetchedFinalBaseline);
+    await maybeImportLegacySessionOrganization(decryptedSettings);
 
     dbgSettings('syncSettings: GET applied', {
         endpoint: settingsEndpointUrl,
