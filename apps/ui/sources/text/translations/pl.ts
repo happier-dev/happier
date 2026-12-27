@@ -9884,6 +9884,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         accountReached: ({ account }: { account: string }) => `Konto ${account} osiągnęło limit użycia`,
         accountRateLimited: ({ account }: { account: string }) => `Dostawca ogranicza liczbę żądań dla konta ${account}`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier automatycznie ponowi próbę o ${time}${duration ? ` (${duration})` : ''}.`,
+        retryManually: 'Wyślij wiadomość lub naciśnij Wznów, aby spróbować ponownie.',
         resetAt: ({ time }: { time: string }) => `Zresetowano o ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 reset użycia" : `${count} resetów użycia`;

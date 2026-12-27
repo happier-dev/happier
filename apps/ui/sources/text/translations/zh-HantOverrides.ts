@@ -8454,6 +8454,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               accountReached: ({ account }: { account: string }) => `${account} 已達到使用上限`,
               accountRateLimited: ({ account }: { account: string }) => `提供者正在限制 ${account} 的請求頻率`,
               retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier 將於 ${time}${duration ? ` (${duration})` : ''} 自動重試。`,
+              retryManually: '傳送一則訊息或按「繼續」再試一次。',
               resetAt: ({ time }: { time: string }) => `已於 ${time} 重設`,
               resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
                 const label = `${count} 個使用重設`;

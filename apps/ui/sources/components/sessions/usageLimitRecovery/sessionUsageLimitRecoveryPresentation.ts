@@ -25,6 +25,8 @@ import { hasSessionUsageLimitResetElapsed, isSessionProviderCapacityFailure, isS
 import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { t } from '@/text';
 
+import { formatExhaustedAccountPoolWait } from './formatExhaustedAccountPoolWait';
+
 export const SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY = 'usage-limit-recovery';
 
 /** The owner reads the whole recovery; everybody else the wait the Session shares with them. */
@@ -106,6 +108,7 @@ export type SessionUsageLimitRecoveryTranslationKey =
     | 'session.usageLimitRecovery.stopRetrying'
     | 'session.usageLimitRecovery.banner.title'
     | 'session.usageLimitRecovery.banner.body'
+    | 'connectedServices.diagnostics.status.recovery_retry_scheduled'
     | 'session.usageLimitRecovery.banner.waitingTitle'
     | 'session.usageLimitRecovery.banner.waitingBody'
     | 'session.usageLimitRecovery.banner.readyTitle'
@@ -452,6 +455,15 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         );
     const checking = !ready && params.operationStatus === 'checking';
     const waiting = checking || (!ready && (params.operationStatus === 'waiting' || isActiveRecoveryStatus(params.recoveryState?.status)));
+    const exhaustedPoolWait = waiting && !checking && !creditExhausted
+        && params.recoveryState?.selectedAuth?.kind === 'group'
+        && params.recoveryState.lastProbeError === 'no_eligible_member'
+        ? params.recoveryState : null;
+    const poolWaitTitle = exhaustedPoolWait
+        ? params.translate(exhaustedPoolWait.nextCheckAtMs === null
+            ? 'session.usageLimitRecovery.banner.title'
+            : 'connectedServices.diagnostics.status.recovery_retry_scheduled')
+        : null;
     const checkNowSupported = !creditExhausted && params.checkNowSupported === true;
     const recoveryCreditSummary = creditExhausted ? null : summarizeConnectedServiceQuotaRecoveryCredits(
         params.recoveryCredits ?? params.recoveryState?.recoveryCredits ?? null,
@@ -477,6 +489,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const title = poolRecovery ? params.translate(poolRecovery.titleKey) : lifted
         ? params.translate('session.usageLimitRecovery.banner.readyTitle')
         : creditExhausted ? params.translate('session.runtimeFailure.providerCreditExhausted')
+        : poolWaitTitle ? poolWaitTitle
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingTitle')
         : params.translate('session.usageLimitRecovery.banner.title');
@@ -484,6 +497,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         ? params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.readyBody'
             : 'session.usageLimitRecovery.banner.ownerReadyBody')
         : creditExhausted ? params.translate('session.runtimeFailure.providerCreditRecovery')
+        : exhaustedPoolWait ? formatExhaustedAccountPoolWait(exhaustedPoolWait.nextCheckAtMs, params.nowMs ?? Date.now())
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
         : resetsNever ? params.translate('settingsProvidersCollection.usage.keyCapRecovery')
@@ -512,7 +526,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         ? params.translate('session.usageLimitRecovery.status.checking')
         : creditExhausted ? params.translate('session.runtimeFailure.providerCreditExhausted')
         : waiting
-        ? params.translate(resolveWaitingStatusLabelKey(params.recoveryState, resetAtMs))
+        ? poolWaitTitle ?? params.translate(resolveWaitingStatusLabelKey(params.recoveryState, resetAtMs))
         : temporaryThrottle
         ? params.translate('session.usageLimitRecovery.status.temporaryThrottle')
         : params.translate('session.usageLimitRecovery.status.ready');
@@ -530,8 +544,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             actionTestID: actionTestIdForMode(mode),
             title,
             body: bodyWithRecoveryCreditSummary,
-            // A pool says each provider's own time in its rows, and a limit that has lifted has nothing left to wait for.
-            ...(resetsNever || (resetAtMs === null && (poolRecovery || lifted)) ? {} : { resetAtMs }),
+            // An exhausted pool shows its next check separately from the account's own reset.
+            ...(resetsNever || (resetAtMs === null && (poolRecovery || exhaustedPoolWait || lifted)) ? {} : { resetAtMs }),
             ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
             ...(mayAct ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             secondaryActions: [

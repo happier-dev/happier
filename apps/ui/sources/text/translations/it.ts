@@ -10278,6 +10278,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         accountReached: ({ account }: { account: string }) => `${account} ha raggiunto il limite di utilizzo`,
         accountRateLimited: ({ account }: { account: string }) => `Il fornitore sta limitando le richieste per ${account}`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier riproverà automaticamente alle ${time}${duration ? ` (${duration})` : ''}.`,
+        retryManually: 'Invia un messaggio o premi Riprendi per riprovare.',
         resetAt: ({ time }: { time: string }) => `Reimpostato alle ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 ripristino di utilizzo" : `${count} ripristini di utilizzo`;

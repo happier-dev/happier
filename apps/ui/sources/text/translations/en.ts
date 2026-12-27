@@ -10686,6 +10686,7 @@ const enSession = {
       accountReached: ({ account }: { account: string }) => `${account} reached its usage limit`,
       accountRateLimited: ({ account }: { account: string }) => `The provider is limiting requests for ${account}`,
       retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier will retry automatically at ${time}${duration ? ` (${duration})` : ''}.`,
+      retryManually: 'Send a message or press Resume to try again.',
       resetAt: ({ time }: { time: string }) => `Reset at ${time}`,
       resetCreditSummary: ({
         count,

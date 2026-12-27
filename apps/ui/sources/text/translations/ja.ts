@@ -10356,6 +10356,7 @@ localTailscale: {
         accountReached: ({ account }: { account: string }) => `${account} は使用上限に達しました`,
         accountRateLimited: ({ account }: { account: string }) => `プロバイダーが ${account} のリクエストを制限しています`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier は ${time}${duration ? ` (${duration})` : ''} に自動で再試行します。`,
+        retryManually: 'もう一度試すには、メッセージを送信するか「再開」を押してください。',
         resetAt: ({ time }: { time: string }) => `リセット時刻: ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "使用リセット 1 件" : `使用リセット ${count} 件`;

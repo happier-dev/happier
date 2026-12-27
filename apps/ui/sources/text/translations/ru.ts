@@ -10586,6 +10586,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         accountReached: ({ account }: { account: string }) => `Аккаунт ${account} достиг лимита использования`,
         accountRateLimited: ({ account }: { account: string }) => `Поставщик ограничивает частоту запросов для аккаунта ${account}`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier автоматически повторит попытку в ${time}${duration ? ` (${duration})` : ''}.`,
+        retryManually: 'Отправьте сообщение или нажмите «Возобновить», чтобы повторить попытку.',
         resetAt: ({ time }: { time: string }) => `Сброс в ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 сброс использования" : `${count} сбросов использования`;

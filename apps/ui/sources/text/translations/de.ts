@@ -10081,6 +10081,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 accountReached: ({ account }: { account: string }) => `${account} hat das Nutzungslimit erreicht`,
                 accountRateLimited: ({ account }: { account: string }) => `Der Anbieter begrenzt die Anfragen für ${account}`,
                 retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier versucht es um ${time}${duration ? ` (${duration})` : ''} automatisch erneut.`,
+                retryManually: 'Sende eine Nachricht oder wähle Fortsetzen, um es erneut zu versuchen.',
                 resetAt: ({ time }: { time: string }) => `Zurückgesetzt um ${time}`,
                 resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
                     const label = count === 1 ? '1 Nutzungs-Reset' : `${count} Nutzungs-Resets`;

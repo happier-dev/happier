@@ -1,6 +1,7 @@
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
@@ -72,6 +73,44 @@ const temporaryThrottleIssue = {
 } as const;
 
 describe('sessionUsageLimitRecoveryPresentation', () => {
+    it.each([
+        { name: 'requires a person to retry', nextCheckAtMs: null },
+        { name: 'has a scheduled retry', nextCheckAtMs: usageLimitIssue.occurredAt + 60_000 },
+    ])('explains an exhausted account pool that $name', ({ nextCheckAtMs }) => {
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            ...switchAccountUsageLimitIssue,
+            usageLimit: { ...switchAccountUsageLimit, resetAtMs: null },
+        });
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({
+            sessionUsageLimitRecoveryV1: {
+                v: 1, status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+                armedAtMs: issue.occurredAt, runtimeAuthRecoveryAttemptId: 'pool-wait',
+                resetAtMs: null, nextCheckAtMs, attemptCount: 1, maxAttempts: 3,
+                lastProbeError: 'no_eligible_member',
+                selectedAuth: { kind: 'group', serviceId: 'openai-codex', groupId: 'team', profileId: 'primary' },
+            },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState,
+            settings: { v: 1, mode: 'ask' }, nowMs: issue.occurredAt, translate: t,
+        });
+
+        expect(presentation).toMatchObject({ waiting: true, banner: { mode: 'cancel' } });
+        expect(presentation?.banner.body).toContain(t('multiProviderPools.exhausted'));
+        expect(presentation?.banner).not.toHaveProperty('resetAtMs');
+        if (nextCheckAtMs === null) {
+            expect(presentation?.banner.title).toBe(t('session.usageLimitRecovery.banner.title'));
+            expect(presentation?.statusBadge.label).not.toContain('Automatic retry scheduled');
+            expect(presentation?.banner.body).toContain('Send a message or press Resume to try again.');
+            expect(presentation?.banner.body).not.toContain('Happier will check again');
+        } else {
+            expect(presentation?.statusBadge.label).toBe(t('connectedServices.diagnostics.status.recovery_retry_scheduled'));
+            expect(presentation?.banner.body).toContain(t('session.usageLimitRecovery.banner.retryAt', {
+                time: formatMoment(nextCheckAtMs, issue.occurredAt),
+            }));
+        }
+    });
+
     it('identifies a blocked target that never reached account selection', () => {
         const recovery = { v: 1 as const, poolId: 'work', legs: [],
             targetLegIndex: 2, targetServiceId: 'test.provider/blocked-provider' };

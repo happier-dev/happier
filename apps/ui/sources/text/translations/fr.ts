@@ -9890,6 +9890,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         accountReached: ({ account }: { account: string }) => `${account} a atteint sa limite d’utilisation`,
         accountRateLimited: ({ account }: { account: string }) => `Le fournisseur limite les requêtes pour ${account}`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier réessaiera automatiquement à ${time}${duration ? ` (${duration})` : ''}.`,
+        retryManually: 'Envoie un message ou appuie sur Reprendre pour réessayer.',
         resetAt: ({ time }: { time: string }) => `Réinitialisé à ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 réinitialisation d’usage" : `${count} réinitialisations d’usage`;

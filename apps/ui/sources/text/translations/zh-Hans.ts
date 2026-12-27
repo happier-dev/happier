@@ -9737,6 +9737,7 @@ export const zhHans: TranslationStructure = {
         accountReached: ({ account }: { account: string }) => `${account} 已达到使用上限`,
         accountRateLimited: ({ account }: { account: string }) => `提供方正在限制 ${account} 的请求频率`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier 将于 ${time}${duration ? ` (${duration})` : ''} 自动重试。`,
+        retryManually: '发送一条消息或点击“继续”以重试。',
         resetAt: ({ time }: { time: string }) => `已于 ${time} 重置`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = `${count} 个使用重置`;

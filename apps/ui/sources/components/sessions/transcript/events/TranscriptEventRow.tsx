@@ -37,6 +37,7 @@ import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
 import { t } from '@/text';
+import { formatExhaustedAccountPoolWait } from '@/components/sessions/usageLimitRecovery/formatExhaustedAccountPoolWait';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { TranscriptEventEmphasis } from './transcriptEventEmphasis';
@@ -365,6 +366,10 @@ function isObservedOnlyConnectedServiceSwitchAttempt(
 }
 
 function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>): string {
+    if (event.status === 'retry_scheduled' && event.groupId && event.reason === 'no_eligible_member'
+        && event.diagnostic?.diagnostics?.runtimeFailureKind === 'usage_limit') {
+        return formatExhaustedAccountPoolWait(event.nextRetryAtMs ?? null, Date.now());
+    }
     if (event.status === 'cancelled') {
         if (event.reason === 'access_only_expired') return t('message.connectedServiceRuntimeAuthRecoveryLentSignInExpired');
         if (event.reason === 'provider_access_withdrawn') return t('message.connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn');
@@ -728,7 +733,10 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     } else if (props.event.type === 'agent-quota-wait') {
         testID = 'transcript-event-agent-quota-wait';
         iconName = 'clock';
-        text = t('message.agentQuotaWait', { time: formatQuotaResetTime(props.event.resetAtMs) });
+        const wait = t('message.agentQuotaWait', { time: formatQuotaResetTime(props.event.resetAtMs) });
+        text = props.event.reason === 'connected_service_group_quota_exhausted'
+            ? `${t('multiProviderPools.exhausted')}\n${wait}`
+            : wait;
     } else if (props.event.type === 'agent-quota-recovered') {
         testID = 'transcript-event-agent-quota-recovered';
         iconName = 'check-circle';

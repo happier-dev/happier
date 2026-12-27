@@ -9365,6 +9365,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 accountReached: ({ account }: { account: string }) => `${account} ha arribat al límit d’ús`,
                 accountRateLimited: ({ account }: { account: string }) => `El proveïdor està limitant les peticions del compte ${account}`,
                 retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier ho tornarà a provar automàticament a les ${time}${duration ? ` (${duration})` : ''}.`,
+                retryManually: 'Envia un missatge o prem Reprèn per tornar-ho a provar.',
                 resetAt: ({ time }: { time: string }) => `S’ha restablert a les ${time}`,
                 resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
                     const label = count === 1 ? '1 restabliment d’ús' : `${count} restabliments d’ús`;

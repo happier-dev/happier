@@ -10047,6 +10047,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         accountReached: ({ account }: { account: string }) => `${account} alcanzó su límite de uso`,
         accountRateLimited: ({ account }: { account: string }) => `El proveedor está limitando las solicitudes de ${account}`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `Happier lo reintentará automáticamente a las ${time}${duration ? ` (${duration})` : ''}.`,
+        retryManually: 'Envía un mensaje o pulsa Reanudar para volver a intentarlo.',
         resetAt: ({ time }: { time: string }) => `Restablecido a las ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 restablecimiento de uso" : `${count} restablecimientos de uso`;

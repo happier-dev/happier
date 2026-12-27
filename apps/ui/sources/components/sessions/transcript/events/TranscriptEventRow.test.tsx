@@ -7,6 +7,7 @@ import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/session
 import { renderScreen } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { normalizeRawMessage, RawRecordSchema, type AgentEvent } from "@happier-dev/session-core/raw";
 
 import { TranscriptEventRow, TranscriptFollowSourceAction, TranscriptFollowSourceNotice } from './TranscriptEventRow';
@@ -701,12 +702,16 @@ describe('TranscriptEventRow', () => {
                     profileId: 'work',
                     groupId: 'codex-main',
                     resetAtMs: 1_000,
-                    reason: 'usage_limit',
+                    reason: 'connected_service_group_quota_exhausted',
                 }}
             />,
         );
 
         expect(waiting.findByProps({ testID: 'transcript-event-agent-quota-wait' })).toBeTruthy();
+        expect(waiting.getTextContent()).toContain(t('multiProviderPools.exhausted'));
+        expect(waiting.getTextContent()).toContain(t('message.agentQuotaWait', {
+            time: new Date(1_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        }));
 
         const recovered = await renderScreen(
             <TranscriptEventRow
@@ -892,6 +897,37 @@ describe('TranscriptEventRow', () => {
         expect(screen.findByProps({ testID: 'transcript-event-connected-service-account-switch-attempt' })).toBeTruthy();
         expect(screen.findByType('Icon').props.name).toBe('info');
         expect(serialized).toContain(t('connectedServices.authSwitch.status.appliesOnNextResume'));
+    });
+
+    it.each([
+        { name: 'requires a person to retry', nextRetryAtMs: null },
+        { name: 'has a scheduled retry', nextRetryAtMs: Date.UTC(2026, 11, 28, 9, 30) },
+    ])('explains a transcript account pool wait that $name', async ({ nextRetryAtMs }) => {
+        const raw = RawRecordSchema.parse({ role: 'agent', content: { type: 'event', id: 'pool-wait', data: {
+            type: 'connected-service-runtime-auth-recovery', status: 'retry_scheduled',
+            serviceId: 'openai-codex', profileId: 'primary', groupId: 'team',
+            attempt: 1, terminal: false, reason: 'no_eligible_member', nextRetryAtMs,
+            diagnostic: {
+                code: 'recovery_retry_scheduled', failurePhase: 'runtime_auth_recovery',
+                source: 'runtime_auth_recovery', serviceId: 'openai-codex', retryable: true,
+                diagnostics: { runtimeFailureKind: 'usage_limit', reason: 'no_eligible_member' },
+                suggestedActions: ['retry'],
+            },
+        } } });
+        const normalized = normalizeRawMessage('pool-wait', null, 200, raw);
+        if (normalized?.role !== 'event') throw new Error('Expected the account pool wait event');
+        const screen = await renderScreen(<TranscriptEventRow event={normalized.content} />);
+
+        const text = screen.getTextContent();
+        expect(text).toContain(t('multiProviderPools.exhausted'));
+        if (nextRetryAtMs === null) {
+            expect(text).toContain('Send a message or press Resume to try again.');
+            expect(text).not.toContain(t('connectedServices.diagnostics.status.recovery_retry_scheduled'));
+        } else {
+            expect(text).toContain(t('session.usageLimitRecovery.banner.retryAt', {
+                time: formatMoment(nextRetryAtMs, Date.now()),
+            }));
+        }
     });
 
     it('renders typed runtime-auth recovery transcript events', async () => {

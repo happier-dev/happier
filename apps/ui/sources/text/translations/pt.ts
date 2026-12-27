@@ -10146,6 +10146,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         accountReached: ({ account }: { account: string }) => `${account} atingiu o limite de uso`,
         accountRateLimited: ({ account }: { account: string }) => `O provedor está limitando as solicitações de ${account}`,
         retryAt: ({ time, duration }: { time: string; duration?: string }) => `O Happier tentará novamente de forma automática às ${time}${duration ? ` (${duration})` : ''}.`,
+        retryManually: 'Envie uma mensagem ou pressione Retomar para tentar novamente.',
         resetAt: ({ time }: { time: string }) => `Redefinido às ${time}`,
         resetCreditSummary: ({ count, expiresAt }: { count: number; expiresAt: string | null }) => {
           const label = count === 1 ? "1 reinício de uso" : `${count} reinícios de uso`;
