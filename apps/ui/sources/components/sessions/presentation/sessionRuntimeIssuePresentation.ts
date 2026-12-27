@@ -664,7 +664,7 @@ const MODEL_TRANSITION_FAILURE_WITHOUT_RESTART = {
 
 /** The model failures whose own words ask for a restart. */
 const MODEL_TRANSITIONS_SETTLED_BY_RESTART: ReadonlySet<SessionModelTransitionFailureStatusV1> =
-    new Set(['restart_required', 'apply_failed', 'reconciliation_required']);
+    new Set(['restart_required', 'reconciliation_required']);
 
 /** The Agent refuses this change again after a restart, so its cause names the way on instead. */
 export function presentModelChangeRefusedByAgent(
@@ -672,6 +672,9 @@ export function presentModelChangeRefusedByAgent(
     failureCause: SessionRuntimeIssueV1['failureCause'],
 ): string | null {
     const code = failureCause?.code;
+    if (status === 'apply_failed' && (code === 'provider_model_not_found' || failureCause?.failureReason === 'model_selection_invalid')) {
+        return t('session.startFailure.modelUnavailable');
+    }
     return (status === 'apply_failed' && code === 'agent_own_model_unavailable')
         || (status === 'unsupported' && code === 'agent_conversation_stays_with_provider')
         ? t(`session.startFailure.cause.${code}`) : null;

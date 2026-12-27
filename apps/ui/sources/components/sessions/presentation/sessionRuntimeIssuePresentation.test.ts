@@ -457,6 +457,25 @@ describe('closed startup-failure recovery copy', () => {
             expect(presentSessionStartupFailureCause(causeCode), language).toBe(cause);
         }
     });
+    it('names an unavailable model on the failed turn and offers model selection for queued input', () => {
+        const refused = issue({
+            code: formatSessionModelTransitionFailureCode('apply_failed'),
+            source: 'agent_session_error',
+            failureCause: { phase: 'turn_start', failureReason: 'model_selection_invalid', code: 'provider_model_not_found' },
+        });
+        expect(presentSessionRuntimeIssue(refused).message).toContain(t('session.startFailure.modelUnavailable'));
+        expect(presentSessionActivationFailure(undefined, refused)).toEqual({
+            message: t('session.startFailure.modelUnavailable'), recovery: 'choose_model',
+        });
+    });
+
+    it('does not offer a restart for an unexplained model change failure', () => {
+        const refused = issue({ code: formatSessionModelTransitionFailureCode('apply_failed') });
+        const activation = presentSessionActivationFailure(undefined, refused);
+        expect(activation.recovery).toBeNull();
+        expect(presentSessionRuntimeIssue(refused).message).not.toMatch(/restart/i);
+    });
+
     it('keeps the reason of a refused switch beside the way on when the Team model cannot come back', async () => {
         const code = formatSessionModelTransitionFailureCode('team_account_not_restored');
         for (const language of SUPPORTED_LANGUAGE_CODES) {

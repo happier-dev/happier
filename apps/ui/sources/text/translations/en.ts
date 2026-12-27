@@ -10787,7 +10787,7 @@ const enSession = {
       restart_required: "This model change needs the session to restart. Restart it to use the new model.",
       unsupported: "This agent can’t change models during a session. Start a new session with that model.",
       superseded: "A newer model choice replaced this one.",
-      apply_failed: "The agent couldn’t switch to the new model. Restart the session to switch.",
+      apply_failed: "The agent couldn’t switch to the new model.",
       team_account_not_restored: "This session can’t go back to its Team model. Choose another model, or start a new session with the Team model.",
       publication_failed_rolled_back: "The model change couldn’t be saved, so the previous model is still in use. Choose the model again.",
       reconciliation_required: "Happier couldn’t confirm which model this session is using. Restart the session to settle it.",
