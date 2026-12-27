@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit';
+import { HappyError } from '@/utils/errors/errors';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -102,14 +103,34 @@ describe('SessionActionConfirmationPromptCard', () => {
         );
 
         expect(screen.findByTestId('action-confirmation-prompt-card')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('session.title.set');
-        expect(screen.getTextContent()).toContain('actionConfirmations.homeTarget');
+        expect(screen.getTextContent()).not.toContain('session.title.set');
+        expect(screen.getTextContent()).not.toContain('actionConfirmations.homeTarget');
+        expect(screen.getTextContent()).not.toContain('actionConfirmations.sessionTarget');
         expect(screen.getTextContent()).toContain('Rename this session');
         expect(screen.getTextContent()).toContain('actionConfirmations.oneShotConsequence');
         expect(screen.getTextContent()).not.toContain('must-not-render');
         expect(screen.findByTestId('action-confirmation-approve')).toBeTruthy();
         expect(screen.findByTestId('action-confirmation-reject')).toBeTruthy();
         expect(screen.findByTestId('permission-allow-session')).toBeNull();
+    });
+
+    it('presents the typed access refusal for a one-shot approval', async () => {
+        const { SessionActionConfirmationPromptCard } = await import('./SessionActionConfirmationPromptCard');
+        sessionAllowSpy.mockRejectedValueOnce(new HappyError('access_denied', false, { code: 'access_denied' }));
+        const screen = await renderScreen(
+            <SessionActionConfirmationPromptCard
+                request={actionRequest()}
+                sessionId="session-1"
+                serverId="home-1"
+                canApprovePermissions={true}
+            />,
+        );
+
+        await screen.pressByTestIdAsync('action-confirmation-approve');
+
+        expect(modalAlertSpy).toHaveBeenCalledWith(
+            'approvals.couldntRun', 'approvals.accessChanged', expect.any(Array),
+        );
     });
 
     it('routes one-shot approve and reject decisions through the exact Session/Home request', async () => {

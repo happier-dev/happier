@@ -7,7 +7,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ApprovalDecisionFooter } from '@/components/tools/shell/approvals/ApprovalDecisionFooter';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Text } from '@/components/ui/text/Text';
-import { Modal } from '@/modal';
+import { alertApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -17,10 +17,8 @@ import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissio
 import { isSessionActionConfirmationRequest } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
 type ActionConfirmationPresentation = Readonly<{
-    actionId: string;
     actionTitle: string;
     previewSummary: string | null;
-    targetSessionId: string;
     turnId: string;
     isCurrentTarget: boolean;
 }>;
@@ -51,10 +49,8 @@ function buildPresentation(
     const actionTitle = parsedActionId.success ? resolveActionTitle(parsedActionId.data, getActionSpec(parsedActionId.data)) : actionId;
 
     return {
-        actionId,
         actionTitle,
         previewSummary: readPreviewSummary(args.preview),
-        targetSessionId,
         turnId,
         isCurrentTarget:
             targetSessionId === currentSessionId
@@ -96,8 +92,8 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
                 await actions.respondToPermission({ id: props.request.id, approved: false, decision: 'denied', turnId });
             }
             markTranscriptPromptAnswered(source, props.request.id);
-        } catch {
-            Modal.alert(t('common.error'), t('approvals.decisionError'));
+        } catch (error) {
+            alertApprovalFailure(error);
         } finally {
             decisionInFlightRef.current = false;
             setIsDeciding(false);
@@ -129,12 +125,7 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         >
             <View style={styles.details}>
                 {presentation ? (
-                    <>
-                        <Text style={styles.identifier}>{presentation.actionId}</Text>
-                        {props.serverId ? <Text style={styles.target}>{t('actionConfirmations.homeTarget', { serverId: props.serverId })}</Text> : null}
-                        <Text style={styles.target}>{t('actionConfirmations.sessionTarget', { sessionId: presentation.targetSessionId })}</Text>
-                        {presentation.previewSummary ? <Text style={styles.preview}>{presentation.previewSummary}</Text> : null}
-                    </>
+                    presentation.previewSummary ? <Text style={styles.preview}>{presentation.previewSummary}</Text> : null
                 ) : (
                     <Text style={styles.preview}>{t('approvals.unsafeDetailsBody')}</Text>
                 )}
@@ -147,14 +138,6 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
 const styles = StyleSheet.create((theme) => ({
     details: {
         gap: theme.space.s4,
-    },
-    identifier: {
-        fontSize: 12,
-        color: theme.colors.text.primary,
-    },
-    target: {
-        fontSize: 12,
-        color: theme.colors.text.secondary,
     },
     preview: {
         fontSize: 12,
