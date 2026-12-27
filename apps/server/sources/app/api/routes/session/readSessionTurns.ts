@@ -3,7 +3,7 @@ import type { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessi
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { readSessionTranscriptRowsInTx, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
-import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, resolveSessionTranscriptNonOwnerRecencyMs, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, isSessionTurnVisibleWithinPublication, resolveSessionTranscriptNonOwnerRecencyMs, resolveSessionTurnPublicationCeiling, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { parseStoredSessionTurns, readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
@@ -101,17 +101,20 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
                 }));
             }
         }
-        else if (isSessionTranscriptShareable(input.access.rows!.get(allowedIds[0])!)) {
+        else {
+            const ceiling = resolveSessionTurnPublicationCeiling(input.access.rows!.get(allowedIds[0])!);
             // Select visible committed rows before limiting. A published
             // snapshot may have private rows beyond its publication frontier.
             let cursor: { sessionId: string; turnId: string } | undefined;
-            while (turns.length < input.recentCommittedTurns) {
-                const page = await readTurns(input.recentCommittedTurns - turns.length, cursor);
-                if (!page.length) break;
-                turns.push(...page.filter(row => isExternalShareableSessionTurnVisible({ row, publication: input.access.rows!.get(row.sessionId)! })));
-                cursor = { sessionId: page[page.length - 1].sessionId, turnId: page[page.length - 1].turnId };
+            if (ceiling !== undefined) {
+                while (turns.length < input.recentCommittedTurns) {
+                    const page = await readTurns(input.recentCommittedTurns - turns.length, cursor);
+                    if (!page.length) break;
+                    turns.push(...page.filter(row => isSessionTurnVisibleWithinPublication(row, ceiling)));
+                    cursor = { sessionId: page[page.length - 1].sessionId, turnId: page[page.length - 1].turnId };
+                }
+                turns.reverse();
             }
-            turns.reverse();
         }
     }
     const bySession = new Map<string, typeof turns>();

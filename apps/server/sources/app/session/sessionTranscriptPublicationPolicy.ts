@@ -528,20 +528,16 @@ export function isSessionTranscriptPublicationBlocked(publication: object): bool
     return acceptedThroughServerSeq === null || acceptedThroughServerSeq > ceiling;
 }
 
-/**
- * Shared external projection admission for stored turns. The message endpoint
- * and the legacy turns endpoint consume this same publication decision.
- */
-export function isExternalShareableSessionTurnVisible(params: Readonly<{
-    row: SessionTurnStoredRow;
-    publication: object;
-}>): boolean {
-    const ceiling = resolveSessionTranscriptPublicationCeiling(params.publication);
-    // With its conversation kept outside the Home only its owner is admitted, and no turn has a message number.
-    if (ceiling === null || hasSessionTranscriptPublicationLiveFacts(params.publication)) return true;
-    if (!isSessionTranscriptShareable(params.publication)) return false;
+/** For admitted readers, null allows live turn facts and undefined withholds all turn facts. */
+export function resolveSessionTurnPublicationCeiling(publication: object): number | null | undefined {
+    // Machine-only admission is owner-only and its turns have no message numbers.
+    if (hasSessionTranscriptPublicationLiveFacts(publication)) return null;
+    return isSessionTranscriptShareable(publication) ? resolveSessionTranscriptPublicationCeiling(publication) : undefined;
+}
 
-    const anchors = parseStoredSessionTurnTranscriptAnchors(params.row.transcriptAnchorsJson);
+export function isSessionTurnVisibleWithinPublication(row: SessionTurnStoredRow, ceiling: number | null): boolean {
+    if (ceiling === null) return true;
+    const anchors = parseStoredSessionTurnTranscriptAnchors(row.transcriptAnchorsJson);
     if (!anchors || typeof anchors.endSeqInclusive !== "number") return false;
     const sequenceFacts = [
         anchors.startUserMessageSeq,
@@ -551,6 +547,14 @@ export function isExternalShareableSessionTurnVisible(params: Readonly<{
         anchors.finalAssistantMessageSeq,
     ].filter((value): value is number => typeof value === "number");
     return sequenceFacts.every((value) => value <= ceiling);
+}
+
+export function isExternalShareableSessionTurnVisible(params: Readonly<{
+    row: SessionTurnStoredRow;
+    publication: object;
+}>): boolean {
+    const ceiling = resolveSessionTurnPublicationCeiling(params.publication);
+    return ceiling !== undefined && isSessionTurnVisibleWithinPublication(params.row, ceiling);
 }
 
 function resolveExternalShareableTurnStartSeq(row: SessionTurnStoredRow): number | null {

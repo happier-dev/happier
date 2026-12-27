@@ -282,6 +282,18 @@ describe('production workflow session context', () => {
       .resolveSessionContext(2)).rejects.toMatchObject({ code: 'workflow_session_context_unavailable' });
   });
 
+  it('cannot supply transcript text for a cancelled turn without anchors', async () => {
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (String(url).endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 0, turns: [
+        { turnId: 'stopped', initiator: 'user', status: 'cancelled', startedAt: 1, terminalAt: 4, updatedAt: 4 },
+      ] } };
+      return get(url, config);
+    });
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
+    await expect(reader.resolveSessionContext(1)).rejects.toMatchObject({ code: 'workflow_session_context_unavailable' });
+  });
+
   it('keeps usage failures strict for demanded fields and reports unavailable usage in step context', async () => {
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { v: 1, totals: { eventCount: 0, tokens: { ...tokens, total: 0 }, cost } } });
