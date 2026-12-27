@@ -224,6 +224,10 @@ export function createTailscaleRelayAccessProvider(exposure: RelayAccessProvider
             if (privateExposure && address.exposure === 'funnel') {
                 return { state: 'error', details: describeOpenFunnel(address.httpsUrl) };
             }
+            // Only the tailnet reaches it: public access has yet to be opened.
+            if (!privateExposure && address.exposure === 'serve') {
+                return { state: 'disabled' };
+            }
 
             return {
                 state: 'enabled',

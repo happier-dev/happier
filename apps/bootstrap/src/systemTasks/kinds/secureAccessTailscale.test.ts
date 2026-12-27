@@ -189,6 +189,34 @@ describe('createSecureAccessTailscaleHandler', () => {
         expect(commands.filter(command => command.includes('--bg') || command.endsWith('off'))).toEqual([]);
     });
 
+    it('opens public access when only the tailnet reached the address before', async () => {
+        const native = await vi.importActual<typeof import('@happier-dev/cli-common/tailscale')>('@happier-dev/cli-common/tailscale');
+        tailscaleMocks.runTailscaleStatusJson.mockImplementation(native.runTailscaleStatusJson);
+        tailscaleMocks.runTailscaleServeStatus.mockImplementation(native.runTailscaleServeStatus);
+        let isPublic = false;
+        const changes: string[] = [];
+        const { result } = await collectHandlerRun({
+            handler: createSecureAccessTailscaleHandler({
+                relayAccess: {
+                    readConfig: async () => null,
+                    getProvider: provider => relayAccessActual.getRelayAccessProvider(provider),
+                    writeConfig: async () => undefined,
+                    createExecutionContext: ({ upstreamUrl }) => ({ env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl,
+                        runCommand: async ({ command, args }) => {
+                            if (args.includes('--bg')) { changes.push(args.join(' ')); isPublic = true; }
+                            return { command, args, exitCode: 0, stderr: '', stdout: args[0] === 'status'
+                                ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'relay.tailf00.ts.net.' } })
+                                : args.includes('--json') ? 'null'
+                                : args.includes('status') ? `https://relay.tailf00.ts.net (${isPublic ? 'Funnel on' : 'tailnet only'})\n|-- / proxy http://127.0.0.1:3005\n` : '1.90.0' };
+                        } }),
+                },
+            }),
+            input: { upstreamUrl: 'http://127.0.0.1:3005', providerId: 'tailscaleFunnel', installPolicy: 'skip', loginPolicy: 'skip' },
+        });
+        expect(changes).toEqual(['funnel --bg http://127.0.0.1:3005']);
+        expect(result).toMatchObject({ shareableHttpsUrl: 'https://relay.tailf00.ts.net' });
+    });
+
     it('delegates the secure-access serve enable step to the relay-access tailscaleServe provider', async () => {
 
         const abortController = new AbortController();

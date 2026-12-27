@@ -94,6 +94,18 @@ describe('admitted Home Relay Tailscale root mount', () => {
         expect(changes).toEqual([]);
     });
 
+    it('reads a choice saved without its route from the address the command sets up, not from another public service', async () => {
+        const status = (listener: string) => `https://${route.hostname}:8443 (Funnel on)\n|-- / proxy http://127.0.0.1:9000\n\n${listener}`;
+        const read = (listener: string) => tailscaleServeRelayAccessProvider.status({ config: createBuiltinRelayAccessSelection('tailscaleServe'),
+            ctx: { env: {}, upstreamUrl: null, resolveCommandOnPath: () => '/fixture/tailscale', runCommand: async ({ command, args }) =>
+                ({ command, args, exitCode: 0, stderr: '', stdout: args[0] === 'status' ? RUNNING : status(listener) }) } });
+        expect(await read(`https://${route.hostname} (tailnet only)\n|-- / proxy ${route.upstream}\n`))
+            .toEqual({ state: 'enabled', shareUrl: `https://${route.hostname}` });
+        expect(await read(`https://${route.hostname} (Funnel on)\n|-- / proxy ${route.upstream}\n`))
+            .toMatchObject({ state: 'error', details: { code: 'tailscale_funnel_open', shareUrl: `https://${route.hostname}` } });
+        expect(await read('')).toEqual({ state: 'disabled' });
+    });
+
     it.each([
         ['tailscaleServe', tailscaleServeRelayAccessProvider, 'serve'],
         ['tailscaleFunnel', tailscaleFunnelRelayAccessProvider, 'funnel'],

@@ -275,10 +275,11 @@ export function tailscaleServeHttpsUrlForInternalServerUrlFromStatus(
   serveStatusText: string,
   internalServerUrl: string,
 ): string | null {
+  if (!String(internalServerUrl ?? '').trim()) return extractTailscaleServeHttpsUrl(serveStatusText);
   return readTailscaleServeAddress(serveStatusText, internalServerUrl)?.httpsUrl ?? null;
 }
 
-/** The same address together with who can reach it. */
+/** The same address together with who can reach it. Without an upstream, only the root of port 443: what the relay access command sets up. */
 export function readTailscaleServeAddress(
   serveStatusText: string,
   internalServerUrl: string,
@@ -293,12 +294,13 @@ export function readTailscaleServeAddress(
     if (maybeHttps && !line.toLowerCase().includes('proxy')) {
       currentBase = normalizeHttpsUrl(maybeHttps);
       exposure = readAddressExposure(line);
-      if (!raw && currentBase) return { httpsUrl: currentBase, exposure };
       continue;
     }
     const target = tryParseProxyTargetFromLine(line);
-    if (!currentBase || !target || !proxyTargetMatchesInternalServerUrl(target, raw)) continue;
+    if (!currentBase || !target) continue;
+    if (raw ? !proxyTargetMatchesInternalServerUrl(target, raw) : !httpsUrlMatchesPort(currentBase, undefined)) continue;
     if (isRootServeLine(line)) return { httpsUrl: currentBase, exposure };
+    if (!raw) continue;
     const mount = tryParseServePathFromLine(line);
     if (mount && !mounted) mounted = { httpsUrl: new URL(mount, currentBase).href, exposure };
   }
