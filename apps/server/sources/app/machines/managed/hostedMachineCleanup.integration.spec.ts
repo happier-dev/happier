@@ -15,6 +15,7 @@ import {
     readArmedWorkflowStartForRunInTx,
     withdrawQueuedArmedWorkflowStartsInTx,
 } from '@/app/automations/automationArmingGrant';
+import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
 import { homeGovernanceRoutes } from '@/app/api/routes/home/homeGovernanceRoutes';
@@ -827,7 +828,7 @@ it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and 
     expect(await db.accountSignIn.count({ where: { id: signInId } })).toBe(0);
 });
 
-it('tries for 30 days after the first Delete that failed, however old the computer is', async () => {
+it.each(['stopped', 'suspended'] as const)('keeps a %s computer marked off during the 30 days after its first failed Delete', async power => {
     const sandboxId = 'sbx-scoped-copy-f3-old';
     const fixture = await createEncryptedHostedCleanupFixture({ sandboxId });
     const createdAtMs = Date.parse('2026-10-01T00:00:00Z');
@@ -838,6 +839,7 @@ it('tries for 30 days after the first Delete that failed, however old the comput
             desired: 'delete',
             desiredWhen: 'now',
             createdAt: new Date(createdAtMs),
+            observation: { observedAt: createdAtMs, availability: 'present', power },
         },
     });
     const unreachableFetch = createFakeE2bDeleteFetch({
@@ -852,7 +854,10 @@ it('tries for 30 days after the first Delete that failed, however old the comput
         expect(await tryAt(at)).toBe(false);
         const waiting = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         expect(waiting).toMatchObject({ allocation: 'bound', archivedAt: null });
-        expect(readManagedAdmissionState(waiting.admittedInput).hostedTeardownCopyDataKeySealed).toEqual(expect.any(String));
+        expect(readManagedAdmissionState(waiting.admittedInput)).toMatchObject({
+            hostedLifecycle: { state: 'stopped', deleteAt: pressedAtMs },
+            hostedTeardownCopyDataKeySealed: expect.any(String),
+        });
     }
     expect(await tryAt(pressedAtMs + HOSTED_SANDBOX_DELETE_AFTER_MS)).toBe(true);
     const after = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
@@ -1208,6 +1213,64 @@ it.each([['stop', 'start'], ['suspend', 'resume']] as const)('turns a computer i
         expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed)
             .toBe(readManagedAdmissionState(row.admittedInput).hostedTeardownCopyDataKeySealed);
         expect(errors).toEqual([]);
+    } finally { await worker.stop(); }
+});
+
+it.each(['first setup', 'first setup after restart', 'used before', 'person-created', 'kept by a person', 'kept after Start', 'classified failure'] as const)('handles an ended first Run on an until-delete computer after enrollment (%s)', async kind => {
+    const { account, row, powered, startWorker, read, press } = await createPausableEncryptedComputer('cancelled-setup', { kind: 'until-delete' });
+    const enrolled = await read();
+    await db.machine.update({ where: { id: enrolled.enrolledMachineId! }, data: {
+        active: false, daemonStateVersion: kind === 'used before' ? 1 : 0,
+    } });
+    if (kind === 'person-created') {
+        await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
+            ...readManagedAdmissionState(enrolled.admittedInput), homeCreation: { pending: true },
+        } } });
+    }
+    const now = new Date();
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'First setup',
+        enabled: true, templateVersion: 1, templateCiphertext: '{}' } });
+    const run = await db.automationRun.create({ data: {
+        id: row.admittedActionRequestId,
+        accountId: account.id, automationId: automation.id, linkedAccountId: account.id,
+        state: 'queued', causeKind: 'manual', causeOccurredAt: now, occurrenceKey: randomUUID(), scheduledAt: now, dueAt: now,
+    } });
+    const cancel = async () => {
+        expect(await cancelAutomationRun({ accountId: account.id, runId: run.id })).toMatchObject({ state: 'cancelled' });
+    };
+    if (kind === 'kept after Start') await press('start');
+    if (kind === 'kept by a person' || kind === 'kept after Start') {
+        await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+            action: 'machines.managed.retention.update', requestId: randomUUID(), input: { homeId, managedId: row.id,
+                expectedIntentRevision: (await read()).intentRevision, retention: { kind: 'until-delete' } } } });
+    }
+    if (kind === 'first setup after restart') await cancel();
+    if (kind === 'classified failure') {
+        await db.automationRun.update({ where: { id: run.id }, data: {
+            state: 'failed', errorCode: 'provider_unavailable', workflowCustodyState: 'settled', finishedAt: new Date(),
+        } });
+    }
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        if (kind !== 'first setup after restart' && kind !== 'classified failure') {
+            expect(await read()).toMatchObject({ desired: 'start', observation: { power: 'running' } });
+            await cancel();
+            await worker.settled();
+        }
+        const shouldStop = kind === 'first setup' || kind === 'first setup after restart';
+        expect(await read()).toMatchObject({
+            allocation: 'bound',
+            desired: shouldStop ? 'stop' : 'start',
+            observation: { power: shouldStop ? 'stopped' : 'running' },
+        });
+        expect(powered).toEqual(shouldStop ? ['pause'] : []);
+        if (kind === 'first setup') {
+            await press('start');
+            await worker.settled();
+            expect(await read()).toMatchObject({ desired: 'start', observation: { power: 'running' } });
+            expect(powered).toEqual(['pause', 'connect']);
+        }
     } finally { await worker.stop(); }
 });
 

@@ -1,3 +1,4 @@
+import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import * as z from 'zod/mini';
 
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -170,10 +171,8 @@ export function isFundedHostedMachine(row: Pick<StoredManagedMachine, 'admittedI
     return readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined || isHomeProvidedMachine(row);
 }
 
-/** Off, as the Home or one of the person's devices last saw it; some providers call it suspended. */
 export function isManagedMachineObservedAsleep(row: Pick<StoredManagedMachine, 'observation'>): boolean {
-    const power = (row.observation as { power?: unknown } | null)?.power;
-    return power === 'stopped' || power === 'suspended';
+    return isManagedPowerAsleepV1((row.observation as { power?: unknown } | null)?.power);
 }
 
 /** The Home can start a computer it runs only when it can read which one it is: from plain content, or with the key it holds for one it made for a Run of an encrypted Account. */

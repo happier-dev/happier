@@ -25,7 +25,7 @@ import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { resealMadeComputerCredential } from './madeComputerCredential';
-import { isHomeProvidedMachine, isNeverReportedMachine, readHostedCredentialRef } from './managedMachineProjection';
+import { isHomeProvidedMachine, isManagedMachineObservedAsleep, isNeverReportedMachine, readHostedCredentialRef } from './managedMachineProjection';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
@@ -275,9 +275,8 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
                 const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
                 // Its person may have taken the Delete back while it was being tried.
                 if (!current || current.archivedAt !== null || current.allocation === 'confirmed-absent' || current.desired !== 'delete') return;
-                const observation = projectManagedMachine(current).observation;
                 await updateManagedHostedLifecycleInTx(tx, current, {
-                    state: observation?.power === 'stopped' ? 'stopped' : 'running',
+                    state: isManagedMachineObservedAsleep(current) ? 'stopped' : 'running',
                     ...readManagedAdmissionState(current.admittedInput).hostedLifecycle, deleteAt: nowMs,
                 });
             });

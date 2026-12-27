@@ -1001,6 +1001,25 @@ describe('Session placement on a managed target (driver)', () => {
         );
     });
 
+    it('keeps the Home’s suspended observation when Project Files require power', async () => {
+        const h = harness({ guest: true, onNativeRole: async role => {
+            if (role === 'bootstrap' || role === 'stream') throw new PluginError({ code: 'managed_power_required' });
+        } });
+        const lifetime = new AbortController();
+        onTestFinished(() => lifetime.abort());
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true,
+            observation: { observedAt: 1, availability: 'present', power: 'suspended', storage: 'retained' } });
+        const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { observed: true } });
+        onTestFinished(() => posts.mockRestore());
+        const driver = createManagedMachineAcquisitionDriver({ ...h.input,
+            externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+            readTargetCurrent: async () => ({ machine: row, admitted: true }) });
+        const workspace = { ...syncWorkspace, id: 'suspended-project-workspace' };
+        await expect(projectPanelReads(workspace, lifetime, driver).readFiles())
+            .rejects.toMatchObject({ rpcErrorCode: 'managed_power_required' });
+        expect(posts.mock.calls.filter(([url]) => url.endsWith('/controller/observe-stopped'))).toHaveLength(0);
+    });
+
     const localHolder = resolveSessionHolderExecutablePath();
     const localCustody = resolveProcessCustodySupportExecutable('linux');
     it.skipIf(process.platform !== 'linux' || !localHolder || !localCustody)(

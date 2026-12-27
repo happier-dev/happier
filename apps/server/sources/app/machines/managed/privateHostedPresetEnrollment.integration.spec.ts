@@ -36,13 +36,14 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx } from './hostedPresetController';
 import { listHostedManagedMachineIdsForAccountInTx } from './hostedMachineCleanup';
 import { storeOpaquePresetLaunch } from './managedRows';
 
 describe('Private hosted preset enrollment', () => {
-    it.each(['new', 'stopped', 'refused', 'receipt missing', 'receipt not signed by the Broker', 'receipt of another computer', 'receipt of another Run'] as const)('uses only the selected Broker to start the scoped Home guest (%s)', async (guestState) => {
+    it.each(['new', 'stopped', 'suspended', 'refused', 'receipt missing', 'receipt not signed by the Broker', 'receipt of another computer', 'receipt of another Run'] as const)('uses only the selected Broker to start the scoped Home guest (%s)', async (guestState) => {
         const homeId = `srv_${'r'.repeat(32)}`;
         const harness = await createLightSqliteHarness({ tempDirPrefix: 'private-hosted-enrollment-',
             initAuth: true, initEncrypt: true, env: { ...computeProviderSettings(['first'], 'e2b'), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
@@ -157,13 +158,14 @@ describe('Private hosted preset enrollment', () => {
                     .rejects.toMatchObject({ code: 'automation_rearm_required' });
             }
             expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
-            if (guestState === 'stopped' || wrongReceipt) {
+            const replaysEnrollment = guestState === 'stopped' || guestState === 'suspended';
+            if (replaysEnrollment || wrongReceipt) {
                 // The replay began before enrollment and already owns its credit hold.
                 await reserveHostedSandboxLease({ now: pool.now(), accountId, managedMachineId: managedId,
                     provider: 'first', resourceTier, maxSeconds: maxLeaseSeconds });
                 await enroll();
                 await db.managedMachine.update({ where: { id: managedId }, data: {
-                    observation: { availability: 'present', power: 'stopped', observedAt: Date.now() },
+                    observation: { availability: 'present', power: replaysEnrollment ? guestState : 'stopped', observedAt: Date.now() },
                 } });
             }
             if (wrongReceipt) {
@@ -201,6 +203,9 @@ describe('Private hosted preset enrollment', () => {
                 }
                 if (request.operation === 'managed.lifecycle' && request.intent === 'cleanup') {
                     return Response.json(cleanupConfirmed ? { state: 'cleaned' } : { state: 'cleanup_pending', reason: 'private_allocation_active' });
+                }
+                if (request.operation === 'managed.lifecycle' && request.intent === 'stop') {
+                    return Response.json({ state: 'stopped' });
                 }
                 if (guestState === 'new' || request.operation === 'managed.lifecycle') {
                     await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
@@ -266,7 +271,7 @@ describe('Private hosted preset enrollment', () => {
                 nativeRegistration: { kind: 'hosted', installationBinding, privateProvisionTrust: { accountMlDsa65Pk: expectedAccountMlDsa65Pk }, token: expect.any(String) } });
             const brokerCorrelation = { v: 1, brokerId: arm.brokerId, armId: arm.armId, scheduledFor: scheduledAt };
             expect(readBrokerRequests()).toEqual([
-                ...(guestState === 'stopped' ? [{ ...brokerCorrelation, operation: 'managed.lifecycle', intent: 'start' }] : []),
+                ...(replaysEnrollment ? [{ ...brokerCorrelation, operation: 'managed.lifecycle', intent: 'start' }] : []),
                 { ...brokerCorrelation, operation: 'managed.provision', provider: 'first', leaseExpiresAt: expiresAt },
                 { ...brokerCorrelation, operation: 'managed.provision.complete', token: expect.any(String),
                     intentRevision: registration.nativeRegistrationIntentRevision },
@@ -295,8 +300,84 @@ describe('Private hosted preset enrollment', () => {
             expect(await inTx(tx => listHostedManagedMachineIdsForAccountInTx(tx, accountId))).toEqual([managedId]);
             await db.managedMachine.update({ where: { id: managedId }, data: {
                 retention: { kind: 'until-delete' },
-                ...(guestState === 'stopped' ? { desired: 'stop' } : {}),
+                ...(replaysEnrollment ? { desired: 'stop' } : {}),
             } });
+            if (guestState === 'new') {
+                // Only the lifecycle sweep is working on this computer now. Its Run is over, but a Session is still answering.
+                const runBeforeSweep = await db.automationRun.findUniqueOrThrow({ where: { id: runId },
+                    select: { state: true, workflowCustodyState: true } });
+                await db.automationRun.update({ where: { id: runId }, data: { state: 'succeeded', workflowCustodyState: 'settled' } });
+                const answering = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}',
+                    encryptionMode: 'e2ee', latestTurnStatus: 'in_progress', runtimeMachineTarget: { machineId },
+                } });
+                const original = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+                const sweep = async () => {
+                    const sweeping = startHostedPresetWorker({ serverRole: 'all', onError: error => workerErrors.push(error), now: pool.now });
+                    try { await sweeping.settled(); } finally { await sweeping.stop(); }
+                };
+                await db.hostedSandboxLease.update({ where: { managedMachineId: managedId },
+                    data: { status: 'hibernated', hibernatedAt: pool.now() } });
+                await db.managedMachine.update({ where: { id: managedId }, data: {
+                    desired: 'stop', observation: { observedAt: scheduledAt, availability: 'present', power: 'suspended' },
+                } });
+                await sweep();
+                const stops = readBrokerRequests().filter(request => request.intent === 'stop');
+                expect.soft(stops).toHaveLength(0);
+                // Restore the provider's report before checking the separate Start path.
+                await db.managedMachine.update({ where: { id: managedId }, data: {
+                    desired: 'start', observation: { observedAt: scheduledAt, availability: 'present', power: 'suspended' },
+                } });
+                await sweep();
+                expect.soft(readBrokerRequests().filter(request => request.intent === 'start')).toHaveLength(1);
+                expect.soft(await db.managedMachine.findUnique({ where: { id: managedId }, select: { observation: true } }))
+                    .toMatchObject({ observation: { power: 'running' } });
+                // Keep the original allocation asleep during the query count so the sweep only observes the added answers.
+                await db.hostedSandboxLease.update({ where: { managedMachineId: managedId },
+                    data: { status: 'hibernated', hibernatedAt: pool.now() } });
+                await db.managedMachine.update({ where: { id: managedId }, data: {
+                    desired: 'stop', observation: { observedAt: scheduledAt, availability: 'present', power: 'suspended' },
+                } });
+
+                await db.session.delete({ where: { id: answering.id } });
+                await db.automationRun.update({ where: { id: runId }, data: runBeforeSweep });
+
+                const addAnsweringComputers = async (count: number) => {
+                    for (let index = 0; index < count; index++) {
+                        const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } });
+                        const run = await db.automationRun.create({ data: { accountId, automationId, linkedAccountId: accountId,
+                            state: 'succeeded', workflowCustodyState: 'settled', causeKind: 'manual',
+                            causeOccurredAt: pool.now(), occurrenceKey: randomUUID(), scheduledAt: pool.now(), dueAt: pool.now(),
+                        } });
+                        await db.managedMachine.create({ data: { homeId, custodianAccountId: accountId, presetId,
+                            admittedActionRequestId: run.id, enrolledMachineId: machine.id, allocation: 'bound',
+                            desired: 'stop', observation: { observedAt: scheduledAt, availability: 'present', power: 'stopped' },
+                            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                            admittedInput: { privateProvisionBroker: { arm, receipt, scheduledFor: scheduledAt } },
+                            launch: original.launch as Prisma.InputJsonValue,
+                        } });
+                        await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}',
+                            encryptionMode: 'e2ee', latestTurnStatus: 'in_progress', runtimeMachineTarget: { machineId: machine.id },
+                        } });
+                    }
+                };
+                const countAnsweringReads = async () => {
+                    let reads = 0;
+                    const stopObserving = observeSqliteRequests({ before: ({ model, args }) => {
+                        if (model === 'Session' && JSON.stringify(args).includes('pendingUserActionRequestCount')) reads++;
+                    } });
+                    try { await sweep(); } finally { stopObserving(); }
+                    return reads;
+                };
+                const cleanupsBefore = readBrokerRequests().filter(request => request.intent === 'cleanup').length;
+                await addAnsweringComputers(2);
+                const forTwo = await countAnsweringReads();
+                await addAnsweringComputers(18);
+                const forTwenty = await countAnsweringReads();
+                expect.soft([forTwo, forTwenty]).toEqual([1, 1]);
+                expect(readBrokerRequests().filter(request => request.intent === 'cleanup')).toHaveLength(cleanupsBefore);
+                await db.managedMachine.updateMany({ where: { id: { not: managedId }, homeId, custodianAccountId: accountId },
+                    data: { archivedAt: pool.now() } });
+            }
             const expiryWorker = startHostedPresetWorker({
                 serverRole: 'all', onError: error => workerErrors.push(error),
                 now: () => new Date(expiresAt),

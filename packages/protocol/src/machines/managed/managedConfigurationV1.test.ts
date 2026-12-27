@@ -6,12 +6,20 @@ import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 
 import * as protocol from './managedConfigurationV1.js';
 import { sealManagedMachinePresetContentV1, openManagedMachinePresetContentV1, createManagedMachinePresetAcquireOverrideV1, replaceManagedMachinePresetLaunchNameV1 } from './managedMachinePresetContentV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { resolveMachineRetentionPolicyV1 } from './resolveMachineRetentionPolicyV1.js';
+import { resolveManagedMachinePendingPowerIntentV1, resolveMachineRetentionPolicyV1, resolveMachineWakeNativeIntentV1 } from './resolveMachineRetentionPolicyV1.js';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionInputV1Schema, ManagedErrorV1Schema, resolveManagedAcquireReviewV1 } from './actionsV1.js';
 import { ExternalActionManagedContinuationV1Schema } from '../../actions/externalActionApi.js';
 import { MachineProvisionerContributionV1Schema, MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1, readMachineProvisionerSelectionForLaunchV1 } from '../../plugins/contributions/machineProvisioners.js';
 import * as machineProvisioners from '../../plugins/contributions/machineProvisioners.js';
 import { createPluginJsonSchemaZodValueAdapter } from '../../plugins/actions/jsonSchemaValidation.js';
+
+it('settles a pending Stop on a suspended computer and still offers Resume', () => {
+  const observation = { observedAt: 1, availability: 'present', power: 'suspended', storage: 'retained' } as const;
+  const submittedNativeEffect = { intent: 'stop', requestId: 'stop-request', intentRevision: 1 } as const;
+  expect(resolveManagedMachinePendingPowerIntentV1({ observation, submittedNativeEffect })).toBeNull();
+  expect(resolveManagedMachinePendingPowerIntentV1({ observation: { ...observation, power: 'running' }, submittedNativeEffect })).toBe('stop');
+  expect(resolveMachineWakeNativeIntentV1(observation.power, ['start', 'resume'])).toBe('resume');
+});
 
 describe('managed preset executable selection', () => {
   it('uses the provider declared input predicate to require source effect review', () => {

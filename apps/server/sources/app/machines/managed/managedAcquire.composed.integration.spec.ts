@@ -207,6 +207,15 @@ describe("managed acquisition durable authority", () => {
                 admittedInput: { submittedEffect: { requestId: 'new-start', intent: 'start' } } });
             expect(projections).toHaveBeenCalledTimes(1);
         } finally { projections.mockRestore(); }
+
+        await db.managedMachine.update({ where: { id: managedId }, data: {
+            observation: { observedAt: 22, availability: 'present', power: 'suspended', storage: 'retained' },
+        } });
+        expect((await submit(23, { ...correlation, expectedIntentRevision: 4 })).statusCode).toBe(200);
+        expect(await read()).toMatchObject({
+            observation: { observedAt: 22, power: 'suspended', storage: 'retained' },
+            admittedInput: { submittedEffect: { requestId: 'new-start', intent: 'start' } },
+        });
     });
 
     it.each(['bound', 'may-exist'] as const)('lets only the current controller settle an opaque preset canceled after allocation (%s)', async allocation => {

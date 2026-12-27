@@ -667,8 +667,8 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     }
     // Observation was validated when written; publication consumes that field without re-projecting the row.
     const previous = row.observation as ManagedMachineV1['observation'] | null;
-    if ((previous?.power === 'stopped' && !options.hostedRetentionStop)
-        || (previous && previous.observedAt >= report.observedAt && !options.hostedRetentionStop)) return;
+    if (!options.hostedRetentionStop && (isManagedMachineObservedAsleep(row)
+        || (previous && previous.observedAt >= report.observedAt))) return;
     const admitted = previous?.power === 'running' || options.hostedLifecycle !== undefined
         ? readManagedAdmissionState(row.admittedInput) : null;
     const { submittedEffect, ...retained } = admitted ?? {};
@@ -678,7 +678,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
         ? { ...(clearWakeSubmission ? retained : admitted), hostedLifecycle: options.hostedLifecycle }
         : clearWakeSubmission ? retained : undefined;
     // A wake that already reached running cannot become pending again when a Project sees a later vendor Stop.
-    // A read of an already stopped workspace above leaves a newly submitted wake to its own operation.
+    // A read of an already asleep workspace above leaves a newly submitted wake to its own operation.
     await tx.managedMachine.update({ where: { id: row.id }, data: {
         observation: { ...previous, observedAt: report.observedAt, availability: 'present', power: 'stopped',
             // The provider confirmed its own parked state, which keeps the disk for the next start.
@@ -829,7 +829,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         if (!row.enrolledMachineId) return null;
         const scope = { homeId: row.homeId, machineId: row.enrolledMachineId };
         if (intent === 'delete' && observation?.availability === 'absent') return { ...scope, deleted: true as const };
-        return intent === 'stop' && observation?.power === 'stopped' ? scope : null;
+        return intent === 'stop' && isManagedMachineObservedAsleep({ observation: observation ?? null }) ? scope : null;
     };
     const samePublisherScope = (left: InstalledMachinePublisherScope, right: InstalledMachinePublisherScope): boolean =>
         left.homeId === right.homeId && left.machineId === right.machineId && left.deleted === right.deleted;
@@ -850,7 +850,9 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             ] as const))
             : [],
     );
-    const endedMachineId = poolTransport && (canonical.observation?.availability === 'absent' || canonical.observation?.power === 'stopped')
+    const mayEndGuest = canonical.observation?.availability === 'absent'
+        || isManagedMachineObservedAsleep({ observation: canonical.observation ?? null });
+    const endedMachineId = poolTransport && mayEndGuest
         ? (await inReadSnapshot(tx => readManagedMachineInTx(tx, canonical))).enrolledMachineId : null;
     const lifecyclePoolSelections = poolTransport && endedMachineId
         ? await prepareMachineRunsEndPoolSelections({ machineId: endedMachineId, ...poolTransport }) : undefined;
@@ -1155,7 +1157,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             await recordManagedInfrastructureActionInTx(tx, row.id, pending.intent, actorAccountId);
         }
         return result;
-    }, canonical.observation?.power === 'stopped' || canonical.observation?.availability === 'absent' ? {
+    }, mayEndGuest ? {
         intent: 'content',
         async readAdditionalAccountIdsInTx(tx, row) {
             fencedPublishers = undefined;

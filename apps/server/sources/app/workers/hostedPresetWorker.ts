@@ -61,6 +61,7 @@ import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readH
 import { findHostedGuestUpdate, startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
 import { openHostedServerGuest, readHostedHomeAddress } from './hostedServerGuest';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
@@ -212,14 +213,21 @@ async function readBrokerComputersOfEndedRuns(rows: readonly HostedLifecycleRow[
     for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 1, fixedBindings: 20 })) {
         const runs = new Map((await db.automationRun.findMany({ where: { id: { in: chunk.map(row => row.admittedActionRequestId) },
             OR: [automationRunCustodyTerminalWhere(), { state: 'cancelled' }] }, select: { id: true, state: true } })).map(run => [run.id, run.state]));
-        for (const row of chunk) {
-            const state = runs.get(row.admittedActionRequestId);
-            if (state === undefined) continue;
-            ended.set(row.id, state !== 'cancelled' && await db.session.findFirst({ where: { accountId: row.custodianAccountId,
-                latestTurnStatus: { in: ['in_progress', 'waiting'] }, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
-                runtimeMachineTarget: jsonPathEquals(['machineId'], row.enrolledMachineId!) },
-                select: { id: true } }) ? 'answering' : 'finished');
+        const computers = chunk.filter(row => runs.has(row.admittedActionRequestId));
+        const canAnswer = new Map(computers.filter(row => runs.get(row.admittedActionRequestId) !== 'cancelled')
+            .map(row => [row.enrolledMachineId!, row.custodianAccountId]));
+        const sessions = canAnswer.size === 0 ? [] : await db.session.findMany({ where: {
+            latestTurnStatus: { in: ['in_progress', 'waiting'] }, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+            OR: [...canAnswer].map(([machineId, accountId]) => ({
+                accountId, runtimeMachineTarget: jsonPathEquals(['machineId'], machineId),
+            })),
+        }, select: { accountId: true, runtimeMachineTarget: true } });
+        const answering = new Set<string>();
+        for (const { accountId, runtimeMachineTarget } of sessions) {
+            const machineId = isRecord(runtimeMachineTarget) ? runtimeMachineTarget.machineId : undefined;
+            if (typeof machineId === 'string' && canAnswer.get(machineId) === accountId) answering.add(machineId);
         }
+        for (const row of computers) ended.set(row.id, answering.has(row.enrolledMachineId!) ? 'answering' : 'finished');
     }
     return ended;
 }
@@ -789,16 +797,24 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const claimedStoppedRunIds: string[] = [];
         const fundedAccountIds: string[] = [];
         const brokerRows: HostedLifecycleRow[] = [];
+        const firstSetupRuns = new Map<string, string>();
         for (const row of eligible) {
             if (!row.enrolledMachine) continue;
             const isFunded = isFundedHostedMachine(row);
             fundedByRowId.set(row.id, isFunded);
-            if (readManagedAdmissionState(row.admittedInput).privateProvisionBroker?.receipt) brokerRows.push(row);
+            const admission = readManagedAdmissionState(row.admittedInput);
+            if (admission.privateProvisionBroker?.receipt) brokerRows.push(row);
+            // Whatever a person has done to it since that Run makes it theirs to stop.
+            if (!isFunded && !admission.homeCreation && admission.currentAdmission === undefined && row.desired === 'start'
+                && !input.activeRunIds?.has(row.admittedActionRequestId) && isNeverReportedMachine(row.enrolledMachine)
+                && !isManagedMachineObservedAsleep(row) && isRecord(row.retention) && row.retention.kind === 'until-delete') {
+                firstSetupRuns.set(row.id, row.admittedActionRequestId);
+            }
             if (isFunded) fundedAccountIds.push(row.custodianAccountId);
             if (row.desired === 'start' || isFunded) leaseLookupIds.push(row.id);
             if (!isFunded && row.desired === 'start' && isManagedMachineObservedAsleep(row)) claimedStoppedRunIds.push(row.admittedActionRequestId);
         }
-        const [leaseByManagedId, lapseByAccountId, startingRunIds, brokerRunsEnded] = await Promise.all([
+        const [leaseByManagedId, lapseByAccountId, startingRunIds, brokerRunsEnded, cancelledFirstSetups] = await Promise.all([
             leaseLookupIds.length > 0
                 ? (async () => {
                     const leases = new Map<string, {
@@ -824,7 +840,12 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 : Promise.resolve(null),
             readQueuedUnassignedHostedRunIds(db, claimedStoppedRunIds),
             readBrokerComputersOfEndedRuns(brokerRows),
+            firstSetupRuns.size > 0 ? db.automationRun.findMany({ where: {
+                id: { in: [...firstSetupRuns.values()] },
+                state: 'cancelled',
+            }, select: { id: true, accountId: true } }) : [],
         ]);
+        const cancelledFirstSetupByRun = new Map(cancelledFirstSetups.map(run => [run.id, run.accountId]));
         type StopDecision = Readonly<{
             kind: 'stop';
             reason?: 'quiet' | 'silent' | 'never_connected' | 'plan_lapsed' | 'lease_expired';
@@ -895,18 +916,18 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     decision = { kind: 'delete' as const };
                 } else if (privateExpiresAt !== undefined) {
                     const deadline = Math.min(privateExpiresAt, lease?.expiresAt.getTime() ?? privateExpiresAt);
-                    const observedStopped = (row.observation as { power?: unknown } | null)?.power === 'stopped';
+                    const observedAsleep = isManagedMachineObservedAsleep(row);
                     const { arm, scheduledFor } = admission.privateProvisionBroker!;
                     const reachedTimeLimit = readPrivateProvisionLatestEndV1({ arm, scheduledFor }) - deadline < PRIVATE_TIME_LIMIT_ROOM_MS;
                     if (brokerRunsEnded.get(row.id) === 'finished') {
                         decision = { kind: 'delete' };
                     } else if (leaseNow >= deadline) {
                         decision = { kind: 'delete', ...(row.desired === 'start' ? { allocationEnded: reachedTimeLimit ? 'time_limit' : 'other' } : {}) };
-                    } else if ((!observedStopped || lease?.status === 'running' || lease?.status === 'reserved')
+                    } else if ((!observedAsleep || lease?.status === 'running' || lease?.status === 'reserved')
                         && ((row.desired === 'stop' && row.desiredWhen === 'now') || lapseState?.lapsed)) {
                         decision = { kind: 'stop', deleteAt: deadline,
                             ...(lapseState?.lapsed ? { reason: 'plan_lapsed', lapsedAt: lapseState.lapsedAt.getTime() } : {}) };
-                    } else if (row.desired === 'start' && row.desiredWhen === 'now' && observedStopped
+                    } else if (row.desired === 'start' && row.desiredWhen === 'now' && observedAsleep
                         && (lease?.status === 'hibernated' || lease?.status === 'reserved') && !runMakesIt) {
                         // The owner's Start of a stopped funded Machine: Home reopens its hold and the Broker resumes the allocation.
                         // A hold that is still reserved belongs to a Start whose answer never came; that Start goes on.
@@ -955,6 +976,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
                                 : {}),
                         };
                     }
+                } else if (firstSetupRuns.has(row.id)
+                    && cancelledFirstSetupByRun.get(row.admittedActionRequestId) === row.custodianAccountId && await canStopHostedMachine(row)) {
+                    // The person cancelled this computer's first Run before it reported.
+                    decision = { kind: 'stop', reason: 'never_connected' };
                 } else if (isHomeManagedStartUnderway(row) || !isFunded && row.desired === 'start' && row.desiredWhen === 'now'
                     && isManagedMachineObservedAsleep(row) && admission.homeCreation?.pending) {
                     decision = { kind: 'start' };
@@ -1626,6 +1651,7 @@ export function startHostedPresetWorker(options: Readonly<{
     let acceptedWorkMachineIds: Set<string> | null = null;
     const changedMachineIds = new Set<string>();
     const changedRunIds = new Set<string>();
+    const stoppedRunIds = new Set<string>();
     let lifecycleNextAt: number | undefined;
     /** Usage limits that reset until then have had their start. */
     let resetsStartedUntil = 0;
@@ -2289,7 +2315,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (admitted.machine.hostedLifecycle === undefined) {
                     if (!isHostedSandboxLeaseUsable(lease, clockNow().getTime())) throw new SandboxCreditError('lease_unavailable');
                     if (admitted.replayed && admitted.machine.enrolledMachineId && admitted.machine.desired === 'start'
-                        && admitted.machine.observation?.power === 'stopped') {
+                        && isManagedMachineObservedAsleep({ observation: admitted.machine.observation ?? null })) {
                         await wakeStoppedHostedMachine({ homeId, managedId, enrolledMachineId: admitted.machine.enrolledMachineId, signal });
                     }
                     if (lease.status === 'reserved') {
@@ -2305,7 +2331,7 @@ export function startHostedPresetWorker(options: Readonly<{
             }
             // The Run that claimed a stopped computer starts it, and hands over the sign-in below if that never happened.
             if (admitted.replayed && admitted.machine.enrolledMachineId && admitted.machine.desired === 'start'
-                && admitted.machine.observation?.power === 'stopped') {
+                && isManagedMachineObservedAsleep({ observation: admitted.machine.observation ?? null })) {
                 if (await tryEmitReadyPlacementAndBind({
                     homeId,
                     managedId: admitted.machine.id,
@@ -2453,10 +2479,21 @@ export function startHostedPresetWorker(options: Readonly<{
         jobWakePending = false;
         const runIds = [...changedRunIds];
         changedRunIds.clear();
-        const machineIds = [...changedMachineIds];
+        const stoppedIds = [...stoppedRunIds];
+        stoppedRunIds.clear();
+        const machineIds = new Set(changedMachineIds);
         changedMachineIds.clear();
         const scanLifecycle = fullLifecyclePending || (lifecycleNextAt !== undefined && lifecycleNextAt <= Date.now());
         fullLifecyclePending = false;
+        if (!scanLifecycle) {
+            for (const runIds of portableQueryChunks({ values: stoppedIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                const computers = await db.managedMachine.findMany({ where: {
+                    homeId, admittedActionRequestId: { in: [...runIds] }, allocation: 'bound',
+                    desired: 'start', enrolledMachineId: { not: null }, archivedAt: null,
+                }, select: { enrolledMachineId: true } });
+                for (const { enrolledMachineId } of computers) machineIds.add(enrolledMachineId!);
+            }
+        }
         if (scanJobs || runIds.length > 0) {
         let creations: StoredManagedMachine[] | undefined;
         for (const legacy of (scanJobs ? [false, true] : [false])) {
@@ -2516,13 +2553,13 @@ export function startHostedPresetWorker(options: Readonly<{
                 fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError);
             considerLifecycleAt(deleteTryAt);
             considerLifecycleAt(await sweep());
-        } else if (machineIds.length > 0) {
-            considerLifecycleAt(await sweep(machineIds));
+        } else if (machineIds.size > 0) {
+            considerLifecycleAt(await sweep([...machineIds]));
         }
-        if (scanLifecycle || machineIds.length > 0) {
+        if (scanLifecycle || machineIds.size > 0) {
             const now = Date.now();
             const resets = await inReadSnapshot(tx => readHomeUsageLimitResetsInTx(tx, { homeId, after: resetsStartedUntil,
-                ...(scanLifecycle ? {} : { machineIds }) }));
+                ...(scanLifecycle ? {} : { machineIds: [...machineIds] }) }));
             // The Home that looks at all computers starts them, each reset once. A failed start is not repeated: it could fail for ever.
             if (scanLifecycle) resetsStartedUntil = now;
             const due = resets.filter(({ resetAt }) => scanLifecycle && resetAt <= now);
@@ -2548,13 +2585,18 @@ export function startHostedPresetWorker(options: Readonly<{
         if (hint?.kind === 'run-stopped') {
             const job = jobs.get(hint.runId);
             if (job) {
-                job.controller.abort();
-                retryPending = true;
-                scheduleRecovery();
+                if (!job.controller.signal.aborted) {
+                    job.controller.abort();
+                    void job.completion.then(() => wake(hint), error => {
+                        wake(hint);
+                        onError(error);
+                    });
+                }
+                return;
             }
-            return;
+            stoppedRunIds.add(hint.runId);
         }
-        if (hint?.kind === 'run') changedRunIds.add(hint.runId);
+        else if (hint?.kind === 'run') changedRunIds.add(hint.runId);
         else if (hint?.kind === 'machine') {
             changedMachineIds.add(hint.machineId);
             if (hint.acceptedWork) acceptedWorkMachineIds?.add(hint.machineId);

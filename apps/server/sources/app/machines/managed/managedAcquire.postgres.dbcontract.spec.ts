@@ -282,6 +282,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'control' },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'intent-submit' },
         { selectionKind: 'one-off', publicationAccount: 'viewer', phase: 'intent-report' },
+        { selectionKind: 'one-off', publicationAccount: 'viewer', phase: 'intent-report', suspendedStop: true },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'admit', beforeFence: true },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'submit', beforeFence: true },
         { selectionKind: 'one-off', publicationAccount: 'viewer', phase: 'report', beforeFence: true },
@@ -301,9 +302,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', publicationRegistration: true },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', staleRegistration: 'creation' },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', staleRegistration: 'controller' },
-    ] as const)('$phase $selectionKind survives an unrelated $publicationAccount publication ($beforeFence, transient=$transientContention, zero=$zeroRetries, usage=$usageAdmission, hot=$hotRecipient, replay=$admittedReplay, registration=$foreignRegistration, publicationRegistration=$publicationRegistration, retired=$staleRegistration, presetMutation=$presetMutation, presetWithdrawal=$presetWithdrawal, body=$declarationBodyBeforeFence, registrationBody=$registrationBodyBeforeFence)', async (scenario) => {
+    ] as const)('$phase $selectionKind survives an unrelated $publicationAccount publication ($beforeFence, transient=$transientContention, zero=$zeroRetries, usage=$usageAdmission, hot=$hotRecipient, replay=$admittedReplay, registration=$foreignRegistration, publicationRegistration=$publicationRegistration, retired=$staleRegistration, presetMutation=$presetMutation, presetWithdrawal=$presetWithdrawal, body=$declarationBodyBeforeFence, registrationBody=$registrationBodyBeforeFence, suspendedStop=$suspendedStop)', async (scenario) => {
         const { selectionKind, publicationAccount, phase } = scenario;
         const beforeFence = 'beforeFence' in scenario && scenario.beforeFence;
+        const suspendedStop = 'suspendedStop' in scenario;
         const growAudience = 'growAudience' in scenario && scenario.growAudience;
         const replayAudience = 'replayAudience' in scenario && scenario.replayAudience;
         const retireController = 'retireController' in scenario && scenario.retireController;
@@ -513,10 +515,18 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         if (correlation && ['control', 'intent-submit', 'intent-report'].includes(phase)) {
             await reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource } });
         }
-        const control = correlation ? { actorAccountId: account.id, custodianAccountId: account.id, input: {
-            action: 'machines.managed.delete' as const, requestId: randomUUID(), input: { homeId, managedId: correlation.managedId,
-                when: 'now' as const, expectedRevision: 0, intent: 'delete' as const, reviewedDependencies: true as const },
-        } } : undefined;
+        const suspendedGuestId = suspendedStop && correlation ? randomUUID() : null;
+        if (suspendedGuestId && correlation) {
+            await db.machine.create({ data: { id: suspendedGuestId, accountId: account.id, metadata: '{}', active: true,
+                lastActiveAt: new Date(), installationId: randomUUID(), accessClass: 'restricted' } });
+            await db.managedMachine.update({ where: { id: correlation.managedId }, data: { enrolledMachineId: suspendedGuestId } });
+        }
+        const control = correlation ? { actorAccountId: account.id, custodianAccountId: account.id, input: suspendedStop
+            ? { action: 'machines.managed.power.set' as const, requestId: randomUUID(), input: { homeId, managedId: correlation.managedId,
+                when: 'now' as const, expectedRevision: 0, intent: 'stop' as const } }
+            : { action: 'machines.managed.delete' as const, requestId: randomUUID(), input: { homeId, managedId: correlation.managedId,
+                when: 'now' as const, expectedRevision: 0, intent: 'delete' as const, reviewedDependencies: true as const } },
+        } : undefined;
         if (control && ['intent-submit', 'intent-report'].includes(phase)) await admitManagedControl(control);
         const intentCorrelation = correlation && control ? { ...correlation, expectedIntentRevision: 1, requestId: control.input.requestId } : undefined;
         if (intentCorrelation && phase === 'intent-report') await submitManagedIntent(intentCorrelation);
@@ -852,18 +862,26 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                 : phase === 'control' && control ? await admitManagedControl(control)
                 : phase === 'intent-submit' && intentCorrelation ? await submitManagedIntent(intentCorrelation)
                 : phase === 'intent-report' && intentCorrelation ? await reportManagedIntent({ ...intentCorrelation,
-                    result: { kind: 'confirmed' }, observation: { observedAt: Date.now(), availability: 'absent' } })
+                    result: { kind: 'confirmed' }, observation: suspendedStop
+                        ? { observedAt: Date.now(), availability: 'present', power: 'suspended' }
+                        : { observedAt: Date.now(), availability: 'absent' } })
                 : await admitManagedAcquire(request);
             await writer;
             if (beforeFence) expect(interleaved).toBe(true);
             expect(admitted).toMatchObject({ machine: { retention, wakeOnAcceptedMessage: true,
                 ...(phase === 'report' ? { allocation: 'bound', resource: { value: { id: 'native-created-before-report' } } } : {}),
-                ...(phase === 'intent-report' ? { allocation: 'confirmed-absent' } : {}) } });
+                ...(phase === 'intent-report' ? suspendedStop
+                    ? { allocation: 'bound', observation: { power: 'suspended' } } : { allocation: 'confirmed-absent' } : {}) } });
+            if (suspendedGuestId) {
+                expect(await db.machine.findUniqueOrThrow({ where: { id: suspendedGuestId }, select: { active: true } }))
+                    .toEqual({ active: false });
+            }
             expect(await db.managedMachine.count({ where: { custodianAccountId: account.id } })).toBe(1);
             db.$transaction = originalTransaction;
             expect(await admitManagedAcquire(request)).toMatchObject({ replayed: true, machine: { id: admitted.machine.id } });
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } }))
-                .toEqual({ seq: initialSeq + (viewer ? 1 : 2) });
+                // The enrolled Stop publishes both the attached Machine change and its offline transition.
+                .toEqual({ seq: initialSeq + (viewer ? 1 : 2) + (suspendedStop ? 2 : 0) });
             if (viewer) expect(await db.account.findUniqueOrThrow({ where: { id: viewer.id }, select: { seq: true } })).toEqual({ seq: viewerSeq + 1 });
             if (selectionKind === 'preset') {
                 await expect(admitManagedAcquire({ ...request, input: { ...request.input, requestId: randomUUID() } }))

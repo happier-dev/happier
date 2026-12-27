@@ -76,13 +76,18 @@ export function resolveManagedAsleepWakeV1(
     ? 'waitsForController' : 'onSend';
 }
 
+/** Both provider power states leave the computer asleep and available for a wake. */
+export function isManagedPowerAsleepV1(power: unknown): boolean {
+  return power === 'stopped' || power === 'suspended';
+}
+
 /** Desired intent is history; only an unsettled submitted effect proves a native power transition. */
 export function resolveManagedMachinePendingPowerIntentV1(machine: Pick<ManagedMachineV1, 'observation' | 'submittedNativeEffect'>):
   'start' | 'resume' | 'stop' | 'suspend' | null {
   const intent = machine.submittedNativeEffect?.intent;
   const power = machine.observation?.power;
   if (intent === 'start' || intent === 'resume') return power !== 'running' ? intent : null;
-  if (intent === 'stop') return power !== 'stopped' ? intent : null;
+  if (intent === 'stop') return isManagedPowerAsleepV1(power) ? null : intent;
   if (intent === 'suspend') return power !== 'suspended' ? intent : null;
   return null;
 }
@@ -103,7 +108,7 @@ export function resolveManagedMachineRuntimeV1(machine: ManagedMachineV1, enroll
   const observation = machine.observation;
   const absent = isManagedMachineResourceAbsent(machine);
   const available = machine.creationState === 'active' && !absent && observation?.storage !== 'lost';
-  const parked = observation?.power === 'stopped' || observation?.power === 'suspended';
+  const parked = isManagedPowerAsleepV1(observation?.power);
   // A reachable guest proves readiness through failed Inspect, unless native facts report loss or parking.
   const daemonReady = available && machineReachable && !parked
     && (observation?.availability === 'present' || observation?.availability === 'unavailable');

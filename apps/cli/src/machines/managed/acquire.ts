@@ -3,7 +3,7 @@ import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machin
 import { projectAdmittedManagedMachinePresetForRecipientV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentCarrierV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { ManagedWorkspaceLocatorV2, ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isManagedPowerAsleepV1, resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { managedMachineSetupHasWorkV1, prepareManagedOpaquePresetAcquireV1 } from '@happier-dev/cli-common/machines/managed';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { projectManagedMachineRolePurposeBindingsV1 } from '@happier-dev/cli-common/machines/managed';
@@ -1008,7 +1008,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 return await authority.invoke(role, body, io);
             } catch (error) {
                 if (readManagedWorkspaceFailureCode(error) === 'managed_power_required'
-                    && machine.observation?.power !== 'stopped' && !lifetime.aborted) {
+                    && !isManagedPowerAsleepV1(machine.observation?.power) && !lifetime.aborted) {
                     const client = createManagedMachineControllerClient(input, { requestId: options.requestId, signal: lifetime,
                         policyPurpose: { kind: 'target-power-observation' }, policyMachine: machine }, 'machines.managed.inspect', hydrator);
                     await client.post(MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, {
@@ -1357,7 +1357,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         const observed = await this.execute('machines.managed.inspect', { homeId: machine.homeId, managedId: machine.id }, contextOptions);
                         const row = ManagedControllerMachineOutputV1Schema.parse(observed).machine;
                         if (prepared.nativeExpiry === undefined || row.observation?.availability === 'absent'
-                            || row.observation?.power === 'stopped' || row.observation?.power === 'suspended') return observed;
+                            || isManagedPowerAsleepV1(row.observation?.power)) return observed;
                         // A guest that its provider is putting to sleep has nothing to say: look at the provider alone once, then listen again.
                         guestAsleep = !await wait(guestAsleep ? undefined : changes);
                     }

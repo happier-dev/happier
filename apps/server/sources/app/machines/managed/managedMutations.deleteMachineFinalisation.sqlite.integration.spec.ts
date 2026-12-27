@@ -456,7 +456,11 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         { name: 'deleted Full', accessClass: 'full', intent: 'delete', ends: true },
         { name: 'stopped Restricted', accessClass: 'restricted', intent: 'stop', ends: true },
         { name: 'stopped Full', accessClass: 'full', intent: 'stop', ends: false },
-    ] as const)('ends the running Run of a $name cloud computer only when nothing can finish it', async ({ accessClass, intent, ends }) => {
+        { name: 'suspended Restricted', accessClass: 'restricted', intent: 'stop', ends: true, power: 'suspended' },
+        { name: 'suspended Full', accessClass: 'full', intent: 'stop', ends: false, power: 'suspended' },
+    ] as const)('ends the running Run of a $name cloud computer only when nothing can finish it', async (testCase) => {
+        const { accessClass, intent, ends } = testCase;
+        const power = 'power' in testCase ? testCase.power : 'stopped';
         const accountId = await seedPlainAccount('owner');
         const guest = await seedInstalledMachine(accountId, 'managed-guest');
         await db.machine.update({ where: { id: guest.machineId }, data: { accessClass } });
@@ -486,11 +490,28 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         await reportManagedIntent({ ...report, result: { kind: 'unknown' },
             observation: { observedAt: 100, availability: 'present', power: 'running' } });
         expect(await read(ended)).toEqual(running);
+        if (intent === 'stop') {
+            await reportManagedIntent({ ...report, result: { kind: 'confirmed' },
+                observation: { observedAt: 50, availability: 'present', power } });
+            expect(await read(ended)).toEqual(running);
+        }
         await reportManagedIntent({ ...report, result: { kind: 'confirmed' }, observation: intent === 'delete'
-            ? { observedAt: 200, availability: 'absent' } : { observedAt: 200, availability: 'present', power: 'stopped' } });
+            ? { observedAt: 200, availability: 'absent' } : { observedAt: 200, availability: 'present', power } });
         expect(await read(ended)).toEqual(ends ? { state: 'outcome_uncertain', errorCode: 'workflow_machine_ended',
             workflowCustodyState: 'settled', root: 'outcome_uncertain' } : running);
         expect(await read(untouched)).toEqual(running);
+        if (intent === 'stop' && ends) {
+            const wake = { ...report, expectedIntentRevision: 1, requestId: randomUUID() };
+            await db.managedMachine.update({ where: { id: report.managedId }, data: {
+                desired: 'start', intentRevision: 1, admittedInput: { submittedEffect: { ...wake, intent: 'start' } },
+            } });
+            await reportManagedIntent({ ...wake, result: { kind: 'confirmed' },
+                observation: { observedAt: 300, availability: 'present', power: 'running' } });
+            const afterWake = await seedRun(guest.machineId);
+            await expect(reportManagedIntent({ ...report, result: { kind: 'confirmed' },
+                observation: { observedAt: 400, availability: 'present', power } })).rejects.toMatchObject({ code: 'request_conflict' });
+            expect(await read(afterWake)).toEqual(running);
+        }
     });
 
     it('drops in-tx Session.findMany scans from 3 to 2 on reportManagedIntent(delete, absent) without poolTransport while closing multi-account publishers, advancing cursors, and isolating non-deleted machines', async () => {
@@ -783,7 +804,7 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         }
     });
 
-    it('reads the computer once before the transaction and deduplicates in-tx publisher reads on non-deleted reportManagedIntent(stop, stopped) with poolTransport', async () => {
+    it.each(['stopped', 'suspended'] as const)('closes publishers and marks the computer offline on a Stop reported as %s, with bounded reads', async power => {
         const ownerAccountId = await seedPlainAccount('stop-owner');
         const sourceMachine = await seedInstalledMachine(ownerAccountId, 'stop-guest');
         const otherMachine = await seedInstalledMachine(ownerAccountId, 'stop-other');
@@ -818,14 +839,14 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
                 {
                     ...report,
                     result: { kind: 'confirmed' },
-                    observation: { observedAt: 300, availability: 'present', power: 'stopped' },
+                    observation: { observedAt: 300, availability: 'present', power },
                 },
                 { io },
             ),
         );
 
         expect(observed.result).toMatchObject({
-            machine: { observation: { availability: 'present', power: 'stopped' } },
+            machine: { observation: { availability: 'present', power } },
         });
 
         // One read finds the stopped computer, whose ended Runs may choose from a pool (482f6b284c6).

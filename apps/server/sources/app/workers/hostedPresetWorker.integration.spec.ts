@@ -250,7 +250,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
     }
 });
 
-it('binds a later Account Run while another Account is waiting on its provider', async () => {
+it.each([['no hint', []], ['its Stop before its start', ['run-stopped', 'run']], ['its start before its Stop', ['run', 'run-stopped']]] as const)('binds a later Account Run while another Account is waiting on its provider (%s)', async (_name, hints) => {
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
     await app.ready();
@@ -289,7 +289,8 @@ it('binds a later Account Run while another Account is waiting on its provider',
     try {
         await firstStarted.promise;
         const second = await addRun(new Date());
-        worker.wake();
+        if (hints.length === 0) worker.wake();
+        for (const kind of hints) emitHostedPresetWake({ kind, runId: second.id });
         await vi.waitFor(async () => {
             await markEnrolledMachinesReady();
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: second.id }, include: { assignments: true } }))
@@ -493,7 +494,7 @@ it.each([
     expect(creates[0]).not.toHaveProperty('ttlMinutes');
 });
 
-it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
+it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'cancelled-after-enrollment-with-rejection', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const resourceId = randomUUID();
@@ -517,8 +518,9 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
             const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
                 headers: { 'x-test-user-id': account.id }, payload: {
                     homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-                    contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000,
-                        effect: scenario === 'quiet-stop' || scenario === 'deleted-while-away' ? 'stop' : 'delete' },
+                    contentEncryptionMode: 'plain', retention: scenario === 'cancelled-after-enrollment-with-rejection'
+                        ? { kind: 'until-delete' } : { kind: 'unused', afterMs: 60_000,
+                            effect: scenario === 'quiet-stop' || scenario === 'deleted-while-away' ? 'stop' : 'delete' },
                     wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'E2B sandbox',
                         ...(scenario === 'missing-ref' || scenario === 'home-without-providers'
                             ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
@@ -725,7 +727,17 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
             }
             throw new Error(`Unexpected E2B request: ${location.href}`);
         });
-        const onError = vi.fn();
+        const closeFailure = new Error('Provider cleanup failed');
+        const reportingFailure = new Error('Error sink failed');
+        const rejectionReported = deferred();
+        const onError = vi.fn((error: unknown) => {
+            if (scenario !== 'cancelled-after-enrollment-with-rejection') return;
+            if (error === closeFailure) {
+                emitHostedPresetWake({ kind: 'run-stopped', runId: admitted.run.id });
+                throw reportingFailure;
+            }
+            if (error === reportingFailure) rejectionReported.resolve();
+        });
         const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: fakeE2bFetch });
 
         const previousCanonicalUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
@@ -743,10 +755,30 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                     } } },
                 } });
             }
-            return await provision(input);
+            const provisioned = await provision(input);
+            if (scenario !== 'cancelled-after-enrollment-with-rejection') return provisioned;
+            return { ...provisioned, close: async () => {
+                await provisioned.close?.();
+                const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                await db.machine.update({ where: { id: row.enrolledMachineId! }, data: { active: false, daemonStateVersion: 0 } });
+                // Persist the cancellation first. Deliver its wake when the error sink is called during job completion.
+                await db.automationRun.update({ where: { id: admitted.run.id }, data: {
+                    state: 'cancelled', workflowCustodyState: 'settled', finishedAt: new Date(),
+                } });
+                throw closeFailure;
+            } };
         } });
         let competingWorker: ReturnType<typeof startHostedPresetWorker> | undefined;
         try {
+            if (scenario === 'cancelled-after-enrollment-with-rejection') {
+                await rejectionReported.promise;
+                await worker.settled();
+                expect(onError.mock.calls.flat()).toEqual([closeFailure, reportingFailure]);
+                expect(await db.managedMachine.findFirstOrThrow({ where: { presetId } }))
+                    .toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                expect(sandboxState).toBe('paused');
+                return;
+            }
             if (scenario === 'unresolved-cancelled') {
                 await Promise.race([recoveryEntered.promise, worker.settled()]);
                 expect(recoverySignal).toBeDefined();
@@ -1203,11 +1235,18 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 await setPower('suspend');
                 await db.machine.update({ where: { id: enrolled.id }, data: { active: false, lastActiveAt: new Date(0) } });
                 errorsBeforeStop = onError.mock.calls.length;
+                const replayComputer = await readMachine();
+                await db.managedMachine.update({ where: { id: row.id }, data: {
+                    observation: { ...replayComputer.observation as object, power: 'suspended' },
+                } });
+                const connects = () => calls.filter(url => url.endsWith('/sandboxes/sandbox-1/connect')).length;
+                const connectsBeforeReplay = connects();
                 const next = await admitLater();
                 worker.wake();
                 await worker.settled();
                 expect(onError.mock.calls.slice(errorsBeforeStop)).toEqual([]);
                 expect(sandboxState).toBe('running');
+                expect(connects() - connectsBeforeReplay).toBe(1);
                 expect(acquireRequests).toBe(1);
                 // The resumed computer reconnects and takes the waiting Run.
                 await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt: new Date() } });
@@ -1215,6 +1254,7 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 await worker.settled();
                 expect(await db.automationRunAssignment.findFirstOrThrow({ where: { runId: next.run.id } }))
                     .toMatchObject({ machineId: enrolled.id });
+                expect(connects() - connectsBeforeReplay).toBe(1);
                 expect(sandboxState).toBe('running');
 
                 // A message to a Session there wakes the stopped computer, with no other device of the person on.
