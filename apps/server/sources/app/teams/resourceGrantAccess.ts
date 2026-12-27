@@ -184,10 +184,12 @@ export function resolveResourceGrantTeamIdsFromFacts(row: Pick<ResourceGrantAcce
 
 /** Database projection of the same grant policy below, for candidate lists and aggregate counts.
  * The actor and lifecycle predicates must match the SAME membership row.
+ * Membership of a Team that refuses the caller's credential opens nothing.
  * Resource adapters still own visibility and final private-content admission.
  */
-export function resourceGrantArmWheres<AccountId extends string | { notIn: string[] }>(accountId: AccountId, sharedWithTeamId?: string) {
-    const member = { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId };
+export function resourceGrantArmWheres<AccountId extends string | { notIn: string[] }>(accountId: AccountId, sharedWithTeamId?: string,
+    refusedTeamIds: readonly string[] = []) {
+    const member = { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId, ...(refusedTeamIds.length ? { teamId: { notIn: [...refusedTeamIds] } } : {}) };
     return {
         account: { accountId, account: EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account },
         team: { ...(sharedWithTeamId === undefined ? {} : { teamId: sharedWithTeamId }),
@@ -213,8 +215,8 @@ export type ResourceGrantPrincipalArm = 'account' | 'team' | 'group';
  */
 export function resourceGrantPageAccessArms<Where extends object>(actorAccountId: string,
     grantedThrough: (arm: ResourceGrantPrincipalArm, grantWhere: ReturnType<typeof resourceGrantArmWheres>[ResourceGrantPrincipalArm]) => Where,
-    sharedWithTeamId?: string): Readonly<{ owned: Readonly<{ accountId: string }>; received: readonly (Where & Readonly<{ accountId: { not: string } }>)[] }> {
-    const grants = resourceGrantArmWheres(actorAccountId, sharedWithTeamId);
+    sharedWithTeamId?: string, refusedTeamIds?: readonly string[]): Readonly<{ owned: Readonly<{ accountId: string }>; received: readonly (Where & Readonly<{ accountId: { not: string } }>)[] }> {
+    const grants = resourceGrantArmWheres(actorAccountId, sharedWithTeamId, refusedTeamIds);
     return { owned: { accountId: actorAccountId }, received: (['account', 'team', 'group'] as const).map(arm =>
         ({ accountId: { not: actorAccountId }, ...grantedThrough(arm, grants[arm]) })) };
 }
@@ -230,7 +232,7 @@ export function mergeResourceGrantArmPages<Row extends Readonly<{ id: string }>>
 export function resourceGrantMembershipSqlPredicate(input: Readonly<{
     actorAccountId: string | ReturnType<typeof prismaRuntime.sql>;
     membershipAlias: string; accountAlias: string; teamAlias: string;
-    principal: 'team' | 'member';
+    principal: 'team' | 'member'; refusedTeamIds?: readonly string[];
 }>): ReturnType<typeof prismaRuntime.sql> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const sql = prismaRuntime.sql;
@@ -243,7 +245,8 @@ export function resourceGrantMembershipSqlPredicate(input: Readonly<{
     const membership = sql`${column(input.membershipAlias, 'accountId')} = ${input.actorAccountId}
         AND ${column(input.membershipAlias, 'status')} = ${status(member.status, 'TeamMembershipStatus')}
         AND ${column(input.accountAlias, 'status')} = ${status(member.account.status, 'AccountStatus')}
-        AND ${column(input.teamAlias, 'archivedAt')} IS NULL`;
+        AND ${column(input.teamAlias, 'archivedAt')} IS NULL${input.refusedTeamIds?.length
+            ? sql` AND ${column(input.membershipAlias, 'teamId')} NOT IN (${prismaRuntime.join([...input.refusedTeamIds])})` : prismaRuntime.empty}`;
     if (input.principal === 'member') return membership;
     const roles = prismaRuntime.join(TEAM_PRINCIPAL_ROLES_V1.map(role =>
         provider === 'postgres' || provider === 'pglite' ? sql`CAST(${role} AS ${identifier('TeamRole')})` : sql`${role}`));
@@ -256,7 +259,7 @@ export function resourceGrantMembershipSqlPredicate(input: Readonly<{
  */
 function resourceGrantSqlArms(input: Readonly<{
     actorAccountId: string; resourceTablePrefix: string; resourceIdColumn: string;
-    minimumAccess?: ResourceContributedAccessLevelV1;
+    minimumAccess?: ResourceContributedAccessLevelV1; refusedTeamIds?: readonly string[];
 }>, correlated: boolean) {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const mysql = provider === 'mysql';
@@ -275,9 +278,9 @@ function resourceGrantSqlArms(input: Readonly<{
     const actor = input.actorAccountId;
     const resourceId = column('a', 'id');
     const memberMatches = resourceGrantMembershipSqlPredicate({ actorAccountId: actor,
-        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'member' });
+        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'member', refusedTeamIds: input.refusedTeamIds });
     const teamMemberMatches = resourceGrantMembershipSqlPredicate({ actorAccountId: actor,
-        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'team' });
+        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'team', refusedTeamIds: input.refusedTeamIds });
     const grantedId = column('g', input.resourceIdColumn);
     const grant = identifier(`${input.resourceTablePrefix}Grant`);
     const accessLevel = column('g', 'accessLevel');

@@ -136,6 +136,7 @@ const SharedOrdinalIndexEntriesSchema = z.array(SharedOrdinalIndexEntrySchema);
 export async function readSharedPluginCollectionIndexEntriesByRawOrdinalKey(input: Readonly<{
     tx: RawOrdinalIndexReadClient;
     actorAccountId: string;
+    refusedTeamIds: readonly string[];
     sharedWithTeamId?: string;
     pluginId: string;
     collectionId: string;
@@ -154,7 +155,7 @@ export async function readSharedPluginCollectionIndexEntriesByRawOrdinalKey(inpu
     const id = row("id");
     const access = resourceGrantSharedPageSqlPredicate({
         actorAccountId: input.actorAccountId, sharedWithTeamId: input.sharedWithTeamId,
-        resourceTablePrefix: "PluginCollection", resourceIdColumn: "rowDbId",
+        refusedTeamIds: input.refusedTeamIds, resourceTablePrefix: "PluginCollection", resourceIdColumn: "rowDbId",
     });
     const conditions = [
         access,

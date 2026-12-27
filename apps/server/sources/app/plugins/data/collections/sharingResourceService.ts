@@ -13,7 +13,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
-import { admitCollectionRowsInTx, collectionAccessFactsSelect } from './sharingStorage';
+import { admitCollectionRows, admitCollectionRowsInTx, collectionAccessFactsSelect } from './sharingStorage';
 import { readOwedCollectionRecipientCensusesInTx, type CollectionRecipientRepairTarget } from './sharingRecipientCensus';
 import { projectResourceRecipientEnvelope, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
@@ -22,7 +22,7 @@ import { mutatePluginCollectionInTx } from './mutation';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { diagnosePluginCollectionReadRefusal } from './readRefusal';
 import { mergeCollectionRowPagesInTx } from './rowPageOrder';
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { readRefusedMemberTeamsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 export class CollectionSharingError extends Error {
@@ -128,12 +128,13 @@ export function putSharedCollectionResource(actorAccountId: string, request: Plu
  * A selected Team resolves candidate row IDs through PluginCollectionGrant's team/group indexes
  * instead of scanning PluginCollectionRow with correlated OR predicates; otherwise each received
  * grant arm is its own index-servable query and callers merge them. */
-async function sharedCollectionCandidatesInTx(tx: Tx, actorAccountId: string, sharedWithTeamId?: string): Promise<readonly Prisma.PluginCollectionRowWhereInput[]> {
+async function sharedCollectionCandidatesInTx(tx: Tx, actorAccountId: string, sharedWithTeamId?: string,
+    refusedTeamIds: readonly string[] = []): Promise<readonly Prisma.PluginCollectionRowWhereInput[]> {
     if (sharedWithTeamId && !await resolveGrantableTeamForActorInTx(tx, { actorAccountId, teamId: sharedWithTeamId })) {
         return [];
     }
     const access = resourceGrantPageAccessArms(actorAccountId, (arm, grantWhere): Prisma.PluginCollectionRowWhereInput =>
-        ({ grants: { some: { principalKind: arm, ...grantWhere } } }));
+        ({ grants: { some: { principalKind: arm, ...grantWhere } } }), undefined, refusedTeamIds);
     if (!sharedWithTeamId) return access.received.map(arm => ({ deletedAt: null, ...arm }));
     const rowAccessWhere: Prisma.PluginCollectionRowWhereInput = { deletedAt: null, OR: [access.owned, ...access.received] };
     const rowIds = new Set<string>();
@@ -146,7 +147,7 @@ async function sharedCollectionCandidatesInTx(tx: Tx, actorAccountId: string, sh
         where: { teamId: sharedWithTeamId },
         select: { id: true },
     })).map(group => group.id);
-    for (const groupIds of portableQueryChunks({ values: teamGroupIds, bindingsPerValue: 1, fixedBindings: 32 })) {
+    for (const groupIds of portableQueryChunks({ values: teamGroupIds, bindingsPerValue: 1, fixedBindings: 32 + 2 * refusedTeamIds.length })) {
         const groupGrants = await tx.pluginCollectionGrant.findMany({
             where: { principalKind: 'group', teamGroupId: { in: [...groupIds] }, row: rowAccessWhere },
             select: { rowDbId: true },
@@ -192,15 +193,18 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
         }
         const limit = request.query?.limit ?? request.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1;
         const includeBody = request.projection !== 'identity';
+        // One answer for the page, its cursor and its rows.
+        const refused = authentication && await readRefusedMemberTeamsInTx(tx, { accountId: actorAccountId, authentication });
+        const refusedTeamIds = [...refused?.keys() ?? []];
         const declaredIndex = request.query !== undefined && request.query.index !== PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1;
-        const candidates = declaredIndex ? [] : await sharedCollectionCandidatesInTx(tx, actorAccountId, request.sharedWithTeamId);
+        const candidates = declaredIndex ? [] : await sharedCollectionCandidatesInTx(tx, actorAccountId, request.sharedWithTeamId, refusedTeamIds);
         const pageWhere = { pluginId: request.pluginId, collectionId: request.collectionId, ...(request.cursor ? { id: { gt: request.cursor } } : {}) };
         // Declared indexes scope the rows in SQL after the selected Team admits the caller.
         const canReadIndex = declaredIndex
             ? !request.sharedWithTeamId || await resolveGrantableTeamForActorInTx(tx, { actorAccountId, teamId: request.sharedWithTeamId })
             : candidates.length > 0;
         const indexPage = request.query && canReadIndex
-            ? await readSharedCollectionIndexPageInTx({ tx, actorAccountId, request, query: request.query, candidates })
+            ? await readSharedCollectionIndexPageInTx({ tx, actorAccountId, request, query: request.query, candidates, refusedTeamIds })
             : null;
         // Several arms merge their page-sized keyset positions before one content read.
         let positions: readonly { id: string }[] | null;
@@ -239,7 +243,7 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
         const changeCursor = includeBody && request.query?.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
             ? caller?.seq ?? (await tx.account.findUnique({ where: callerWhere, select: { seq: true } }))?.seq
             : undefined;
-        const { accessTo } = await admitCollectionRowsInTx(tx, page, actorAccountId, authentication);
+        const { accessTo } = admitCollectionRows(actorAccountId, refused);
         const admittedRows = page.flatMap((row) => {
             const access = accessTo(row);
             return access ? [{ row, access }] : [];

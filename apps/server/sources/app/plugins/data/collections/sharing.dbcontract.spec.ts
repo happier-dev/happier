@@ -50,6 +50,56 @@ describe('Collection sharing database contract', () => {
     }, 120_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); else await db.$disconnect(); });
 
+    it('pages only what the Teams that accept the caller\'s sign-in share', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain', publicKey: randomUUID() } });
+        const signInTeam = await db.team.create({ data: { name: 'Signed in', authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
+        const openTeam = await db.team.create({ data: { name: 'Open' } });
+        const membership = await db.teamMembership.create({ data: { teamId: signInTeam.id, accountId: member.id, role: 'member' } });
+        await db.teamMembership.create({ data: { teamId: openTeam.id, accountId: member.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: signInTeam.id, name: 'Developers' } });
+        await db.teamGroupMembership.create({ data: { teamId: signInTeam.id, teamGroupId: group.id, teamMembershipId: membership.id } });
+        const identity = { pluginId: `example.sharing.signin.${randomUUID()}`, collectionId: 'issues' };
+        const manifest = { schemaVersion: 2, id: identity.pluginId, version: '1.0.0', displayName: 'Shared issues',
+            engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { accountCollections: [{
+                id: identity.collectionId, schemaVersion: 1, rowIdField: 'id',
+                schema: { type: 'object', properties: { id: { type: 'string', maxLength: 256 }, environment: { type: 'string', maxLength: 256 } },
+                    required: ['id', 'environment'], additionalProperties: false },
+                serverReadable: ['environment'], indexes: [{ id: 'by-environment', fields: [{ field: 'environment', direction: 'asc' }] }],
+            }] } };
+        await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.id, input: { manifest } });
+        const { schemaVersion, contractDigest } = await db.pluginCollectionContract.findFirstOrThrow({
+            where: identity, select: { schemaVersion: true, contractDigest: true } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const rowIds = ['by-group', 'by-both', 'by-team'];
+        await mutatePluginCollection({ accountId: owner.id, authentication, request: { ...identity, writerContext: { schemaVersion, contractDigest },
+            operations: rowIds.map((rowId, n) => ({ kind: 'put' as const, rowId, expectedRevision: 'absent' as const, expectedAbsenceEpoch: 0,
+                content: { t: 'plain' as const, v: {} }, projection: { environment: `preview-${n}` } })) } });
+        // Every order reads a withheld row first: by id, by the declared index and by the last change.
+        const dbIds = new Map(rowIds.map((rowId, n) => [rowId, `${n}-${randomUUID().slice(0, 23)}`]));
+        for (const [n, rowId] of rowIds.entries()) await db.pluginCollectionRow.updateMany({ where: { ...identity, accountId: owner.id, rowId },
+            data: { id: dbIds.get(rowId)!, updatedAt: new Date(1_800_000_000_000 - n * 1000) } });
+        const grant = (rowId: string, principal: { principalKind: string; teamId?: string; teamGroupId?: string }) => ({
+            rowDbId: dbIds.get(rowId)!, accessLevel: 'view' as const, createdByAccountId: owner.id, ...principal });
+        const byTeam = (teamId: string) => ({ principalKind: 'team', teamId });
+        await db.pluginCollectionGrant.createMany({ data: [grant('by-group', { principalKind: 'group', teamGroupId: group.id }),
+            grant('by-both', byTeam(signInTeam.id)), grant('by-both', byTeam(openTeam.id)), grant('by-team', byTeam(signInTeam.id))] });
+
+        const request = { ...identity, readerContext: { ...identity, schemaVersion, contractDigest } };
+        const withoutSignIn = { ...authentication, authenticationEvidence: [] };
+        const withSignIn = { ...authentication, authenticationEvidence: [{ kind: 'home_method' as const, methodId: 'key_challenge' }] };
+        const read = async (selection: { limit: number } | { query: { index: string; prefix: []; order: 'asc' | 'desc'; limit: number } }, caller: typeof authentication) => {
+            const { resources, nextCursor } = await listSharedCollectionResources(member.id, { ...request, ...selection }, caller);
+            return { rowIds: resources.map(({ rowId }) => rowId), more: nextCursor !== null };
+        };
+        for (const selection of [{ limit: 1 }, { query: { index: 'by-environment', prefix: [], order: 'asc' as const, limit: 1 } },
+            { query: { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, prefix: [], order: 'desc' as const, limit: 1 } }]) {
+            expect(await read(selection, withoutSignIn), JSON.stringify(selection)).toEqual({ rowIds: ['by-both'], more: false });
+            expect(await read(selection, withSignIn), JSON.stringify(selection)).toEqual({ rowIds: ['by-group'], more: true });
+        }
+    });
+
     it('seeks the grant and declared index keys before reading one page of row bodies', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });

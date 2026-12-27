@@ -1142,6 +1142,7 @@ export async function readSharedCollectionIndexPageInTx(input: Readonly<{
     request: PluginCollectionSharingListRequestV1;
     query: NonNullable<PluginCollectionSharingListRequestV1["query"]>;
     candidates: readonly Prisma.PluginCollectionRowWhereInput[];
+    refusedTeamIds: readonly string[];
 }>) {
     const { tx, actorAccountId, request, query } = input;
     const { pluginId, collectionId, readerContext, sharedWithTeamId } = request;
@@ -1172,7 +1173,7 @@ export async function readSharedCollectionIndexPageInTx(input: Readonly<{
         [bounds.queryFingerprint, sharedWithTeamId ?? "", request.projection ?? ""]);
     const after = query.cursor ? decodeSharedIndexCursor(query.cursor, queryFingerprint) : undefined;
     const entries = bounds.empty ? [] : await readSharedPluginCollectionIndexEntriesByRawOrdinalKey({
-        tx, actorAccountId, sharedWithTeamId, pluginId, collectionId, indexId: query.index,
+        tx, actorAccountId, refusedTeamIds: input.refusedTeamIds, sharedWithTeamId, pluginId, collectionId, indexId: query.index,
         bounds, intervals: bounds.intervals, after, order: query.order, take: query.limit + 1,
     });
     if (!entries) throw new PluginCollectionReadOperationError("collection_contract_inconsistent");

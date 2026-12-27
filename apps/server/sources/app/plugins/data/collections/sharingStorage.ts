@@ -9,7 +9,7 @@ import { projectResourceGrantRows, resourceGrantCallerTeams, resolveResourceGran
     projectResourceRecipientEnvelope, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter,
     type ResourceRecipientEnvelopeStorageAdapter, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
-import { findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication, type TeamCredentialRefusal } from '@/app/session/access/sessionAccessAuthentication';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness, type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
@@ -36,8 +36,12 @@ type CollectionGrantRow = Parameters<typeof collectionGrantFacts>[0];
  * refuses it opens nothing to them; server work without a request credential keeps what a Team shares.
  */
 export async function admitCollectionRowsInTx(tx: Tx, rows: readonly CollectionGrantRow[], actorAccountId: string, authentication?: SessionAccessAuthentication) {
-    const refused = authentication && await readRefusedTeamCredentialsInTx(tx, { accountId: actorAccountId, authentication,
-        teams: rows.filter(row => row.accountId !== actorAccountId).flatMap(row => resourceGrantCallerTeams(row.grants, actorAccountId)) });
+    return admitCollectionRows(actorAccountId, authentication && await readRefusedTeamCredentialsInTx(tx, { accountId: actorAccountId, authentication,
+        teams: rows.filter(row => row.accountId !== actorAccountId).flatMap(row => resourceGrantCallerTeams(row.grants, actorAccountId)) }));
+}
+
+/** The same decision for a list that already knows which Teams refuse the caller. */
+export function admitCollectionRows(actorAccountId: string, refused: ReadonlyMap<string, TeamCredentialRefusal> | undefined) {
     const accessWithout = (row: CollectionGrantRow, withheld: typeof refused) => resolveResourceGrantAccessFromFacts(collectionGrantFacts(
         withheld?.size ? { ...row, grants: withoutRefusedTeamGrants(row.grants, withheld) } : row), actorAccountId);
     return {

@@ -11,6 +11,7 @@ import { resolveTeamAuthenticationPolicy } from "@/app/auth/entry/resolveTeamAut
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import type { Socket } from "socket.io";
@@ -261,6 +262,14 @@ export async function readRefusedTeamCredentialsInTx(tx: Tx, input: Parameters<t
     if (teams.length === 0) return new Map();
     return new Map([...await qualifySessionTeamAuthenticationsInTx(tx, { ...input, teams })]
         .flatMap(([teamId, { status }]) => status === 'satisfied' ? [] : [[teamId, status] as const]));
+}
+
+/** The caller's Teams that refuse this credential, known before a page is read, so nothing they share takes a place in it. */
+export async function readRefusedMemberTeamsInTx(tx: Tx, input: Omit<Parameters<typeof readRefusedTeamCredentialsInTx>[1], 'teams'>,
+): Promise<ReadonlyMap<string, TeamCredentialRefusal>> {
+    const memberships = await tx.teamMembership.findMany({ where: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId: input.accountId },
+        select: { team: { select: { id: true, authenticationPolicy: true } } } });
+    return readRefusedTeamCredentialsInTx(tx, { ...input, teams: memberships.map(({ team }) => team) });
 }
 
 /** The caller's own Team that opens the resource once they use its sign-in; `opens` decides access under the remaining refusals. */
