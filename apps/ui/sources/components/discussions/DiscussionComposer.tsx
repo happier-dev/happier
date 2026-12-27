@@ -341,7 +341,7 @@ export function DiscussionComposer(props: Readonly<{
         }
         for (const sessionId of sessionIds) {
             const presentation = rosterSessions.get(sessionId);
-            if (presentation?.privateSession ?? !recordingVisibility({ serverId: scope.serverId, sessionId })) continue;
+            if (presentation ? presentation.privateSession : !recordingVisibility({ serverId: scope.serverId, sessionId })) continue;
             const display = presentation?.sessionDisplay === undefined
                 ? readComposerSessionSuggestionDisplay({ serverId: scope.serverId, sessionId })
                 : presentation.sessionDisplay;

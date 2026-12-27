@@ -267,7 +267,7 @@ export type WorkflowRunComposerProps = Readonly<{
    * Why the last Start was refused, from the canonical Workflow problem owner.
    */
   startProblem?: (Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery' | 'machineLink'>
-    & Partial<Pick<WorkflowProblemPresentation, 'accessibilitySemantics' | 'declinedByAccountId'>>) | null;
+    & Partial<Pick<WorkflowProblemPresentation, 'accessibilitySemantics' | 'declinedByAccountId' | 'approval'>>) | null;
   startDisabled?: boolean;
   /** Why this start can't work whatever else is filled in: said first, before any press. */
   startRefusal?: string;

@@ -239,7 +239,7 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
 export function useProfileActionExecute(options?: ProfileActionExecutionOptions) {
   const focusedScope = useAccountSettingsScope();
   const { execute } = useMountedActionExecution(options?.scope === undefined ? focusedScope : options.scope, options);
-  return React.useCallback(async (request: ProfileActionRequestV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<unknown> => {
+  return React.useCallback(async (request: Extract<ProfileActionRequestV1, { input: unknown }>, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<unknown> => {
     const result = await execute(request.actionId, request.input, operation);
     if (!result.ok) throw createActionExecuteFailureError(result);
     return result.result;
