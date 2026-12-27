@@ -831,13 +831,15 @@ export function copyMultiStackDetectedInformational(finding: MultiStackDetectedI
   return lines;
 }
 
-export function copyBackgroundServiceNotRunning(_finding: BackgroundServiceNotRunning): FindingPromptCopy {
+export function copyBackgroundServiceNotRunning({ entry }: BackgroundServiceNotRunning): FindingPromptCopy {
   // Header (bullet + title + muted detail line) is rendered by the
   // orchestrator via `formatFindingHeader()` \u2014 body is empty so the prompt
   // sits directly under the header.
   return {
     body: [],
-    question: 'Start it now?',
+    question: entry.targetMode === 'pinned'
+      ? `Start the ${entry.releaseChannel} background service for ${entry.name} now?`
+      : `Start the ${entry.releaseChannel} background service that follows the default Home now?`,
     default: 'yes',
   };
 }

@@ -144,8 +144,9 @@ describe('runGuidedRepair', () => {
         }
     });
 
-    it('starts the discovered pinned service', async () => {
+    it.each([true, false])('names the pinned service before the person answers %s', async (confirmed) => {
         spawnSyncMock.mockReturnValue({ status: 0 });
+        promptConfirmYesNoMock.mockResolvedValue(confirmed);
         await runGuidedRepair({
             findings: [{
                 kind: 'background_service_not_running', severity: 'info', autoApplyWithoutPrompt: false,
@@ -160,9 +161,14 @@ describe('runGuidedRepair', () => {
             }],
             currentCli: { releaseChannel: 'preview', version: '0.12.3', invoker: 'hprev' },
         });
-        expect(spawnSyncMock.mock.calls[0]?.[1]).toEqual(expect.arrayContaining([
-            'service', 'start', '--mode', 'user', '--ring', 'preview', '--instance', 'studio', '--takeover',
-        ]));
+        expect.soft(promptConfirmYesNoMock.mock.calls[0]?.[0]).toContain('Studio');
+        if (confirmed) {
+            expect(spawnSyncMock.mock.calls[0]?.[1]?.slice(-11)).toEqual([
+                '--server', 'studio', 'service', 'start', '--mode', 'user', '--ring', 'preview', '--instance', 'studio', '--takeover',
+            ]);
+        } else {
+            expect(spawnSyncMock).not.toHaveBeenCalled();
+        }
     });
 
     it.each(['start', 'restart'] as const)('uses the discovered system-only definition to %s', async (action) => {
@@ -188,6 +194,9 @@ describe('runGuidedRepair', () => {
         });
         await runGuidedRepair({ findings, currentCli: { releaseChannel: 'preview', version: '1.0.0', invoker: 'hprev' } });
 
+        if (action === 'start') {
+            expect.soft(promptConfirmYesNoMock.mock.calls[0]?.[0]).toContain('default Home');
+        }
         expect(spawnSyncMock.mock.calls[0]?.[1].slice(-5)).toEqual(['service', action, '--mode', 'system', '--takeover']);
         expect(spawnSyncMock.mock.calls[0]?.[2].env).toMatchObject({
             HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',

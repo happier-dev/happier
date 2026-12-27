@@ -81,7 +81,7 @@ function runInstalledServiceAction(
 ): boolean {
   const args = ['service', action, '--mode', entry.mode];
   if (entry.targetMode === 'pinned') {
-    return runCliCommand([...args, '--ring', entry.ringId, '--instance', entry.serverId, ...flags]);
+    return runCliCommand(['--server', entry.serverId, ...args, '--ring', entry.ringId, '--instance', entry.serverId, ...flags]);
   }
   // The service CLI treats an explicit ring or instance flag as pinned.
   return runCliCommand([...args, ...flags], {
@@ -436,8 +436,10 @@ function retryHintFor(finding: RepairFinding, invoker: string): string {
       return `see message above · retry: ${code(`${invoker} daemon stop`)} then ${code(`${invoker} daemon start`)}`;
     case 'running_daemon_duplicate_profile':
       return `see message above · retry: ${code(`${invoker} daemon stop --server-id <id> --pid <pid>`)}`;
-    case 'background_service_not_running':
-      return `see message above · retry: ${code(`${invoker} service start --takeover`)}`;
+    case 'background_service_not_running': {
+      const target = finding.entry.targetMode === 'pinned' ? ` --server ${finding.entry.serverId}` : '';
+      return `see message above · retry: ${code(`${invoker} doctor repair${target}`)}`;
+    }
     case 'background_service_crash_looping':
       return `see message above · inspect logs under ${code('~/.happier/logs/')}`;
     case 'local_relay_lane_missing':
