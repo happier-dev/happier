@@ -120,11 +120,10 @@ describe('Over SSH', () => {
     harness.answer(serverId, '/v1/account/plan?includeQuota=1', { body: { ...plan,
       limits: { ...plan.limits, registeredPersistentMachinesMax: 2 },
       quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [], live: { workflowRuns: 0, activeVoiceSessions: 0, connectedMachines: 2, concurrentAgents: 0, sandboxAvailableMillicredits: null } } } });
-    const custodian = { accountId: 'owner', displayName: null, avatarUrl: null };
-    const machine = (id: string, activeAt: number, accountId = 'owner', extra = {}) => {
-      const fixture = createMachineFixture({ id, activeAt, ...extra });
-      return { ...fixture, access: { custodian: { ...custodian, accountId }, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
-    };
+    const machine = (id: string, activeAt: number, accountId = 'owner', extra?: Parameters<typeof createMachineFixture>[0]) =>
+      createMachineFixture({ id, activeAt, ...extra,
+        access: { custodian: { accountId, displayName: accountId }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+      });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine('recent', 2_000), machine('old', 1_000),
       machine('replaced', 500, 'owner', { replacedByMachineId: 'recent' }), machine('theirs', 100, 'someone-else')]);
     const manual = createManualSystemTaskRunner();

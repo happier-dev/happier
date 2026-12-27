@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { preloadTranslations } from '@/text';
 import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
@@ -100,12 +101,9 @@ it('keeps the task concurrency token in technical details while naming the task'
 });
 
 
-it.each([
-    'sessions.external.operation.cancel',
-    'sessions.external.operation.discard',
-    'sessions.external.operation.resume',
-    'sessions.external.operation.retry',
-])('keeps the operation revision in technical details for %s', actionId => {
+it.each(ACTION_ID_FAMILIES_V1.external_sessions.filter(actionId =>
+    actionId.startsWith('sessions.external.operation.') && actionId !== 'sessions.external.operation.status.get',
+))('keeps the operation revision in technical details for %s', actionId => {
     const { rows } = describeApprovalRequestFields({
         actionId,
         actionArgs: { sessionId: 'release-session', operationId: 'release-import', revision: 3 },
