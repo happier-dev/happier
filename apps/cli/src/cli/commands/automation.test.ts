@@ -372,6 +372,60 @@ describe('handleAutomationCommand', () => {
     expect(readCredentialsFn).not.toHaveBeenCalled();
   });
 
+  it('pauses an Automation whose retained content cannot be opened', async () => {
+    const unreadable: AutomationDefinitionDetail = {
+      id: 'automation-unreadable', name: 'Automation', description: null, enabled: true,
+      targetType: null, existingSessionId: null, templateVersion: 3, lastRunAt: null, createdAt: 1, updatedAt: 1,
+      assignments: [], triggers: [],
+      executionRecipe: { v: 2, templateVersion: 3, triggerEvidence: null, workflow: { t: 'encrypted', c: 'unreadable' } },
+    };
+    const neighbor = { ...unreadable, id: 'automation-neighbor' };
+    const rows = new Map([[unreadable.id, unreadable], [neighbor.id, neighbor]]);
+    const automations = {
+      list: unexpectedPersistence, listDetails: unexpectedPersistence,
+      get: async (id: string) => rows.get(id) ?? null,
+      create: unexpectedPersistence, reconcile: unexpectedPersistence, delete: unexpectedPersistence,
+      pause: async ({ id, templateVersion }: AutomationDefinitionDetail) => {
+        const previous = rows.get(id);
+        if (!previous || previous.templateVersion !== templateVersion) {
+          throw Object.assign(new Error('Revision conflict'), { code: 'currentness_conflict' });
+        }
+        const row = { ...previous, enabled: false };
+        rows.set(id, row);
+        return { row };
+      },
+    };
+    const triggers = createAccountWorkflowTriggerActions({
+      resolveEncryption: async () => ({
+        kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+        material: createAccountScopedCryptoMaterialSnapshotV1({
+          accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(1) },
+        }),
+      }),
+      randomBytes: length => new Uint8Array(length).fill(1), newId: () => 'unused',
+      resolveWorkflow: unexpectedPersistence, automations,
+    });
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.trigger.update': ['cli'] } });
+    const deps = {
+      readCredentialsFn: async () => ({ token: 'token-1' } as never),
+      listAutomationDefinitionsFn: unexpectedPersistence,
+      createExecutorFn: () => automationExecutor(triggers, { readActionsSettings: () => settings }),
+    };
+    const output = captureStdout();
+    try {
+      await handleAutomationCommand(['pause', unreadable.id, '--json'], deps);
+      expect(JSON.parse(output.text())).toMatchObject({
+        ok: true, kind: 'automation_pause', data: { set: { automationId: unreadable.id, enabled: false, revision: 3 } },
+      });
+      expect(rows.get(unreadable.id)).toEqual({ ...unreadable, enabled: false });
+      expect(rows.get(neighbor.id)).toEqual(neighbor);
+      await expect(handleAutomationCommand(['pause', unreadable.id, '--expected-revision', '2'], deps))
+        .rejects.toMatchObject({ code: 'currentness_conflict' });
+    } finally {
+      output.restore();
+    }
+  });
+
   it('pauses and resumes a retained Session PR watch without specifying its revision', async () => {
     const watch = await retainSessionPrWatch();
     const selected = [watch.automationId, '--trigger-id', watch.triggerId];

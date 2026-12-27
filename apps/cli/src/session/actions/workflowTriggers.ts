@@ -9,7 +9,8 @@ import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessi
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 
 import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition,
-  listAutomationDefinitionDetails, listAutomationDefinitions, readAutomationTriggerEventDeclarations, reconcileAutomationDefinition, runAutomationNowReceipt } from '@/api/automations';
+  listAutomationDefinitionDetails, listAutomationDefinitions, readAutomationTriggerEventDeclarations, reconcileAutomationDefinition, runAutomationNowReceipt,
+  updateAutomationDefinition } from '@/api/automations';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -262,6 +263,10 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
       listDetails: (input) => onServer(() => listAutomationDefinitionDetails({ token, ...input, hostedWorkflowSite: true })),
       readTriggerEventDeclarations: (input) => onServer(() => readAutomationTriggerEventDeclarations({ token, input })),
       get: (automationId) => onServer(() => getAutomationDefinition({ token, automationId, hostedWorkflowSite: true })),
+      pause: async ({ id, templateVersion }, signal) => ({
+        row: await onServer(() => updateAutomationDefinition({ token, automationId: id,
+          input: { enabled: false, expectedTemplateVersion: templateVersion }, signal })),
+      }),
       create: (input) => onServer(() => createAutomationDefinition({ token, input, hostedWorkflowSite: true })),
       reconcile: (automationId, input) => onServer(() => reconcileAutomationDefinition({ token, automationId, input, hostedWorkflowSite: true })),
       delete: (automationId) => onServer(() => deleteAutomationDefinition({ token, automationId })),

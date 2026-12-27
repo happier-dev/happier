@@ -173,7 +173,10 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
   list: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<AutomationDefinitionListResponse>;
   listDetails: (input: Readonly<Partial<AutomationDefinitionListRequest>>) => Promise<Omit<AutomationDefinitionDetailsResponse, 'automations'> & Readonly<{ automations: WorkflowTriggerListRow[] }>>;
   readTriggerEventDeclarations?: (input: AutomationTriggerEventDeclarationsRequest) => Promise<AutomationTriggerEventDeclarationsResponse>;
-  get: (automationId: string, options?: Readonly<{ dataViewReview: true }>) => Promise<AutomationDefinitionDetail | null>;
+  get: (automationId: string, options?: Readonly<{ dataViewReview: true } | { allowUnavailableDisplay: true }>) => Promise<WorkflowTriggerListRow | null>;
+  pause?: (current: AutomationDefinitionDetail, signal?: AbortSignal) => Promise<Readonly<{
+    row: AutomationDefinitionDetail; cleanupFailure?: unknown;
+  }>>;
   /** Awaited encoding adapters re-run this owner-supplied check immediately before transport. */
   create: (input: AutomationDefinitionCreateRequest, beforeWrite?: () => Promise<void>, signal?: AbortSignal, caller?: Caller) => Promise<WorkflowTriggerWrittenRow>;
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
@@ -782,11 +785,18 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (!row) refuse('content_unavailable');
     return row;
   };
-  const readRetainedUpdate = async (input: WorkflowTriggerUpdateRequestV1, caller?: Caller) => {
+  const readRetainedUpdate = async (input: WorkflowTriggerUpdateRequestV1, caller?: Caller): Promise<WorkflowTriggerListRow> => {
     const admission = caller?.workflowTriggerMutationAdmission;
     if (admission?.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID && admission.row.id === input.automationId) return admission.row;
     if (input.expectedRevision === undefined && (!caller || !isPresentUserHostInvocation(caller))) refuse('invalid_input');
-    return readRetained(input.automationId, caller);
+    const { automationId, expectedRevision: _expectedRevision, patch, ...options } = input;
+    if (deps.automations.pause && caller?.surface === 'cli' && isPresentUserHostInvocation(caller)
+      && patch.enabled === false && Object.keys(patch).length === 1 && Object.keys(options).length === 0) {
+      const row = await deps.automations.get(automationId, { allowUnavailableDisplay: true });
+      if (!row) refuse('content_unavailable');
+      return row;
+    }
+    return readRetained(automationId, caller);
   };
   const read = async (automationId: string, sessionId: string | null = null, caller?: Caller) => {
     const row = await readRetained(automationId, caller);
@@ -2940,6 +2950,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
       const row = await readRetainedUpdate(input, caller);
       const sessionId = row.scopeSessionId;
+      if (row.displayUnavailable && deps.automations.pause) {
+        if (sessionId) await assertSessionAdmission(sessionId, caller);
+        if (input.expectedRevision !== undefined && row.templateVersion !== input.expectedRevision) {
+          refuse('currentness_conflict', { revision: row.templateVersion });
+        }
+        const { row: paused, cleanupFailure } = await deps.automations.pause(row, caller?.signal);
+        const result = { set: { ...triggerSetReceipt(paused), health: 'source_unavailable' as const, triggers: [] } };
+        return cleanupFailure === undefined ? result
+          : withPostWriteFailure(result, cleanupFailure, 'workflow.trigger.requester_scopes');
+      }
       if (!sessionId) {
         const renewal = deps.automaticRenewal && !row.arming ? readHeldStartRenewalV1(row) : null;
         if (renewal === 'never') return writeResult(row);

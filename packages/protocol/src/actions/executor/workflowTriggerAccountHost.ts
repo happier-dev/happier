@@ -70,6 +70,7 @@ import {
   type AutomationStoredActionDefinitionRecipeV1,
 } from '../../automations/automationRunExecutionRecipeV1.js';
 import {
+  type AutomationDefinitionDisplayRowV1,
   hasPrivateAutomationDefinitionDisplayCarrierV1,
   materializeAutomationDefinitionDisplaysV1,
   readAutomationDefinitionDisplayV1,
@@ -605,15 +606,18 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     const opened = await readRetainedDisplay(row, current);
     return { ...row, name: opened.display.name, description: opened.display.description };
   };
-  const materializePrivateDetail = async (row: AutomationDefinitionDetail): Promise<AutomationDefinitionDetail> => {
+  const materializePrivateDetail = async (row: AutomationDefinitionDetail, allowUnavailableDisplay = false):
+    Promise<AutomationDefinitionDisplayRowV1<AutomationDefinitionDetail>> => {
     if (!hasPrivateAutomationDefinitionDisplayCarrierV1(row)) return row;
-    const current = await resolveReadEncryption();
+    const current = allowUnavailableDisplay ? undefined : await resolveReadEncryption();
     try {
-      return await materializePrivateDisplay(row, current);
+      return await materializePrivateDisplay(row, current ?? await resolveReadEncryption());
     } catch (error) {
-      // An exact read must keep an unreadable Broker arm available for turn-off.
-      if (row.executionRecipe?.v !== 2 || !row.executionRecipe.privateProvisionArm || readActionErrorCodeV1(error) !== 'content_unavailable') throw error;
-      return row;
+      if (readActionErrorCodeV1(error) !== 'content_unavailable') throw error;
+      // The Broker's turn-off flow handles this row and its withdrawal receipt.
+      if (row.executionRecipe?.v === 2 && row.executionRecipe.privateProvisionArm) return row;
+      if (allowUnavailableDisplay) return { ...row, displayUnavailable: 'contentInvalid' };
+      throw error;
     }
   };
   const sealPrivateDisplay = async (recipe: Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'workflow' | 'deploymentEnvironment'>,
@@ -1205,6 +1209,7 @@ if (trigger.kind === 'sessionLifecycle') {
     await retireRequesterScopes(previous, requesterScopes(committed), signal);
     return armedWorkflow ? { ...committed, savedArmedWorkflow: armedWorkflow } : committed;
   };
+  const pause = params.automations.pause;
   return createWorkflowTriggerActions({
     automations: {
       ...(params.automations.readTriggerEventDeclarations ? { readTriggerEventDeclarations: params.automations.readTriggerEventDeclarations } : {}),
@@ -1219,8 +1224,17 @@ if (trigger.kind === 'sessionLifecycle') {
       },
       get: async (automationId, options) => {
         const row = await params.automations.get(automationId, options);
-        return row ? materializePrivateDetail(row) : null;
+        return row ? materializePrivateDetail(row, options !== undefined && 'allowUnavailableDisplay' in options) : null;
       },
+      ...(pause ? { pause: async (current, signal) => {
+        const { row } = await pause(current, signal);
+        try {
+          await retireRequesterScopes(requesterScopes(current), requesterScopes(row), signal);
+          return { row };
+        } catch (cleanupFailure) {
+          return { row, cleanupFailure };
+        }
+      } } : {}),
       create: async (input, beforeWrite, signal, caller) => {
         const current = input.triggers.some((item) => isPrivateTrigger(item.trigger)) ? await params.resolveEncryption() : null;
         const observationDisplay = input.observationOnly
