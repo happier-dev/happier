@@ -460,10 +460,12 @@ describe('action operation observation RPC handlers', () => {
     let trustedDigest: string | undefined;
     let launches = 0;
     let reads = 0;
+    let publishPhase = (_phase: string): void => { throw new Error('Missing operation producer'); };
     await runner.observe({ actionId: 'projects.script.run', scope, requestId: 'original', input: { original: true },
       cancellation: 'supported', execute: async context => {
         context.publishOwnerUpdate({ domainRef: { kind: 'projectCommand', purpose: 'script', serverId: 'home',
           machineId: scope.machineId, workspaceRefId: 'workspace', cwd: '/project' } });
+        publishPhase = phase => context.updateProgress({ phase, label: phase });
         try {
           await context.operationReview.waitForResume(details('displayed'), { review: async () => {
             reads++;
@@ -482,7 +484,24 @@ describe('action operation observation RPC handlers', () => {
       currentDigest = 'current';
       expect(await outsider.getV2({ operationId: 'held-script' })).toEqual({ kind: 'not_found' });
       expect(reads).toBe(0);
-      expect(await handlers.getV2({ operationId: 'held-script', refreshSetupReview: true }))
+      for (const phase of ['copying', 'setup']) {
+        currentDigest = phase;
+        const snapshot = await new Promise<Awaited<ReturnType<typeof handlers.getV2>>>((resolve, reject) => {
+          const unsubscribe = store.subscribe(() => {
+            unsubscribe();
+            void handlers.getV2({ operationId: 'held-script' }).then(resolve, reject);
+          });
+          publishPhase(phase);
+        });
+        expect(snapshot).toMatchObject({ kind: 'found', operation: {
+          progress: { phase }, setupReview: { reviewedEffectDigest: 'displayed' },
+        } });
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      expect(reads).toBe(0);
+      expect(launches).toBe(0);
+      currentDigest = 'current';
+      expect(await handlers.getV2({ operationId: 'held-script', waitForTerminal: true, includeSetupReview: true }))
         .toMatchObject({ kind: 'found', operation: { setupReview: { reviewedEffectDigest: 'current' } } });
       trustedDigest = 'displayed';
       await handlers.getV2({ operationId: 'held-script', refreshSetupReview: true });
