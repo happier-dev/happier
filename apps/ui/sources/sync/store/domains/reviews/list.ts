@@ -60,6 +60,12 @@ export function beginReviewListLoad(key: string, append = false): void {
     if (previous.error) return;
     write(key, { ...previous, status: append ? 'loading_more' : previous.items ? 'refreshing' : 'loading' });
 }
+export function settleReviewListContinuation(key: string, cursor: string): void {
+    const previous = getReviewListSnapshot(key);
+    if (previous.status === 'loading_more' && previous.cursor === cursor) {
+        write(key, { ...previous, status: 'ready' });
+    }
+}
 export function applyReviewListFailure(key: string, error: HomeActionFailure): void {
     const previous = getReviewListSnapshot(key);
     const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(error.kind);
