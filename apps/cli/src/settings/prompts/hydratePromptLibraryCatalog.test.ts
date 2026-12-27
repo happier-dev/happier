@@ -391,6 +391,26 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     await refreshActivePromptLibraryCatalog({ credentials });
     expect(getActiveAccountSettingsSnapshot()).toMatchObject({ source: 'network', settingsVersion: 0, rawSettings: {} });
   });
+  it('lets a new Account start although its first Settings read failed', async () => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'fresh-captured-account' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
+    const unread = { source: 'none' as const, settings: accountSettingsParse({}), settingsVersion: 0,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
+    setActiveAccountSettingsSnapshot(unread);
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: unread,
+      serverHttpBaseUrl: 'https://fresh-captured.test', isCurrent: async () => true });
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, settingsVersion: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed', rows: [] } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
+      throw new Error(`Unexpected fresh Account boundary: ${path}`);
+    });
+    expect(await prepareActivePromptLibraryRecord({ credentials, operationContext, key: 'coding', scopeKey,
+      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() })).toMatchObject({ status: 'ready' });
+  });
   it.each([[false, false], [true, false], [false, true]] as const)('publishes observed retained-source cleanup only into its original Account lifetime (retired=%s, remoteCleaned=%s)', async (retired, remoteCleaned) => {
     const credentials = seedAccount(`prompt-cleanup-${retired}-${remoteCleaned}`);
     const raw = { preferredLanguage: 'de', promptFoldersV1: { v: 1, folders: [{ id: 'retained', name: 'Retained' }] } };

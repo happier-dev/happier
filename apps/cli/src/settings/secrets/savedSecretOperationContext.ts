@@ -279,7 +279,9 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     replaceAccountSettings: async (next: ActiveAccountSettingsSnapshot, signal?: AbortSignal) => {
       signal?.throwIfAborted();
       if (next.scopeKey !== scopeKey || !readSnapshot() || !snapshot) return false;
-      if (next.settingsVersion <= snapshot.settingsVersion) return true;
+      // A new Account's Settings are version zero, as is a snapshot that was never read.
+      if (next.settingsVersion <= snapshot.settingsVersion
+        && (snapshot.source !== 'none' || next.source !== 'network')) return true;
       const captured = captureInvocationSecretMaterial(next, snapshot.savedSecretResources);
       const resources = captured.savedSecretResources ?? snapshot.savedSecretResources ?? [];
       const catalog = replaceSavedSecretCatalogInSnapshot(snapshot, {
