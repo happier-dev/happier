@@ -27,8 +27,9 @@ export const ProjectsListOutputV1Schema = lazyZodSchema(() => {
       listed: z.boolean(),
       reachable: z.nullable(z.boolean()),
       forge: workspace.repositoryIdentity,
-      worktrees: z.array(z.strictObject({ path: worktree.path, branch: worktree.branch,
-        isCurrent: worktree.isCurrent, isMain: z.nonoptional(worktree.isMain) })),
+      /** null: not looked up. */
+      worktrees: z.nullable(z.array(z.strictObject({ path: worktree.path, branch: worktree.branch,
+        isCurrent: worktree.isCurrent, isMain: z.nonoptional(worktree.isMain) }))),
     })),
     repositoryIdentificationFailures: z.optional(z.array(ScmRepositoryIdentificationFailureV1Schema)),
     truncated: z.boolean(),

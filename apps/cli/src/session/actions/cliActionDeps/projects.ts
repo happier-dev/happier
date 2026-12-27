@@ -463,7 +463,8 @@ export function createCliProjectActionDeps(
             reachable: item.machineId === undefined || machines === null
               ? null : Boolean(machine && machine.revokedAt === null && machine.replacedByMachineId === null
                 && isMachineReachableV1({ machine, nowMs })),
-            ...(ref.repositoryIdentity ? { forge: ref.repositoryIdentity } : {}), worktrees: [] };
+            ...(ref.repositoryIdentity ? { forge: ref.repositoryIdentity } : {}),
+            worktrees: null };
         });
         return { items, truncated: projected.truncated, coverage: projected.coverage };
       });

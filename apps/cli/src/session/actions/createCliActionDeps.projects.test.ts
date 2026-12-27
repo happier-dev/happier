@@ -1,6 +1,9 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import * as fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { configuration } from '@/configuration';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readSettings, writeSettings } from '@/persistence';
@@ -31,6 +34,11 @@ import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolve
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { DEFAULT_MACHINE_ONLINE_GRACE_MS, type MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import type { RpcHandler } from '@/api/rpc/types';
 
 let accountFixtureSequence = 0;
 afterEach(() => { vi.restoreAllMocks(); accountFixtureSequence += 1; });
@@ -290,6 +298,46 @@ describe('Project choices through the real CLI Account composition', () => {
 });
 
 describe('projects.list through the real CLI Account composition', () => {
+  it('leaves worktrees unobserved until a targeted repository facts read', async () => {
+    const directory = await fs.mkdtemp(join(tmpdir(), 'happier-project-worktrees-'));
+    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+    const root = await fs.realpath(directory);
+    const checkout = join(root, 'checkout');
+    const linked = join(root, 'linked');
+    await fs.mkdir(checkout);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: checkout, stdio: 'pipe' });
+    git('init', '-b', 'main');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'Initial');
+    git('worktree', 'add', '-b', 'topic', linked);
+
+    const { rows } = accountBoundary();
+    const key = { kind: 'workspace-ref', serverId: 'home-a', id: 'local-git-checkout' } as const;
+    rows.push(ProjectAccountRowV1Schema.parse({ key, revision: 0, content: { t: 'plain', v: {
+      key, value: { id: key.id, serverId: key.serverId, machineId: 'machine-a', rootPath: checkout, createdAtMs: 1,
+        source: { sourceId: 'git-source', revision: 1 } },
+    } } }));
+    const trace = join(root, 'git-trace');
+    vi.stubEnv('GIT_TRACE', trace);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const owner = executor();
+    const context = { surface: 'cli', bypassApprovals: true } as const;
+    const listed = await owner.execute('projects.list', {}, context);
+    expect(listed).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+      expect.objectContaining({ rootPath: checkout, worktrees: null }),
+    ]) } });
+    await expect(fs.access(trace)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const handlers = new Map<string, RpcHandler>();
+    registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, checkout,
+      { registry: createTestGitScmBackendRegistry() });
+    const status = handlers.get(RPC_METHODS.SCM_STATUS_SNAPSHOT);
+    if (!status) throw new Error('Missing SCM status handler');
+    const facts = ScmStatusSnapshotResponseSchema.parse(await status({ cwd: checkout, detail: 'facts' }));
+    expect(facts.snapshot).toMatchObject({ detail: 'facts', entries: [], repo: { worktrees: expect.arrayContaining([
+      expect.objectContaining({ path: linked, branch: 'topic', isMain: false }),
+    ]) } });
+  });
+
   it('returns a listed managed checkout through Action output validation', async () => {
     const { rows } = accountBoundary();
     const key = { kind: 'workspace-ref', serverId: 'home-a', id: 'coder-checkout' } as const;

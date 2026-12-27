@@ -49,7 +49,8 @@ type ProjectsListItem = ProjectsListOutputV1['items'][number];
 
 function worktreesOf(snapshot: ScmWorkingSnapshot | null): ProjectsListItem['worktrees'] {
     const worktrees = snapshot?.repo?.worktrees;
-    if (!Array.isArray(worktrees)) return [];
+    // A failed worktree read also leaves an empty list: Git always names at least the main one.
+    if (!worktrees?.length) return null;
     return worktrees.map((worktree) => ({
         path: worktree.path,
         branch: worktree.branch ?? null,

@@ -30,6 +30,10 @@ selector to choose the machine and branch you want to work in. The main column
 opens Project pages such as **Overview**, **Code**, **Changes** and **Scripts**;
 companion panels keep repository tools available beside the page.
 
+In 0.3 development, the `projects.list` Action answers `worktrees: null` for a
+checkout whose worktrees have not been looked up. Request `scm.status.snapshot`
+with `detail: 'facts'` to read them for one checkout.
+
 In the 0.3 development UI, open Search and choose **Run script…** from a
 Project or a Session associated with an accepted Project checkout. The picker
 shows the checkout's Scripts list, including detected scripts. Runs use the

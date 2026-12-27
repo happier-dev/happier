@@ -262,7 +262,7 @@ function createProjectContextActionSpecs() {
     title: 'List projects',
     sideEffectClass: 'read',
     description:
-      'List the projects the person added, with each one\'s resolved hosting provider and worktrees. Folders only a Session brought are listed with includeUnlisted (listed: false); add one with projects.visibility.set hidden:false.',
+      'List the projects the person added, with resolved hosting providers and the worktrees already known here. worktrees: null means they have not been looked up; read scm.status.snapshot with detail: facts for one checkout. Folders only a Session brought are listed with includeUnlisted (listed: false). Add one with projects.visibility.set hidden:false.',
     safety: 'safe',
     executionPlacement: 'account',
     placements: [],
@@ -275,7 +275,7 @@ function createProjectContextActionSpecs() {
       rpc: false,
     },
     inputHints: {
-      description: 'See your Projects, their hosting providers and available worktrees.',
+      description: 'See your Projects, their hosting providers and the worktrees already known.',
       title: 'List projects',
       fields: [
         { path: 'serverId', title: 'Home id', widget: 'text' },
