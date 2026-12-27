@@ -1307,8 +1307,9 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
     authenticationKind: authentication.data.kind, tokenEpoch: authentication.data.tokenEpoch,
     requestId: params.requestId, context: params.context, randomBytes,
     accountProofKeys: resolveAccountProofKeys(params.credentials),
-    request: async (path, body) => {
+    request: async (path, body, onIssued) => {
       await assertCurrent();
+      onIssued?.();
       const response = await axios.post<unknown>(`${home}${path}`, body, { headers, validateStatus: () => true,
         ...('waitForTerminal' in operationInput && operationInput.waitForTerminal ? { timeout: 0 } : {}),
         ...(params.signal ? { signal: params.signal } : {}) });

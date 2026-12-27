@@ -241,12 +241,12 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
         ...operation, accountId: account.accountId, accountEncryptionMode: accountMode, serverIdentityId, tokenEpoch: authentication.tokenEpoch,
         requestId: params.requestId, context: params.context, randomBytes: getRandomBytes,
         accountProofKeys: resolveAccountProofKeys(account.credentials),
-        request: async (path, body) => {
+        request: async (path, body, onIssued) => {
             const response = await request(path, { method: 'POST', headers: { 'Content-Type': 'application/json',
                 ...(params.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) },
-                body: JSON.stringify(body), ...(signal ? { signal } : {}) }, { includeAuth: true, retry: 'none' });
+                body: JSON.stringify(body), ...(signal ? { signal } : {}) }, { includeAuth: true, retry: 'none', onIssued });
             const value: unknown = await response.json().catch(error => {
-                if (waitForTerminal && readServerUnreachableFetchCode(error)) throw error;
+                if ((onIssued && !(error instanceof SyntaxError)) || (waitForTerminal && readServerUnreachableFetchCode(error))) throw error;
                 return undefined;
             });
             signal?.throwIfAborted();

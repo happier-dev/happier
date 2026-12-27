@@ -6,6 +6,7 @@ import {
   ExternalActionHttpErrorSchema, isExternalActionSubmittedUnknownHttpResponse, projectExternalActionHttpFailureV1,
   type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionSignedAuthenticationV1,
 } from '../externalActionApi.js';
+import { classifyHomeDomainHttpMutationFailureV1 } from '../homeDomainHttpBinding.js';
 import { isExternalActionAuthorizationBoundToEnvelope } from '../externalActionExecutionAuthorization.js';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '../externalActionEncryption.js';
 import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1 } from '../../sessions/creation/sessionRequesterBootstrapV1.js';
@@ -47,7 +48,7 @@ type RequesterOperationTransport = Readonly<{
   requestId: string;
   context?: ActionExecutorContext;
   randomBytes(length: number): Uint8Array;
-  request(path: string, body: ExternalActionExecutionAuthorizationRequestV1): Promise<Readonly<{ status: number; value: unknown }>>;
+  request(path: string, body: ExternalActionExecutionAuthorizationRequestV1, onIssued?: () => void): Promise<Readonly<{ status: number; value: unknown }>>;
   /**
    * The reader's own decode of the executor's E2EE Machine content: its pin, null when that content
    * publishes no key, or undefined when the reader cannot open it (the key then stays Home-vouched).
@@ -125,7 +126,21 @@ export async function executeRequesterActionOperationV1(params: RequesterOperati
       if (refused) return refused;
       throw error;
     }
-    const result = await params.request(`/v1/actions/${actionId}`, { ...body, executionAuthorization });
+    let issued = false;
+    let result: Awaited<ReturnType<RequesterOperationTransport['request']>>;
+    try {
+      result = await params.request(`/v1/actions/${actionId}`, { ...body, executionAuthorization },
+        actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1 ? () => { issued = true; } : undefined);
+    } catch (error) {
+      if (!issued) throw error;
+      const refused = parseActionExecuteFailure(error);
+      if (refused) return refused;
+      const errorCode = classifyHomeDomainHttpMutationFailureV1({ error, issued, aborted: params.context?.signal?.aborted === true });
+      return { ok: false, errorCode, error: errorCode,
+        ...(errorCode === 'not_dispatched' ? { effectAttempted: false as const } : {}),
+        failureCause: readActionFailureCauseV1({ phase: 'dispatch.delivery', errorClass: 'TransportError', errorCode, httpStatus: null }),
+      };
+    }
     if (result.status !== 200) {
       if (isExternalActionSubmittedUnknownHttpResponse(result.status, result.value)) {
         return failHttp('dispatch.delivery', 'outcome_unknown', result.status);

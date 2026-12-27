@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ActionOperationCancelV1ResponseSchema, type ActionOperationCancelV1Response } from '@happier-dev/protocol/actions/operations/v1';
-import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { awaitActionApprovalResult, createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -21,7 +21,7 @@ export function useActionOperationStopControl(
     const mountedRef = React.useRef(true);
     const [pending, setPending] = React.useState(false);
     const [feedback, setFeedback] = React.useState<
-        'requested' | 'unsupported' | 'already_settled' | 'not_found' | 'failed' | null
+        'requested' | 'unsupported' | 'already_settled' | 'not_found' | 'outcome_unknown' | 'failed' | null
     >(null);
     const [failure, setFailure] = React.useState<ActionExecuteFailure | null>(null);
     const requestRef = React.useRef<AbortController | null>(null);
@@ -105,12 +105,14 @@ export function useActionOperationStopControl(
             })
             .catch((error: unknown) => {
                 if (mountedRef.current) {
-                    setFeedback(controller.signal.aborted ? null : 'failed');
-                    if (controller.signal.aborted) { setFailure(null); return; }
+                    if (controller.signal.aborted) { setFeedback(null); setFailure(null); return; }
                     const failure = parseActionExecuteFailure(error) ?? {
                         ok: false as const, ...normalizeActionExecutorThrownError(error, 'action.operations.cancel'),
                     };
+                    const outcomeUnknown = isActionOutcomeUnknownErrorCodeV1(failure.errorCode);
+                    setFeedback(outcomeUnknown ? 'outcome_unknown' : 'failed');
                     setFailure(failure);
+                    if (outcomeUnknown) return;
                     const presentation = presentActionExecutionFailure(failure, t('inbox.actionOperations.cancel.failed'));
                     alertActionFailure({ reason: presentation.reason, code: failure.errorCode, requestId: failure.requestId,
                         context: Object.fromEntries(presentation.technicalDetails.map(detail => [detail.key, detail.value])) });
@@ -126,8 +128,8 @@ export function useActionOperationStopControl(
 
     // A late cancel acknowledgement cannot override the operation owner's settled
     // outcome. Keep request custody until it returns, but stop presenting it as work.
-    return { pending: live && pending && !awaitingApproval, feedback, failure,
-        failureCode: failure?.errorCode ?? null,
+    return { pending: live && pending && !awaitingApproval, feedback: live ? feedback : null, failure: live ? failure : null,
+        failureCode: live ? failure?.errorCode ?? null : null,
         failureReason: live && failure ? resolveActionExecutionErrorMessage(failure, t('inbox.actionOperations.cancel.failed')) : null,
         stopRequested, retryUnconfirmedStop, requestStop,
         pendingApproval: approval.approvalId ? { artifactId: approval.approvalId, serverId: operation?.serverId } : null } as const;

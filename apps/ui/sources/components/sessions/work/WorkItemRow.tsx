@@ -290,7 +290,8 @@ const OperationWorkItemRow = React.memo((props: WorkItemRowProps) => {
                 id: 'stop', testID: `session-work-stop:${item.key}`, title: t('inbox.actionOperations.cancel.stop'),
                 disabled: stop.pending || stop.stopRequested,
                 subtitle: stop.feedback === 'requested' ? t('inbox.actionOperations.cancel.requested')
-                    : stop.feedback === 'failed' ? t('inbox.actionOperations.cancel.failed') : undefined,
+                    : stop.feedback === 'failed' ? t('inbox.actionOperations.cancel.failed')
+                        : stop.feedback === 'outcome_unknown' ? stop.failureReason ?? undefined : undefined,
             });
         }
         return result;

@@ -288,6 +288,40 @@ describe('requester operation HTTP failure projection and waitForTerminal gatewa
     ]);
   });
 
+  it.each([
+    ['ECONNRESET', 'outcome_unknown'],
+    ['ECONNREFUSED', 'not_dispatched'],
+  ])('reports one Stop delivery that ends with %s as %s', async (code, expectedCode) => {
+    const requests: string[] = [];
+    const result = await executeRequesterActionOperationV1({
+      actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1,
+      input: { serverId: 'srv_home', machineId: 'executor', operationId: 'operation-1' },
+      accountId: 'reader',
+      accountEncryptionMode: 'plain',
+      serverIdentityId: 'srv_home',
+      tokenEpoch: 1,
+      requestId: 'read-1',
+      randomBytes: tweetnacl.randomBytes,
+      request: async (path, body, onIssued) => {
+        requests.push(path);
+        if (path.endsWith('/execution-authorization')) {
+          return mintResponse(ACTION_OPERATION_CANCEL_ACTION_ID_V1, body, executor, 'plain');
+        }
+        onIssued?.();
+        throw new TypeError('Network request failed', { cause: Object.assign(new Error('Connection interrupted'), { code }) });
+      },
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: expectedCode,
+      ...(expectedCode === 'not_dispatched' ? { effectAttempted: false } : {}),
+    });
+    expect(requests).toEqual([
+      '/v1/actions/action.operations.cancel/execution-authorization',
+      '/v1/actions/action.operations.cancel',
+    ]);
+  });
+
   it('preserves structured failureCause on unrecognized non-timeout delivery HTTP status (503) and empty 502', async () => {
     for (const [status, value, expectedCode] of [
       [503, 'Service Unavailable', 'project_transport_unavailable'],
