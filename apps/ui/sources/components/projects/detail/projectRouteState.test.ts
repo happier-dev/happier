@@ -37,6 +37,27 @@ describe('project route state', () => {
         expect(Object.fromEntries(url.searchParams)).toMatchObject({ serverId: workspaceRef.serverId,
             worktreeId: '@root' });
     });
+    it('reopens the Widgets companion and exact file Changes comparison from New Session', () => {
+        const scope = { serverId: workspaceRef.serverId, accountId: 'account-a' };
+        const file = { kind: 'file', path: 'src/a.ts', view: 'changes', viewer: 'text', openAs: 'pinned', blame: false,
+            changes: { kind: 'branch', head: 'topic', base: 'main', comparisonId: 'basis' } } as const;
+        const href = buildProjectRouteHref({ workspaceRefId: workspaceRef.id, serverId: scope.serverId, segment: 'changes',
+            activeRootPath: workspaceRef.rootPath, defaultRootPath: workspaceRef.rootPath, companion: 'widgets', initialResource: file });
+        const routeParams = Object.fromEntries(new URL(href, 'https://happier.test').searchParams);
+        const origin = buildProjectNewSessionOrigin({ scope, page: 'changes', routeParams, companion: 'widgets',
+            workspace: { serverId: scope.serverId, workspaceId: workspaceRef.id, machineId: workspaceRef.machineId,
+                rootPath: workspaceRef.rootPath } });
+        expect(origin).toMatchObject({ companion: 'widgets', resource: file });
+        const captured = readProjectSessionAuthoringOrigin(JSON.parse(JSON.stringify({ work: { authoringOriginV1: origin } })));
+        const restored = resolveProjectAuthoringReturn(captured, { scope, workspaceRefs: [workspaceRef] });
+        expect(restored.kind).toBe('ready');
+        if (restored.kind !== 'ready') throw new Error('Project New Session origin was not restored');
+        const restoredUrl = new URL(restored.href, 'https://happier.test');
+        expect(restoredUrl.pathname).toBe(`/projects/${workspaceRef.id}/changes`);
+        const restoredParams = Object.fromEntries(restoredUrl.searchParams);
+        expect(restoredParams).toMatchObject({ right: 'widgets', worktreeId: '@root', serverId: scope.serverId });
+        expect(readProjectFileRouteTarget(restoredParams)).toEqual(file);
+    });
     it('keeps plugin identity and local location when the checkout changes without leaking built-in selection', () => {
         const href = buildProjectRouteHref({ workspaceRefId: workspaceRef.id, serverId: workspaceRef.serverId,
             selection: { kind: 'plugin', destination: { pluginId: 'acme.tools', localId: 'builds' }, subPath: 'runs/42/page' },

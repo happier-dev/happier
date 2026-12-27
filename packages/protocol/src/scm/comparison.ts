@@ -62,6 +62,16 @@ export const ScmPullRequestChangedFilesPageV1Schema = z.looseObject({
 export type ScmPullRequestChangedFilesPageV1 = z.infer<typeof ScmPullRequestChangedFilesPageV1Schema>;
 export const ScmPullRequestChangedFilesPageV1ProtocolSchema = projectZodProtocolSchema(ScmPullRequestChangedFilesPageV1Schema);
 
+export const ScmPullRequestLocatorV1ProtocolSchema = defineProtocolObject({
+  providerId: sourceIdentity, repository: sourceIdentity, number: defineProtocolNumber({ integer: true, minimum: 1 }),
+  /** Base branch tip selector, distinct from the captured diff-before merge base. */
+  baseOid: sourceIdentity.optional(), headOid: sourceIdentity.optional(),
+  sourceAction: ActionInvokeInputProtocolSchema.optional(),
+  fileViewedActions: defineProtocolObject({ read: ActionInvokeInputProtocolSchema,
+    set: ActionInvokeInputProtocolSchema }, { policy: 'closed' }).optional(),
+}, { policy: 'closed' });
+export const ScmPullRequestLocatorV1Schema = asProtocolZod(ScmPullRequestLocatorV1ProtocolSchema);
+
 export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('turnCheckpoint'), sessionId: sourceIdentity.optional(), turnId: sourceIdentity.optional(),
@@ -75,14 +85,7 @@ export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('branch'), head: sourceIdentity, base: sourceIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('commit'), commit: sourceIdentity, parent: sourceIdentity.optional() }, { policy: 'closed' }),
   ScmRevisionRangeV1ProtocolSchema,
-  defineProtocolObject({ kind: defineProtocolLiteral('pullRequest'), locator: defineProtocolObject({
-    providerId: sourceIdentity, repository: sourceIdentity, number: defineProtocolNumber({ integer: true, minimum: 1 }),
-    /** Base branch tip selector, distinct from the captured diff-before merge base. */
-    baseOid: sourceIdentity.optional(), headOid: sourceIdentity.optional(),
-    sourceAction: ActionInvokeInputProtocolSchema.optional(),
-    fileViewedActions: defineProtocolObject({ read: ActionInvokeInputProtocolSchema,
-      set: ActionInvokeInputProtocolSchema }, { policy: 'closed' }).optional(),
-  }, { policy: 'closed' }) }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('pullRequest'), locator: ScmPullRequestLocatorV1ProtocolSchema }, { policy: 'closed' }),
 ]);
 // The portable parser omits absent optional values; its admitted output is JSON even when
 // a downstream exact-optional compiler reads declarations emitted by this package.

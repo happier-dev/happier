@@ -95,6 +95,17 @@ describe('qualified Machine display read', () => {
 });
 
 describe('qualified Project new-Session origin', () => {
+  it('accepts Widgets and a file comparison while refusing unrelated route fields', () => {
+    const changes = { kind: 'branch', head: 'topic', base: 'main', comparisonId: 'basis' };
+    const origin = { kind: 'project', purpose: 'session', accountId: 'account-a', page: 'changes',
+      workspace: { serverId: 'home-a', workspaceId: 'checkout-a', machineId: 'machine-a', rootPath: '/repo' },
+      companion: 'widgets', resource: { kind: 'file', path: 'src/a.ts', view: 'changes', changes },
+    };
+    expect(PluginUiNewSessionSeedOriginV1Schema.parse(origin)).toEqual(origin);
+    expect(PluginUiNewSessionSeedOriginV1Schema.safeParse({
+      ...origin, resource: { ...origin.resource, changes: { ...changes, href: '/foreign' } },
+    }).success).toBe(false);
+  });
   it('accepts closed ordinary dashboard/file/companion provenance and projects stored extras without granting route authority', () => {
     const origin = { kind: 'project', purpose: 'session', accountId: 'account-a', page: 'overview',
       workspace: { serverId: 'home-a', workspaceId: 'checkout-a', machineId: 'machine-a', rootPath: '/repo' },
