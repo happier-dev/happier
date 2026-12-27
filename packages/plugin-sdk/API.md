@@ -1261,6 +1261,7 @@
 | `./agents/runtime` | `AgentInputImageUnavailableError` | value | any |
 | `./agents/runtime` | `AgentInputImageUnavailableSendResult` | type | any |
 | `./agents/runtime` | `AgentLaunchEnvironment` | type | daemon |
+| `./agents/runtime` | `AgentModelImageInput` | type | any |
 | `./agents/runtime` | `AgentPermissionIntent` | type | daemon |
 | `./agents/runtime` | `AgentPreflightExecutableSelectorV1` | type | daemon |
 | `./agents/runtime` | `AgentPreflightJsonRpcRequestClientV1` | type | daemon |
@@ -1564,6 +1565,7 @@
 | `./agents/runtime` | `VendorPluginCatalogV1` | type | daemon |
 | `./agents/runtime` | `agentSessionMcpStreamableHttp` | value | daemon |
 | `./agents/runtime` | `assertAgentLaunchModelSourceSelection` | value | any |
+| `./agents/runtime` | `assertAgentModelAcceptsImageInput` | value | any |
 | `./agents/runtime` | `assertAgentSessionRealtimeRuntime` | value | any |
 | `./agents/runtime` | `buildAgentAccountUsageRecordId` | value | any |
 | `./agents/runtime` | `buildAgentProviderAuthDiagnostic` | value | any |

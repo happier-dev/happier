@@ -23,7 +23,7 @@ export type OperationOutputActionInputById = {
         operationId: string;
         serverId: string;
         machineId: string;
-        waitForTerminal?: true | undefined;
+        waitForTerminal?: boolean | undefined;
         includeSetupReview?: true | undefined;
         refreshSetupReview?: true | undefined;
         includeManagedPrompt?: true | undefined;

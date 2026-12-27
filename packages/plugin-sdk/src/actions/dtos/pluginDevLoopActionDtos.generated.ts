@@ -106,7 +106,7 @@ export type PluginDevLoopActionInputById = {
     readonly "plugins.dev.publication.inspect": {
         packageName?: string | undefined;
         cursor?: string | undefined;
-        includeGithub?: true | undefined;
+        includeGithub?: boolean | undefined;
         projectRoot?: string | undefined;
         botTemplate?: ActionDtoShape_1508ad3aae02cabd;
         machineId?: string | undefined;
