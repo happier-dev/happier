@@ -6,7 +6,6 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { ProjectSetupExecutionOutcome } from './projectSetupExecution';
 
 /** Original admitted Action and its host-only child ingress; never a launch operand. */
@@ -17,7 +16,6 @@ export type ProjectSetupAutostartContext = Readonly<{ parent: HostReviewedParent
 /** Consume successful setup settlement through ordinary reviewed Service Start children. */
 export async function startProjectSetupAutostartServices(input: Readonly<{
     outcome: ProjectSetupExecutionOutcome;
-    manifest: ProjectManifestV1 | null;
     parent: HostReviewedParentV1;
     context: ActionExecutorContext;
     callerInputAuthorization?: ExternalActionExecutionAuthorizationV1;
@@ -26,12 +24,11 @@ export async function startProjectSetupAutostartServices(input: Readonly<{
 }>): Promise<ActionExecuteFailure | null> {
     const settlement = input.outcome.setupSettlement;
     if (!input.outcome.result.ok || settlement?.outcome !== 'finished') return null;
-    const services = Object.entries(input.manifest?.services ?? {})
-        .filter(([name, service]) => service.runtime?.autostart === true && name !== input.excludeServiceName);
+    const services = input.outcome.autostartServiceNames?.filter(name => name !== input.excludeServiceName) ?? [];
     if (!services.length) return null;
     const execute = input.context.executeHostReviewedChildAction;
     if (!execute) return { ok: false, errorCode: 'project_service_action_context_unavailable', error: 'project_service_action_context_unavailable' };
-    for (const [name] of services) {
+    for (const name of services) {
         const selection = { kind: 'manifest' as const, name };
         const childContext = input.callerInputAuthorization === undefined ? input.context
             : { ...input.context, callerInputAuthorization: input.callerInputAuthorization };

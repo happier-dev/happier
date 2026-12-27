@@ -115,7 +115,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean; trusted?: boolean; boundRequester?: boolean; hostToolchain?: boolean;
+async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean; autostartInitiallyDisabled?: boolean; trusted?: boolean; boundRequester?: boolean; hostToolchain?: boolean;
   projectSecret?: 'saved' | 'missing' | 'stale' | 'overlay' | 'profile'; publishUnrelatedPreference?: boolean;
   machineAccess?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['machineAccess'];
   accountSettings?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['accountSettings'] }> = {}) {
@@ -139,7 +139,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
   await mkdir(join(cwd, '.happier'), { recursive: true });
   const manifest = { version: 1, toolchain: options.hostToolchain ? { kind: 'host' }
     : { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
-    ...(options.autostart ? { services: { web: { source: { kind: 'command', command: 'printf web' }, runtime: { autostart: true } } } } : {}),
+    ...(options.autostart ? { services: { web: { source: { kind: 'command', command: 'printf web' }, runtime: { autostart: !options.autostartInitiallyDisabled } } } } : {}),
     ...(options.projectSecret ? { environmentVariables: [{ name: 'TOKEN', kind: 'secret', required: true }] } : {}),
     ...(options.setup ? { workspace: { setup: [{ kind: 'command', command: 'printf setup' }] } } : {}) };
   await writeFile(join(cwd, '.happier/project.json'), JSON.stringify(manifest));
@@ -558,6 +558,11 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
     clearTrust: () => { trust = null; },
     async changeSetup() { await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ ...manifest,
       workspace: { setup: [{ kind: 'command', command: 'printf changed' }] } })); },
+    async changeAutostart(change: 'enable' | 'remove') {
+      const services = change === 'enable' && manifest.services
+        ? { web: { ...manifest.services.web, runtime: { autostart: true } } } : {};
+      await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ ...manifest, services }));
+    },
     removeWorkspaceAssociation() { workspaceAssociated = false; },
     reassignProject() { projectKey = 'replacement-project'; rowRevision++; },
     retireRunner: () => { runnerCurrent = false; },
@@ -1116,6 +1121,39 @@ it('autostarts after successful cold setup releases its only worker slot and doe
     const adopted = await h.launch();
     try { expect(h.autostarts).toHaveLength(1); expect(h.spawned).toHaveLength(1); }
     finally { await adopted.release(); }
+  } finally { await launch.release(); }
+});
+
+it.each([
+  { change: 'enable', skip: false, expectedStarts: 1 },
+  { change: 'remove', skip: false, expectedStarts: 0 },
+  { change: 'enable', skip: true, expectedStarts: 0 },
+] as const)('uses the refreshed setup review after $change (skip: $skip)', async ({ change, skip, expectedStarts }) => {
+  const h = await harness({ setup: true, autostart: true, autostartInitiallyDisabled: change === 'enable', trusted: false });
+  const launching = h.launchWithOperation();
+  void launching.catch(() => {});
+  await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  const original = h.operation()!.setupReview!.reviewedEffectDigest;
+
+  await h.changeAutostart(change);
+  const updated = await h.decide(original);
+  expect(updated?.setupReview).toMatchObject({ code: 'project_setup_effect_changed' });
+  const refreshed = updated!.setupReview!.reviewedEffectDigest;
+  expect(refreshed).not.toBe(original);
+  await h.decide(refreshed, skip);
+  if (!skip) {
+    await expect.poll(() => h.spawned.length).toBe(1);
+    expect(h.autostarts).toEqual([]);
+    h.spawned[0]!.exit(0);
+  }
+
+  const launch = await launching;
+  try {
+    expect(h.spawned).toHaveLength(skip ? 0 : 1);
+    expect(h.autostarts).toHaveLength(expectedStarts);
+    if (expectedStarts) expect(h.autostarts[0]).toMatchObject({
+      input: { declaration: { selection: { kind: 'manifest', name: 'web' } } }, activeWork: [],
+    });
   } finally { await launch.release(); }
 });
 

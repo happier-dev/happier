@@ -78,6 +78,7 @@ export type ProjectSetupExecutionOutcome = Readonly<{
     kind: 'no_launch' | 'process_settled' | 'outcome_uncertain';
     result: ActionExecuteResult;
     setupSettlement?: ProjectSetupSettlement;
+    autostartServiceNames?: readonly string[];
 }>;
 
 /** Resource custody for selected callbacks under the original host operation. */
@@ -590,5 +591,9 @@ async function executePreparedProjectSetup(input: ProjectSetupExecutionInput): P
             return launchFailure(error);
         } finally { if (!processOutcomeUncertain) launch.release(); }
     }
-    return finish({ ok: true, result: { kind: 'success', reviewedEffectDigest: plan.reviewedEffectDigest } });
+    const autostart = plan.purpose === 'setup' ? plan.reviewedEffect.autostart : undefined;
+    return {
+        ...finish({ ok: true, result: { kind: 'success', reviewedEffectDigest: plan.reviewedEffectDigest } }),
+        ...(autostart?.length ? { autostartServiceNames: autostart.map(service => service.name) } : {}),
+    };
 }

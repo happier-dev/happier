@@ -505,8 +505,10 @@ async function reviewProjectEffect(input: ProjectSetupPreparationInput,
             setupInputs.push({ file: normalized, digest: files.get(normalized)! });
         }
         if (input.signal?.aborted) return refuse('project_setup_cancelled');
+        const reviewedAutostart = autostart.filter(service => service.reviewedCommands.length > 0)
+            .map(service => ({ name: service.name, commands: service.reviewedCommands }));
         const semanticEffect = { v: 1 as const, purpose: input.purpose, commands: reviewedCommands, lifecycle: lifecycleReview, toolchain: reviewedToolchain,
-            ...(autostart.length ? { autostart: autostart.map(service => ({ name: service.name, commands: service.reviewedCommands })) } : {}),
+            ...(reviewedAutostart.length ? { autostart: reviewedAutostart } : {}),
             files: [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([file, digest]) => ({ file, digest })), setupInputs, bindings, configEnvironment };
         const { purpose: _purpose, commands: _commands, ...lifecycleEffect } = semanticEffect;
         const reviewedEffectDigest = digest(lifecycleEffect);
@@ -568,7 +570,7 @@ function hasProjectSetupAdmissionEffect(plan: PreparedProjectSetupPlan): boolean
     if (plan.purpose === 'teardown') return plan.commands.length > 0;
     return plan.reviewedEffect.lifecycle.setup.length > 0
         || plan.reviewedEffect.lifecycle.teardown.length > 0
-        || (plan.reviewedEffect.autostart?.some(service => service.commands.length > 0) ?? false);
+        || (plan.reviewedEffect.autostart?.length ?? 0) > 0;
 }
 
 async function readReviewedProjectSetupReadiness(input: ProjectSetupPreparationInput, plan: PreparedProjectSetupPlan): Promise<ProjectSetupReadinessV1> {

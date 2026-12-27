@@ -284,10 +284,10 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 if (setupState.outcome?.setupSettlement?.outcome === 'finished') {
                     const autostart = input.setupAutostart ?? operation.setupAutostart;
                     if (autostart) {
-                        const refusal = await startProjectSetupAutostartServices({ outcome: setupState.outcome, manifest: prepared.outcome.plan.manifest, ...autostart,
+                        const refusal = await startProjectSetupAutostartServices({ outcome: setupState.outcome, ...autostart,
                             callerInputAuthorization: autostart.callerInputAuthorization ?? ingress.callerInputAuthorization });
                         if (refusal) return fail(refusal.errorCode);
-                    } else if (Object.values(prepared.outcome.plan.manifest?.services ?? {}).some(service => service.runtime?.autostart === true)) {
+                    } else if (setupState.outcome.autostartServiceNames?.length) {
                         return fail('project_service_action_context_unavailable');
                     }
                 }

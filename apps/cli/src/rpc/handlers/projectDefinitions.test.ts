@@ -209,6 +209,24 @@ describe('project definition Actions through registered Machine RPC', () => {
       importCandidates: [{ source: native, availability: 'unavailable', code: 'native_target_missing' }],
     });
   });
+  it('saves a large Project manifest verbatim and returns a conflict on stale replay', async () => {
+    const h = await setup();
+    const native = { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } as const;
+    const bytes = JSON.stringify({ version: 1,
+      scripts: Object.fromEntries(Array.from({ length: 6230 }, (_, index) => [`declaration-${index}`, { source: native }])) });
+    const update = h.handlers.get('daemon.projects.manifest.update.v1')!;
+    const request = { workspace: h.workspace, expectedBasis: { kind: 'absent' }, bytes };
+    const saved = await update(request);
+    assertActionOutputContract('projects.manifest.update', saved);
+    const basis = { kind: 'present', hash: createHash('sha256').update(bytes).digest('hex') };
+    expect(saved, JSON.stringify(saved)).toMatchObject({ status: 'saved', basis });
+    expect(await readFile(join(h.root, '.happier/project.json'))).toEqual(Buffer.from(bytes));
+
+    const replay = await update(request);
+    assertActionOutputContract('projects.manifest.update', replay);
+    expect(replay).toMatchObject({ status: 'conflict', current: { basis } });
+  });
+
   it('rejects service-only native detail requests with finite usage at input admission', async () => {
     const h = await setup({ resolveTool: async tool => ({ executablePath: `/installed/${tool}` }) });
     await writeFile(join(h.root, 'Procfile'), 'web: echo service\n');

@@ -8,12 +8,8 @@ import type { ProjectSetupExecutionOutcome } from './projectSetupExecution';
 
 const workspace = { id: 'workspace', serverId: 'home', machineId: 'machine', rootPath: '/project', projectKey: 'project', createdAtMs: 1 };
 const parent = { actionId: 'projects.prepare' as const, input: { workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' }, phase: 'setup' } };
-const manifest = { version: 1 as const, services: {
-    web: { source: { kind: 'command' as const, command: 'serve web' }, runtime: { autostart: true } },
-    worker: { source: { kind: 'command' as const, command: 'serve worker' }, runtime: { autostart: true } },
-    manual: { source: { kind: 'command' as const, command: 'serve manual' } },
-} };
 const finished: ProjectSetupExecutionOutcome = { kind: 'process_settled', result: { ok: true, result: {} },
+    autostartServiceNames: ['web', 'worker'],
     setupSettlement: { workspace, project: { serverId: 'home', projectId: 'project' }, operationId: 'setup', outcome: 'finished' } };
 
 it('starts declared autostart services as reviewed children after successful setup and excludes the containing Service', async () => {
@@ -26,7 +22,7 @@ it('starts declared autostart services as reviewed children after successful set
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'person',
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'localServices.launcher.start': { approvalRequiredSurfaces: ['agent'] } } }),
         executeHostReviewedChildAction: (actionId, input, childContext) => executor.execute(actionId, input, childContext) };
-    expect(await startProjectSetupAutostartServices({ outcome: finished, manifest, context, parent, excludeServiceName: 'worker' })).toBeNull();
+    expect(await startProjectSetupAutostartServices({ outcome: finished, context, parent, excludeServiceName: 'worker' })).toBeNull();
     expect(starts).toEqual([expect.objectContaining({ machineId: 'machine', workspace: parent.input.workspace,
         declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest', name: 'web' } } })]);
 });
@@ -49,7 +45,7 @@ it('retains the admitted caller authorization on the automatic Service child', a
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'person',
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'localServices.launcher.start': { approvalRequiredSurfaces: ['agent'] } } }),
         executeHostReviewedChildAction: (actionId, input, current) => executor.execute(actionId, input, current) };
-    expect(await startProjectSetupAutostartServices({ outcome: finished, manifest, context, callerInputAuthorization, parent })).toBeNull();
+    expect(await startProjectSetupAutostartServices({ outcome: finished, context, callerInputAuthorization, parent })).toBeNull();
     expect(childContext).toHaveProperty('callerInputAuthorization', callerInputAuthorization);
 });
 
@@ -59,11 +55,11 @@ it.each([
         setupSettlement: { ...finished.setupSettlement!, outcome: 'failed' as const, errorCode: 'setup_failed' } },
     { kind: 'outcome_uncertain' as const, result: { ok: false as const, errorCode: 'outcome_uncertain', error: 'outcome_uncertain' } },
 ])('does not start services without a successful settled setup ($kind)', async outcome => {
-    expect(await startProjectSetupAutostartServices({ outcome, manifest, parent, context: {} })).toBeNull();
+    expect(await startProjectSetupAutostartServices({ outcome, parent, context: {} })).toBeNull();
 });
 
 it('reports unavailable child ingress instead of bypassing the Action owner', async () => {
-    expect(await startProjectSetupAutostartServices({ outcome: finished, manifest, parent, context: {} }))
+    expect(await startProjectSetupAutostartServices({ outcome: finished, parent, context: {} }))
         .toMatchObject({ ok: false, errorCode: 'project_service_action_context_unavailable' });
 });
 
@@ -78,7 +74,7 @@ it('preserves the native Start failure rather than reporting successful autostar
     });
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'person',
         executeHostReviewedChildAction: (actionId, value, childContext) => executor.execute(actionId, value, childContext) };
-    expect(await startProjectSetupAutostartServices({ outcome: finished, manifest, parent, context }))
+    expect(await startProjectSetupAutostartServices({ outcome: finished, parent, context }))
         .toMatchObject({ ok: false, errorCode: 'deployment_port_in_use',
             failureCause: { phase: 'managed_service.establishment', errorCode: 'port_in_use' },
             details: { establishmentFailure: { cause: 'port_in_use', port: 4321 } } });

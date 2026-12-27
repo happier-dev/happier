@@ -1108,7 +1108,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 ...(runtime.platform ? { platform: runtime.platform } : {}), hostEnvironment: originalEnvironment,
                 ...(originRun ? { originRun } : {}),
             });
-            const setupState: { settled?: Readonly<{ outcome: ProjectSetupExecutionOutcome; manifest: PreparedProjectSetupPlan['manifest'] }> } = {};
+            const setupState: { settled?: ProjectSetupExecutionOutcome } = {};
             let scriptFailureObservation: ProjectScriptFailedObservationV1 | undefined;
             const admitted = await runtime.workerAdmission.execute({ operationId, workspaceRefId: association.workspace.id, requesterAccountId: runtime.accountId,
                 memoryDemand: acceptedMemory, signal: operationSignal,
@@ -1275,7 +1275,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         if (setup.setupSettlement) runtime.publishSetupSettlement?.(setup.setupSettlement);
                         kind = setup.kind;
                         if (setup.kind === 'outcome_uncertain') throw coded(setup.result.ok ? 'outcome_uncertain' : setup.result.errorCode);
-                        setupState.settled = { outcome: setup, manifest: setupReview.invocation.plan.manifest };
+                        setupState.settled = setup;
                         if (!setup.result.ok || request.actionId === 'projects.prepare') return finish(setup.result);
                         // No setup process or environment effect ran. The final
                         // post-authorization review still checks current bytes.
@@ -1403,7 +1403,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             // Release the containing finite reservation before a Service child
             // admits its own setup. A one-slot host must not queue behind itself.
             if (setupState.settled) {
-                const autostartFailure = await startProjectSetupAutostartServices({ ...setupState.settled, context: args.context,
+                const autostartFailure = await startProjectSetupAutostartServices({ outcome: setupState.settled, context: args.context,
                     callerInputAuthorization: ingress.callerInputAuthorization,
                     parent: { actionId: request.actionId, input: projectNativeJsonValueForTransport(request.input) as Record<string, JsonValue> } });
                 if (autostartFailure) return autostartFailure;

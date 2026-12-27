@@ -965,7 +965,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 } : undefined);
             }
             if (!setupInput || !outcome) throw new ServiceStartRefusal('project_setup_operation_unavailable');
-            const autostartFailure = await startProjectSetupAutostartServices({ outcome, manifest: current.plan.manifest,
+            const autostartFailure = await startProjectSetupAutostartServices({ outcome,
                 context, callerInputAuthorization: ingress.callerInputAuthorization,
                 parent: { actionId: 'localServices.launcher.start', input: projectNativeJsonValueForTransport(request) as Record<string, JsonValue> },
                 ...(request.declaration.selection.kind === 'manifest' ? { excludeServiceName: request.declaration.selection.name } : {}) });

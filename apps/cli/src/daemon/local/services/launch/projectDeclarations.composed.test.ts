@@ -73,6 +73,7 @@ import { createWorkspaceSyncWorkerPreparation, prepareWorkspaceSyncBetween } fro
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createActionExecutor, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -4181,6 +4182,49 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(h.owner.listProjectServices()[0]?.snapshot()).toMatchObject({ state: 'running', baseUrl: null });
         await h.owner.listProjectServices()[0]?.stop();
     });
+    it.skipIf(process.platform !== 'linux')('starts a Linux Service and only the autostart reviewed for Linux', async () => {
+        const h = await fixture(true);
+        const command = `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"`;
+        const service = (platform: 'windows' | 'linux') => ({
+            source: { kind: 'command', command, platforms: [platform] }, runtime: { autostart: true },
+        });
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(ProjectManifestV1Schema.parse({
+            ...h.manifest, services: { ...h.manifest.services, windowsOnly: service('windows'), linuxOnly: service('linux') },
+        })));
+        const windowsSelection = { kind: 'manifest' as const, name: 'windowsOnly' };
+        const windowsRequest = { ...h.request, targetId: createProjectServiceDeclarationTargetIdV1(h.workspace, windowsSelection),
+            declaration: { ...h.request.declaration, selection: windowsSelection } };
+        const setupReview = await h.starter.resolveStartTarget(h.request, h.ingress, h.context);
+        if (setupReview.ok || !setupReview.reviewedEffectDigest) throw new Error('Expected Setup review');
+        h.trustSetupDigest(setupReview.reviewedEffectDigest);
+        expect(await h.starter.resolveStartTarget(windowsRequest, h.ingress, h.context))
+            .toMatchObject({ ok: false, reasonCode: 'project_service_platform_unsupported' });
+        const review = await h.selectStart();
+        const request = { ...h.request, expectedEffectDigest: review.reviewedEffectDigest };
+        const childExecutor = createActionExecutor({ runtimeActionExecute: await h.createRuntimeActionExecutor() });
+        const childStarts: unknown[] = [];
+        const completion = h.starter.startManagedDeclaration(review, request, h.ingress, {
+            ...h.context, surface: 'agent', runtimeAccountId: 'owner',
+            executeHostReviewedChildAction: (actionId, input, context) => {
+                // The fixture enters the parent below the Action executor that normally assigns child request IDs.
+                const actionRequestId = deriveActionChildRequestIdV1({ parentRequestId: h.context.actionRequestId,
+                    parentActionId: 'localServices.launcher.start', childActionId: actionId, position: childStarts.length });
+                childStarts.push(input);
+                return childExecutor.execute(actionId, input, { ...context, actionRequestId });
+            },
+        });
+        await Promise.race([h.setupStarted, completion]);
+        expect(h.setupProcesses).toHaveLength(1);
+        h.setupProcesses[0]!.pty.exit(0);
+        const started = await completion;
+        expect(started, JSON.stringify(started)).toMatchObject({ status: 'succeeded' });
+        expect(childStarts).toEqual([expect.objectContaining({ declaration: { workspaceRefId: h.workspace.id,
+            selection: { kind: 'manifest', name: 'linuxOnly' } } })]);
+        expect(h.owner.listProjectServices().map(service => service.declaration?.selection)).toEqual(expect.arrayContaining([
+            { kind: 'manifest', name: 'linuxOnly' }, { kind: 'manifest', name: 'worker' },
+        ]));
+    });
+
     it.each(['rpc', 'agent', 'restart-waived-agent', 'waived-agent'] as const)('restarts the exact occurrence through fresh Start admission on %s, retaining independent Start approval', async policy => {
         const surface = policy === 'rpc' ? 'rpc' : 'agent';
         const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
