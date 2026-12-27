@@ -12,7 +12,7 @@ import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugi
 import { PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
-import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
@@ -152,7 +152,8 @@ describe('Account plugin skill sources', () => {
       if (String(url) === `${base}/v1/machines/read-batch`) {
         const request = MachineReadBatchRequestV1Schema.parse(input);
         expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-        expect(config?.headers?.Accept).toBe('application/json;happier-machine-projection=host-facts');
+        // The batch knows this compact projection; any other label gets every private body.
+        expect(config?.headers?.Accept).toBe(MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1);
         const rows = request.machineIds.filter(id => id === machine.id || scaledUnrelated && unrelatedMachineIds.includes(id))
           .map(id => ({ ...machine, id, active: !offline, activeAt: offline ? 0 : machine.activeAt }));
         machineRead.rows += rows.length;

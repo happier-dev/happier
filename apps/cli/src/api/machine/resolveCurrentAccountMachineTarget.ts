@@ -10,7 +10,7 @@ import { resolveMachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/m
 import { DevcontainerChildProjectionV1Schema, type DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { isMachineReachableV1, isMachineReportedOfflineV1, type MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { StoredMachinePublishedMetadataV1Schema, type MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { readMachineName, resolveMachineDisplayNameParts, type MachineNameMetadata } from '@happier-dev/protocol/machines/machineDisplayNames';
 import { ManagedMachineInputRuntimeV1Schema, type ManagedMachineInputRuntimeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -128,6 +128,7 @@ export async function listCurrentAccountMachines(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     }) : { Authorization: `Bearer ${params.token}` };
     if (!headers) throw new Error('Requester Machine inventory authority is unavailable');
+    const batch = !params.authorization && demandedIds !== undefined && exactId === undefined;
     const compactOffline = !params.authorization && demandedIds === undefined && params.projection !== 'hostFacts';
     const config = {
       ...(params.sharedWithTeamId || compactOffline ? { params: {
@@ -135,12 +136,11 @@ export async function listCurrentAccountMachines(params: Readonly<{
         ...(compactOffline ? { daemonStateScope: 'active' } : {}),
       } } : {}),
       headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers,
-        ...(params.projection === 'hostFacts' ? { Accept: 'application/json;happier-machine-projection=host-facts' } : {}) },
+        ...(params.projection === 'hostFacts' ? { Accept: batch ? MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 : 'application/json;happier-machine-projection=host-facts' } : {}) },
       timeout: 20_000,
       ...(exactId === undefined ? {} : { validateStatus: acceptsCurrentAccountMachinePublicationStatus }),
       ...(params.signal ? { signal: params.signal } : {}),
     };
-    const batch = !params.authorization && demandedIds !== undefined && exactId === undefined;
     const response = batch
       ? await axios.post<unknown>(`${serverHttpBaseUrl}/v1/machines/read-batch`,
         MachineReadBatchRequestV1Schema.parse({ machineIds: [...demandedIds] }), config)
