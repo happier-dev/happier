@@ -1571,7 +1571,7 @@ describe('deployment storage real SQLite boundary', () => {
                 const project = () => inTx(tx => environmentService.readDeploymentEnvironmentRequiredSecretUsesInTx(tx,
                     capturedEnvironment));
                 expect(await project()).toEqual({ status: 'complete', requiredSecretUses: [
-                    { resourceId, resourceRevision: 1, machineId, installationId: 'installation' },
+                    { resourceId, resourceRevision: 1, machineId, installationId: 'installation', purposes: ['variable'] },
                 ] });
                 await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
                 expect(await project()).toEqual({ status: 'incomplete', requiredSecretUses: [] });
@@ -1590,15 +1590,15 @@ describe('deployment storage real SQLite boundary', () => {
                 const registryProjection = (row = registryEnvironment) => inTx(tx =>
                     environmentService.readDeploymentEnvironmentRequiredSecretUsesInTx(tx, row));
                 expect(await registryProjection()).toMatchObject({ status: 'complete', requiredSecretUses: expect.arrayContaining([
-                    { resourceId, resourceRevision: 1, machineId, installationId: 'installation' },
-                    { resourceId, resourceRevision: 1, machineId: builder.id, installationId: 'builder-current' },
+                    expect.objectContaining({ resourceId, resourceRevision: 1, machineId, installationId: 'installation', purposes: ['registry'] }),
+                    expect.objectContaining({ resourceId, resourceRevision: 1, machineId: builder.id, installationId: 'builder-current', purposes: ['registry'] }),
                 ]) });
                 await db.machine.update({ where: { id: builder.id }, data: { revokedAt: new Date() } });
                 expect((await registryProjection()).status).toBe('incomplete');
                 await db.machine.update({ where: { id: builder.id }, data: { revokedAt: null } });
                 expect(await registryProjection({ ...registryEnvironment, runtimeTargetLinkId: null })).toEqual({
                     status: 'complete', requiredSecretUses: [{ resourceId, resourceRevision: 1,
-                        machineId: builder.id, installationId: 'builder-current' }],
+                        machineId: builder.id, installationId: 'builder-current', purposes: ['registry'] }],
                 });
                 const editedContent = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
                     header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Renamed' })),

@@ -164,6 +164,7 @@ export const DeploymentVariablesPanel = React.memo(
       secretRevisions?: SecretRevisions | null;
       secretScope?: DeploymentEnvironmentReadDetailV1['secretScope'];
       refreshSecretScope?: () => void;
+      onOpenSecretRepair?: React.ComponentProps<typeof DeploymentSecretBindingsNotice>['onOpenRepair'];
       /** The page's Deploy, offered once the new revisions are saved; absent where this viewer cannot deploy. */
       onDeploy?: (() => void) | null;
       /** Declared service exports "Point at another service" offers (this Environment's and its Project's). */
@@ -223,6 +224,7 @@ export const DeploymentVariablesPanel = React.memo(
       items: providerOnly, keyOf: providerKeyOf, openKey: null, onOpenChange: noop,
     });
     const rotated = React.useMemo(() => rotatedSecrets(props.secretRevisions ?? null), [props.secretRevisions]);
+    const variableOnlyRepair = props.secretScope?.affectedPurposes?.every(purpose => purpose === 'variable') ?? true;
     const revisionRefused = props.secretScope?.status === 'actionNeeded'
       && props.secretScope.reason === 'secret_scope_resource_revision_changed';
     // Deploy can refuse a stale binding before any running release has reported a rotation.
@@ -839,10 +841,11 @@ export const DeploymentVariablesPanel = React.memo(
           kind="warning" size="line" title={`${row.name} · ${t('common.remove')}`}
           reason={t('projects.deployments.nothingChanged')} diagnosticCode={removalFailure.code} />)}
         {/* Once the draft holds the new revision, Save is the only step left. */}
-        {mode === 'table' && !(revisionRefused && draft.dirty && stale.length === 0) ? <DeploymentSecretBindingsNotice
+        {mode === 'table' && !(revisionRefused && variableOnlyRepair && draft.dirty && stale.length === 0) ? <DeploymentSecretBindingsNotice
           serverId={props.scope?.serverId ?? props.controlTarget?.serverId ?? null}
           secretScope={props.secretScope} canManageBindings={draft.canEdit} refresh={props.refreshSecretScope}
-          useNewRevision={revisionRefused ? rebindRotated : undefined} controlTarget={props.controlTarget} /> : null}
+          useNewRevision={revisionRefused && stale.length > 0 ? rebindRotated : undefined} onOpenRepair={props.onOpenSecretRepair}
+          controlTarget={props.controlTarget} /> : null}
         {mode === 'table' && disclosedRow && disclosedEntry && props.scope ? (
           <ItemGroup title={disclosedRow.name} action={<SectionActionButton
             testID={`project-deployments.environment.variable.${disclosedRow.name}.value.close`}

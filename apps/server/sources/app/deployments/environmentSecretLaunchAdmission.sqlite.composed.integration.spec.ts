@@ -125,7 +125,8 @@ describe('private installed Environment secret launch transport', () => {
 
     async function admittedTeamDelivery(mode: 'plain' | 'e2ee' = 'plain', distinctController = false, roleService?: string,
         runtimePlacement: 'host' | 'plugin' = 'host', secretValue = 'launch-trims-private-sentinel',
-        installedIdentity?: ReturnType<typeof readOrCreateInstallationIdentitySync>, captureRuntimeUse = false) {
+        installedIdentity?: ReturnType<typeof readOrCreateInstallationIdentitySync>, captureRuntimeUse = false,
+        additionalArtifactReaders: readonly string[] = []) {
         const owner = await createEncryptionFixtureAccount(mode);
         const requester = await createEncryptionFixtureAccount(mode);
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -182,9 +183,9 @@ describe('private installed Environment secret launch transport', () => {
                 ...await artifactKeyFields(mode, owner.id, dataKey) });
             if (!created.ok) throw new Error(created.error);
             await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: created.artifact.id } });
-            if (mode === 'e2ee') {
-                const envelope = await sealEnrolledRecipientKey(requester.id, dataKey, 'artifact');
-                await db.artifactKeyEnvelope.create({ data: { artifactId: created.artifact.id, recipientAccountId: requester.id,
+            if (mode === 'e2ee') for (const recipientAccountId of [requester.id, ...additionalArtifactReaders]) {
+                const envelope = await sealEnrolledRecipientKey(recipientAccountId, dataKey, 'artifact');
+                await db.artifactKeyEnvelope.create({ data: { artifactId: created.artifact.id, recipientAccountId,
                     encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
                     recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
             }
@@ -375,7 +376,7 @@ describe('private installed Environment secret launch transport', () => {
         const resourceRevision = f.resourceRevision + 1;
         const coverage = () => inReadSnapshot(tx => readEnvironmentSecretGrantCoverageInTx(tx, { environmentId,
             requiredSecretUses: [{ resourceId: f.resourceId, resourceRevision, machineId, installationId }] }));
-        expect(await coverage()).toEqual({ requiredGrantCount: 1, missingGrantCount: 1 });
+        expect(await coverage()).toMatchObject({ requiredGrantCount: 1, missingGrantCount: 1 });
         const grantRef = crypto.randomUUID();
         const bindings = [{ purpose: 'variable', phase: 'runtime', name: 'TOKEN', grantRef,
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(f.resourceId), resourceRevision } }] as const;
@@ -387,7 +388,7 @@ describe('private installed Environment secret launch transport', () => {
         }));
         expect(result).toMatchObject({ ok: true, revision: environment.revision + 1 });
         expect(await revisions()).toEqual(serving ? [f.resourceRevision, resourceRevision] : [resourceRevision]);
-        expect(await coverage()).toEqual({ requiredGrantCount: 1, missingGrantCount: 0 });
+        expect(await coverage()).toMatchObject({ requiredGrantCount: 1, missingGrantCount: 0 });
         if (mode === 'plain' && serving) {
             const removed = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, { serverId, environmentId,
                 expectedRevision: environment.revision + 1, requestKey: crypto.randomUUID(), detachKeepRunning: true }));
@@ -2150,12 +2151,12 @@ describe('private installed Environment secret launch transport', () => {
         expect(await db.savedSecretAccountGrant.count({ where: { resourceId: f.resourceId } })).toBe(0);
         expect(await db.machineSecretGrant.count({ where: { environmentId: row.id, resourceId: f.resourceId } })).toBe(1);
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            const readEnvironment = async () => {
+            const readEnvironment = async (viewerId = f.requester.id) => {
                 const response = await app.inject({ method: 'GET',
                     url: `/v1/deployments/environments/${row.id}?serverId=${serverId}`,
-                    headers: { 'x-test-user-id': f.requester.id } });
+                    headers: { 'x-test-user-id': viewerId } });
                 expect(response.statusCode, response.body).toBe(200);
-                return response.json();
+                return DeploymentEnvironmentGetResultV1Schema.parse(response.json());
             };
             expect(await readEnvironment()).toMatchObject({
                 savedSecretRevisions: [],
@@ -2171,17 +2172,17 @@ describe('private installed Environment secret launch transport', () => {
             expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: f.owner.id,
                 resourceId: f.resourceId, expectedRevision: withdrawn.value.revision,
                 accountGrants: [], teamGrants: [], groupGrants: [] }))).toMatchObject({ ok: true });
-            expect(await readEnvironment()).toMatchObject({
-                savedSecretRevisions: [],
-                secretScope: { status: 'unavailable', reason: 'secret_scope_resource_unavailable',
-                    requiredGrantCount: 1, missingGrantCount: 0 },
-            });
+            const staleScope = { status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed',
+                requiredGrantCount: 1, missingGrantCount: 0, affectedPurposes: ['variable'] };
+            expect(await readEnvironment(f.owner.id)).toMatchObject({ secretScope: { ...staleScope, viewerCanUseAffectedSecrets: true } });
+            expect(await readEnvironment()).toMatchObject({ savedSecretRevisions: [],
+                secretScope: { ...staleScope, viewerCanUseAffectedSecrets: false } });
         });
     });
 
     it.each(['plain', 'e2ee'] as const)('PL-19 requires the %s foreign owner consent even beside an owned link and prunes delivery after withdrawal', async mode => {
-        const f = await admittedTeamDelivery(mode);
         const foreign = await createEncryptionFixtureAccount(mode);
+        const f = await admittedTeamDelivery(mode, false, undefined, 'host', undefined, undefined, false, [foreign.id]);
         await db.userRelationship.createMany({ data: [
             { fromUserId: foreign.id, toUserId: f.owner.id, status: 'friend' },
             { fromUserId: f.owner.id, toUserId: foreign.id, status: 'friend' },
@@ -2192,7 +2193,6 @@ describe('private installed Environment secret launch transport', () => {
         const content = { v: 1 as const, name: 'Foreign credential', kind: 'token' as const, value: 'foreign-owner-private-sentinel' };
         const createdFor = await f.envelopes(dataKey, [foreign.id, f.recipients[0]!]);
         const sharedWith = await f.envelopes(dataKey, [foreign.id, ...f.recipients]);
-        const foreignOnly = await f.envelopes(dataKey, [foreign.id]);
         // The configuring Account can use this resource, but that is not the
         // resource owner's consent to its use by the Source Team.
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: foreign.id, resourceId,
@@ -2205,15 +2205,16 @@ describe('private installed Environment secret launch transport', () => {
             const row = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.payload.environmentId } });
             const grant: MachineSecretGrantV1 = { ...f.grant, resourceId, resourceRevision: revision,
                 sealedContent: storedSeal(f.owner.id, 'foreign-owner-consented-seal') };
-            const candidate = await f.artifact('deployment-environment.v1', { ...f.content, bindings: [
+            const content = DeploymentEnvironmentContentV1Schema.parse({ ...f.content, bindings: [
                 { purpose: 'variable', phase: 'runtime', name: 'OWNER_TOKEN', grantRef: crypto.randomUUID(), source: { kind: 'secret',
                     ref: formatSharedSavedSecretRefV1(f.resourceId), resourceRevision: f.resourceRevision } },
                 { purpose: 'variable', phase: 'runtime', name: 'FOREIGN_TOKEN', grantRef: crypto.randomUUID(), source: { kind: 'secret',
                     ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: revision } },
             ] });
+            const candidate = await f.artifact('deployment-environment.v1', content);
             return { grant, result: await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, f.owner.id, { serverId,
                 environmentId: row.id, expectedRevision: row.revision, ...candidate, grants: [f.grant, grant],
-                referencedSavedSecretRevisions: [{ resourceId: f.resourceId, revision: f.resourceRevision }, { resourceId, revision }] })) };
+                referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(content.bindings) })) };
         };
         const beforeRefusal = await db.machineSecretGrant.findMany({ where: { environmentId: f.payload.environmentId } });
         expect((await bind(resource.value.revision)).result).toEqual({ ok: false, error: 'deployment_conflict' });
@@ -2233,14 +2234,24 @@ describe('private installed Environment secret launch transport', () => {
             expect(allowed.json()).toEqual({ ok: true, grants: expect.arrayContaining([f.grant, consented.grant]) });
             expect(allowed.json().grants).toHaveLength(2);
             const withdrawn = await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: foreign.id, resourceId,
-                expectedRevision: shared.value.revision, accountGrants: [], teamGrants: [], groupGrants: [],
-                keyEnvelopes: foreignOnly }));
+                expectedRevision: shared.value.revision, accountGrants: [f.owner.id], teamGrants: [], groupGrants: [],
+                keyEnvelopes: createdFor }));
             expect(withdrawn).toMatchObject({ ok: true, value: { revision: shared.value.revision + 1 } });
             expect(await db.machineSecretGrant.count({ where: { environmentId: f.payload.environmentId, resourceId } })).toBe(0);
             const denied = await read();
             expect(denied.json()).toEqual({ ok: true, grants: [f.grant] });
             expect(denied.body).not.toContain(consented.grant.sealedContent);
             expect(denied.body).not.toContain(content.value);
+            const withdrawnScope = { status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed',
+                requiredGrantCount: 2, missingGrantCount: 1, affectedPurposes: ['variable'] };
+            for (const [viewer, viewerCanUseAffectedSecrets] of [[foreign, true], [f.owner, true], [f.requester, false]] as const) {
+                const response = await app.inject({ method: 'GET',
+                    url: `/v1/deployments/environments/${f.payload.environmentId}?serverId=${serverId}`,
+                    headers: { 'x-test-user-id': viewer.id } });
+                expect(response.statusCode, response.json().error).toBe(200);
+                expect(DeploymentEnvironmentGetResultV1Schema.parse(response.json()))
+                    .toMatchObject({ secretScope: { ...withdrawnScope, viewerCanUseAffectedSecrets } });
+            }
         });
     });
 

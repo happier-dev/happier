@@ -31,20 +31,20 @@ export function machineSecretGrantStorageKey(grant: MachineSecretGrantSubjectSto
 }
 
 /** Environment read admission may inspect exact grant coverage, never its sealed material. */
-export async function readEnvironmentSecretGrantCoverageInTx(tx: Tx, input: Readonly<{
+export async function readEnvironmentSecretGrantCoverageInTx<T extends EnvironmentSecretRequiredUseV1>(tx: Tx, input: Readonly<{
     environmentId: string;
-    requiredSecretUses: readonly EnvironmentSecretRequiredUseV1[];
-}>): Promise<Readonly<{ requiredGrantCount: number; missingGrantCount: number }>> {
-    const keys = [...new Set(input.requiredSecretUses.map(use => machineSecretGrantStorageKey({
+    requiredSecretUses: readonly T[];
+}>): Promise<Readonly<{ requiredGrantCount: number; missingGrantCount: number; missingUses: readonly T[] }>> {
+    const missingUses = new Map(input.requiredSecretUses.map(use => [machineSecretGrantStorageKey({
         v: 1, kind: 'secret', environmentId: input.environmentId, ...use,
-    })))];
-    let found = 0;
-    for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
-        found += (await tx.machineSecretGrant.findMany({
+    }), use]));
+    const requiredGrantCount = missingUses.size;
+    for (const chunk of portableQueryChunks({ values: [...missingUses.keys()], bindingsPerValue: 1 })) {
+        for (const row of await tx.machineSecretGrant.findMany({
             where: { subjectKey: { in: [...chunk] } }, select: { subjectKey: true },
-        })).length;
+        })) missingUses.delete(row.subjectKey);
     }
-    return { requiredGrantCount: keys.length, missingGrantCount: keys.length - found };
+    return { requiredGrantCount, missingGrantCount: missingUses.size, missingUses: [...missingUses.values()] };
 }
 
 /** P21's admitted configure lifecycle is the Machine-scoped writer of the same installation table. */

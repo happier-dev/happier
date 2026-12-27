@@ -151,6 +151,7 @@ import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettin
 import { saveStoredDefinitionDocument, StoredDefinitionOverview, useStoredDefinitionDocument } from './StoredDefinitionEditor';
 import { DeploymentVersionComparison } from './DeploymentVersionComparison';
 import type { DeploymentDomainEditing } from './DeploymentDomainsPanel';
+import { DeploymentEnvironmentSecretScopeV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExports';
 import { projectDeploymentConnections, type DeploymentConnection } from './deploymentConnections';
@@ -566,6 +567,10 @@ export const DeploymentEnvironmentDetail = React.memo(
       section: DeploymentEnvironmentSettingsSectionV1 | null = null,
     ) => {
         selectEnvironmentNavigationItem(executeNavigation, navigation.model, next, section);
+    };
+    const openSecretRepair: NonNullable<React.ComponentProps<typeof DeploymentSecretBindingsNotice>['onOpenRepair']> = (purpose) => {
+        if (purpose === 'variable') openTab('variables');
+        else openTab('settings', purpose === 'registry' ? 'registry' : 'backups');
     };
     // The draft lives with the page, so a tab switch keeps unsaved Variables edits.
     const addCheck = detail?.environment.capabilities.manage ? () => openTab('settings', 'checks-alerts') : null;
@@ -1475,6 +1480,15 @@ export const DeploymentEnvironmentDetail = React.memo(
         recovery: railpackFix?.editor,
       };
     })();
+    const refusalDetails = outcome?.kind === 'refused' ? outcome.failure?.details : undefined;
+    const refusedSecretScope = refusalDetails && typeof refusalDetails === 'object' && 'secretScope' in refusalDetails
+      ? DeploymentEnvironmentSecretScopeV1Schema.safeParse(refusalDetails.secretScope).data : undefined;
+    const secretScopeNotice = <DeploymentSecretBindingsNotice serverId={props.serverId}
+      secretScope={refusedSecretScope ?? detail.secretScope}
+      canManageBindings={detail.environment.capabilities.manageBindings}
+      refresh={environment.refresh} onOpenRepair={openSecretRepair}
+      controlTarget={{ serverId: props.serverId, environmentId: props.environmentId, machineIds,
+        active: props.demand.mounted && props.demand.visible && props.demand.focused }} />;
     const attentionNotice = (() => {
       switch (attention?.kind) {
         case undefined:
@@ -1536,6 +1550,9 @@ export const DeploymentEnvironmentDetail = React.memo(
             />
           );
         case 'actionRefused':
+          if (refusedSecretScope) return tab === 'variables' && detail.secretScope?.reason === refusedSecretScope.reason
+            ? null : secretScopeNotice;
+          // Fall through to the generic Action presentation.
         case 'approvalWaiting': {
           const fix = outcome?.kind === 'refused' ? buildRecovery(outcome.code, outcome.code, outcome.failure) : null;
           if (fix) return <>
@@ -1719,13 +1736,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     }} />
                 </ItemGroup>
               ) : null}
-              {deploymentAttentionLeaves(attention, 'secretWithdrawn') ? (
-                <DeploymentSecretBindingsNotice serverId={props.serverId}
-                  secretScope={detail.secretScope} canManageBindings={detail.environment.capabilities.manageBindings}
-                  refresh={environment.refresh}
-                  controlTarget={{ serverId: props.serverId, environmentId: props.environmentId, machineIds,
-                    active: props.demand.mounted && props.demand.visible && props.demand.focused }} />
-              ) : null}
+              {deploymentAttentionLeaves(attention, 'secretWithdrawn') ? secretScopeNotice : null}
               {/* Serving now (lab `envOv` hero, owner 22:35Z): the address, the serving version's labelled cells and the
                   last deploy's steps in one card; then the headline facts; then the Environment's agent actions.
                   While the serving receipt reads, the same card holds its place with its cells pending, and what the
@@ -2060,6 +2071,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 ? { detail, declarations: platforms.state.declarations, inspect: props.platformLink.inspectPlatformTarget } : undefined}
               secretScope={detail.secretScope}
               refreshSecretScope={environment.refresh}
+              onOpenSecretRepair={openSecretRepair}
               secretRevisions={detail.secretRevisions}
               onDeploy={deployBlocked || !ready ? null : () => { void pressDeploy(); }}
               referenceTargets={referenceTargets}

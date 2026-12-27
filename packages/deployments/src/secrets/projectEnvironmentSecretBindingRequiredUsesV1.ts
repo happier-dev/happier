@@ -3,8 +3,11 @@ import { readDeploymentBindingSavedSecretRevisionsV1, type EnvironmentSecretBind
 export type EnvironmentSecretRequiredUseV1 = Readonly<{
     resourceId: string; resourceRevision: number; machineId: string; installationId: string;
 }>;
+type ProjectedEnvironmentSecretUseV1 = EnvironmentSecretRequiredUseV1 & {
+    purposes: EnvironmentSecretBindingRoutingV1['purpose'][];
+};
 export type EnvironmentSecretRequiredUsesProjectionV1 = Readonly<{
-    status: 'complete' | 'incomplete'; requiredSecretUses: readonly EnvironmentSecretRequiredUseV1[];
+    status: 'complete' | 'incomplete'; requiredSecretUses: readonly ProjectedEnvironmentSecretUseV1[];
 }>;
 type Installation = Readonly<{ machineId: string; installationId: string }>;
 type BackupInstallations<T extends Installation> = ReadonlyMap<string, T>;
@@ -31,9 +34,7 @@ export function environmentSecretBindingInstallationsV1<T extends Installation>(
 }
 
 type EnvironmentSecretBindingPurposeV1 = EnvironmentSecretBindingRoutingV1['purpose'];
-/** Deploy launches these purposes. Domain credentials and data roles are delivered by
- * their own operations through private exact destinations, so they never gate deploy. */
-export const DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1: readonly EnvironmentSecretBindingPurposeV1[] = ['variable', 'registry', 'backupDestination'];
+export { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 
 /** One consumer's purposes and backup source. Captures without routing remain incomplete. */
 export function selectEnvironmentSecretCapturePurposesV1(referencedSavedSecretRevisions: unknown,
@@ -62,7 +63,7 @@ export function projectEnvironmentSecretBindingRequiredUsesV1(input: Readonly<{
     const captures = readDeploymentBindingSavedSecretRevisionsV1(input.referencedSavedSecretRevisions);
     if (!captures) return { status: 'incomplete', requiredSecretUses: [] };
     let complete = true;
-    const uses = new Map<string, EnvironmentSecretRequiredUseV1>();
+    const uses = new Map<string, ProjectedEnvironmentSecretUseV1>();
     const registryLinks = input.currentRegistryTargetLinkIds ? new Set(input.currentRegistryTargetLinkIds) : null;
     for (const capture of captures) {
         if (!capture.requiredBindings) { complete = false; continue; }
@@ -77,7 +78,10 @@ export function projectEnvironmentSecretBindingRequiredUsesV1(input: Readonly<{
             for (const installation of installations) {
                 const use = { resourceId: capture.resourceId, resourceRevision: capture.revision,
                     machineId: installation.machineId, installationId: installation.installationId };
-                uses.set(JSON.stringify([use.resourceId, use.resourceRevision, use.machineId, use.installationId]), use);
+                const key = JSON.stringify([use.resourceId, use.resourceRevision, use.machineId, use.installationId]);
+                const existing = uses.get(key);
+                if (!existing) uses.set(key, { ...use, purposes: [binding.purpose] });
+                else if (!existing.purposes.includes(binding.purpose)) existing.purposes.push(binding.purpose);
             }
         }
     }

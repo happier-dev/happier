@@ -443,8 +443,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
                         stored.set(row.id, row.revision);
                     }
                 }
-                const revisionsCurrent = required.requiredSecretUses.every(use => stored.get(use.resourceId) === use.resourceRevision);
-                return { required, coverage, revisionsCurrent };
+                return { required, coverage, stored };
             })(),
             includeRuntimeReinstall && reinstalled.length > 0 && !loaded.row.deletedAt && loaded.admission.canManage
                 ? admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner,
@@ -452,18 +451,31 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
                     .then(failure => failure === null)
                 : Promise.resolve(false),
         ]);
-        const { required, coverage, revisionsCurrent } = secretScopeFacts;
-        const unavailableResource = captures?.some(capture => !current.has(formatSharedSavedSecretRefV1(capture.resourceId)));
-        const changedResource = captures?.some(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) !== capture.revision);
+        const { required, coverage, stored } = secretScopeFacts;
+        const affected = new Set(coverage.missingUses);
+        let unavailableResource = false;
+        let changedResource = false;
+        for (const use of required.requiredSecretUses) {
+            const revision = stored.get(use.resourceId);
+            if (revision === use.resourceRevision) continue;
+            affected.add(use);
+            if (revision === undefined) unavailableResource = true;
+            else changedResource = true;
+        }
+        const affectedUses = [...affected];
         secretScope = {
-            ...coverage,
-            // A saved binding gives the workload access through the exact installation seal.
-            // The requester's catalog access only explains how to repair missing coverage.
+            requiredGrantCount: coverage.requiredGrantCount,
+            missingGrantCount: coverage.missingGrantCount,
+            ...(affected.size > 0 ? {
+                affectedPurposes: DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1.filter(purpose =>
+                    affectedUses.some(use => use.purposes.includes(purpose))),
+                viewerCanUseAffectedSecrets: affectedUses.every(use => current.has(formatSharedSavedSecretRefV1(use.resourceId))),
+            } : {}),
             ...(required.status === 'incomplete' ? { status: 'unavailable', reason: 'secret_scope_requirements_unavailable' }
-                : coverage.missingGrantCount === 0 && revisionsCurrent ? { status: 'ready', reason: 'secret_scope_current' }
-                    : unavailableResource ? { status: 'unavailable', reason: 'secret_scope_resource_unavailable' }
-                        : changedResource ? { status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed' }
-                            : { status: 'actionNeeded', reason: 'secret_scope_grants_required' }),
+                : unavailableResource ? { status: 'unavailable', reason: 'secret_scope_resource_unavailable' }
+                    : changedResource ? { status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed' }
+                        : coverage.missingGrantCount > 0 ? { status: 'actionNeeded', reason: 'secret_scope_grants_required' }
+                            : { status: 'ready', reason: 'secret_scope_current' }),
         } satisfies NonNullable<Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['secretScope']>;
         if (includeRuntimeReinstall && reinstalled.length) {
             // The reinstall fact comes from the owner the Deploy root refusal uses; its availability is the

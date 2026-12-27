@@ -11,8 +11,8 @@ describe('current Environment secret requirements', () => {
             referencedSavedSecretRevisions: [{ resourceId: 'backup-secret', revision: 1,
                 requiredBindings: [{ purpose: 'backupDestination' }] }] };
         expect(projectEnvironmentSecretBindingRequiredUsesV1(input)).toEqual({ status: 'complete', requiredSecretUses: [
-            { resourceId: 'backup-secret', resourceRevision: 1, ...runtime },
-            { resourceId: 'backup-secret', resourceRevision: 1, ...second },
+            { resourceId: 'backup-secret', resourceRevision: 1, ...runtime, purposes: ['backupDestination'] },
+            { resourceId: 'backup-secret', resourceRevision: 1, ...second, purposes: ['backupDestination'] },
         ] });
         expect(projectEnvironmentSecretBindingRequiredUsesV1({ ...input, runtimeInstallations: null })).toEqual({
             status: 'incomplete', requiredSecretUses: [],
@@ -28,7 +28,7 @@ describe('current Environment secret requirements', () => {
             referencedSavedSecretRevisions: [{ resourceId: 'backup-secret', revision: 1,
                 requiredBindings: [{ purpose: 'backupDestination', role: 'repositoryPassword', managedTargetLinkId }] }],
         };
-        const expectedUse = { resourceId: 'backup-secret', resourceRevision: 1, ...controller };
+        const expectedUse = { resourceId: 'backup-secret', resourceRevision: 1, ...controller, purposes: ['backupDestination'] };
         expect(projectEnvironmentSecretBindingRequiredUsesV1(input)).toEqual({
             status: 'complete', requiredSecretUses: [expectedUse],
         });
@@ -53,8 +53,8 @@ describe('current Environment secret requirements', () => {
                 { resourceId: 'runtime-secret', revision: 3, requiredBindings: [{ purpose: 'variable', phase: 'runtime' }] },
             ] });
         expect(result).toEqual({ status: 'complete', requiredSecretUses: [
-            { resourceId: 'build-secret', resourceRevision: 2, ...builder },
-            { resourceId: 'runtime-secret', resourceRevision: 3, ...runtime },
+            { resourceId: 'build-secret', resourceRevision: 2, ...builder, purposes: ['variable'] },
+            { resourceId: 'runtime-secret', resourceRevision: 3, ...runtime, purposes: ['variable'] },
         ] });
     });
     it('requires live registry relation facts and retains the existing runtime plus builder destinations', () => {
@@ -67,13 +67,13 @@ describe('current Environment secret requirements', () => {
             currentRegistryTargetLinkIds: ['registry'] }).status).toBe('incomplete');
         expect(projectEnvironmentSecretBindingRequiredUsesV1({ ...input, currentRegistryTargetLinkIds: ['registry'] })).toEqual({
             status: 'complete', requiredSecretUses: [
-                { resourceId: 'registry-secret', resourceRevision: 1, ...builder },
-                { resourceId: 'registry-secret', resourceRevision: 1, ...runtime },
+                { resourceId: 'registry-secret', resourceRevision: 1, ...builder, purposes: ['registry'] },
+                { resourceId: 'registry-secret', resourceRevision: 1, ...runtime, purposes: ['registry'] },
             ],
         });
         expect(projectEnvironmentSecretBindingRequiredUsesV1({ ...input, runtimeInstallations: [],
             currentRegistryTargetLinkIds: ['registry'] })).toEqual({ status: 'complete', requiredSecretUses: [
-            { resourceId: 'registry-secret', resourceRevision: 1, ...builder },
+            { resourceId: 'registry-secret', resourceRevision: 1, ...builder, purposes: ['registry'] },
         ] });
     });
     it('marks legacy, unavailable placement and private operational summaries incomplete', () => {
@@ -88,7 +88,7 @@ describe('current Environment secret requirements', () => {
         expect(projectEnvironmentSecretBindingRequiredUsesV1({ runtimeInstallations: null, buildInstallation: builder,
             referencedSavedSecretRevisions: [{ resourceId: 'secret', revision: 1,
                 requiredBindings: [{ purpose: 'variable', phase: 'build' }] }] })).toEqual({ status: 'complete',
-            requiredSecretUses: [{ resourceId: 'secret', resourceRevision: 1, ...builder }] });
+            requiredSecretUses: [{ resourceId: 'secret', resourceRevision: 1, ...builder, purposes: ['variable'] }] });
         expect(projectEnvironmentSecretBindingRequiredUsesV1({ runtimeInstallations: null,
             referencedSavedSecretRevisions: [{ resourceId: 'secret', revision: 1,
                 requiredBindings: [{ purpose: 'variable', phase: 'runtime' }] }] }).status).toBe('incomplete');
@@ -96,11 +96,12 @@ describe('current Environment secret requirements', () => {
             status: 'incomplete', requiredSecretUses: [],
         });
     });
-    it('deduplicates shared runtime/build subjects without mistaking partial facts for completeness', () => {
+    it('deduplicates shared runtime/build subjects and keeps all purposes without mistaking partial facts for completeness', () => {
         expect(projectEnvironmentSecretBindingRequiredUsesV1({ runtimeInstallations: [runtime], buildInstallation: runtime,
+            currentRegistryTargetLinkIds: ['registry'],
             referencedSavedSecretRevisions: [{ resourceId: 'secret', revision: 1, requiredBindings: [
-                { purpose: 'variable', phase: 'build' }, { purpose: 'variable', phase: 'runtime' }, { purpose: 'dataRole' },
-            ] }] })).toEqual({ status: 'incomplete', requiredSecretUses: [{ resourceId: 'secret', resourceRevision: 1, ...runtime }] });
+                { purpose: 'variable', phase: 'build' }, { purpose: 'variable', phase: 'runtime' }, { purpose: 'registry', targetLinkId: 'registry', access: 'pull' }, { purpose: 'dataRole' },
+            ] }] })).toEqual({ status: 'incomplete', requiredSecretUses: [{ resourceId: 'secret', resourceRevision: 1, ...runtime, purposes: ['registry', 'variable'] }] });
     });
     it('scopes deploy requirements to launched purposes without hiding unknown routing', () => {
         const project = (captures: unknown) => projectEnvironmentSecretBindingRequiredUsesV1({ runtimeInstallations: [runtime],
@@ -108,7 +109,7 @@ describe('current Environment secret requirements', () => {
         expect(project([{ resourceId: 'secret', revision: 1, requiredBindings: [
             { purpose: 'dataRole' }, { purpose: 'domainCredential' }, { purpose: 'variable', phase: 'runtime' } ] },
         { resourceId: 'role-only', revision: 1, requiredBindings: [{ purpose: 'dataRole' }] }])).toEqual({ status: 'complete',
-            requiredSecretUses: [{ resourceId: 'secret', resourceRevision: 1, ...runtime }] });
+            requiredSecretUses: [{ resourceId: 'secret', resourceRevision: 1, ...runtime, purposes: ['variable'] }] });
         expect(project([{ resourceId: 'legacy', revision: 1 }])).toEqual({ status: 'incomplete', requiredSecretUses: [] });
         expect(project('malformed')).toEqual({ status: 'incomplete', requiredSecretUses: [] });
     });

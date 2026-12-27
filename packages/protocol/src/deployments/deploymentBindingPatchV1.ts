@@ -13,11 +13,16 @@ import { DeploymentPlainVariableBindingSourceV1Schema, EnvironmentVariableBindin
     environmentSecretBindingIdentityV1, type EnvironmentSecretBindingIdentityV1,
     type EnvironmentSecretBindingInputV1, type EnvironmentSecretBindingV1 } from './storedAppInputV1.js';
 
+/** Deploy launches these purposes. Domain credentials and data roles have their own destinations. */
+export const DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1 = ['variable', 'registry', 'backupDestination'] as const satisfies readonly EnvironmentSecretBindingRoutingV1['purpose'][];
+
 /** Value-free coverage of current required Environment grants, under Environment read admission. */
 export const DeploymentEnvironmentSecretScopeV1Schema = lazyZodSchema(() => z.strictObject({
     status: z.enum(['ready', 'actionNeeded', 'unavailable']), reason: DeploymentIdentifierV1Schema,
     requiredGrantCount: z.number().check(z.int(), z.nonnegative()),
     missingGrantCount: z.number().check(z.int(), z.nonnegative()),
+    affectedPurposes: z.optional(z.array(z.enum(DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1))),
+    viewerCanUseAffectedSecrets: z.optional(z.boolean()),
 }));
 export type DeploymentEnvironmentSecretScopeV1 = z.infer<typeof DeploymentEnvironmentSecretScopeV1Schema>;
 

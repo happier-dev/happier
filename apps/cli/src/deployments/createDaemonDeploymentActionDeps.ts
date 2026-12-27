@@ -252,7 +252,7 @@ function refuse(reason: string | ActionExecuteFailure): never {
 function requireDeploymentSecretScope(environment: DeploymentEnvironmentDetailV1): void {
     const scope = environment.secretScope;
     if (!scope) refuse('secret_scope_requirements_unavailable');
-    if (scope.status !== 'ready') refuse(scope.reason);
+    if (scope.status !== 'ready') refuse({ ok: false, errorCode: scope.reason, error: scope.reason, details: { secretScope: scope } });
 }
 const machineUnavailable = (details: z.infer<typeof ExternalActionInstalledMachineUnavailableSchema>): ActionExecuteFailure => ({
     ok: false, errorCode: 'machine_unavailable', details,

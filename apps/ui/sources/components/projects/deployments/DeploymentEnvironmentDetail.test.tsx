@@ -4661,6 +4661,29 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
+  it('opens the registry editor from a Deploy refusal about its missing secret', async () => {
+    const detail = environmentDetailForHome();
+    const { controller } = controllerFor({ detail });
+    const onNavigate = vi.fn();
+    const reason = 'secret_scope_grants_required';
+    const deploy = vi.fn(async () => { throw new HappyError(reason, false, {
+      code: reason, details: { secretScope: { status: 'actionNeeded', reason,
+        requiredGrantCount: 1, missingGrantCount: 1, affectedPurposes: ['registry'] } },
+    }); });
+    try {
+      const screen = await renderScreen(
+        <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+          accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy} onNavigate={onNavigate}
+          review={noReview} onOpenReceipt={() => {}} />,
+      );
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      const repair = 'project-deployments.environment.secret-scope.repair';
+      await waitForContent(screen, repair);
+      await screen.pressByTestIdAsync(repair);
+      expect(onNavigate).toHaveBeenCalledWith({ tab: 'settings', section: 'registry' });
+    } finally { controller.retire(); }
+  });
+
   it('shows a registry lookup refusal on Deploy with one Compose action and no new receipt', async () => {
     const detail = environmentDetailForHome();
     const { controller } = controllerFor({ detail });

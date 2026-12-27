@@ -4335,7 +4335,9 @@ describe('installed deployment storage and target composition', () => {
         for (const row of environment.targetLinks) documents.set(row.targetLink.contentArtifactId,
             { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, content: row.content });
         documents.set(receipt.deployment.contentArtifactId, { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, content: receipt.content });
-        let scope = { status: 'unavailable', reason: 'secret_scope_requirements_unavailable', requiredGrantCount: 0, missingGrantCount: 0 };
+        let scope: { status: string; reason: string; requiredGrantCount: number; missingGrantCount: number; affectedPurposes?: string[] } = {
+            status: 'unavailable', reason: 'secret_scope_requirements_unavailable', requiredGrantCount: 0, missingGrantCount: 0,
+        };
         let omitScope = true;
         const writes: unknown[] = [];
         // Home HTTP and native acquisition are genuine boundaries; admission and private Artifact decoding stay real.
@@ -4390,8 +4392,9 @@ describe('installed deployment storage and target composition', () => {
         expect(await execute()).toMatchObject({ ok: false, errorCode: 'secret_scope_requirements_unavailable' });
         expect(acquisitions).toBe(0);
         expect(writes).toEqual([]);
-        scope = { ...scope, status: 'actionNeeded', reason: 'secret_scope_grants_required', requiredGrantCount: 1, missingGrantCount: 1 };
-        expect(await execute()).toMatchObject({ ok: false, errorCode: 'secret_scope_grants_required' });
+        scope = { status: 'actionNeeded', reason: 'secret_scope_grants_required', requiredGrantCount: 1, missingGrantCount: 1,
+            affectedPurposes: ['registry'] };
+        expect(await execute()).toMatchObject({ ok: false, errorCode: 'secret_scope_grants_required', details: { secretScope: scope } });
         expect(acquisitions).toBe(0);
         scope = { ...scope, status: 'ready', reason: 'secret_scope_current', missingGrantCount: 0 };
         expect(await execute()).toMatchObject({ ok: false, errorCode: 'native_acquisition_reached' });

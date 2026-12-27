@@ -26,6 +26,7 @@ import { t } from '@/text';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type { VariableReferenceEnvironments } from './DeploymentVariablesPanel';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
+import { readDeploymentFailureRecoveryText } from './deploymentRecoveryText';
 import type { EnvironmentBindingsCommit } from './useEnvironmentSecretBindingsDraft';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -245,6 +246,31 @@ it('shows a withdrawn binding scope once with its typed reason and recovery even
   await screen.pressByTestIdAsync(`${scopeNoticeId}.repair`);
   expect(routing.spies.push).toHaveBeenCalledWith(SETTINGS_ROUTES.secrets);
   expect(materialReads()).toBe(0);
+});
+
+it.each(['registry', 'backupDestination'] as const)('opens the %s editor for a changed binding', async purpose => {
+  const { DeploymentSecretBindingsNotice } = await import('./DeploymentSecretBindingsNotice');
+  const onOpenRepair = vi.fn();
+  const useNewRevision = vi.fn();
+  const screen = await renderScreen(<DeploymentSecretBindingsNotice serverId={null} canManageBindings
+    onOpenRepair={onOpenRepair} useNewRevision={useNewRevision}
+    secretScope={{ status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed',
+      requiredGrantCount: 1, missingGrantCount: 0, affectedPurposes: [purpose], viewerCanUseAffectedSecrets: true }} />);
+  await screen.pressByTestIdAsync(`${scopeNoticeId}.repair`);
+  expect(onOpenRepair).toHaveBeenCalledWith(purpose);
+  expect(useNewRevision).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('sends a manager who lost the secret to another secret, and anybody else to a manager (manager: %s)', async canManageBindings => {
+  const { DeploymentSecretBindingsNotice } = await import('./DeploymentSecretBindingsNotice');
+  const reason = 'secret_scope_resource_revision_changed';
+  const screen = await renderScreen(<DeploymentSecretBindingsNotice serverId={null} canManageBindings={canManageBindings}
+    onOpenRepair={vi.fn()} secretScope={{ status: 'actionNeeded', reason, requiredGrantCount: 1, missingGrantCount: 1,
+      affectedPurposes: ['variable'], viewerCanUseAffectedSecrets: false }} />);
+  const card = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === scopeNoticeId)!;
+  expect(card.props.diagnosticCode).toBe(reason);
+  expect(card.props.reason).toBe(readDeploymentFailureRecoveryText(canManageBindings ? 'secret_scope_resource_unavailable' : reason).remedy);
+  expect(card.props.note !== undefined).toBe(!canManageBindings);
 });
 
 it('opens withdrawn binding recovery on the affected Environment Home', async () => {
