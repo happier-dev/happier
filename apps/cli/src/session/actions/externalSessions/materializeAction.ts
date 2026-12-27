@@ -2035,6 +2035,8 @@ export function createExternalSessionMaterializeActionExecutor(
     ) {
       return failure('invalid_state', `Materialization cannot ${intent} from its current phase.`);
     }
+    const isPersistedTakeoverFinalCatchUp =
+      operationKind === 'persisted_takeover' && current.phase === 'final_catch_up';
     const isRequiredItemCorrectionResume = intent === 'resume'
       && current.phase === 'importing'
       && current.checkpoint.requiredItemFailures.total > 0;
@@ -2044,6 +2046,7 @@ export function createExternalSessionMaterializeActionExecutor(
     if (
       current.checkpoint.requiredItemFailures.total > 0
       && !isRequiredItemCorrectionResume
+      && !(intent === 'resume' && isPersistedTakeoverFinalCatchUp)
     ) {
       return failure(
         'not_allowed',
@@ -2055,10 +2058,7 @@ export function createExternalSessionMaterializeActionExecutor(
     const isImportRecovery = (
       current.phase === 'importing'
       || current.phase === 'publishing'
-      || (
-        operationKind === 'persisted_takeover'
-        && current.phase === 'final_catch_up'
-      )
+      || isPersistedTakeoverFinalCatchUp
     )
       && !isUnpublishedRequiredItemCorrectionResume;
     const isValidatingContinuation = current.phase === 'validating'

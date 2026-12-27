@@ -200,7 +200,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       const reconcileLink = vi.fn(async () => {});
       const lifecycle = startExternalSessionPassiveObservation({
         machineId, startPaused: true, isRestoreEnabled: () => true, listCurrentLinks: async () => [],
-        projection: { reconcileLink, removeLink: async () => {}, releaseLink: async () => {} },
+        projection: { reconcileLink, clearPassiveDemand: async () => {}, removeLink: async () => {}, releaseLink: async () => {} },
       });
       try {
         await lifecycle.resume();

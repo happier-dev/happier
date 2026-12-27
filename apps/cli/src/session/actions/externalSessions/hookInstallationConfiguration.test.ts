@@ -1461,44 +1461,53 @@ describe('External Sessions hook installation configuration', () => {
         await expect(lstat(dirname(recordPath(input)))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
-    it('uninstalls only the custodied occurrence when an identical foreign entry was appended later', async () => {
-        const f = await fixture();
-        const targetPath = join(f.configDir, 'copied-owned-entry.json');
-        await writeFile(targetPath, '{"hooks":{}}');
-        const input = baseInput({
-            activeServerDir: f.activeServerDir,
-            selectedVariant: variant(),
-            targets: [{ targetId: 'settings', absolutePath: targetPath }],
-        });
-        await applyExternalSessionHookInstallationAction({ ...input, action: 'install' });
-        const installed = JSON.parse(await readFile(targetPath, 'utf8')) as {
-            hooks: Record<string, unknown[]>;
-        };
-        const appendedForeignEntry = structuredClone(installed.hooks.Stop![0]);
-        installed.hooks.Stop!.push(appendedForeignEntry);
-        await writeFile(targetPath, JSON.stringify(installed, null, 2));
+    it.each(['appended copy', 'prepended personal hook'] as const)(
+        'uninstalls only the custodied occurrence with a later %s',
+        async (edit) => {
+            const f = await fixture();
+            const targetPath = join(f.configDir, 'edited-owned-entry.json');
+            await writeFile(targetPath, '{"hooks":{}}');
+            const input = baseInput({
+                activeServerDir: f.activeServerDir,
+                selectedVariant: variant(),
+                targets: [{ targetId: 'settings', absolutePath: targetPath }],
+            });
+            await applyExternalSessionHookInstallationAction({ ...input, action: 'install' });
+            const installed = JSON.parse(await readFile(targetPath, 'utf8')) as {
+                hooks: Record<string, unknown[]>;
+            };
+            const foreignEntry = edit === 'appended copy'
+                ? structuredClone(installed.hooks.Stop![0])
+                : { hooks: [{ type: 'command', command: '/fixture/personal-hook' }] };
+            if (edit === 'appended copy') {
+                installed.hooks.Stop!.push(foreignEntry);
+            } else {
+                installed.hooks.Stop!.unshift(foreignEntry);
+            }
+            await writeFile(targetPath, JSON.stringify(installed, null, 2));
 
-        await expect(applyExternalSessionHookInstallationAction({
-            action: 'uninstall',
-            activeServerDir: input.activeServerDir,
-            machineId: input.machineId,
-            qualifiedAgent: input.qualifiedAgent,
-            hostInstallationId: input.hostInstallationId,
-            installationIdentity: input.installationIdentity,
-            executableIdentity: input.executableIdentity,
-            ingressPrincipalRef: input.ingressPrincipalRef,
-        })).resolves.toMatchObject({
-            ok: true,
-            state: 'not_installed',
-            changedConfiguration: true,
-        });
-        const uninstalled = JSON.parse(await readFile(targetPath, 'utf8')) as {
-            hooks: Record<string, unknown[]>;
-        };
-        expect(uninstalled.hooks.SessionStart).toEqual([]);
-        expect(uninstalled.hooks.Stop).toEqual([appendedForeignEntry]);
-        expect(await readExternalSessionHookInstallationRecord(recordPath(input))).toBeNull();
-    });
+            await expect(applyExternalSessionHookInstallationAction({
+                action: 'uninstall',
+                activeServerDir: input.activeServerDir,
+                machineId: input.machineId,
+                qualifiedAgent: input.qualifiedAgent,
+                hostInstallationId: input.hostInstallationId,
+                installationIdentity: input.installationIdentity,
+                executableIdentity: input.executableIdentity,
+                ingressPrincipalRef: input.ingressPrincipalRef,
+            })).resolves.toMatchObject({
+                ok: true,
+                state: 'not_installed',
+                changedConfiguration: true,
+            });
+            const uninstalled = JSON.parse(await readFile(targetPath, 'utf8')) as {
+                hooks: Record<string, unknown[]>;
+            };
+            expect(uninstalled.hooks.SessionStart).toEqual([]);
+            expect(uninstalled.hooks.Stop).toEqual([foreignEntry]);
+            expect(await readExternalSessionHookInstallationRecord(recordPath(input))).toBeNull();
+        },
+    );
 
     it('keeps the installation record private and stores only cleanup-required local facts', async () => {
         const f = await fixture();

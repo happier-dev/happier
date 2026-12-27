@@ -88,7 +88,7 @@ import type { ExternalSessionObservationLinkInput } from './resolveExternalSessi
 import { createExternalSessionFollowLeaseManager } from './createExternalSessionFollowLeaseManager';
 import {
     listCurrentExternalSessionPassivePolicies,
-    startExternalSessionPassiveObservation,
+    startExternalSessionPassiveObservation as startPassiveObservation,
 } from './startExternalSessionPassiveObservation';
 
 const { debugLog } = vi.hoisted(() => ({
@@ -100,6 +100,19 @@ vi.mock('@/ui/logger', () => ({
         debug: debugLog,
     },
 }));
+
+type PassiveObservationParams = Parameters<typeof startPassiveObservation>[0];
+type PassiveObservationProjection = PassiveObservationParams['projection'];
+
+function startExternalSessionPassiveObservation(params: Omit<PassiveObservationParams, 'projection'> & {
+    projection: Omit<PassiveObservationProjection, 'clearPassiveDemand'>
+        & Partial<Pick<PassiveObservationProjection, 'clearPassiveDemand'>>;
+}) {
+    return startPassiveObservation({
+        ...params,
+        projection: { clearPassiveDemand: async () => {}, ...params.projection },
+    });
+}
 
 function resolvedInput(sessionId: string): ExternalSessionObservationLinkInput {
     return {
@@ -791,11 +804,13 @@ describe('startExternalSessionPassiveObservation', () => {
         const restoreFollowPolicy = vi.fn(async () => {});
         const disableFollowPolicy = vi.fn(async () => {});
         const reconcileLink = vi.fn(async () => ({ state: 'observing' as const }));
+        const clearPassiveDemand = vi.fn(async () => {});
         const removeLink = vi.fn(async () => ({ removed: true as const }));
         const lifecycle = startExternalSessionPassiveObservation({
             machineId: 'machine-1',
             projection: {
                 reconcileLink,
+                clearPassiveDemand,
                 removeLink,
                 releaseLink: vi.fn(async () => ({ removed: true as const })),
             },
@@ -843,10 +858,9 @@ describe('startExternalSessionPassiveObservation', () => {
             settingsSecretsReadKeys: [],
         });
         await vi.waitFor(() => {
-            expect(disableFollowPolicy).toHaveBeenCalledWith('session-opt-in');
-            expect(removeLink).toHaveBeenCalledWith(
-                resolvedInput('session-opt-in').link,
-            );
+            expect(disableFollowPolicy).toHaveBeenCalledWith('session-opt-in', '1000');
+            expect(clearPassiveDemand).toHaveBeenCalledWith(resolvedInput('session-opt-in').link);
+            expect(removeLink).not.toHaveBeenCalled();
         });
 
         await lifecycle.dispose();
@@ -1617,7 +1631,7 @@ describe('startExternalSessionPassiveObservation', () => {
         await lifecycle.dispose();
     });
 
-    it('removes a persisted desired follower when the policy disappears while disconnected', async () => {
+    it('clears a persisted desired follower when the policy disappears while disconnected', async () => {
         let policies: readonly {
             sessionId: string;
             observation: ExternalSessionObservationLinkInput | null;
@@ -1626,12 +1640,14 @@ describe('startExternalSessionPassiveObservation', () => {
             observation: resolvedInput('session-removed-offline'),
         }];
         const disableFollowPolicy = vi.fn(async () => {});
+        const clearPassiveDemand = vi.fn(async () => {});
         const removeLink = vi.fn(async () => ({ removed: true as const }));
         const releaseLink = vi.fn(async () => ({ removed: true as const }));
         const lifecycle = startExternalSessionPassiveObservation({
             machineId: 'machine-1',
             projection: {
                 reconcileLink: vi.fn(async () => ({ state: 'observing' as const })),
+                clearPassiveDemand,
                 removeLink,
                 releaseLink,
             },
@@ -1650,8 +1666,9 @@ describe('startExternalSessionPassiveObservation', () => {
         policies = [];
         await lifecycle.resume();
 
-        expect(disableFollowPolicy).toHaveBeenCalledWith('session-removed-offline');
-        expect(removeLink).toHaveBeenCalledOnce();
+        expect(disableFollowPolicy).toHaveBeenCalledWith('session-removed-offline', '1000');
+        expect(clearPassiveDemand).toHaveBeenCalledWith(resolvedInput('session-removed-offline').link);
+        expect(removeLink).not.toHaveBeenCalled();
         await lifecycle.dispose();
     });
 
@@ -2509,22 +2526,23 @@ describe('startExternalSessionPassiveObservation', () => {
         await lifecycle.dispose();
     });
 
-    it('awaits exact-session Disable projection removal before reporting reconciliation settled', async () => {
+    it('awaits clearing passive demand on exact-session Disable before reporting reconciliation settled', async () => {
         const sessionId = 'session-disable-settlement';
         const releaseFollowLease = vi.fn(async () => {});
         const manager = createExternalSessionFollowLeaseManager();
-        let finishProjectionRemoval!: () => void;
-        const projectionRemoval = new Promise<void>((resolve) => {
-            finishProjectionRemoval = resolve;
+        let finishClearingPassiveDemand!: () => void;
+        const clearingPassiveDemand = new Promise<void>((resolve) => {
+            finishClearingPassiveDemand = resolve;
         });
-        const removeLink = vi.fn(async () => {
-            await projectionRemoval;
-            return { removed: true as const };
+        const clearPassiveDemand = vi.fn(async () => {
+            await clearingPassiveDemand;
         });
+        const removeLink = vi.fn(async () => ({ removed: true as const }));
         const lifecycle = startExternalSessionPassiveObservation({
             machineId: 'machine-1',
             projection: {
                 reconcileLink: vi.fn(async () => ({ state: 'observing' as const })),
+                clearPassiveDemand,
                 removeLink,
                 releaseLink: vi.fn(async () => ({ removed: true as const })),
             },
@@ -2537,7 +2555,7 @@ describe('startExternalSessionPassiveObservation', () => {
                     sessionId: restoredSessionId,
                     enabled: true,
                     resource: {
-                        linkGeneration: 'link-1',
+                        linkGeneration: '1000',
                         occurrenceId: 'plugin-1',
                     },
                     acquireFollowLease: async () => ({
@@ -2548,11 +2566,7 @@ describe('startExternalSessionPassiveObservation', () => {
             followLeaseManager: manager,
             startPaused: true,
             isRestoreEnabled: () => true,
-            ...({
-                loadCurrentSessionPolicy: async () => ({
-                    state: 'disabled',
-                }),
-            } as object),
+            loadCurrentSessionPolicy: async () => ({ state: 'disabled', linkGeneration: '1000' }),
         });
 
         await lifecycle.resume();
@@ -2568,13 +2582,14 @@ describe('startExternalSessionPassiveObservation', () => {
             });
 
         await vi.waitFor(() => {
-            expect(removeLink).toHaveBeenCalledWith(resolvedInput(sessionId).link);
+            expect(clearPassiveDemand).toHaveBeenCalledWith({ sessionId, linkGeneration: '1000' });
+            expect(removeLink).not.toHaveBeenCalled();
         });
         expect(settled).toBe(false);
         expect(releaseFollowLease).toHaveBeenCalledOnce();
         expect(manager.isBackgroundFollowEnabled(sessionId)).toBe(false);
 
-        finishProjectionRemoval();
+        finishClearingPassiveDemand();
         await reconcile;
         expect(settled).toBe(true);
 

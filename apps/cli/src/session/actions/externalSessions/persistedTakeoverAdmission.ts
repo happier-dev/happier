@@ -429,11 +429,10 @@ function isCurrentHostedTarget(
   linked: LoadedLinkedExternalSession,
 ): boolean {
   const raw = linked.rawSession as Readonly<Record<string, unknown>>;
+  // Publishing Retry progress can advance the committed Session's metadata.
   return linked.machineId === record.request.source.machineId
     && linked.remoteSessionId === record.request.source.remoteSessionId
     && linked.linkGeneration === record.request.source.linkGeneration
-    && raw.metadataVersion
-      === record.canonicalOwnerEvidence.linkedSessionRevision + 1
     && isHostedIdleTarget(raw);
 }
 

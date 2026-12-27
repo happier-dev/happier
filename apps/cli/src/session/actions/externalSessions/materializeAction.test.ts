@@ -6481,6 +6481,7 @@ describe('external session materialize action', () => {
 
   it.each([
     ['validating', 'parked'],
+    ['validating', 'corrected catch-up'],
     ['quiescing', 'parked'],
     ['quiescing', 'admission unavailable'],
   ] as const)(
@@ -6572,11 +6573,21 @@ describe('external session materialize action', () => {
       } as const;
     });
     let appended = false;
+    let tailNeedsCorrection = outcome === 'corrected catch-up';
     const readFinalCatchUpPages = async function* (_request: unknown, cursor: string) {
-      if (!appended || cursor !== 'takeover-source-revision-1') return;
+      if ((!appended && !tailNeedsCorrection) || cursor !== 'takeover-source-revision-1') return;
       yield {
         groupId: 'takeover-append-page',
-        items: [item('last-native-turn')],
+        items: tailNeedsCorrection ? [] : [item('last-native-turn')],
+        ...(tailNeedsCorrection ? { requiredItemFailures: {
+          total: 1, record: 1, media: 0, conversion: 0, diagnosticsTruncated: false,
+          diagnostics: [{
+            category: 'record' as const,
+            sourceGeneration: initial.request.source.sourceGeneration,
+            sourcePageIndex: 0,
+            sourceItemIndex: 0,
+          }],
+        } } : {}),
         sourceRead: {
           availability: 'reachable' as const,
           sourceIdentity: 'takeover-source-identity',
@@ -6609,7 +6620,7 @@ describe('external session materialize action', () => {
         const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
         if (authority) return authority;
         commands.push(command);
-        if (command.kind === 'begin') {
+        if (command.kind === 'begin' || command.kind === 'resume') {
           return {
             v: 1,
             kind: 'ready',
@@ -6617,7 +6628,9 @@ describe('external session materialize action', () => {
             revision: command.expectedRevision,
             historicalImportJobId: 'takeover-import-job',
             limits: { maxItems: 200, maxSerializedBytes: 524_288 },
-            priorStableStorage: command.expectedPriorStableStorage,
+            priorStableStorage: command.kind === 'begin'
+              ? command.expectedPriorStableStorage
+              : initial.priorStableStorage,
             ...(appended ? { acceptedThroughServerSeq: 1 } : {}),
           };
         }
@@ -6659,7 +6672,7 @@ describe('external session materialize action', () => {
             admissionEvents.push(progress.status);
             return;
           }
-          throw new Error('injected projection publication failure');
+          if (outcome === 'parked') throw new Error('injected projection publication failure');
         }
       },
       nowMs: (() => {
@@ -6703,6 +6716,31 @@ describe('external session materialize action', () => {
         phase: 'admitting',
         currentStorageState: 'snapshot_complete',
       });
+      return;
+    }
+
+    if (outcome === 'corrected catch-up') {
+      const failed = await executor.resumePersistedTakeover(resumeInput);
+      expect(failed).toMatchObject({ ok: true, progress: {
+        operationId: initial.operationId,
+        phase: 'final_catch_up', status: 'awaiting_user_resume',
+        error: { code: 'required_items_failed', retryable: true },
+        checkpoint: { acceptedThroughServerSeq: 1, requiredItemFailures: { total: 1 } },
+      } });
+      if (!failed.ok) throw new Error('Expected the accepted prefix and a retryable tail.');
+      expect(serverOrder).toEqual(['history:takeover-history']);
+
+      appended = true;
+      tailNeedsCorrection = false;
+      const corrected = await executor.resumePersistedTakeover(operationReference(failed));
+      expect(corrected).toMatchObject({ ok: true, progress: {
+        operationId: initial.operationId,
+        phase: 'admitting', status: 'awaiting_user_resume',
+        publication: { publishedThroughServerSeq: 2 },
+        checkpoint: { importedItemCount: 2, requiredItemFailures: { total: 0 } },
+      } });
+      expect(readNewestFirstPages).toHaveBeenCalledOnce();
+      expect(serverOrder).toEqual(['history:takeover-history', 'history:last-native-turn']);
       return;
     }
 

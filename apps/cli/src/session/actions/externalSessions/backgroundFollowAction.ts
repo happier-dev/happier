@@ -128,7 +128,7 @@ export async function executeExternalSessionFollowPolicySetAction(
             if (persistError) return persistError;
             const reconcileError = await reconcilePassiveFollow(archived
                 ? { state: 'archived', backgroundFollow: request.enabled }
-                : { state: 'disabled' });
+                : { state: 'disabled', linkGeneration: persisted.session.linkGeneration });
             return reconcileError ?? successResponse();
         }
 

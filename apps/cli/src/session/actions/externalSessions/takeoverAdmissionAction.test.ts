@@ -1,12 +1,17 @@
 import { executeExternalSessionOperationContinuation } from '@/api/machine/rpcHandlers.externalSessions';
 import { waitForSessionWebhook } from '@/daemon/spawn/waitForSessionWebhook';
 import { createStoppedTakeoverQuiescenceFixture } from '@/testkit/backends/externalSessionFixtures';
+import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { access, chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+  buildLinkedExternalSessionQualifiedIdentityV1,
+  createPlainSessionOwnerMetadataEnvelopeV1,
+  SessionMetadataTuplePatchV1Schema,
+  SessionOwnerMetadataV1Schema,
   projectExternalSessionOperationActionResultV1,
   resolveExternalSessionOperationTimelineV1,
   type ExternalSessionOperationRecordV1,
@@ -14,6 +19,12 @@ import {
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  loadPersistedLinkedExternalSession,
+  type LoadedLinkedExternalSession,
+} from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { publishExternalSessionOperationProgress } from './operationProgressPublisher';
 import type { ExternalSessionPersistedTakeoverImportRecord } from './materializeAction';
 import {
   mutateExternalSessionOperationRecordAtRevision,
@@ -1565,36 +1576,94 @@ describe('external-session persisted takeover admission action', () => {
   it.each([
     ['the launch', { ok: false as const, code: 'agent_error' as const }, { failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'agent_error' } }],
     ['the Agent', undefined, { runtimeIssueV1: { failureCause: { code: 'agent_resume_session_in_use' } } }],
-  ])('retains why %s refused when retrying an already hosted takeover', async (_who, launchRefusal, cause) => {
+    ['the replacement link', undefined, undefined],
+  ])('handles %s after publishing Retry progress for an already hosted takeover', async (scenario, launchRefusal, cause) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-hosted-takeover-launch-refusal-'));
     const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
+    const base = runtimeBoundReadyRecord();
+    const source = { kind: 'codexHome', home: 'user' } as const;
+    const agentId = 'codex';
+    const qualifiedIdentity = buildLinkedExternalSessionQualifiedIdentityV1({
+      agent: { pluginId: 'happier.agent.codex', localId: agentId }, sourceKind: source.kind,
+    });
+    const linkedAtMs = 10;
+    const replaceLink = scenario === 'the replacement link';
     const initial: ExternalSessionOperationRecordV1 = {
-      ...runtimeBoundReadyRecord(),
+      ...base,
+      request: {
+        ...base.request,
+        source: { ...base.request.source, qualifiedIdentity, linkGeneration: String(linkedAtMs) },
+      },
       status: 'failed',
       retryTargetPhase: 'spawning',
       error: { code: 'spawn_failed', message: 'Previous start failed.', retryable: true, occurredAtMs: 3 },
     };
+    const credentials = {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: 'hosted-retry' })).toString('base64url')}.signature`,
+      encryption: null,
+    };
+    const accountScope = resolveExternalSessionOperationAccountScope(activeServerDir, credentials.token);
+    if (!accountScope) throw new Error('Expected the Retry Account scope');
+    const committedMetadataVersion = initial.canonicalOwnerEvidence.linkedSessionRevision + 1;
+    let rawSession = {
+      ...createSessionRecordFixture({
+        id: initial.request.sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1,
+        share: null, metadata: JSON.stringify({ v: 1 }), metadataVersion: committedMetadataVersion, active: true,
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
+          v: 1,
+          nativeSession: { externalSessionV1: {
+            v: 1, agentId, source, qualifiedIdentity,
+            machineId: initial.request.source.machineId,
+            remoteSessionId: initial.request.source.remoteSessionId,
+            linkedAtMs: replaceLink ? linkedAtMs + 1 : linkedAtMs,
+          } },
+        })),
+      }),
+      currentStorageState: 'hosted' as const, acceptedThroughServerSeq: null, thinking: false,
+    };
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      }
+      expect(path).toBe(`/v2/sessions/${initial.request.sessionId}`);
+      return { status: 200, data: { session: rawSession } };
+    });
+    const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, input) => {
+      expect(new URL(url).pathname).toBe(`/v2/sessions/${initial.request.sessionId}`);
+      const mutation = SessionMetadataTuplePatchV1Schema.parse(input);
+      if (mutation.mode !== 'owner') throw new Error('Expected an owner metadata tuple mutation');
+      expect(mutation).toMatchObject({
+        expectedOwnerMetadata: rawSession.ownerMetadata, sharedMetadata: { expectedVersion: rawSession.metadataVersion },
+      });
+      rawSession = { ...rawSession, ownerMetadata: mutation.ownerMetadata, metadata: mutation.sharedMetadata.ciphertext,
+        metadataVersion: rawSession.metadataVersion + 1, agentState: mutation.agentState.ciphertext,
+        agentStateVersion: rawSession.agentStateVersion + 1 };
+      return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: rawSession.metadataVersion }, agentState: { version: rawSession.agentStateVersion } } };
+    });
     try {
-      await writeExternalSessionOperationRecord(activeServerDir, initial);
+      await writeExternalSessionOperationRecord(activeServerDir, initial, { accountScope });
+      const resolveSpawnOptions = vi.fn(async (): Promise<ExternalTakeoverSpawnResolution> => {
+        expect(rawSession.metadataVersion).toBe(committedMetadataVersion + 1);
+        return launchRefusal ?? { ok: true, value: {
+          ...resolvedSpawn({ directory: '/tmp/session' }), remoteSessionId: initial.request.source.remoteSessionId,
+        } };
+      });
       const owner = createExternalSessionPersistedTakeoverAdmissionOwner({
         activeServerDir,
         admissionWaiter,
         isFollowSuspended: () => true,
         suspendFollow: async () => undefined,
         sendHistoricalCommand: vi.fn(),
-        loadCanonicalTarget: async () => ({
-          rawSession: {
-            metadataVersion: initial.canonicalOwnerEvidence.linkedSessionRevision + 1,
-            currentStorageState: 'hosted', acceptedThroughServerSeq: null, active: true, thinking: false,
-          },
-          machineId: initial.request.source.machineId,
-          remoteSessionId: initial.request.source.remoteSessionId,
-          linkGeneration: initial.request.source.linkGeneration,
-        }) as never,
-        resolveSpawnOptions: async () => launchRefusal ?? { ok: true, value: {
-          options: { directory: '/tmp/session' }, remoteSessionId: initial.request.source.remoteSessionId,
-          origin: { agentId: 'codex', pluginId: 'happier.agent.codex', occurrenceId: exampleOccurrenceId },
-        } },
+        loadCanonicalTarget: async () => {
+          const loaded = await loadPersistedLinkedExternalSession({
+            credentials, sessionId: initial.request.sessionId, machineId: initial.request.source.machineId,
+          });
+          if (!loaded.ok) throw new Error(loaded.error);
+          return { ...loaded.session, sessionPath: null };
+        },
+        resolveSpawnOptions,
       });
       const code = 'agent_resume_session_in_use';
       const spawnSession = vi.fn(async () => ({ type: 'error' as const, errorCode: 'SPAWN_FAILED' as const, errorMessage: 'private',
@@ -1605,6 +1674,7 @@ describe('external-session persisted takeover admission action', () => {
         operationExclusion: createExternalSessionOperationExclusion({
           activeServerDir, ownerId: 'native-takeover-refusal',
         }),
+        publishProgress: (input) => publishExternalSessionOperationProgress({ ...input, activeServerDir }),
         prepareSpawn: owner.prepareSpawn,
         reconcileRuntimeBindingFailure: owner.reconcileRuntimeBindingFailure,
         spawnResolvedTakeoverSession,
@@ -1612,9 +1682,11 @@ describe('external-session persisted takeover admission action', () => {
         admissionWaiter,
         isHostedAdmissionAvailable: () => true,
       });
-      await expect(executor.retry({
+      const result = await executor.retry({
         sessionId: initial.request.sessionId, operationId: initial.operationId, revision: initial.revision,
-      })).resolves.toMatchObject({
+      }, { credentials, accountScope });
+      expect(rawSession.metadataVersion).toBeGreaterThan(committedMetadataVersion);
+      expect(result).toMatchObject({
         ok: true,
         progress: {
           status: 'failed', phase: 'spawning', currentStorageState: 'hosted', retryTargetPhase: 'spawning',
@@ -1623,8 +1695,11 @@ describe('external-session persisted takeover admission action', () => {
           },
         },
       });
-      expect(spawnSession).toHaveBeenCalledTimes(launchRefusal ? 0 : 1);
+      expect(resolveSpawnOptions).toHaveBeenCalledTimes(replaceLink ? 0 : 1);
+      expect(spawnSession).toHaveBeenCalledTimes(launchRefusal || replaceLink ? 0 : 1);
     } finally {
+      patch.mockRestore();
+      get.mockRestore();
       await rm(activeServerDir, { recursive: true, force: true });
     }
   });

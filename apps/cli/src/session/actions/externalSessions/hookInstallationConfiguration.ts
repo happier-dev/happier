@@ -1047,7 +1047,14 @@ function removeRecordedOccurrences(input: Readonly<{
                     || entryIdentity(retained[index]!) !== owned.entryIdentity,
             )
         ) {
-            return null;
+            if (
+                matchingIndices.length !== 1
+                || owned.identicalEntriesBefore !== 0
+                || owned.occurrenceCount !== 1
+            ) {
+                return null;
+            }
+            ownedIndices[0] = matchingIndices[0]!;
         }
         for (const index of [...ownedIndices].reverse()) {
             retained.splice(index, 1);

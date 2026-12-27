@@ -1496,6 +1496,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         async setBackgroundFollowEnabled(input: Readonly<{
             sessionId: string;
             enabled: boolean;
+            expectedLinkGeneration?: string;
             resource?: ExternalSessionFollowResource;
             acquireFollowLease?: FollowLeaseAcquirer;
         }>) {
@@ -1505,6 +1506,17 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                         'daemon_unavailable',
                         'External Session follow lease manager is disposed',
                     );
+                }
+                const currentGeneration = statesBySessionId.get(input.sessionId)?.source?.resource?.linkGeneration;
+                if (
+                    input.expectedLinkGeneration !== undefined
+                    && currentGeneration !== undefined
+                    && input.expectedLinkGeneration !== currentGeneration
+                ) {
+                    return {
+                        enabled: backgroundFollowEnabledBySessionId.get(input.sessionId) === true,
+                        leaseAcquired: false,
+                    } as const;
                 }
                 backgroundFollowEnabledBySessionId.set(input.sessionId, input.enabled);
                 updateSource(
