@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { TeamCredentialRequestPolicyV1Schema } from '../teams/credentials/resourceV1.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import type { AgentModelsProbeObservation } from '../capabilities/agentProbeObservation.js';
 import { ProviderManagedSourceModelCatalogsV1Schema } from '../providers/catalog/merge.js';
@@ -135,6 +136,7 @@ export const DaemonProviderTeamCredentialResourceTestCandidateRequestV1Schema = 
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
   source: TeamCredentialSourceBindingV1Schema,
+  requestPolicy: z.optional(TeamCredentialRequestPolicyV1Schema),
   /** Pool fanout reads current source observations without scheduling work on
    * every candidate Machine. Exact-Machine Tests retain their normal demand. */
   refreshPolicy: z.optional(z.literal('current_only')),
@@ -148,6 +150,8 @@ export const DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema =
     status: z.literal('success'),
     application: ProviderBrokerSourceApplicationBindingV1Schema,
     request: TeamCredentialResourceTestApplicationRequestV1Schema,
+    /** A probe for dispatch to report its existing typed refusal if no Machine has an eligible model. */
+    policyDenied: z.optional(z.literal(true)),
   }),
   z.strictObject({
     status: z.literal('unavailable'),

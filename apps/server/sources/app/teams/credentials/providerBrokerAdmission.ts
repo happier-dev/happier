@@ -1132,7 +1132,7 @@ async function admitTeamCredentialProviderBrokerRequestUnreported(
 
 const brokerRequestPolicySchema = z.nullable(TeamCredentialRequestPolicyV1Schema);
 
-function readBrokerRequestPolicy(value: string | null) {
+export function readBrokerRequestPolicy(value: string | null) {
     try {
         const parsed = brokerRequestPolicySchema.safeParse(value === null ? null : JSON.parse(value));
         return parsed.success ? parsed : null;

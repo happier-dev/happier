@@ -1727,6 +1727,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       resourceId: request.resourceId,
       expectedResourceRevision: request.expectedResourceRevision,
       source: request.source,
+      requestPolicy: request.requestPolicy,
       readSourceModelCatalogs: readAdmittedSourceModelCatalogs,
       pickPoolAccount: pickSharedPoolAccount(share),
       refreshPolicy: request.refreshPolicy,

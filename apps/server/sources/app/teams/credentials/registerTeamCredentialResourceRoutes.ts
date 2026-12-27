@@ -149,6 +149,7 @@ async function readTeamCredentialResourceCandidates(
         resourceId: string;
         resourceRevision: number;
         source: NonNullable<TeamCredentialResourceSummary['source']>;
+        requestPolicy: TeamCredentialResourceSummary['requestPolicy'];
         currentOnly: boolean;
     }>,
 ): Promise<readonly Readonly<{ machineId: string; candidate: TeamCredentialResourceTestCandidate | null }>[]> {
@@ -162,6 +163,7 @@ async function readTeamCredentialResourceCandidates(
                 resourceId: input.resourceId,
                 expectedResourceRevision: input.resourceRevision,
                 source: input.source,
+                ...(input.requestPolicy ? { requestPolicy: input.requestPolicy } : {}),
                 ...(input.currentOnly ? { refreshPolicy: 'current_only' as const } : {}),
             },
         });
@@ -983,11 +985,14 @@ export function registerTeamCredentialResourceRoutes(
             resourceId: snapshot.resourceId,
             resourceRevision: snapshot.expectedResourceRevision,
             source: snapshot.source,
+            requestPolicy: snapshot.requestPolicy,
             currentOnly: snapshot.brokerPoolId !== null,
         });
-        const successfulIds = new Set(candidateResults.flatMap(({ machineId, candidate }) => (
-            candidate?.status === "success" ? [machineId] : []
-        )));
+        const catalogCandidates = candidateResults.filter(({ candidate }) => candidate?.status === "success");
+        const eligibleCandidates = catalogCandidates.filter(({ candidate }) => candidate?.status === "success"
+            && !candidate.policyDenied);
+        const successfulIds = new Set((eligibleCandidates.length ? eligibleCandidates : catalogCandidates)
+            .map(({ machineId }) => machineId));
         const shareRefusal = successfulIds.size ? null : projectTeamCredentialShareRefusal(candidateResults.map(({ candidate }) => candidate));
         if (shareRefusal) return sendResult({ result: "needs_attention", readiness: shareRefusal });
         let brokerMachineId = snapshot.candidateMachineIds.find(machineId => successfulIds.has(machineId)) ?? null;

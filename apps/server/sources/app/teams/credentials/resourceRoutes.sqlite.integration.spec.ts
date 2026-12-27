@@ -3908,6 +3908,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             connectionSecurityFingerprint: `connection-security:v1:${"b".repeat(43)}`,
             credentialSlotId: "apiKey",
         };
+        const requestPolicy = { allowedModelIds: ["gpt-5"], allowedProtocolKinds: null, reasoningEffort: null };
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id,
             custodianAccountId: custodian.id,
@@ -3916,6 +3917,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             disclosureCeiling: "brokered_only",
             sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify(source),
+            requestPolicyJson: JSON.stringify(requestPolicy),
             brokerPoolId: pool.id,
             memberGrants: { create: { teamMembershipId: recipientMembership.id, deliveryMode: "brokered" } },
         } });
@@ -3939,23 +3941,22 @@ describe("Team credential resource routes (SQLite integration)", () => {
             const machineId = input.method.split(":", 1)[0]!;
             if (!projectionMachineIds.has(machineId)) return { ok: false as const, error: 'machine_offline' };
             if (input.method.endsWith("daemon.providers.teamCredentialResourceTest.candidate")) {
-                return machineId === machineB.id
-                    ? { ok: true as const, result: {
-                        status: "success" as const,
-                        application,
-                        request: {
-                            v: 1 as const,
-                            kind: "resource_test" as const,
-                            requestId: "pool-resource-test",
-                            teamId: team.id,
-                            resourceId: resource.id,
-                            route: "responses" as const,
-                            method: "POST" as const,
-                            pathAndQuery: "/v1/responses",
-                            bodyBase64: "e30=",
-                        },
-                    } }
-                    : { ok: true as const, result: { status: "unavailable" as const, reason: "model_unavailable" as const } };
+                return { ok: true as const, result: {
+                    status: "success" as const,
+                    application,
+                    ...(machineId === machineA.id ? { policyDenied: true as const } : {}),
+                    request: {
+                        v: 1 as const,
+                        kind: "resource_test" as const,
+                        requestId: "pool-resource-test",
+                        teamId: team.id,
+                        resourceId: resource.id,
+                        route: "responses" as const,
+                        method: "POST" as const,
+                        pathAndQuery: "/v1/responses",
+                        bodyBase64: "e30=",
+                    },
+                } };
             }
             if (input.method.endsWith("daemon.providers.teamCredentialBroker.eligibility")) {
                 if (eligibilityOverrides.has(machineId)) {
@@ -4148,9 +4149,11 @@ describe("Team credential resource routes (SQLite integration)", () => {
             input.method.endsWith("daemon.providers.teamCredentialResourceTest.candidate")
         ));
         expect(candidateCalls).toHaveLength(2);
-        expect(candidateCalls.every(([input]) => (
-            (input.params as { refreshPolicy?: string }).refreshPolicy === "current_only"
-        ))).toBe(true);
+        for (const [input] of candidateCalls) expect(input.params).toMatchObject({
+            refreshPolicy: "current_only",
+            expectedResourceRevision: resource.revision,
+            requestPolicy,
+        });
         expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ brokerMachineId: machineB.id }));
 
         // Refusal details are a Pool fact only when every candidate agrees.
