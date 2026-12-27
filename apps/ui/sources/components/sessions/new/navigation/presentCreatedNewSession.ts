@@ -7,7 +7,7 @@ import { actionOperationPresentationCoordinator } from '@/components/inbox/actio
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
-import { hasSessionMessageAtHome, readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
+import { hasSessionInputAtHome, readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildOutgoingUserTextRecord,
@@ -122,16 +122,6 @@ async function readWaitingFirstTurn(params: Readonly<{ sessionId: string; author
         message.source === 'server_pending' && message.localId === params.localId);
 }
 
-/** Whether a created Session holds the message its start carried. The id belongs to that start alone, so any text under it counts. */
-export async function hasNewSessionFirstTurnArrived(params: Parameters<typeof readWaitingFirstTurn>[0]): Promise<boolean> {
-    try {
-        return Boolean(await readWaitingFirstTurn(params)) || await hasSessionMessageAtHome({
-            scope: params.authorScope, sessionId: params.sessionId, localId: params.localId, isCurrent: () => true });
-    } catch {
-        return false;
-    }
-}
-
 export function hasManualNewSessionFirstTurnArrived(params: Readonly<{
     sessionId: string;
     authorScope: ServerAccountScope;
@@ -143,7 +133,7 @@ export function hasManualNewSessionFirstTurnArrived(params: Readonly<{
             creationKey: buildManualSessionCreationKey(params.requestId),
         }),
     });
-    return hasNewSessionFirstTurnArrived({ sessionId: params.sessionId, authorScope: params.authorScope, localId });
+    return hasSessionInputAtHome({ scope: params.authorScope, sessionId: params.sessionId, localId }).catch(() => false);
 }
 
 /**

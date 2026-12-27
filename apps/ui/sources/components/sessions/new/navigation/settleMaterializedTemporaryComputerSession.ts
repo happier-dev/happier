@@ -27,6 +27,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { RunnerActivationClientError } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import { prepareSessionDataKeyEnvelopesDetached } from '@/sync/api/session/sessionDataKeyEnvelopesApi';
+import { assertSessionInitialAccessCanProceed } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { storage } from '@/sync/domains/state/storage';
 import { buildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { followUpSpawnedSessionWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/followUpSpawnedSession';
@@ -34,6 +35,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { persistCreatedSessionAuthoringOrigin } from '@/components/sessions/new/modules/newSessionAuthoringOrigin';
 import { sync } from '@/sync/sync';
+import { hasSessionInputAtHome } from '@/sync/api/session/sessionMessageInvocationApi';
 import { isAbortError } from '@/sync/http/abortError';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 
@@ -289,10 +291,12 @@ export async function settlePersistedMaterializedTemporaryComputerSession(
             && hasCollectiveSessionInitialAccessV1({ primaryTeamId, ...(access ? { initialAccess: access } : {}) })
             ? prepareSessionDataKeyEnvelopesDetached({
                 scope: input.scope, sessionId: input.sessionId, availability: 'available',
-            }).catch((error: unknown) => captureExceptionIfEnabled(error, {
-                tags: { area: 'new_session', action: 'prepare_initial_session_access' },
-            }))
+            })
             : undefined;
+        // Observe failures while first-turn work proceeds. Cleanup awaits the original result.
+        void prepareInitialSessionAccess?.catch((error: unknown) => captureExceptionIfEnabled(error, {
+            tags: { area: 'new_session', action: 'prepare_initial_session_access' },
+        }));
         const frozenReviewComments = preparedAuthoring.reviewComments;
         const resolvedFrozenReviewComments = frozenReviewComments
             ? await runWithHomeCredentialRequestSignal(input.scope.serverId, signal => resolveReviewCommentDraftAnchorsForPrompt({
@@ -313,14 +317,23 @@ export async function settlePersistedMaterializedTemporaryComputerSession(
                     sessionId: input.sessionId,
                     reviewComments: resolvedFrozenReviewComments,
                 });
-                await followUpSpawnedSessionWithServerScope({
-                    sessionId: input.sessionId,
-                    targetServerId: input.scope.serverId,
-                    initialMessageText: delivery.initialMessageText,
-                    displayText: delivery.displayText,
-                    metaOverrides: delivery.metaOverrides,
-                    messageLocalId: attachmentUpload.firstTurnLocalId,
-                });
+                // A failed access pass can leave custody after Home has accepted the first turn.
+                // Its persisted id lets recovery recognize that turn before encrypting another write.
+                const firstTurnArrived = prepareInitialSessionAccess
+                    && (delivery.initialMessageText.trim().length > 0 || uploaded.length > 0)
+                    && await hasSessionInputAtHome({
+                        scope: input.scope, sessionId: input.sessionId, localId: attachmentUpload.firstTurnLocalId,
+                    });
+                if (!firstTurnArrived) {
+                    await followUpSpawnedSessionWithServerScope({
+                        sessionId: input.sessionId,
+                        targetServerId: input.scope.serverId,
+                        initialMessageText: delivery.initialMessageText,
+                        displayText: delivery.displayText,
+                        metaOverrides: delivery.metaOverrides,
+                        messageLocalId: attachmentUpload.firstTurnLocalId,
+                    });
+                }
                 if (reopenedAuthoringOrigin) {
                     await persistCreatedSessionAuthoringOrigin({
                         sessionId: input.sessionId,
@@ -360,8 +373,9 @@ export async function settlePersistedMaterializedTemporaryComputerSession(
             }),
             complete: admitInitialPrompt,
             cleanup: async () => {
-                // Keep the recovery pointer until the initial access pass has finished.
-                await prepareInitialSessionAccess;
+                // Keep the recovery pointer when this App could not prepare initial access.
+                const prepared = await prepareInitialSessionAccess;
+                if (prepared) assertSessionInitialAccessCanProceed(prepared.status);
                 await input.beforeCleanup?.();
                 deleteFrozenRunnerReviewComments(frozenReviewComments);
                 await completePersistedMaterializedTemporaryComputerCleanup(input);

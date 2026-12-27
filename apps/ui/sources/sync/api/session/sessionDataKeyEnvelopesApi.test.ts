@@ -1,6 +1,9 @@
+import 'fake-indexeddb/auto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
@@ -115,7 +118,10 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; 
 }
 
 describe('Temporary computer Session initial access recovery', () => {
-    it.each(['interrupted', 'already prepared'] as const)('opens the Team reader envelope after an App restart (%s)', async (beforeClose) => {
+    it.each([
+        'interrupted', 'already prepared', 'envelope request failed', 'envelope request failed after first-turn delivery',
+        'owner Session key unavailable', 'reader needs key setup',
+    ] as const)('settles Team access after an App restart (%s)', async (scenario) => {
         const browserStorage = installLocalStorageMock();
         try {
             const { createMaterializedRunnerProjectionFixture } = await import('@/dev/testkit/fixtures/runnerMaterializationFixtures');
@@ -133,9 +139,14 @@ describe('Temporary computer Session initial access recovery', () => {
             const startingApp = await setup(setupOptions);
             const scope = { serverId: startingApp.target.id, accountId: 'target-account' };
             const activationId = '00000000-0000-4000-8000-000000000096';
-            const draftId = 'team-launch';
+            const draftId = crypto.randomUUID();
             const sessionId = 'team-runner-session';
             const teamId = 'team-a';
+            const deliverFirstTurn = scenario === 'envelope request failed after first-turn delivery';
+            const shouldFailEnvelope = scenario === 'envelope request failed' || deliverFirstTurn;
+            const ownerKeyUnavailable = scenario === 'owner Session key unavailable';
+            const shouldRecoverEnvelope = shouldFailEnvelope || ownerKeyUnavailable;
+            const readerNeedsKeySetup = scenario === 'reader needs key setup';
             const preparedAuthoring = RunnerPreparedAuthoringV1Schema.parse({
                 v: 1, actionsSettings: { v: 1, actions: {} }, mcpMaterial: null, agentPluginDistribution: null,
                 authoring: {
@@ -151,7 +162,7 @@ describe('Temporary computer Session initial access recovery', () => {
                     acpSessionModeId: null, sessionConfigOptionOverrides: null, access: null, primaryTeamId: teamId,
                     organizationPlacement: { folderId: null, tagIds: [] },
                 },
-                composer: { text: '', references: [], attachments: [] }, files: [],
+                composer: { text: shouldFailEnvelope ? 'Start the review' : '', references: [], attachments: [] }, files: [],
                 attachmentDestination: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
                     vcsIgnoreStrategy: 'git_info_exclude', vcsIgnoreWritesEnabled: true },
             });
@@ -172,6 +183,15 @@ describe('Temporary computer Session initial access recovery', () => {
                 attachmentUpload: { attachmentMessageLocalId: 'attachments', firstTurnLocalId: 'first-turn',
                     maxFileBytes: 1024, files: [] } });
             await acceptRunnerCreatorActivationBinding(scope, { ...projection, state: 'consented', materialization: null });
+            const persistRecoveryReference = async () => {
+                const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+                await prepareSessionDraftPersistenceStorage();
+                const { flushSessionDraftLocally, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit',
+                    patch: { authoring: { temporaryComputerActivationRef: { v: 1, activationId, createdOnDeviceLabel: 'Creator device' } } } });
+                await flushSessionDraftLocally({ scope, address: { kind: 'newSession', draftId } });
+            };
+            if (shouldFailEnvelope) await persistRecoveryReference();
 
             // The Home has committed the Session and its Team audience. The durable
             // recipient slot is still empty when the starting App loses its response.
@@ -188,17 +208,64 @@ describe('Temporary computer Session initial access recovery', () => {
             };
             const envelopePath = `/v2/sessions/${sessionId}/data-key/envelopes`;
             const committedEnvelopes: string[] = [];
+            const features = createRootLayoutFeaturesResponse();
+            features.capabilities.session.pendingInput = { protocolVersion: 1 };
+            const pendingPath = `/v2/sessions/${sessionId}/pending`;
+            const pendingMessages = createSessionPendingHttpBoundary(sessionId);
+            const firstTurnPath = `/v2/sessions/${sessionId}/messages/by-local-id/first-turn`;
+            let firstTurnEnqueueRequests = 0;
+            let firstTurnDelivered = false;
+            const firstPromptEnqueued = Promise.withResolvers<void>();
+            const envelopeFailure = new Error('Test Home disconnected during envelope delivery');
+            let failNextEnvelopeWrite = shouldFailEnvelope;
+            let serveOwnerKey = !ownerKeyUnavailable;
             const serveCommittedHome = async (url: string, init?: RequestInit): Promise<Response> => {
                 const { pathname } = new URL(url);
+                if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json(features);
                 if (pathname === ephemeralRunnerActivationPathV1(activationId)) return Response.json(projection);
-                if (pathname === `/v2/sessions/${sessionId}`) return Response.json({ session: row });
+                if (pathname === `/v2/sessions/${sessionId}`) {
+                    return Response.json({ session: serveOwnerKey ? row : { ...row, dataEncryptionKey: null } });
+                }
+                if (pathname === firstTurnPath) {
+                    const message = pendingMessages.enqueued.get('first-turn');
+                    return firstTurnDelivered && message
+                        ? Response.json({ message: { ...message, id: 'first-message', seq: 1, createdAt: 1 } })
+                        : Response.json({ error: 'not_found' }, { status: 404 });
+                }
+                if (pathname === pendingPath && init?.method === 'GET') {
+                    const pending = firstTurnDelivered ? [] : Array.from(pendingMessages.enqueued.values(), (message, index) => ({
+                        ...message, status: 'queued', position: index + 1, createdAt: 1, updatedAt: 1,
+                        discardedAt: null, discardedReason: null, authorAccountId: scope.accountId,
+                    }));
+                    return Response.json({ pending, pendingVersion: pending.length });
+                }
+                if (pathname === pendingPath && init?.method === 'POST') {
+                    firstTurnEnqueueRequests++;
+                    // Home refuses a new encrypted record for an already admitted local id.
+                    if (pendingMessages.enqueued.has('first-turn')) {
+                        return Response.json({ error: 'invalid-params', code: 'session_input_idempotency_conflict' }, { status: 400 });
+                    }
+                    const pendingResponse = pendingMessages.handle(url, init);
+                    if (!pendingResponse) throw new Error('Pending boundary omitted its response');
+                    firstPromptEnqueued.resolve();
+                    return pendingResponse;
+                }
                 if (pathname === envelopePath && init?.method === 'PATCH') {
+                    if (failNextEnvelopeWrite) {
+                        failNextEnvelopeWrite = false;
+                        // The first prompt must reach Home while the envelope pass is still pending.
+                        await firstPromptEnqueued.promise;
+                        throw envelopeFailure;
+                    }
                     const { entries } = PatchSessionDataKeyEnvelopesV1Schema.parse(JSON.parse(String(init.body)));
                     expect(entries.map(entry => entry.recipientAccountId)).toEqual([reader.item.recipientAccountId]);
                     committedEnvelopes.push(entries[0]!.encryptedDataKey);
                     return Response.json({ appliedCount: entries.length });
                 }
                 if (pathname === envelopePath) {
+                    if (readerNeedsKeySetup) return Response.json({ status: 'required',
+                        summary: { pending: 0, prepared: 0, invalid: 0, recipientKeyUnavailable: 1 },
+                        items: [{ ...reader.item, currentRecipient: undefined }], nextCursor: null });
                     const pending = committedEnvelopes.length === 0;
                     return Response.json({ status: 'required',
                         summary: { pending: pending ? 1 : 0, prepared: pending ? 0 : 1, invalid: 0, recipientKeyUnavailable: 0 },
@@ -208,7 +275,7 @@ describe('Temporary computer Session initial access recovery', () => {
                 throw new Error(`Unexpected request ${pathname}`);
             };
             startingApp.request.mockImplementation(serveCommittedHome);
-            if (beforeClose === 'already prepared') {
+            if (scenario === 'already prepared') {
                 const { prepareSessionDataKeyEnvelopesDetached } = await import('./sessionDataKeyEnvelopesApi');
                 await expect(prepareSessionDataKeyEnvelopesDetached({ scope, sessionId, availability: 'available' }))
                     .resolves.toMatchObject({ status: 'complete', preparedCount: 1 });
@@ -217,29 +284,57 @@ describe('Temporary computer Session initial access recovery', () => {
                 expect(committedEnvelopes).toHaveLength(0);
             }
 
-            // Reopen with just the persisted device custody and the Home's
-            // committed result. This transport has no owner daemon.
-            vi.resetModules();
-            const reopenedApp = await setup(setupOptions);
-            reopenedApp.request.mockImplementation(serveCommittedHome);
-            const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
-            const syncRuntime = await loadSyncSingletonForTests();
-            onTestFinished(syncRuntime.dispose);
-            const { recoverMaterializedTemporaryComputerSessionForSession } =
-                await import('@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession');
-            const { createRunnerActivationClient } = await import('@/sync/api/ephemeralRunner/runnerActivationClient');
-            const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
-            const { createServerRequestForServerAccountScope } =
-                await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
-            const activationClient = createRunnerActivationClient(createServerRequestForServerAccountScope({
-                scope, activeRequest: createServerFetchAtEndpoint({ endpointUrl: reopenedApp.target.serverUrl, serverId: scope.serverId }),
-            }));
-            await expect(recoverMaterializedTemporaryComputerSessionForSession({ scope, sessionId,
-                candidates: [{ draftId, activationId, launchUserAttemptId: null }],
-                readActivation: activationClient.read,
-            })).resolves.toBe('settled');
-            expect(committedEnvelopes).toHaveLength(1);
-            expect(reader.open(committedEnvelopes[0]!)).toEqual(sessionDataKey);
+            // Reopen with the persisted device custody and the Home's committed result. No owner daemon is present.
+            const openRecoveryApp = async (seedRecoveryReference = false) => {
+                vi.resetModules();
+                const reopenedApp = await setup(setupOptions);
+                reopenedApp.request.mockImplementation(serveCommittedHome);
+                const { loadPreparedSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+                const syncRuntime = await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: shouldRecoverEnvelope });
+                onTestFinished(syncRuntime.dispose);
+                if (seedRecoveryReference) await persistRecoveryReference();
+                const { recoverMaterializedTemporaryComputerSessionForSession } =
+                    await import('@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession');
+                const { createRunnerActivationClient } = await import('@/sync/api/ephemeralRunner/runnerActivationClient');
+                const { listNewSessionDraftProjections } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                const { projectMaterializedTemporaryComputerRecoveryCandidates } =
+                    await import('@/components/sessions/shell/useMaterializedTemporaryComputerSessionRecovery');
+                const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+                const { createServerRequestForServerAccountScope } =
+                    await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+                const activationClient = createRunnerActivationClient(createServerRequestForServerAccountScope({
+                    scope, activeRequest: createServerFetchAtEndpoint({ endpointUrl: reopenedApp.target.serverUrl, serverId: scope.serverId }),
+                }));
+                return () => recoverMaterializedTemporaryComputerSessionForSession({ scope, sessionId,
+                    candidates: shouldRecoverEnvelope
+                        ? projectMaterializedTemporaryComputerRecoveryCandidates(listNewSessionDraftProjections(scope))
+                        : [{ draftId, activationId, launchUserAttemptId: null }],
+                    readActivation: activationClient.read });
+            };
+
+            let recover = await openRecoveryApp(ownerKeyUnavailable);
+            if (shouldFailEnvelope) {
+                await expect.soft(recover()).rejects.toThrow();
+                expect(failNextEnvelopeWrite).toBe(false);
+                expect(committedEnvelopes).toHaveLength(0);
+                expect([...pendingMessages.enqueued.keys()]).toEqual(['first-turn']);
+                firstTurnDelivered = deliverFirstTurn;
+                recover = await openRecoveryApp();
+            }
+            if (ownerKeyUnavailable) {
+                await expect.soft(recover()).rejects.toMatchObject({ code: 'session_data_key_unavailable' });
+                expect(committedEnvelopes).toHaveLength(0);
+                serveOwnerKey = true;
+                recover = await openRecoveryApp();
+            }
+            await expect(recover()).resolves.toBe('settled');
+            await expect(recover()).resolves.toBe('not_found');
+            expect(committedEnvelopes).toHaveLength(readerNeedsKeySetup ? 0 : 1);
+            if (!readerNeedsKeySetup) expect(reader.open(committedEnvelopes[0]!)).toEqual(sessionDataKey);
+            if (shouldFailEnvelope) {
+                expect([...pendingMessages.enqueued.keys()]).toEqual(['first-turn']);
+                expect(firstTurnEnqueueRequests).toBe(1);
+            }
         } finally {
             browserStorage.restore();
         }

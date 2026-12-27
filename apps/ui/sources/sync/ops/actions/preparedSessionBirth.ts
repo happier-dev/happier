@@ -34,7 +34,7 @@ import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/acco
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { createEnvelopeTransport } from '@/sync/api/session/sessionDataKeyEnvelopeTransport';
-import { prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
+import { assertSessionInitialAccessCanProceed, prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
@@ -426,12 +426,7 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                         isHostScopeCurrent: guard.isCurrent });
                 });
                 account.assertCurrent();
-                if (prepared.status === 'scope_changed') {
-                    throw Object.assign(new Error('Account scope changed'), { code: 'action_account_scope_changed' });
-                }
-                if (prepared.status === 'session_data_key_unavailable') {
-                    throw new SessionInitialAccessEnvelopeHostError('session_data_key_unavailable');
-                }
+                assertSessionInitialAccessCanProceed(prepared.status);
             }
             return continuation.beforeLaunch(birth);
         },

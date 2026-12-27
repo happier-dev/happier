@@ -82,6 +82,33 @@ export async function hasSessionMessageAtHome({ localId, ...input }: SourceTrans
         }));
 }
 
+/** Whether Home accepted this input id. Check Pending first because an input can move from there to the transcript. */
+export async function hasSessionInputAtHome(
+    input: Pick<SourceTranscriptScope, 'scope' | 'sessionId'> & Readonly<{ localId: string }>,
+): Promise<boolean> {
+    const waiting = await runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Session input lookup retired') }, async guard =>
+        runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
+            activeRequest: async () => { throw new Error('Session input lookup requires captured Account authority'); },
+        }, async authority => {
+            guard.check();
+            const pendingResponse = await authority.request(
+                `/v2/sessions/${encodeURIComponent(input.sessionId)}/pending?includeDiscarded=1`,
+                { method: 'GET', signal: guard.signal }, { retry: 'none' });
+            guard.check();
+            if (pendingResponse.ok) {
+                const payload: unknown = await pendingResponse.json();
+                guard.check();
+                const pending = payload && typeof payload === 'object' && 'pending' in payload ? payload.pending : null;
+                if (!Array.isArray(pending)) throw new Error('Session Pending input lookup returned an invalid response');
+                return pending.some((row: unknown) =>
+                    row && typeof row === 'object' && 'localId' in row && row.localId === input.localId);
+            }
+            if (pendingResponse.status !== 404) throw new Error('Session Pending input unavailable');
+            return false;
+        }));
+    return waiting || await hasSessionMessageAtHome({ ...input, isCurrent: () => true });
+}
+
 /** Existing presentation history only. Never supplies executable target operands. */
 async function readSourceInvocation(context: SourceTranscriptContext, sessionId: string, submitLocalId: string) {
     const row = await readSourceRow(context, sessionId, deriveSessionMessageInvocationLocalIdV1(submitLocalId));
