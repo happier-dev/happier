@@ -238,6 +238,46 @@ describe('managed-Chromium CDP screencast recording transport', () => {
     expect(appended).toEqual([]);
     await producer.dispose();
   });
+  it.each(['closed', 'still open'] as const)('keeps one clip and moves its overlay when the page is replaced and the old one is %s', async oldPage => {
+    const harness = createHarness();
+    const { resolvePageHandle, transport: { dispatchPageCommand } } = harness.contextCapture;
+    const producer = createBrowserCdpScreencastProducer({ contextCapture: harness.contextCapture });
+    const transport = createBrowserRecordingCdpScreencastTransport({ contextCapture: harness.contextCapture, producer });
+    const appended: string[] = [];
+    // The encoder process is an external boundary; capture, overlay and producer stay real.
+    const adapter = createBrowserRecordingCdpScreencastCaptureAdapter({ transport, nowMs: () => 2_000, encoderFactory: async () => ({
+      appendFrame: input => { appended.push(input.payload.toString()); },
+      discard: async () => { throw new Error('A replaced page must not discard its recording'); },
+      finish: async () => ({ byteSize: 2, source: { kind: 'local-file', path: '/tmp/replaced-page.webm', mimeType: 'video/webm' } }),
+    }) });
+    const emit = (sessionId: string, frame: string) => harness.listeners.forEach(listener => listener({ method: 'Page.screencastFrame', sessionId,
+      params: { sessionId: 1, data: Buffer.from(frame).toString('base64') } }));
+    const overlayCommands = (method: string) => harness.commands.filter(command => command.method === method).map(command => command.targetId);
+    const recording = createRecording();
+    await adapter.start({ recording });
+    emit('session_cdp', 'first page');
+
+    resolvePageHandle.mockReturnValue({ targetId: 'target_next', sessionId: 'session_next' });
+    if (oldPage === 'closed') {
+      const send = dispatchPageCommand.getMockImplementation()!;
+      dispatchPageCommand.mockImplementation(async command => {
+        if (command.targetId === 'target_cdp') throw new Error('No target with given id found');
+        return send(command);
+      });
+    }
+    harness.lifecycleListeners.forEach(listener => listener({ type: 'bound', browserSessionId: 'browser_session_cdp', viewId: 'view_cdp' }));
+    await vi.waitFor(() => expect(overlayCommands('Page.addScriptToEvaluateOnNewDocument')).toEqual(['target_cdp', 'target_next']));
+    await vi.waitFor(() => expect(overlayCommands('Page.startScreencast')).toEqual(['target_cdp', 'target_next']));
+    emit('session_next', 'second page');
+
+    await expect(adapter.stop({ recording, recordingId: recording.recordingId })).resolves.toMatchObject({ frameCount: 2 });
+    expect(appended).toEqual(['first page', 'second page']);
+    expect(overlayCommands('Page.removeScriptToEvaluateOnNewDocument'))
+      .toEqual(oldPage === 'closed' ? ['target_next'] : ['target_cdp', 'target_next']);
+    await producer.dispose();
+    expect(harness.lifecycleListeners).toEqual([]);
+  });
+
   it('starts Page.screencast, forwards matching frames, acks frames, and stops through the existing context-capture surface', async () => {
     const harness = createHarness();
     const frames: unknown[] = [];
