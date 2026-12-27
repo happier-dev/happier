@@ -1695,10 +1695,13 @@ describe('accepted Project Service declaration starter', () => {
         expect(f.owner.listProjectServices()[0]?.snapshot().state).toBe('running');
     });
 
-    it('starts a selected declaration without traversing unrelated package trees', async () => {
+    it('walks the selected Workspace for the picker but skips package walks on exact manifest Start', async () => {
         const f = await fixture();
+        const child = join(f.root, 'child');
         const unrelated = await mkdtemp(join(tmpdir(), 'happier-unrelated-service-'));
         cleanups.push(() => rm(unrelated, { recursive: true, force: true }));
+        await mkdir(child);
+        await writeFile(join(child, 'package.json'), JSON.stringify({ name: 'child', scripts: { dev: 'vite' } }));
         await mkdir(join(unrelated, 'child'));
         await writeFile(join(unrelated, 'child/package.json'), JSON.stringify({ name: 'unrelated', scripts: { dev: 'vite' } }));
         const feed = createLocalServiceLauncherFeed({ machineId: f.request.machineId, history: f.history,
@@ -1707,14 +1710,20 @@ describe('accepted Project Service declaration starter', () => {
             runTargets: (roots, options) => discoverLocalServiceRunTargets({ roots: roots ?? [f.root, unrelated],
                 acceptedWorkspaceRefs: [f.workspace], ...options }) });
         const routes = createLocalServiceLauncherRoutes({ feed, history: f.history, ...f.starter });
-        await routes.getSnapshot({ workspaceRoot: f.root });
-        const review = await f.selectStart();
         const reads = vi.spyOn(filesystem, 'readdir');
+        const visits = (path: string) => reads.mock.calls.filter(([directory]) => String(directory) === path);
+        const picker = await routes.getSnapshot({ workspaceRoot: f.root });
+        expect(picker.targets).toContainEqual(expect.objectContaining({ cwd: child,
+            sourceClass: expect.objectContaining({ kind: 'package_script', packageName: 'child', scriptName: 'dev' }) }));
+        expect(visits(child)).toHaveLength(1);
+        reads.mockClear();
+        const review = await f.selectStart();
         const started = await routes.startTarget!({ machineId: f.request.machineId, targetId: f.request.targetId,
             workspaceId: f.workspace.id, expectedEffectDigest: review.reviewedEffectDigest }, f.ingress, f.context);
         expect(reads.mock.calls.filter(([path]) => String(path).startsWith(unrelated))).toHaveLength(0);
         expect(started.status).toBe('succeeded');
         expect(f.owner.listProjectServices()[0]?.snapshot().state).toBe('running');
+        expect(visits(child)).toHaveLength(0);
     });
 
     it('retains admitted primary execution from the real starter through the installed Move route', async () => {
@@ -3965,8 +3974,10 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         } });
         if (!review.reviewedEffectDigest) throw new Error('Expected native effect review');
         const request = { ...selectedRequest, expectedEffectDigest: review.reviewedEffectDigest };
+        const reads = vi.spyOn(filesystem, 'readdir');
         expect(await h.routes.startTarget!(request, h.ingress, h.context)).toMatchObject({ status: 'succeeded' });
         expect(h.owner.listProjectServices()[0]?.snapshot()).toMatchObject({ state: 'running', baseUrl: null });
+        expect(reads.mock.calls.filter(([directory]) => String(directory) === h.root).length).toBeGreaterThan(0);
         await h.owner.listProjectServices()[0]?.stop();
     });
 

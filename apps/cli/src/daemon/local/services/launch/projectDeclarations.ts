@@ -414,6 +414,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }));
             localDefinition = selectedDefinition;
             const currentTargets = await phase('local_declarations', () => discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [association.workspace],
+                includePackageScripts: request.declaration.selection.kind === 'native',
                 effectiveDefinitions: new Map([[association.workspace, selectedDefinition.effectiveDefinition]]) }));
             assertNotCancelled();
             if (!currentTargets.targets.some(target => 'declaration' in target && target.id === request.targetId && digest(target.declaration) === digest(request.declaration))) throw new ServiceStartRefusal('launcher_target_unknown');
