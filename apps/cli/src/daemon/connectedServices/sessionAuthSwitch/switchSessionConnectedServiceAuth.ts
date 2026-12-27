@@ -445,12 +445,14 @@ function partialAppliedPendingReconciliation(input: Readonly<{
  * result can still carry services whose Provider credential ALREADY changed. There is no rollback
  * API for those, which makes the operation post-effect: restoring the previous persisted bindings
  * and spawn options would leave the canonical record claiming the applied service still holds its
- * old account while its runtime holds the new one.
+ * old account while its runtime holds the new one. The service reporting the failure can itself
+ * have adopted the live credential before its native auth store was verified.
  */
 function hotApplyAlreadyAppliedAnyService(input: Readonly<{
+  liveApplied?: true;
   serviceResultsByServiceId?: Readonly<Record<string, SessionConnectedServiceAuthSwitchServiceResult>>;
 }>): boolean {
-  return Object.values(input.serviceResultsByServiceId ?? {})
+  return input.liveApplied === true || Object.values(input.serviceResultsByServiceId ?? {})
     .some((result) => result.status === 'applied');
 }
 
@@ -683,6 +685,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
 	        ok: false;
 	        errorCode?: string;
 	        serviceId?: ConnectedServiceId;
+	        liveApplied?: true;
 	        serviceResultsByServiceId?: Readonly<Record<string, SessionConnectedServiceAuthSwitchServiceResult>>;
 	        underlyingError?: string;
 	        retryable?: true;

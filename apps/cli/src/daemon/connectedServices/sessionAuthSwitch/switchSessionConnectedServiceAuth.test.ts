@@ -4721,6 +4721,76 @@ describe('switchSessionConnectedServiceAuth', () => {
     ]);
   });
 
+  it('keeps the selected Codex account available for reconciliation after live adoption', async () => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const oldBindings = codexBindings('primary');
+    const nextBindings = codexBindings('backup');
+    const tracked = trackedSession({
+      spawnOptions: {
+        directory: '/tmp/project',
+        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+        connectedServices: oldBindings,
+      },
+    });
+    let persisted = oldBindings;
+    let activeProfile = 'primary';
+    const replaceFiles = vi.fn(async () => { throw Object.assign(new Error('File access denied'), { code: 'EACCES' }); });
+    const adapter = await readCodexRuntimeAuthAdapterRegistration();
+    if (!adapter) throw new Error('Codex runtime auth adapter unavailable');
+    const hotApply = createSessionConnectedServiceAuthHotApply({
+      runtimeRegistry: new ConnectedServiceRuntimeRegistry(),
+      resolveRuntimeAuthAdapter: async () => adapter,
+    });
+
+    const result = await switchSessionConnectedServiceAuth({
+      core: createCore(),
+      postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+      getChildren: () => [tracked],
+      api: {
+        listConnectedServiceProfiles: async () => ({
+          serviceId,
+          profiles: ['primary', 'backup'].map(profileId => ({ profileId, status: 'connected' as const })),
+        }),
+        getConnectedServiceAuthGroup: async () => null,
+      },
+      resolveContinuity: async () => ({ mode: 'hot_apply' }),
+      materializeRuntimeAuthSelection: async () => ({
+        serviceId, profileId: 'backup',
+        credential: buildConnectedServiceCredentialRecord({
+          now: 1_000, serviceId: 'openai-codex', profileId: 'backup', kind: 'oauth',
+          oauth: { accessToken: 'access-placeholder', refreshToken: 'refresh-placeholder', idToken: null,
+            scope: null, tokenType: 'Bearer', providerAccountId: 'backup-account', providerEmail: null },
+        }),
+        nativeHome: { readFiles: async () => ({}), replaceFiles },
+        applyConnectedServiceAuthGeneration: async () => {
+          activeProfile = 'backup';
+          return { ok: true };
+        },
+      }),
+      restartSession: async () => { throw new Error('Expected live account adoption'); },
+      hotApply,
+      persistSessionBindings: async ({ normalizedBindings }) => { persisted = normalizedBindings; },
+      registerHotApplyTargets: () => {},
+      emitSessionEvent: () => {},
+      request: { sessionId: 'sess_1', agentId: 'codex', bindings: nextBindings },
+    });
+
+    expect(activeProfile).toBe('backup');
+    expect(replaceFiles).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'partial_applied_pending_reconciliation',
+      diagnostics: {
+        application: { status: 'partial_applied_pending_reconciliation', phase: 'hot_apply' },
+        serviceResultsByServiceId: {
+          [serviceId]: { status: 'failed', errorCode: 'runtime_apply_persistence_failed' },
+        },
+      },
+    });
+    expect(persisted).toEqual(nextBindings);
+    expect(tracked.spawnOptions?.connectedServices).toEqual(nextBindings);
+  });
+
   it('preserves group fallback profile and generation when hot applying Codex auth switches', async () => {
     const record = buildConnectedServiceCredentialRecord({
       now: 1_000,

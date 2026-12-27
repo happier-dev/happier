@@ -116,6 +116,56 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
       admit(); completeSdkEffect(); completeFileEffect(); await transition;
     }
   });
+  it('keeps the hosted parent selection available when another Session changes accounts', async () => {
+    const pid = 123;
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const bindings = (profileId: string) => ({
+      v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
+      },
+    });
+    registry.registerTarget({ pid, sessionId: 'parent', agentId: 'codex',
+      connectedServicesBindingsRaw: bindings('parent-profile') });
+    const trackingKey = legacyPidSessionTrackingKey(pid);
+    expect(registry.adoptSessionId({ pid, sessionId: 'native', spawnTrackingKey: trackingKey })).toBeNull();
+
+    const adapter = createCodexConnectedServiceRuntimeAuthAdapter();
+    let files: Readonly<Record<string, Uint8Array>> = {};
+    const projected = projectAgentConnectedAccountLaunchCatalogEntry({
+      pluginId: 'happier.agent.codex', agentId: 'codex', isCurrent: () => true,
+      connectedAccountLaunch: {
+        stateSharingDescriptor: {
+          providerSupportStatus: 'supported', config: { supported: false, modes: [], entries: [] },
+          state: { supported: false, modes: [], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' },
+          authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
+        },
+        continuity: { runtimeAuthAdapter: adapter, nativeAuthCodec: createCodexConnectedAccountNativeAuthCodec() },
+      },
+    });
+    const apply = createSessionConnectedServiceAuthHotApply({
+      runtimeRegistry: registry,
+      resolveRuntimeAuthAdapter: async () => await projected.getConnectedServiceRuntimeAuthAdapter?.() ?? null,
+    });
+    await expect(apply({
+      tracked: { trackingKey, startedBy: 'daemon', happySessionId: 'native', pid,
+        spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } },
+      normalizedBindings: bindings('selected'),
+      runtimeAuthSelectionsByServiceId: new Map([[serviceId, {
+        serviceId, profileId: 'selected',
+        nativeHome: { readFiles: async () => files, replaceFiles: async (next: typeof files) => { files = next; } },
+        applyConnectedServiceAuthGeneration: async () => ({ ok: true }),
+        credential: buildConnectedServiceCredentialRecord({
+          now: 1, serviceId: 'openai-codex', profileId: 'selected', kind: 'oauth',
+          oauth: { accessToken: 'access-placeholder', refreshToken: 'refresh-placeholder', idToken: null,
+            scope: null, tokenType: 'Bearer', providerAccountId: 'selected-account', providerEmail: null },
+        }),
+      }]]),
+    })).resolves.toMatchObject({ ok: true });
+    expect(registry.readAppliedSessionBindings({ runnerPid: pid, sessionId: 'parent', agentId: 'codex' }))
+      .toEqual({ status: 'applied', connectedServices: bindings('parent-profile') });
+  });
+
   it('infers the provider from webhook metadata when startup-drained tracked sessions have no spawn options', async () => {
     const hotApply = vi.fn(async () => ({ applied: true }));
     const adapter = {

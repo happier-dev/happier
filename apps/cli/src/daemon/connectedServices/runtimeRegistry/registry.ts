@@ -307,15 +307,17 @@ export class ConnectedServiceRuntimeRegistry {
     return existing.target;
   }
 
-  /** Updates the named Session's target on that process, else the process's only target. */
+  /** Updates a Session or spawn's own target, using the process slot for unattributed updates. */
   public updateTarget(input: ConnectedServiceRuntimeTargetUpdate): ConnectedServiceRuntimeTarget | null {
     const sessionId = normalizeString(input.sessionId);
-    const existing = (sessionId ? this.getIndexedSessionTarget(input.pid, sessionId) : null)
-      ?? this.getIndexedForProcess(input.pid);
+    const spawnTrackingKey = normalizeString(input.spawnTrackingKey) ?? undefined;
+    const existing = sessionId || spawnTrackingKey
+      ? this.getSessionTarget(input.pid, sessionId, spawnTrackingKey)
+      : this.getByPid(input.pid);
     if (!existing) return null;
-    const target = this.writeTarget(input.pid, input, existing.target);
+    const target = this.writeTarget(input.pid, input, existing);
     if (input.connectedServicesBindingsRaw === null) this.exactApplicationLineageByTarget.delete(target);
-    if (target !== existing.target) this.notifyTargetRegistration(target);
+    if (target !== existing) this.notifyTargetRegistration(target);
     return target;
   }
 

@@ -286,7 +286,8 @@ describe('ConnectedServiceRuntimeRegistry', () => {
     expect(view.adoptExactCredentialRevisionForRun({ ...credentialUpdate, runKey: 'alice-run',
       target: registry.getRunTargetByRunKey('alice-run')! })).toBeNull();
     expect(() => view.registerRunTarget({ pid: 202, sessionId: 'bob', runKey: 'alice-run' })).toThrow('connected_service_runtime_requester_scope_mismatch');
-    expect(() => view.updateTarget({ pid: 202, sessionId: 'alice' })).toThrow('connected_service_runtime_requester_scope_mismatch');
+    expect(view.updateTarget({ pid: 202, sessionId: 'alice' })).toBeNull();
+    expect(view.updateTarget({ pid: 101, sessionId: 'alice' })).toBeNull();
     expect(registry.getByPid(101)?.sessionId).toBe('alice');
     expect(registry.getRunTargetByRunKey('alice-run')?.sessionId).toBe('alice');
     expect(registry.getByPid(202)?.sessionId).toBe('bob');

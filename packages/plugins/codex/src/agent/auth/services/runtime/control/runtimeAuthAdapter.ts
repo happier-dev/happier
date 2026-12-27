@@ -125,13 +125,15 @@ export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedS
         const verification = await input.materializeNativeAuth();
         if (verification.status !== 'verified') {
           return {
-            applied: false,
+            applied: true,
+            status: 'failed',
             reason: verification.reason ?? 'runtime_apply_persistence_failed',
           };
         }
       } catch {
         return {
-          applied: false,
+          applied: true,
+          status: 'failed',
           reason: 'runtime_apply_persistence_failed',
         };
       }

@@ -173,7 +173,8 @@ describe('Codex runtime auth adapter', () => {
         reason: 'runtime_apply_persistence_unavailable',
       })),
     })).resolves.toEqual({
-      applied: false,
+      applied: true,
+      status: 'failed',
       reason: 'runtime_apply_persistence_unavailable',
     });
     expect(applyConnectedServiceAuthGeneration).toHaveBeenCalledOnce();

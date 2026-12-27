@@ -676,7 +676,7 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
       finishNativeApply();
       const result = await pending;
       expect(await readFile(authPath, 'utf8')).toBe(newerAuth);
-      expect(result).toMatchObject({ applied: false, reason: 'provider_account_auth_store_mismatch' });
+      expect(result).toMatchObject({ applied: true, status: 'failed', reason: 'provider_account_auth_store_mismatch' });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
   it.each([
