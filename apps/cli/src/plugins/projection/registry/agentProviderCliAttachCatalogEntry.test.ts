@@ -18,6 +18,50 @@ import {
 } from '../../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/attach/descriptor';
 
 describe('Agent provider CLI attach catalog projection', () => {
+    it('reports an unavailable local executable before contacting a remote Session', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-attach-program-'));
+        const executable = join(root, process.platform === 'win32' ? 'attach.cmd' : 'attach');
+        const http = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+        vi.stubGlobal('fetch', http);
+        const hooks = projectAgentProviderCliAttachCatalogEntry({
+            agentId: 'opencode', pluginId: 'happier.agent.opencode', localAgentId: 'opencode',
+            systemTools: [{ id: 'fixture-attach', title: 'Attach fixture', executableNames: [executable] }],
+            providerCliAttach: {
+                commandToolIds: ['fixture-attach'], resolveCommandToolId: () => 'fixture-attach',
+                cliVersionArgs: ['--version'],
+                resolveTarget: resolveOpenCodeAttachTarget, createArgs: createOpenCodeAttachArgs,
+                resolveReachability: resolveOpenCodeAttachReachability,
+            },
+        });
+        const metadata = { path: '/repo', runtimeDescriptorV1: buildOpenCodeAgentRuntimeDescriptorV1({
+            backendMode: 'server', providerSessionId: 'native-session',
+            serverBaseUrl: 'https://remote.example.test', serverBaseUrlExplicit: true,
+        }) };
+        try {
+            const attach = (await hooks.resolveHostAgentRuntimeSurfaces?.())?.attach;
+            const request = {
+                operation: 'attach', sessionId: 'remote-session', metadata, depth: 'live',
+                currentMachineId: 'local-machine', sessionMachineId: 'remote-machine',
+            } as const;
+            writeExecutableShimSync({
+                dir: root, fileName: process.platform === 'win32' ? 'attach.cmd' : 'attach',
+                contents: process.platform === 'win32' ? '@echo 2.0.15' : '#!/bin/sh\nprintf 2.0.15',
+            });
+            await expect(attach?.evaluateAvailability?.(request)).resolves.toEqual({ available: true });
+            expect(http).toHaveBeenCalledWith('https://remote.example.test/api/info', expect.anything());
+            http.mockClear();
+            await rm(executable);
+
+            await expect(attach?.evaluateAvailability?.(request)).resolves.toMatchObject({
+                available: false, reasonCode: 'agent_unavailable', safeMessage: expect.stringMatching(/tool|CLI/i),
+            });
+            expect(http).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it.each([true, false])('preserves declared managed access without a host resolver (declared=%s)', async (declared) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-provider-attach-missing-access-'));
         const log = join(root, 'child.log');

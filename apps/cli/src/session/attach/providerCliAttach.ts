@@ -20,6 +20,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import { requireAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
+import { AgentCliNotFoundError } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { logger } from '@/ui/logger';
 import type { HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
 import { withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
@@ -29,6 +30,7 @@ import { runAgentTerminalPresentation } from '@/terminal/pty/agentTerminals';
 import type { TerminalHostHandle, TerminalHostPreference } from '@happier-dev/agents';
 import type { PreparedTerminalHostOwner } from '@/plugins/runtime/context/terminalHost';
 import { SessionProviderCliAttachPrepareResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { SessionProviderCliAttachPrepareRequestV1 } from '@happier-dev/protocol';
 
 const PROVIDER_ATTACH_STOP_GRACE_MS = 3_000;
@@ -375,10 +377,19 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                         safeMessage: 'Provider attach reachability is unavailable.',
                     };
                 }
-                const reachability = resolveReachability(
-                    target.value,
-                    await resolveHostFacts(params.env ?? sessionProcessEnvironment()),
-                );
+                let hostFacts: ProviderCliAttachHostFacts;
+                try {
+                    hostFacts = await resolveHostFacts(params.env ?? sessionProcessEnvironment());
+                } catch (error) {
+                    const missingProgram = error instanceof AgentCliNotFoundError
+                        || (isPluginError(error) && (
+                            error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+                            || error.code === 'plugin_exec_system_tool_unavailable'
+                        ));
+                    if (!missingProgram) throw error;
+                    return { available: false, reasonCode: 'agent_unavailable', safeMessage: error.message };
+                }
+                const reachability = resolveReachability(target.value, hostFacts);
                 if (!reachability) {
                     return {
                         available: false,

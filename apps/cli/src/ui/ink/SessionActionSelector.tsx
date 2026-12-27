@@ -296,7 +296,7 @@ export function SessionActionSelector(props: Readonly<{
           }
         : row));
 
-      void props.onProbe(selected.sessionId).then((result) => {
+      void props.onProbe(selected.sessionId).catch(() => ({ reachable: false, reason: undefined })).then((result) => {
         setRows((currentRows) => currentRows.map((row) => {
           if (row.sessionId !== selected.sessionId) return row;
           if (result.reachable) {
