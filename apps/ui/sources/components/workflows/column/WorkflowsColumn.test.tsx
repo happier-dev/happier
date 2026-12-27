@@ -16,7 +16,16 @@ import { getBuiltinWorkflowCatalogV1} from '@happier-dev/protocol/workflows/buil
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useBoardMembership } from '@/components/boards/model/useBoardContent';
-import { createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture as recent } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import {
+    createWorkflowInvocationIndexFixture,
+    createWorkflowRunSummaryFixture,
+    createWorkflowRunRecentSummaryFixture as recent,
+} from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import {
+    sealWorkflowProgressStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { CollectionProps } from '@happier-dev/plugin-ui';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
@@ -105,6 +114,30 @@ function answerLists(waitingRun = waiting) {
             [waitingRun.id]: { kind: 'available', value: { title: 'Prepare the release' } },
             [running.id]: { kind: 'available', value: { title: 'Fix a failing test' } },
         } } };
+    });
+}
+
+async function answerQuietRunRootProgress(run: ReturnType<typeof createWorkflowRunSummaryFixture>, message: string) {
+    const http = boundary;
+    if (!http) throw new Error('Expected the Workflow HTTP boundary');
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const index = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'skipped' });
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
+            recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+            memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
+            attempt: index.attempt, logicalInvocationRecordId: index.id, reason: { code: 'no_work', message } },
+    }));
+    setRuntimeFetch(async (url, init) => {
+        const response = await http.request(url, init);
+        if (!response.ok || new URL(String(url)).pathname !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return response;
+        const operation: { operation: string } = JSON.parse(String(init?.body));
+        if (operation.operation !== 'list') return response;
+        const page: { runs: Array<{ id: string }> } = await response.clone().json();
+        if (!page.runs.some(row => row.id === run.id)) return response;
+        return Response.json({ ...page, rootProgressByRunId: { [run.id]: { index, contentEnvelope } } });
     });
 }
 
@@ -745,8 +778,9 @@ describe('WorkflowsColumn', () => {
         const skippedSummary = 'No changed checks';
         const quiet = createWorkflowRunSummaryFixture({
             id: 'quiet-column-run', state: 'skipped', ownerAccountId: 'account-a',
-            skippedReason: 'no_work', skippedSummary,
+            skippedReason: 'no_work',
         });
+        await answerQuietRunRootProgress(quiet, skippedSummary);
         executeMock.mockImplementation(async (actionId: string, input: Record<string, unknown>) =>
             actionId === 'workflow.run.list'
                 ? { ok: true, result: { runs: [quiet], metadataByRunId: {
@@ -1261,9 +1295,10 @@ describe('WorkflowsColumn', () => {
 
     it('presents the quiet Run reason from its summary without opening Run detail', async () => {
         const quiet = createWorkflowRunSummaryFixture({ id: 'run-quiet', state: 'skipped', skippedReason: 'no_work',
-            skippedSummary: 'No repeated flaky tests', ownerAccountId: 'account-a',
+            ownerAccountId: 'account-a',
             where: { machineId: 'unknown-quiet-machine', directory: '/repo', sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'unknown-quiet-machine' } } } });
         answerLists(quiet);
+        await answerQuietRunRootProgress(quiet, 'No repeated flaky tests');
         routeState.pathname = '/workflows/runs';
         const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
             <WorkflowsRunsRoute />
