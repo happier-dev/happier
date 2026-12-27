@@ -219,10 +219,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   footer: {
     alignSelf: 'center',
+    maxWidth: '100%',
     marginTop: theme.space.s8,
   },
   grid: {
     alignSelf: 'center',
+    maxWidth: '100%',
     gap: theme.space.s10,
   },
   gridStart: {
@@ -230,7 +232,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   row: {
     flexDirection: 'row',
-    gap: theme.space.s12,
+    // Keep whole groups inside the field while its measured width catches up.
+    flexWrap: 'wrap',
+    columnGap: theme.space.s12,
+    rowGap: theme.space.s10,
   },
   // Where the printed key has a colon, the next field stands a little apart.
   rowNextField: {
