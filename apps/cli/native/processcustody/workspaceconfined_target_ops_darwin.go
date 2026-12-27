@@ -74,11 +74,15 @@ func revalidateWorkspaceConfinedUnixName(parent int, name string, expected works
 	return revalidateWorkspaceConfinedDarwinName(parent, name, expected)
 }
 
-func workspaceTargetRenamePublish(dirfd int, staged, name string, exists bool) error {
+func sameWorkspaceConfinedUnixFileObservation(first, second workspaceConfinedUnixHandle) bool {
+	return sameWorkspaceConfinedDarwinFileObservation(first.stat, second.stat)
+}
+
+func workspaceTargetRenamePublish(fromDir int, from string, toDir int, to string, exists bool) error {
 	if !exists {
-		return unix.RenameatxNp(dirfd, staged, dirfd, name, unix.RENAME_EXCL)
+		return unix.RenameatxNp(fromDir, from, toDir, to, unix.RENAME_EXCL)
 	}
-	return unix.Renameat(dirfd, staged, dirfd, name)
+	return unix.Renameat(fromDir, from, toDir, to)
 }
 
 func workspaceTargetAccessExecutable(path *workspaceConfinedUnixPath) workspaceTargetResult {

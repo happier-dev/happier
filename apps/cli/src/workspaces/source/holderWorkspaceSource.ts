@@ -451,6 +451,19 @@ export function createHolderWorkspaceSource(input: Readonly<{
     }));
   };
 
+  const deleteEntry = async (request: Omit<Parameters<typeof runNativeConfinedWorkspaceSyncDelete>[0], 'rootPath'>) => {
+    const client = worker();
+    if (!client.isUnsupported) {
+      try {
+        await client.deleteEntry(request);
+        return;
+      } catch (error) {
+        if (!(error instanceof ConfinedWorkerUnsupportedError)) throw error;
+      }
+    }
+    await runNativeConfinedWorkspaceSyncDelete({ rootPath: guestRoot, ...request }, helper);
+  };
+
   const remove = async (target: string, options?: Readonly<{ recursive?: boolean; force?: boolean }>) => {
     const relativePath = relative(target);
     const expectation = await observeSyncEntry(target);
@@ -460,21 +473,8 @@ export function createHolderWorkspaceSource(input: Readonly<{
     }
     if (expectation.kind === 'directory' && !options?.recursive) throw errno('EISDIR', `Is a directory: ${target}`);
     const expectedDigest = 'digest' in expectation && typeof expectation.digest === 'string' ? expectation.digest : undefined;
-    const client = worker();
-    if (!client.isUnsupported) {
-      try {
-        await client.deleteEntry({
-          relativePath,
-          expectedKind: expectation.kind,
-          ...(expectedDigest === undefined ? {} : { expectedDigest }),
-        });
-        return;
-      } catch (error) {
-        if (!(error instanceof ConfinedWorkerUnsupportedError)) throw error;
-      }
-    }
-    await runNativeConfinedWorkspaceSyncDelete({ rootPath: guestRoot, relativePath, expectedKind: expectation.kind,
-      ...(expectedDigest === undefined ? {} : { expectedDigest }) }, helper);
+    await deleteEntry({ relativePath, expectedKind: expectation.kind,
+      ...(expectedDigest === undefined ? {} : { expectedDigest }) });
   };
 
   const put = async (target: string, bytes: Uint8Array, expect: string, mode?: number) => {
@@ -643,19 +643,31 @@ export function createHolderWorkspaceSource(input: Readonly<{
           if (request.expectation === null && current) return fail('expected_file_absent', 'File already exists but was expected to be new');
           if (typeof request.expectation === 'string') {
             if (!current) return fail('expected_file_missing', 'File does not exist but hash was provided');
-            const actual = createHash('sha256').update(await readFile(request.destPath)).digest('hex');
+            const checked = await readFile(request.destPath);
+            const actual = createHash('sha256').update(checked).digest('hex');
             if (actual !== request.expectation) return fail('hash_mismatch', 'File content changed since it was read');
+            await deleteEntry({
+              relativePath: relative(request.destPath),
+              expectedKind: 'file',
+              expectedDigest: createHash('sha1').update(checked).digest('hex'),
+            });
+          } else if (current) {
+            await remove(request.destPath);
           }
-          if (current) await remove(request.destPath);
           return { success: true as const, hash: null };
         }
         if (request.source.kind === 'move') {
-          const moved = await readFile(request.source.path);
-          if (createHash('sha256').update(moved).digest('hex') !== request.source.expectedHash) return fail('hash_mismatch', 'File content changed since it was read');
-          const result = await put(request.destPath, moved, 'absent');
+          const result = await write({
+            op: 'rename-guarded',
+            relativePath: relative(request.source.path),
+            toRelativePath: relative(request.destPath),
+            expect: request.source.expectedHash,
+          });
+          if (result.status === 'done') return { success: true as const, hash: request.source.expectedHash };
           if (result.status === 'exists') return fail('expected_file_absent', 'File already exists but was expected to be new');
-          await remove(request.source.path);
-          return { success: true as const, hash: request.source.expectedHash };
+          if (result.status === 'changed') return fail('hash_mismatch', 'File content changed since it was read');
+          if (result.status === 'missing') return fail('expected_file_missing', 'File does not exist but hash was provided');
+          return fail('file_replace_failed', 'Target helper did not finish the move');
         }
         // A staged upload lives in this Machine's private transfer staging; its bytes are published into the target.
         const bytes = request.source.kind === 'bytes' ? request.source.bytes : await readHostFile(request.source.path);
@@ -665,6 +677,11 @@ export function createHolderWorkspaceSource(input: Readonly<{
         if (result.status === 'changed') return fail('hash_mismatch', 'File content changed since it was read');
         return fail('expected_file_missing', 'File does not exist but hash was provided');
       } catch (error) {
+        if (request.source.kind === 'move' || (request.source.kind === 'absent' && typeof request.expectation === 'string')) {
+          const code = readRpcErrorCode(error) ?? (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code === 'conflict_changed') return fail('hash_mismatch', error instanceof Error ? error.message : 'File content changed since it was read');
+          if (code === 'ENOENT') return fail('expected_file_missing', 'File does not exist but hash was provided');
+        }
         return fail('file_replace_failed', error instanceof Error ? error.message : 'Failed to replace file');
       }
     }) as WorkspaceSource['replaceFile'],

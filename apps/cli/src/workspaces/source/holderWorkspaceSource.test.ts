@@ -1,4 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -43,7 +45,7 @@ import { stageWorkspaceSyncEntryExport } from '@/workspaces/sync/workspaceSyncEn
  */
 
 const holderExecutable = resolveSessionHolderExecutablePath();
-const helperExecutable = resolveProcessCustodySupportExecutable('linux');
+const helperExecutable = process.env.HAPPIER_TEST_WORKSPACE_HELPER ?? resolveProcessCustodySupportExecutable('linux');
 
 function collect(child: { stdout: NodeJS.ReadableStream; once(event: 'close', listener: (code: number | null) => void): unknown }) {
     return new Promise<{ code: number | null; stdout: string }>((resolve) => {
@@ -446,6 +448,101 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         expect(() => source.spawn({ command: 'git', args: ['write-tree'], cwd: addressedRoot,
             env: { GIT_INDEX_FILE: join(directory, 'outside') } })).toThrow(expect.objectContaining({ code: 'workspace_root_unsafe' }));
     }, 60_000);
+
+    describe.each(['framed', 'one-shot'] as const)('%s workspace helper', (transport) => {
+        it.each([
+            { operation: 'delete', race: 'source' },
+            { operation: 'move', race: 'source' },
+            { operation: 'move', race: 'destination' },
+            { operation: 'delete', race: null },
+            { operation: 'move', race: null },
+        ] as const)('handles guarded $operation with $race edit before publication', async ({ operation, race }) => {
+            const folder = await mkdtemp(join(root, 'guarded-'));
+            const from = join(folder, 'before');
+            const to = join(folder, 'destination', 'after');
+            await mkdir(join(folder, 'destination'));
+            const original = race ? 'checked' : '';
+            const newer = 'saved by editor';
+            await writeFile(from, original, { mode: 0o755 });
+            const expectedHash = createHash('sha256').update(original).digest('hex');
+            const workspaceHolder = await attachSessionHolderWorkspaceClient(join(directory, 'h.sock'), target);
+            const spawnStream = workspaceHolder.spawnStream.bind(workspaceHolder);
+            let saved = false;
+            vi.spyOn(workspaceHolder, 'spawnStream').mockImplementation(request => {
+                const command = 'argv' in request ? request.argv?.[1] : undefined;
+                if (transport === 'one-shot' && command === 'workspace-confined-serve') {
+                    // Emulate the exit status of a helper without the framed command.
+                    return spawnStream({ argv: ['/bin/sh', '-c', 'exit 2'] });
+                }
+                const child = spawnStream(request);
+                const write = child.stdin.write.bind(child.stdin);
+                vi.spyOn(child.stdin, 'write').mockImplementation((...args) => {
+                    if (race && !saved) {
+                        const [line] = String(args[0]).split('\n', 1);
+                        const { op } = JSON.parse(line) as { op?: string };
+                        const publishes = operation === 'delete'
+                            ? op === 'observe' || op === 'delete' || command === 'workspace-confined-observe' || command === 'workspace-confined-delete'
+                            : op === 'put' || op === 'rename' || op === 'rename-guarded';
+                        if (publishes) {
+                            writeFileSync(race === 'source' ? from : to, newer);
+                            saved = true;
+                        }
+                    }
+                    return write(...args);
+                });
+                return child;
+            });
+            try {
+                const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder: workspaceHolder, helperPath: helperExecutable! });
+                const result = await source.replaceFile(operation === 'delete'
+                    ? { destPath: from, expectation: expectedHash, source: { kind: 'absent' } }
+                    : { destPath: to, expectation: null, source: { kind: 'move', path: from, expectedHash } });
+                if (race) expect(saved).toBe(true);
+                if (race === 'source') {
+                    const preserved = await readFile(from, 'utf8').catch(error => error.code);
+                    const destination = await readFile(to, 'utf8').catch(error => error.code);
+                    expect({ result, preserved, destination }).toEqual({
+                        result: expect.objectContaining({ success: false, errorCode: 'hash_mismatch' }),
+                        preserved: newer,
+                        destination: 'ENOENT',
+                    });
+                } else if (race === 'destination') {
+                    expect(result).toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+                    await expect(readFile(from, 'utf8')).resolves.toBe(original);
+                    await expect(readFile(to, 'utf8')).resolves.toBe(newer);
+                } else {
+                    expect(result).toEqual({ success: true, hash: operation === 'move' ? expectedHash : null });
+                    await expect(stat(from)).rejects.toMatchObject({ code: 'ENOENT' });
+                    if (operation === 'move') {
+                        await expect(readFile(to, 'utf8')).resolves.toBe(original);
+                        expect((await stat(to)).mode & 0o111).toBe(0o111);
+                    }
+                }
+            } finally {
+                workspaceHolder.detach();
+                await rm(folder, { recursive: true, force: true });
+            }
+        });
+    });
+
+    it('renames directories and links and removes them without following the link', async () => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const folder = await mkdtemp(join(root, 'plain-'));
+        const moved = folder + '-moved';
+        try {
+            await symlink('../a.txt', join(folder, 'link'));
+            await source.rename(folder, moved);
+            await source.rename(join(moved, 'link'), join(moved, 'renamed'));
+            await expect(source.readlink(join(moved, 'renamed'))).resolves.toBe('../a.txt');
+            await source.rm(join(moved, 'renamed'));
+            await source.rm(moved, { recursive: true });
+            await expect(source.lstat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(join(root, 'a.txt'), 'utf8')).resolves.toBe('changed needle\n');
+        } finally {
+            await rm(folder, { recursive: true, force: true });
+            await rm(moved, { recursive: true, force: true });
+        }
+    });
 
     it('lists, stats, writes with expectations, renames, deletes and watches through the helper and holder', async () => {
         const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });

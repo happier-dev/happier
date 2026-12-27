@@ -2428,6 +2428,14 @@ removal. Watches are holder `watch` streams. Creating symbolic links has no oper
 and rejects with `workspace_source_operation_unavailable`; none falls back to this
 Machine.
 
+In 0.3 development, guarded Discard carries the digest of the bytes it checked
+to the confined delete on both the framed and one-shot transports. Semantic
+rename and its inverse use the v1 `rename-guarded` operation with a relative
+source, relative destination and expected source SHA-256. The helper validates
+the held source and publishes with an atomic destination-absence check. Older
+helpers retain their existing commands and reject `rename-guarded`. Guarded
+moves require a helper that supports that operation.
+
 A managed Project's provider refusal keeps its typed code through target preparation
 and the workspace holder channel. Files and Git can use `managed_power_required`
 from the provider to offer the existing Start action for the admitted workspace.

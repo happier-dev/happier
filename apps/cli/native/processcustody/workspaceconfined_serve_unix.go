@@ -711,7 +711,7 @@ func (s *workspaceConfinedServer) executeRequest(ctx context.Context, header ser
 		defer s.clearInflight(header.ID)
 		s.executeReadFile(ctx, header)
 
-	case "put", "mkdir", "rename", "rmdir", "copy-exclusive", "set-times":
+	case "put", "mkdir", "rename", "rename-guarded", "rmdir", "copy-exclusive", "set-times":
 		defer s.clearInflight(header.ID)
 		result := s.executeTargetWrite(header, body)
 		if ctx.Err() != nil {
@@ -821,7 +821,7 @@ func (s *workspaceConfinedServer) executeTargetWrite(header serveFrameHeader, bo
 		if req.expect != "absent" && req.expect != "any" && !workspaceTargetSha256Pattern.MatchString(req.expect) {
 			return workspaceTargetError("workspace_root_unsafe", "invalid expect")
 		}
-	case "rename", "copy-exclusive":
+	case "rename", "rename-guarded", "copy-exclusive":
 		if req.toRelativePath == "" {
 			return workspaceTargetError("workspace_root_unsafe", "missing toRelativePath")
 		}
