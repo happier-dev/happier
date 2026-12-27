@@ -220,12 +220,13 @@ describe('Broker streaming generation', () => {
     });
 
     it.each([
-        { status: 400, withPicture: true, retry: true, retryStatus: 200 },
-        { status: 415, withPicture: true, retry: true, retryStatus: 200 },
-        { status: 422, withPicture: true, retry: true, retryStatus: 429 },
-        { status: 400, withPicture: false, retry: false, retryStatus: 200 },
-        { status: 429, withPicture: true, retry: false, retryStatus: 200 },
-    ])('handles HTTP $status with picture=$withPicture and fallback status=$retryStatus', async ({ status, withPicture, retry, retryStatus }) => {
+        { status: 400, message: 'Images are not supported by this model', withPicture: true, retry: true, retryStatus: 200 },
+        { status: 400, message: 'Invalid generation setting', withPicture: true, retry: true, retryStatus: 400 },
+        { status: 413, message: 'Request too large', withPicture: true, retry: true, retryStatus: 200 },
+        { status: 404, message: 'No endpoints found that support image input', withPicture: true, retry: true, retryStatus: 429 },
+        { status: 400, message: 'Invalid generation setting', withPicture: false, retry: false, retryStatus: 200 },
+        { status: 429, message: 'Rate limited', withPicture: true, retry: false, retryStatus: 200 },
+    ])('handles HTTP $status $message with picture=$withPicture and fallback status=$retryStatus', async ({ status, message, withPicture, retry, retryStatus }) => {
         const bodies: unknown[] = [];
         await withUpstream(async (req, res) => {
             const bytes: Buffer[] = [];
@@ -236,7 +237,8 @@ describe('Broker streaming generation', () => {
                 res.writeHead(200, { 'content-type': 'text/event-stream' });
                 res.end(sse(chat({ content: 'I can answer the question.' }, 'stop')) + sse('[DONE]'));
             } else {
-                res.writeHead(statusCode).end();
+                res.writeHead(statusCode, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ error: { code: statusCode, message } }));
             }
         }, async endpointUrl => {
             const send = bindBackgroundTaskStreamingGeneration({
@@ -253,7 +255,9 @@ describe('Broker streaming generation', () => {
             const textRequest = { messages: [{ role: 'user', content: 'First turn' }] };
             expect(bodies[0]).toMatchObject(withPicture ? fixtures[0].question : textRequest);
             expect(bodies).toHaveLength(retry ? 2 : 1);
-            if (retry) expect(bodies[1]).toMatchObject(textRequest);
+            if (retry) expect(bodies[1]).toMatchObject({
+                messages: [{ role: 'user', content: expect.stringMatching(/picture.*unavailable[\s\S]*First turn/i) }],
+            });
         });
     });
 

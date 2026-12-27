@@ -207,10 +207,10 @@ function bindGenerationRequest(input: BackgroundTaskGenerationBinding, stream: b
         }
         return JSON.stringify(body);
     };
-    return (generation: Record<string, unknown>, signal: AbortSignal, withoutPicture?: Record<string, unknown>) =>
+    return (generation: Record<string, unknown>, signal: AbortSignal, withoutPicture?: () => Record<string, unknown>) =>
         requestGeneration(input.request, route.path, {
             method: 'POST', headers: new Headers(headers), body: serialize(generation), signal,
-        }, signal, withoutPicture && (() => serialize(withoutPicture)));
+        }, signal, withoutPicture && (() => serialize(withoutPicture())));
 }
 
 async function requestGeneration(
@@ -231,7 +231,9 @@ async function requestGeneration(
         await response.body?.cancel().catch(() => undefined);
         signal.throwIfAborted();
         if (refusal) throw brokerFailure(refusal);
-        if (withoutPicture && (response.status === 400 || response.status === 415 || response.status === 422)) {
+        // Services word a picture refusal differently. The second request says the picture is missing;
+        // when something else was wrong it fails the same way and that error stands.
+        if (withoutPicture && [400, 404, 413, 415, 422].includes(response.status)) {
             return requestGeneration(request, path, { ...init, body: withoutPicture() }, signal);
         }
         const code = response.status === 429 ? 'provider_endpoint_rate_limited'

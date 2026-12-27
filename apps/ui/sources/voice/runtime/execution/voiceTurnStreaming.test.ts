@@ -318,20 +318,30 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
     const visual = await getRegisteredVoiceVisualFeature();
     if (!visual?.available) throw new Error('Expected the installed visual feature');
     const feature = visual;
+    let failPictureRead = false;
     vi.stubGlobal('Path2D', class {});
     vi.stubGlobal('Image', class {
         onload?: () => void;
-        set src(_uri: string) { this.onload?.(); }
+        onerror?: () => void;
+        uri = '';
+        set src(uri: string) {
+            this.uri = uri;
+            if (failPictureRead) this.onerror?.();
+            else this.onload?.();
+        }
     });
     vi.stubGlobal('OffscreenCanvas', class {
         private drewMark = false;
         private drewCover = false;
+        private sourceUri = '';
         getContext() {
-            return { drawImage() {}, translate() {}, save() {}, restore() {},
+            return { drawImage: (image: { uri?: string }) => { this.sourceUri = image.uri ?? this.sourceUri; }, translate() {}, save() {}, restore() {},
                 stroke: () => { this.drewMark = true; }, fillRect: () => { this.drewCover = true; } };
         }
         async convertToBlob() {
-            const bytes = this.drewMark && this.drewCover ? Uint8Array.of(1, 2, 3) : Uint8Array.of(9);
+            const bytes = this.drewMark && this.drewCover
+                ? (this.sourceUri.endsWith('CA==') ? Uint8Array.of(4, 5, 6) : Uint8Array.of(1, 2, 3))
+                : Uint8Array.of(9);
             return new Blob([bytes], { type: 'image/png' });
         }
     });
@@ -354,10 +364,10 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
         }).controls;
     }
     const screen = await renderScreen(React.createElement(ComputerShare));
-    const markHeldPicture = () => {
+    const markHeldPicture = (base64 = 'CQ==') => {
         const sharedScreen = visual.readComputerShare();
         if (!sharedScreen) throw new Error('Expected the shared screen');
-        const picture = { id: 'held', image: { width: 4, height: 2, scale: 1 }, uri: 'data:image/png;base64,CQ==' };
+        const picture = { id: base64, image: { width: 4, height: 2, scale: 1 }, uri: `data:image/png;base64,${base64}` };
         sharedScreen.marks.present(picture);
         sharedScreen.marks.update(picture, 'person', [
             { id: 'circle', kind: 'ellipse', color: 'blue', size: 'm', rect: { x: 0, y: 0, width: 1, height: 1 } },
@@ -386,6 +396,7 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
     });
     return {
         daemon, share, markHeldPicture, ask, type, say, pending: f.pending!,
+        failNextPictureRead: () => { failPictureRead = true; },
         stopSharing: () => screen.pressByTestIdAsync('computer-voice-stop'),
         async close() {
             await screen.unmount();
@@ -398,6 +409,30 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
 }
 
 describe('Voice streaming through retained initialization, execution transport and daemon RPC', () => {
+    it('sends distinct pictures for identical speech and tells the model when the shared picture could not be read', async () => {
+        const { daemon, share, markHeldPicture, ask, failNextPictureRead, close } = await createSharedPictureFixture('supported');
+        const words = 'What does this say?';
+        try {
+            await share();
+            await ask(words);
+            markHeldPicture('CA==');
+            await ask(words);
+            markHeldPicture('Bw==');
+            failNextPictureRead();
+            await ask(words);
+
+            expect(daemon.bodies).toHaveLength(3);
+            expect(JSON.stringify(daemon.bodies[0])).toContain('data:image/png;base64,AQID');
+            expect(JSON.stringify(daemon.bodies[1])).toContain('data:image/png;base64,BAUG');
+            const failedRequest = JSON.stringify(daemon.bodies[2]);
+            expect(failedRequest).toContain(words);
+            expect(failedRequest).not.toContain('data:image/');
+            expect(failedRequest).toMatch(/shared picture.*unavailable/i);
+            expect(daemon.transcript.map(turn => turn.user.text)).toEqual([words, words, words]);
+        } finally {
+            await close();
+        }
+    });
     it.each(['supported', 'unsupported'] as const)('discloses and sends a shared drawing only to the admitted image model (%s)', async imageInput => {
         const { daemon, share, ask, close } = await createSharedPictureFixture(imageInput);
         try {

@@ -295,7 +295,7 @@ async function readRound(
 export function createBackgroundTaskStreaming(input: Readonly<{
     protocol: GenerationProtocol;
     tools: readonly BackgroundTaskTool[];
-    post(body: JsonObject, signal: AbortSignal, withoutPicture?: JsonObject): Promise<Response>;
+    post(body: JsonObject, signal: AbortSignal, withoutPicture?: () => JsonObject): Promise<Response>;
     redaction?: Pick<ProviderRedactionLease, 'createStreamingSanitizer' | 'redact'>;
 }>): StreamBackgroundTaskTurn {
     const { protocol, redaction } = input;
@@ -317,19 +317,21 @@ export function createBackgroundTaskStreaming(input: Readonly<{
         }
         sending = true;
         try {
-            const next = [...(pendingTurn?.items ?? []), ...projectTurnInput(protocol, turn)];
+            let next = [...(pendingTurn?.items ?? []), ...projectTurnInput(protocol, turn)];
             // Images belong to this request only. Tool continuations and later turns replay text.
-            const pictureQuestion = 'text' in turn && turn.images?.length
-                ? projectPictureQuestion(protocol, turn.text, turn.images) : undefined;
             const body = (messages: JsonObject[]) => ({
                 ...(protocol === 'openai_responses' ? { input: messages, store: false, include: ['reasoning.encrypted_content'] }
                     : { messages }),
                 ...(tools.length ? { tools } : {}),
             });
-            const withoutPicture = body([...history, ...next]);
-            const response = pictureQuestion
-                ? await input.post(body([...history, pictureQuestion]), turn.signal, withoutPicture)
-                : await input.post(withoutPicture, turn.signal);
+            const response = 'text' in turn && turn.images?.length
+                ? await input.post(body([...history, projectPictureQuestion(protocol, turn.text, turn.images)]), turn.signal, () => {
+                    next = projectTurnInput(protocol, { ...turn,
+                        text: `The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.\n\n${turn.text}`,
+                    });
+                    return body([...history, ...next]);
+                })
+                : await input.post(body([...history, ...next]), turn.signal);
             const sanitizer = redaction?.createStreamingSanitizer();
             let text = '';
             const publish = (delta: string) => {

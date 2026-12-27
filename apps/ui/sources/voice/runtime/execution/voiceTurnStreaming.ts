@@ -79,7 +79,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
         let lastHandle: VoiceAgentHandle | null = null;
         let preparedPayloadText: string | null = null;
         let preparedAttemptContext: readonly string[] = [];
-        const preparePayloadText = async (handle: VoiceAgentHandle): Promise<string> => {
+        const preparePayloadText = async (handle: VoiceAgentHandle, pictureUnavailable: boolean): Promise<string> => {
             if (preparedPayloadText !== null) return preparedPayloadText;
 
             const feature = sessionId === VOICE_AGENT_GLOBAL_SESSION_ID
@@ -105,6 +105,9 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 ...(automaticUiContext ? [automaticUiContext] : []),
                 ...(boundTargetContext ? [boundTargetContext] : []),
                 ...(sharedContext ? [sharedContext] : []),
+                ...(pictureUnavailable
+                    ? ['The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.']
+                    : []),
             ];
             const nextPayloadText = userText;
             if (deferredTargetSessionContext) {
@@ -147,15 +150,18 @@ export function createVoiceTurnStreaming(args: Readonly<{
             });
             const firstDispatch = lastHandle === null;
             lastHandle = handle;
-            const nextUserText = await preparePayloadText(handle);
             const destination = sessionId === VOICE_AGENT_GLOBAL_SESSION_ID && firstDispatch && options?.includeSharedPicture
                 ? handle.voiceImageDestination : undefined;
             const feature = destination
                 ? await getRegisteredVoiceVisualFeature(getGlobalVoiceVisualAttemptId(handle.accountLifetime.scope))
                 : null;
             const prepared = destination && options?.signal && feature?.available
-                ? await feature.prepareSharedSpokenTurn(randomUUID(), destination, options.signal, true).catch(() => null) : null;
+                ? await feature.prepareSharedSpokenTurn(randomUUID(), destination, options.signal, true)
+                    .catch(() => ({ status: 'refused', code: 'observation_unavailable' } as const))
+                : null;
             const picture = prepared?.status === 'sent' ? prepared.result : undefined;
+            const nextUserText = await preparePayloadText(handle,
+                prepared?.status === 'refused' && prepared.code === 'observation_unavailable');
             const submittedUserLocalId = options?.userTranscript?.localId;
             const transcriptBaseline = submittedUserLocalId
                 ? captureAssistantTextMessageBaseline(handle.rpcSessionId)
