@@ -35,7 +35,7 @@ test('pipeline smoke builds other workspaces through pnpm filter and run', () =>
   assert.match(out, /pnpm --filter @happier-dev\/bootstrap run build/u);
 });
 
-test('pipeline CLI smoke dry-run schedules installed Provider verification on the canonical prefix', async () => {
+test('pipeline CLI smoke dry-run schedules installed Doctor and Provider checks on the canonical prefix', async () => {
   const out = execFileSync(
     process.execPath,
     [resolve(repoRoot, 'scripts', 'pipeline', 'smoke', 'cli-smoke.mjs'), '--dry-run'],
@@ -82,6 +82,10 @@ test('pipeline CLI smoke dry-run schedules installed Provider verification on th
     installLine?.includes(`--prefix ${renderedPrefix} `),
     'dry-run must install to the canonical prefix even when its path contains spaces',
   );
+  const installedBin = resolve(dryRunPrefix, process.platform === 'win32' ? 'happier.cmd' : 'bin/happier');
+  const doctorLines = lines.filter((line) => line.endsWith(`${installedBin} doctor --json`));
+  assert.equal(doctorLines.length, 1);
+  assert.ok(lines.indexOf(doctorLines[0]) > lines.indexOf(installLine));
   assert.ok(
     lines.includes(`[dry-run] verify installed Provider artifact under ${dryRunPrefix}`),
     'installed Provider verification must consume that exact canonical prefix',

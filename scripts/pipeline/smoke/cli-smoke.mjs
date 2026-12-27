@@ -426,6 +426,15 @@ async function main() {
     if (!doctor.endsWith('\n')) process.stdout.write('\n');
   }
 
+  const doctorJson = run(opts, binPath, ['doctor', '--json'], { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 0 });
+  if (!opts.dryRun) {
+    try {
+      JSON.parse(doctorJson);
+    } catch {
+      fail('Expected `happier doctor --json` to print valid JSON');
+    }
+  }
+
   const daemonHelp = run(opts, binPath, ['daemon', '--help'], { cwd: repoRoot, env: baseEnv, stdio: ['ignore', 'pipe', 'inherit'], timeoutMs: 10_000 });
   if (!opts.dryRun) {
     process.stdout.write(daemonHelp);
