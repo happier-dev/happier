@@ -741,9 +741,18 @@ describe("Account Security native password lifecycle", () => {
         }));
         const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
+        const noticed: string[] = [];
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
-        enableAuthentication(app); emailPasswordAuthMethodModule.registerRoutes(app); await app.ready();
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app, {
+            authEmailDelivery: { isReady: async () => true, deliver: async (message) => {
+                if (message.kind === "account_authentication_changed_notice") noticed.push(`${message.change} ${message.to.normalizedEmail}`);
+                return { status: "sent" };
+            } },
+            resolveApplicationLinkTarget: async () => ({ applicationOrigin: "https://app.example.test", homeTarget: "home", serverId: "home" }),
+        });
+        await app.ready();
         try {
             const submit = () => app.inject({ method: "POST", url: "/v1/account/email/change",
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, verificationToken: issued.rawBearer } });
@@ -776,6 +785,8 @@ describe("Account Security native password lifecycle", () => {
             expect(await db.accountEmail.findUnique({ where: { accountId_normalizedEmail: { accountId: account.id, normalizedEmail: replacementEmail } } })).not.toBeNull();
             expect(await db.accountPasswordCredential.findUniqueOrThrow({ where: { accountId: account.id } })).toMatchObject({ revision: 1 });
             expect(await inTx(tx => readNativeAuthOneTimeOperation(tx, { purpose: "verify_native_email", token: issued.rawBearer }))).toBeNull();
+            // Whoever loses the address hears of it where they still read their mail.
+            expect(noticed.sort()).toEqual([`sign_in_email_changed ${previousEmail}`, `sign_in_email_changed ${replacementEmail}`]);
             expect((await submit()).statusCode).toBe(400);
         } finally { await app.close(); }
     });

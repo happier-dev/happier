@@ -554,7 +554,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             if (!verifiedEmail) throw new Error("verified_native_email_operation_not_normalized");
             await upsertVerifiedMailboxEvidenceInTx(tx, { accountId: request.userId, email: verifiedEmail });
             await markAccountChanged(tx, { accountId: request.userId, kind: "account", entityId: "self" });
-            return operation.normalizedEmail;
+            return { newEmail: operation.normalizedEmail, previousEmail: operation.consumer.expectedNativeIdentity };
         }).catch((error) => {
             if (error instanceof ProviderAlreadyLinkedError
                 || error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError
@@ -563,7 +563,9 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         });
         if (result === null) return reply.code(400).send({ error: "verification_invalid" });
         if (result === "conflict") return reply.code(409).send({ error: "identity_changed" });
-        await sendNotice({ delivery: authEmailDelivery, resolveApplicationLinkTarget }, result, "sign_in_email_changed");
+        // The address it was changed from hears of it too: a person whose sign-in was taken over still reads mail there.
+        await Promise.all([result.newEmail, result.previousEmail].map(email =>
+            sendNotice({ delivery: authEmailDelivery, resolveApplicationLinkTarget }, email, "sign_in_email_changed")));
         return reply.send({ v: 1, status: "updated" });
     });
 }
