@@ -198,18 +198,20 @@ export function sessionCoalescedHintSql(existing: string, next: string, cursor: 
     return buildSessionCoalescedHintSql(existing, next, cursor, previousCursor);
 }
 
-/** A generic source invalidation must withdraw a retained projection-only fact. */
+const WITHDRAWN_SOURCE_HINT_KEYS = [...new Set([
+    ...SOURCE_PROJECTION_FACTS, ...SESSION_CURSOR_FACTS, 'updatedMessageSeq', 'updatedMessageId',
+])];
+const WITHDRAWN_SOURCE_HINT_SQL_KEYS = WITHDRAWN_SOURCE_HINT_KEYS.map(key => `'${key}'`).join(', ');
+
+/** A generic source invalidation withdraws per-event facts while preserving the previous repair floor. */
 export function retainSessionSourceChangeHint(hint: unknown): unknown {
     if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return hint;
     const retained = { ...(hint as Record<string, unknown>) };
-    for (const key of SOURCE_PROJECTION_FACTS) delete retained[key];
+    for (const key of WITHDRAWN_SOURCE_HINT_KEYS) delete retained[key];
     // A generic invalidation may retain display metadata, but it publishes no new Workflow delivery.
     if (retained.kind === 'workflow-run-delivery') delete retained.kind;
     return retained;
 }
-
-const WITHDRAWN_SOURCE_HINT_SQL_KEYS = [...new Set([...SOURCE_PROJECTION_FACTS, ...SESSION_CURSOR_FACTS])]
-    .map(key => `'${key}'`).join(', ');
 
 /** PostgreSQL form of the generic source invalidation before cursor coalescence. */
 export function sessionSourceChangeHintSql(existing: string): string {

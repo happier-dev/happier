@@ -409,6 +409,10 @@ describe("terminal AccountChange publication on SQLite", () => {
         await point({ updatedMessageSeq: 2, updatedMessageId: 'revised' });
         const revision = await read();
         expect(readSessionTranscriptRevisedV1(revision, revision.cursor - 1)).toBe(true);
+        await point(undefined);
+        const invalidated = await read();
+        expect(readSessionTranscriptRevisedV1(invalidated, revision.cursor - 1)).toBe(true);
+        expect(readSessionTranscriptRevisedV1(invalidated, revision.cursor)).toBe(false);
         await point({ lastMessageSeq: 3 });
         const coalesced = await read();
         expect(readSessionTranscriptRevisedV1(coalesced, revision.cursor - 1)).toBe(true);
