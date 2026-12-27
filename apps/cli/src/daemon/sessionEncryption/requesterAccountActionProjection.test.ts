@@ -1775,7 +1775,9 @@ describe('admitted requester Action projection', () => {
     ['plain', 'observed_account_encryption_currentness'], ['plain', 'local_abort_signal'],
     ['e2ee', 'observed_account_encryption_currentness'], ['e2ee', 'local_abort_signal'],
     ['plain', 'ingress_abort'], ['e2ee', 'ingress_abort'],
-  ] as const)('exposes the r31 local header refusal without releasing headers (%s/%s)', async (mode, branch) => {
+  ] as const)('distinguishes daemon shutdown from a deployment access refusal (%s/%s)', async (mode, branch) => {
+    const { createDaemonShutdownCancellationDomains } = await import('@/daemon/startup/shutdownCancellationDomains');
+    const shutdown = createDaemonShutdownCancellationDomains();
     const refusals = vi.spyOn(logger, 'warnLocalFile');
     const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey;
     const installation = nacl.sign.keyPair.fromSecretKey(privateKey);
@@ -1815,10 +1817,9 @@ describe('admitted requester Action projection', () => {
       createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }) });
     if (!prepared) throw new Error(`Missing real rollback custody: ${JSON.stringify(refusals.mock.calls.map(([, value]) =>
       value && typeof value === 'object' && 'phase' in value ? value.phase : null).filter(Boolean))}`);
-    const local = new AbortController();
     const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: prepared.authorization,
       serverId: 'home-profile', serverIdentityId: root.binding.serverIdentityId, serverHttpBaseUrl: 'https://requester-home.test',
-      target: root.binding.target, installationId: 'installation', privateKey, signal: local.signal,
+      target: root.binding.target, installationId: 'installation', privateKey, signal: shutdown.daemonWorkSignal,
       isCurrent: requesterAccountOwner.readRequesterAccountActionContext(prepared.authorization)?.isCustodyCurrent });
     if (!carrier?.requesterHttpProjection) throw new Error('Missing real rollback HTTP projection');
     const request = { effectActionId: 'deployments.rollback', method: 'GET', path: '/v1/deployments/environments/r31-environment' };
@@ -1836,9 +1837,14 @@ describe('admitted requester Action projection', () => {
       else if (branch === 'local_abort_signal') await channel.disconnect();
       else await channel.push('bob', null);
       // The first actual branch wins when a disconnected observation and abort coexist.
-      if (branch === 'local_abort_signal') local.abort();
-      expect(await refused()).toMatchObject({ ok: false, errorCode: 'action_forbidden',
-        error: `action_forbidden (home_request_headers_refused:${branch === 'ingress_abort' ? 'local_abort_signal' : branch})` });
+      if (branch === 'local_abort_signal') shutdown.beginShutdown();
+      const result = await refused();
+      if (branch === 'observed_account_encryption_currentness') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'action_forbidden',
+          error: 'action_forbidden (home_request_headers_refused:observed_account_encryption_currentness)' });
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+      }
       expect(http).not.toHaveBeenCalled();
     } finally { await prepared.dispose(); }
   });

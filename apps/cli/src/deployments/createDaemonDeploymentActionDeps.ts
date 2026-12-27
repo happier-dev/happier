@@ -357,8 +357,14 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const signed = await captureRequesterCurrentnessRefusal(() => projection.createRequestHeaders({
                 ...request, effectActionId,
                 ...(context.signal ? { signal: context.signal } : {}) }));
-            if (!signed.value) return refuseDeploymentAuthorization(signed.branch
-                ? `home_request_headers_refused:${signed.branch}` : 'home_request_headers_refused');
+            if (!signed.value) {
+                // A retired request lifetime can no longer read or settle the admitted action.
+                if (signed.branch === 'local_abort_signal') {
+                    throw createActionExecuteFailureError(failure('outcome_unknown'));
+                }
+                return refuseDeploymentAuthorization(signed.branch
+                    ? `home_request_headers_refused:${signed.branch}` : 'home_request_headers_refused');
+            }
             const mode = context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountEncryptionMode
                 ?? projection.accountEncryptionMode
                 ?? context.externalActionExecutionAuthorization?.binding.accountEncryptionMode;
