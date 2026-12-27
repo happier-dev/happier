@@ -54,13 +54,35 @@ function commandFailure(result: PluginProcessResult,
   });
 }
 
-function failedSetup(result: PluginProcessResult) {
+/** The Dev Containers CLI's own machine-readable report that `up` failed. */
+function failedUp(result: PluginProcessResult) {
   if (result.stdoutTruncated || result.termination.requestedBy.kind !== 'none'
     || result.termination.observed.kind !== 'exit' || result.termination.observed.exitCode !== 1) return null;
   let outcome: Record<string, unknown>;
   try { outcome = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.stdout))); }
   catch { return null; }
-  if (outcome.outcome !== 'error' || typeof outcome.description !== 'string') return null;
+  return outcome.outcome === 'error' && typeof outcome.description === 'string' ? { ...outcome, description: outcome.description } : null;
+}
+
+/** A failed image build ends `up` before it creates a container. */
+function failedBuild(result: PluginProcessResult) {
+  const outcome: Record<string, unknown> | null = failedUp(result);
+  if (outcome?.description !== 'An error occurred building the image.'
+    && outcome?.description !== 'An error occurred building the Docker Compose images.') return null;
+  // Host commands print before the build, and the build's own command line carries the author's build
+  // arguments. The CLI names that command in its report: only what lies between its two mentions is build output.
+  // The retained output keeps its beginning, so a cut one doesn't hold the failure.
+  const message = typeof outcome.message === 'string' ? outcome.message : '';
+  const command = message.replace(/^Command failed: /u, '');
+  const stderr = new TextDecoder().decode(result.stderr);
+  const start = command && !result.stderrTruncated ? stderr.indexOf(command) : -1;
+  const end = stderr.lastIndexOf(message);
+  return { stderr: start >= 0 && end > start + command.length ? stderr.slice(start + command.length, end) : undefined };
+}
+
+function failedSetup(result: PluginProcessResult) {
+  const outcome: Record<string, unknown> | null = failedUp(result);
+  if (typeof outcome?.description !== 'string') return null;
   const failure = /^(.*(?:onCreate|updateContent|postCreate|postStart|postAttach)Command from .+) failed\.$/u.exec(outcome.description);
   if (!failure) return null;
   // The Dev Containers CLI reports exit 1 for `up`. The hook's exit code is in
@@ -381,6 +403,14 @@ export function createDevcontainerProvider(input: Readonly<{
         if (setup) {
           if (setup.exitCode !== undefined) nativeCause = { ...cause, exitCode: setup.exitCode };
           return await settleFailedSetup(setup.containerId);
+        }
+        const build = source ? null : failedBuild(result);
+        if (build) {
+          nativeCause = projectMachineProvisionerGuestCommandFailure({ command, exitCode: cause.exitCode,
+            stderr: build.stderr, stderrTruncated: result.stderrTruncated });
+          // This build made no container, so one that exists isn't its to remove.
+          setupCleanupConfirmed = (await inventory(launch, managedMachineId).catch(() => null))?.length === 0;
+          if (setupCleanupConfirmed) fail('native_setup_failed');
         }
         fail('native_realization_unknown');
       }

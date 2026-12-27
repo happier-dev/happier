@@ -822,6 +822,71 @@ describe('Devcontainer native roles', () => {
     expect(acquired).toMatchObject({ kind: 'pending', nativeCause: { localCause: 'native_command_failed', command: 'up', exitCode: 1 } });
     expect(acquired).not.toHaveProperty('nativeCause.stderr');
   });
+  // Recorded from @devcontainers/cli 0.80.1 with BuildKit (paths shortened): the Dockerfile prints a line and exits 37.
+  const failedBuild = (source: 'image' | 'Compose', stderrTruncated = false): PluginProcessResult => {
+    const command = source === 'image'
+      ? 'docker buildx build --load -f /tmp/Dockerfile-with-features -t vsc-ws --build-arg MY_ARG=arg-witness /work/.devcontainer'
+      : 'docker compose --project-name happier -f /work/.devcontainer/compose.yml build';
+    return { ...result({ outcome: 'error', message: `Command failed: ${command}`,
+      description: source === 'image' ? 'An error occurred building the image.' : 'An error occurred building the Docker Compose images.' }, 1), stderrTruncated,
+    stderr: new TextEncoder().encode(`[2026-12-27T17:35:31.887Z] @devcontainers/cli 0.80.1. Node.js v26.15.1. linux 7.0.0-48-generic x64.
+[2026-12-27T17:35:32.128Z] Running the initializeCommand from devcontainer.json...
+
+[2026-12-27T17:35:32.129Z] Start: Run: /bin/sh -c echo initialize-witness
+[2026-12-27T17:35:32.134Z] initialize-witness
+[2026-12-27T17:35:34.098Z] Start: Run: ${command}
+[2026-12-27T17:35:36.051Z] 
+#5 [dev_container_auto_added_stage_label 2/2] RUN echo BOX_EXPECTED_BUILD_FAIL && exit 37
+
+[2026-12-27T17:35:36.650Z] #5 0.750 BOX_EXPECTED_BUILD_FAIL
+
+[2026-12-27T17:35:38.247Z] #5 ERROR: process "/bin/sh -c echo BOX_EXPECTED_BUILD_FAIL && exit 37" did not complete successfully: exit code: 37
+
+[2026-12-27T17:35:38.302Z] Exit code 1
+Error: Command failed: ${command}
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+`) };
+  };
+  it.each(['image', 'Compose'] as const)('says a failed %s build failed, with the build output, once no container exists', async source => {
+    const h = native({ up: failedBuild(source), inventory: result('') });
+    const acquired = DEVCONTAINER_RECONCILIATION_SCHEMAS.result.parse(await h.provider.acquire(launch, 'managed-a'));
+    expect(acquired).toMatchObject({ kind: 'rejected', code: 'native_setup_failed',
+      nativeCause: { localCause: 'native_command_failed', command: 'up', exitCode: 1 } });
+    const { stderr } = (acquired as { nativeCause: { stderr?: string } }).nativeCause;
+    expect(stderr).toContain('#5 0.750 BOX_EXPECTED_BUILD_FAIL');
+    expect(stderr).toContain('did not complete successfully: exit code: 37');
+    // The host command before the build and the build's own arguments can hold the author's values.
+    expect(stderr).not.toMatch(/initialize-witness|arg-witness|Command failed/u);
+  });
+  it.each([
+    ['a container still exists', result(`${containerId}\n`)],
+    ['the containers cannot be read', result('', 1)],
+  ])('keeps a failed build unconfirmed and removes nothing while %s', async (_state, inventory) => {
+    const h = native({ up: failedBuild('image'), inventory });
+    const acquired = DEVCONTAINER_RECONCILIATION_SCHEMAS.result.parse(await h.provider.acquire(launch, 'managed-a'));
+    expect(acquired).toMatchObject({ kind: 'pending', nativeCause: { stderr: expect.stringContaining('BOX_EXPECTED_BUILD_FAIL') } });
+    expect(h.requests.some(request => ['rm', 'stop'].includes(request.args?.[0] ?? ''))).toBe(false);
+  });
+  it('withholds a build output that was cut before its end', async () => {
+    const h = native({ up: failedBuild('image', true), inventory: result('') });
+    const acquired = await h.provider.acquire(launch, 'managed-a');
+    expect(acquired).toMatchObject({ kind: 'rejected', nativeCause: { stderrTruncated: true } });
+    expect(acquired).not.toHaveProperty('nativeCause.stderr');
+  });
+  it('gives the build output of a rebuild that failed', async () => {
+    const behavior: { up?: PluginProcessResult; inventory?: PluginProcessResult } = {};
+    const h = native(behavior);
+    const acquired = await h.provider.acquire(launch, 'managed-a');
+    if (acquired.kind !== 'bound') throw new Error('Expected initial container');
+    behavior.up = failedBuild('image');
+    const nativeRun = h.tools.exec.run;
+    h.tools.exec.run = async (request, options) => {
+      if (request.args?.[0] === 'rm') behavior.inventory = result('');
+      return nativeRun(request, options);
+    };
+    expect(await h.provider.rebuild(acquired.resource.value, launch.reviewedEffectDigest)).toMatchObject({ kind: 'unknown',
+      recovery: { reason: 'native_setup_failed' }, nativeCause: { command: 'up', stderr: expect.stringContaining('BOX_EXPECTED_BUILD_FAIL') } });
+  });
   it('keeps arbitrary setup output out of the native Action failure cause', async () => {
     const h = native({ deleteAbsent: true, up: { ...result({ outcome: 'error', description: 'postCreateCommand from devcontainer.json failed.' }, 1),
       stderr: new TextEncoder().encode('unlabeled-setup-witness\npostCreateCommand from devcontainer.json failed with exit code 23.\n') } });
