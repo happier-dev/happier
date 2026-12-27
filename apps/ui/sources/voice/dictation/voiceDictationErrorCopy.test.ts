@@ -17,6 +17,7 @@ const EXPECTED_FAILURE_KEYS = {
     plan_config_unavailable: 'errors.hostedVoicePlanUnavailable',
     voice_bridge_unavailable: 'errors.hostedVoiceBridgeUnavailable',
     misconfigured: 'voice.readiness.hosted_voice_unconfigured',
+    model_incompatible: 'voice.readiness.model_incompatible',
     transcription_credentials_required: 'voiceAssistant.dictationErrors.transcriptionCredentialsRequired',
     speech_endpoint_unreachable: 'voiceAssistant.dictationErrors.speechEndpointUnreachable',
     transcription_machine_unavailable: 'voiceAssistant.dictationErrors.transcriptionMachineUnavailable',

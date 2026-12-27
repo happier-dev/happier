@@ -48,6 +48,7 @@ export type VoiceDictationFailureReason =
     | 'mic_ended'
     | 'mic_permission_revoked'
     | 'provider_unavailable'
+    | 'model_incompatible'
     | HostedVoiceStopCause
     | HostedVoiceStartFailure
     | typeof SERVER_UNREACHABLE_ERROR_CODE
@@ -726,7 +727,7 @@ export function createVoiceDictationController(deps: Readonly<{
             }
             let reason: VoiceDictationFailureReason = 'capture_failed';
             if (isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason)
-                || error.reason === SERVER_UNREACHABLE_ERROR_CODE) {
+                || error.reason === SERVER_UNREACHABLE_ERROR_CODE || error.reason === 'model_incompatible') {
                 reason = error.reason;
             } else if (error.kind === 'mic_ended' || error.kind === 'mic_permission_revoked') {
                 reason = error.kind;

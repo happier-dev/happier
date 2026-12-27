@@ -14,6 +14,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createHash } from 'node:crypto';
 import { createDeferred, flushHookEffects, registerStandardCleanupTarget, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
+import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
+import type { VoicePcmCapture } from '@happier-dev/audio-stream-native';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 
@@ -29,6 +32,8 @@ import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegi
 
 const storageBoundary = vi.hoisted(() => ({
   platformOs: 'ios',
+  capture: null as VoicePcmCapture | null,
+  createStreamingRecognizer: vi.fn(async () => {}),
 }));
 let dictationFs = createMemFs();
 vi.mock('expo-file-system', () => ({
@@ -73,16 +78,45 @@ installVoiceSettingsPanelCommonModuleMocks({
 vi.mock('expo-clipboard', () => ({
   setStringAsync: vi.fn(),
 }));
-// Vitest uses web-shaped module resolution. Select the real native entrypoint
-// for this iOS render fixture without replacing its installer or readiness logic.
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+  pathname: () => SETTINGS_ROUTES.voiceDictation,
+}).module);
+// Resolve the real platform entrypoints as the fixture moves from web to iOS.
 vi.mock('@/voice/dictation/voiceDictationNativeModelReadiness', async () =>
   await vi.importActual('@/voice/dictation/voiceDictationNativeModelReadiness.native'));
+vi.mock('@/voice/settings/panels/localStt/providers/localNeural/LocalNeuralSttSettings', async () => {
+  const [native, web] = await Promise.all([
+    vi.importActual<typeof import('@/voice/settings/panels/localStt/providers/localNeural/LocalNeuralSttSettings.native')>(
+      '@/voice/settings/panels/localStt/providers/localNeural/LocalNeuralSttSettings.native'),
+    vi.importActual<typeof import('@/voice/settings/panels/localStt/providers/localNeural/LocalNeuralSttSettings.web')>(
+      '@/voice/settings/panels/localStt/providers/localNeural/LocalNeuralSttSettings.web'),
+  ]);
+  return {
+    LocalNeuralSttSettings: (props: React.ComponentProps<typeof native.LocalNeuralSttSettings>) => {
+      const Settings = storageBoundary.platformOs === 'web' ? web.LocalNeuralSttSettings : native.LocalNeuralSttSettings;
+      return <Settings {...props} />;
+    },
+  };
+});
+vi.mock('@happier-dev/audio-stream-native', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@happier-dev/audio-stream-native')>(),
+  getSharedVoicePcmCapture: () => storageBoundary.capture,
+}));
+vi.mock('@happier-dev/sherpa-native', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@happier-dev/sherpa-native')>(),
+  getOptionalHappierSherpaNativeModule: () => storageBoundary.capture ? {
+    createStreamingRecognizer: storageBoundary.createStreamingRecognizer,
+    releaseAssetsDir: async () => {},
+    cancel: async () => {},
+  } : null,
+}));
 
 import {
   readLocalConversationVoiceSettings,
   readLocalDirectVoiceSettings,
   voiceSettingsDefaults,
   voiceSettingsParse,
+  type VoiceSettings,
   writeLocalConversationVoiceSettings,
   writeLocalDirectVoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
@@ -195,6 +229,107 @@ function dictationRecoverActions(tree: { root: { findAll: (predicate: (node: any
 }
 
 describe('DictationSettingsSection', () => {
+  it('offers phone recovery for Auto Parakeet saved on web and starts the chosen native model', async () => {
+    const parakeet = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
+    const phonePack = 'sherpa-onnx-streaming-zipformer-en-2023-06-26';
+    const { DictationSettingsSection } = await import('./DictationSettingsSection');
+    const { createVoiceDictationController } = await import('./VoiceDictationController');
+    const { createLocalVoiceCaptureOwner } = await import('@/voice/runtime/input/LocalVoiceCaptureOwner');
+    const { createSherpaStreamingSttController } = await import('@/voice/input/SherpaStreamingSttController');
+    const { createNativeMicSession } = await import('@/voice/runtime/mic/NativeMicSession');
+    const { resolveVoiceDictationFailureTranslationKey, voiceDictationFailureNeedsSetup } = await import('./voiceDictationErrorCopy');
+    const { ensureModelPackInstalled } = await import('@/voice/modelPacks/installer.native');
+
+    storageBoundary.platformOs = 'web';
+    const pcm = createNativeVoicePcmCaptureHarness(false);
+    storageBoundary.capture = pcm.capture;
+    storageBoundary.createStreamingRecognizer.mockClear();
+    dictationFs = createMemFs();
+    onTestFinished(async () => {
+      storageBoundary.platformOs = 'ios';
+      storageBoundary.capture = null;
+      await pcm.capture.dispose();
+      await pcm.coordinator.dispose();
+    });
+
+    // Install the recovery pack through the real installer with a memory filesystem and download boundary.
+    const bytes = new Uint8Array([1]);
+    const manifest = { packId: phonePack, kind: 'stt_sherpa', model: 'zipformer_transducer', version: 'v1',
+      files: [{ path: 'model.onnx', url: 'https://example.com/model.onnx', sizeBytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex') }] };
+    const fetchImpl: typeof fetch = async input => new URL(String(input)).pathname.endsWith('manifest.json')
+      ? Response.json(manifest) : new Response(bytes);
+    await ensureModelPackInstalled({ packId: phonePack, mode: 'download_if_missing',
+      manifestUrl: 'https://example.com/manifest.json', timeoutMs: null, signal: new AbortController().signal },
+      { fs: dictationFs.fs, fetch: fetchImpl, download: createMemNativeDownload(dictationFs.fs, fetchImpl) });
+
+    let voice: VoiceSettings = { ...voiceSettingsDefaults, dictation: { ...voiceSettingsDefaults.dictation, language: 'en' } };
+    const setVoice = vi.fn((next: VoiceSettings) => { voice = next; });
+    const recover = vi.fn();
+    const page = () => <DictationSettingsSection voice={voice} setVoice={setVoice} executionMachineId="dictation-machine"
+      localAvailability={localAvailability} onRecoveryAction={recover} />;
+    const { tree } = await renderScreen(page());
+    await act(async () => { findRenderedItem(tree, 'settings.voice.dictation.engine.local_neural').props.onPress(); });
+    expect(voice.dictation.stt.localNeural).toMatchObject({ assetId: parakeet, execution: 'auto' });
+
+    const webSaved = JSON.stringify(voice);
+    voice = voiceSettingsParse(JSON.parse(webSaved));
+    const language = voice.dictation.language;
+    setVoice.mockClear();
+    storageBoundary.platformOs = 'ios';
+    await act(async () => { tree.update(page()); });
+    expect(dictationCardReadiness(tree)).toMatchObject({ reasonKey: 'voice.readiness.model_incompatible', recoveryAction: 'install_model' });
+    await act(async () => { dictationRecoverActions(tree)[0]!.props.onPress(); });
+    expect(recover).toHaveBeenCalledWith('install_model');
+    const modelPicker = () => tree.root.findAll(node => node.props.itemTrigger?.title === t('settingsVoice.local.localNeuralStt.modelPack.title'))[0]!.props;
+    expect(modelPicker().selectedId).toBe(parakeet);
+    expect(modelPicker().items).toContainEqual(expect.objectContaining({ id: phonePack }));
+    expect(setVoice).not.toHaveBeenCalled();
+
+    const getSettings = () => ({ voice });
+    const capture = createLocalVoiceCaptureOwner({ getSettings, onCaptureStarted: () => {},
+      onCaptureError: error => controller.reportCaptureError(error) },
+      { createSherpaSttController: createSherpaStreamingSttController, createLiveMicSession: () => createNativeMicSession() });
+    const unexpected = async (): Promise<never> => { throw new Error('Expected native live Dictation'); };
+    const controller = createVoiceDictationController({ getSettings, captureOwner: {
+      startCapture: args => args.provider === 'hosted' ? unexpected() : capture.startCapture({ ...args, provider: args.provider }),
+      stopCapture: args => args.provider === 'hosted' ? unexpected() : capture.stopCapture({ ...args, provider: args.provider }),
+      stopSession: capture.stopSession,
+    }, transcribeRecordedAudio: unexpected, measureRecordedAudioBytes: unexpected, deleteRecordedAudio: unexpected });
+    try {
+      await controller.toggle('composer');
+      const failure = controller.getSnapshot().failure;
+      expect(failure?.reason).toBe('model_incompatible');
+      expect(resolveVoiceDictationFailureTranslationKey(failure!.reason)).toBe('voice.readiness.model_incompatible');
+      expect(voiceDictationFailureNeedsSetup(failure!.reason)).toBe(true);
+      expect(storageBoundary.createStreamingRecognizer).not.toHaveBeenCalled();
+      expect(setVoice).not.toHaveBeenCalled();
+
+      await act(async () => { modelPicker().onSelect(phonePack); });
+      expect(setVoice).toHaveBeenCalledOnce();
+      expect(voice.dictation.stt.localNeural).toMatchObject({ assetId: phonePack, execution: 'auto' });
+      expect(voice.dictation.language).toBe(language);
+      await controller.toggle('composer');
+      expect(controller.getSnapshot().status).toBe('listening');
+      expect(storageBoundary.createStreamingRecognizer).toHaveBeenCalledWith(expect.objectContaining({
+        assetsDir: `/docs/happier/voice/modelPacks/${phonePack}`,
+        language,
+      }));
+    } finally {
+      await controller.cancel();
+    }
+
+    voice = voiceSettingsParse(JSON.parse(webSaved));
+    voice = { ...voice, dictation: { ...voice.dictation, stt: { ...voice.dictation.stt,
+      localNeural: { ...voice.dictation.stt.localNeural, execution: 'daemon' } } } };
+    setVoice.mockClear();
+    await act(async () => { tree.update(page()); });
+    expect(modelPicker().selectedId).toBe(parakeet);
+    expect(modelPicker().items).toContainEqual(expect.objectContaining({ id: parakeet }));
+    expect(dictationCardReadiness(tree)?.reasonKey).not.toBe('voice.readiness.model_incompatible');
+    expect(setVoice).not.toHaveBeenCalled();
+  });
+
   it('keeps a fresh daemon Dictation choice on its current engine while Account speech policy is off', async () => {
     storageBoundary.platformOs = 'web';
     onTestFinished(() => { storageBoundary.platformOs = 'ios'; });

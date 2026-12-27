@@ -20,7 +20,9 @@ import {
 } from '@/voice/runtime/input/TurnEndpointController';
 import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { resolveVoicePcmCaptureAudioSession } from '@/voice/runtime/nativePcmAudioSession';
+import { getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import { VOICE_RUNTIME_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
+import { supportsNativeSherpaStreamingStt } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 
 import { resolveLocalNeuralSttCaptureSettings } from './resolveLocalNeuralSttCaptureSettings';
 import type { SttController, SttStartParams, SttStopResult } from './sttController';
@@ -198,6 +200,12 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
     if (!packId) {
       await releaseStartupResources();
       sink.onError(createVoiceMachineError({ kind: 'provider_error', reason: 'local_neural_pack_missing' }));
+      return;
+    }
+    const entry = getModelPackCatalogEntry(packId);
+    if (entry && !supportsNativeSherpaStreamingStt(entry)) {
+      await releaseStartupResources();
+      sink.onError(createVoiceMachineError({ kind: 'provider_error', reason: 'model_incompatible' }));
       return;
     }
 

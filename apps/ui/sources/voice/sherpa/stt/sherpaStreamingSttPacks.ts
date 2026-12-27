@@ -1,4 +1,4 @@
-import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
+import { getDefaultModelPackId, listModelPackCatalogEntries, type ModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 import { t } from '@/text';
 import { z } from 'zod/mini';
@@ -17,11 +17,15 @@ const SherpaStreamingSttPackOptionSchema = z.object({
   subtitle: z.optional(z.string()),
 });
 
+export function supportsNativeSherpaStreamingStt(entry: ModelPackCatalogEntry): boolean {
+  return entry.kind === 'stt_sherpa' && entry.streamingCapable && entry.runtimeFamily === 'sherpa_zipformer_streaming';
+}
+
 function getBuiltInOptions(streamingOnly: boolean): SherpaStreamingSttPackOption[] {
   const defaultPackId = getDefaultModelPackId('stt_sherpa', streamingOnly ? 'streaming' : 'batch');
   return listModelPackCatalogEntries('stt_sherpa')
     .filter(entry => entry.publicationStatus === 'published'
-      && (!streamingOnly || (entry.streamingCapable && entry.runtimeFamily === 'sherpa_zipformer_streaming')))
+      && (!streamingOnly || supportsNativeSherpaStreamingStt(entry)))
     .sort((a, b) => Number(b.packId === defaultPackId) - Number(a.packId === defaultPackId))
     .map(entry => ({
       id: entry.packId,

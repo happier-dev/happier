@@ -12,6 +12,7 @@ const FAILURE_TRANSLATION_KEYS = {
     mic_ended: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.mic_ended,
     mic_permission_revoked: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.mic_permission_denied,
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',
+    model_incompatible: 'voice.readiness.model_incompatible',
     transcription_credentials_required: 'voiceAssistant.dictationErrors.transcriptionCredentialsRequired',
     speech_endpoint_unreachable: 'voiceAssistant.dictationErrors.speechEndpointUnreachable',
     transcription_machine_unavailable: 'voiceAssistant.dictationErrors.transcriptionMachineUnavailable',
@@ -30,6 +31,7 @@ export type VoiceDictationErrorTranslationKey =
 /** Failures whose fix is in Dictation's setup (its copy says to review it): their recovery offers Set up. */
 const SETUP_FAILURES: ReadonlySet<VoiceDictationFailureReason> = new Set<VoiceDictationFailureReason>([
     'provider_unavailable',
+    'model_incompatible',
     'transcription_credentials_required',
     'transcription_machine_unavailable',
     'transcription_model_not_installed',
