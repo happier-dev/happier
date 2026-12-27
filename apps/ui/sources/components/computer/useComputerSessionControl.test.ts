@@ -282,7 +282,7 @@ describe('useComputerSessionControl', () => {
         { access: undefined, displayAccess: 'see', expected: 'see' },
         { access: undefined, displayAccess: undefined, expected: null },
     ] as const)('never widens access when recovering an uncertain selection ($access, $displayAccess)', async ({ access, displayAccess, expected }) => {
-        const currentSelection = { ...selection, access, approvalDisplay: { ...selection.approvalDisplay, access: displayAccess } };
+        const currentSelection = { ...selection, provider: 'agent-desktop', access, approvalDisplay: { ...selection.approvalDisplay, access: displayAccess } };
         const selections: unknown[] = [];
         let captures = 0;
         const machine: ComputerMachineRpc = async ({ actionId, input }) => {
@@ -297,7 +297,8 @@ describe('useComputerSessionControl', () => {
         try {
             await act(async () => hook.getCurrent().checkAgain());
             if (expected) {
-                expect(selections).toEqual([{ machineId: 'machine_1', target, access: expected }]);
+                // The driver that has the window, whatever the default is by now.
+                expect(selections).toEqual([{ machineId: 'machine_1', target, provider: 'agent-desktop', access: expected }]);
                 expect(captures).toBe(1);
             } else {
                 expect(selections).toEqual([]);

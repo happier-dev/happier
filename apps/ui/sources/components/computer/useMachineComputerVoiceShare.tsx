@@ -232,7 +232,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             // Without this answer the share still works; the Machine then asks at Voice's first use.
             if (selection && !selection.consentGranted) {
                 const consent = await createComputerControlClient(scope, execute, accountLifetime)
-                    .consentToTarget(target, availableAccess, lifetime.signal);
+                    .consentToTarget({ target, provider }, availableAccess, lifetime.signal);
                 if (lifetime.signal.aborted || (consent.ok && consent.value.sourceId !== sourceId)) return;
             }
             const next = await (checked ? reviewShare('use') : review).share();

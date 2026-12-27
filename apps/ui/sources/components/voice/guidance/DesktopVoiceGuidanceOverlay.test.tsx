@@ -149,7 +149,7 @@ describe('Desktop Voice guidance overlay', () => {
             const binding = feature.readComputerShare();
             // The confirmed share is the person's consent, so the Machine doesn't ask again at Voice's first look.
             expect(requests).toEqual([{ actionId: 'computer.target.select',
-                input: { machineId: 'machine', target, access: 'see', agentConsent: true } }]);
+                input: { machineId: 'machine', target, provider: 'cua', access: 'see', agentConsent: true } }]);
             await act(async () => {
                 const captured = {
                     id: 'guided-picture', image: assistantDocument.image, uri: 'data:image/png;base64,AA==',

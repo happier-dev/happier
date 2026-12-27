@@ -83,6 +83,7 @@ function installBothDrivers() {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn(), exitCode: null });
     queueMicrotask(() => {
       const data = args.includes('list-windows') ? [window]
+        : args.includes('permissions') ? { screen_recording: { state: 'granted' }, accessibility: { state: 'granted' } }
         : args.includes('list-displays') ? [{ id: '0', bounds: { x: 0, y: 0, width: 800, height: 600 }, is_primary: true, scale: 1 }]
           : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { ref_id: '@s1:e1', role: 'button', name: 'Apply' } }
             : args.includes('screenshot') ? { data: png, format: 'png', width: 200, height: 100, scale_factor: 1 }
@@ -525,6 +526,42 @@ describe('native computer route authority', () => {
         expect(after).toMatchObject({ provider: opened, sourceId });
         expect(await click(after.captureId!)).toMatchObject({ status: 'dispatched', provider: opened });
         expect(registry.list().map(entry => entry.sourceId)).toEqual([sourceId]);
+      } finally { await routes.dispose(); }
+    });
+
+  it.skipIf(process.platform !== 'linux').each([['cua', 'agent-desktop'], ['agent-desktop', 'cua']] as const)(
+    'shares the next window through the new default and only then ends the share %s opened', async (opened, nextDefault) => {
+      const agentTarget = installBothDrivers();
+      const targets = { cua: cuaTarget, 'agent-desktop': agentTarget };
+      let defaultProvider: 'cua' | 'agent-desktop' = opened;
+      const registry = createMachineLiveStreamCaptureRegistry();
+      const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/provider', registry,
+        resolveProviderSettings: () => ({ enabledProviders: ['cua', 'agent-desktop'], defaultProvider }) });
+      const request = { machineId: 'machine' };
+      const person = { ...agentContext, authority: 'present_user' as const, surface: 'ui' as const };
+      const select = (input: object) => routes.dispatch('computer.target.select', { ...request, ...input }, person);
+      const openProviders = () => registry.list().map(entry => entry.computer?.provider);
+      try {
+        await select({ target: targets[opened] });
+        const first = registry.list()[0]!.computer!;
+        defaultProvider = nextDefault;
+
+        expect(await routes.dispatch('computer.targets.list', { ...request, displayId: cuaTarget.displayId }, agentContext)).toMatchObject({ provider: nextDefault,
+          targets: expect.arrayContaining([expect.objectContaining({ target: targets[nextDefault] })]) });
+        // The new driver doesn't know this window, so nothing replaces the open share.
+        expect(await select({ target: targets[opened] })).toMatchObject({ ok: false, errorCode: 'computer_target_not_available' });
+        expect(first.isClosed()).toBe(false);
+        expect(registry.list().map(entry => entry.sourceId)).toEqual([first.sourceId]);
+
+        expect(await select({ target: targets[nextDefault] })).toMatchObject({ provider: nextDefault, selectedTarget: targets[nextDefault] });
+        expect(first.isClosed()).toBe(true);
+        expect(openProviders()).toEqual([nextDefault]);
+
+        // A driver asked for by name works beside the other one, and an ordinary choice leaves it alone.
+        expect(await select({ provider: opened, target: targets[opened] })).toMatchObject({ provider: opened });
+        expect(openProviders().sort()).toEqual(['agent-desktop', 'cua']);
+        expect(await select({ target: targets[nextDefault], access: 'see' })).toMatchObject({ provider: nextDefault, access: 'see' });
+        expect(openProviders().sort()).toEqual(['agent-desktop', 'cua']);
       } finally { await routes.dispose(); }
     });
 

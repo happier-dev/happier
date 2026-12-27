@@ -197,12 +197,16 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         return failure('computer_target_selection_required');
       }
       // An open share keeps the driver that opened it; a newly chosen default applies from the next share.
-      const openSources = requestedProvider ? [] : input.registry.list().flatMap(entry => entry.computer
-        && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity)
-        && entry.computer.desktopKey === desktopKey ? [entry.computer] : []);
-      const openSource = openSources.find(source => source.sourceId === requestedSourceId)
-        ?? openSources.find(source => source.provider === resolveComputerProviderId({ settings })) ?? openSources[0];
-      const namedProvider = requestedProvider ?? openSource?.provider;
+      const findOpenSource = () => {
+        if (requestedProvider) return selected(requestedProvider);
+        const openSources = input.registry.list().flatMap(entry => entry.computer
+          && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity)
+          && entry.computer.desktopKey === desktopKey ? [entry.computer] : []);
+        return openSources.find(source => source.sourceId === requestedSourceId)
+          ?? openSources.find(source => source.provider === resolveComputerProviderId({ settings })) ?? openSources[0];
+      };
+      const choosesNext = list || actionId === 'computer.target.select';
+      const namedProvider = requestedProvider ?? (choosesNext ? undefined : findOpenSource()?.provider);
       let provider: ComputerProviderIdV1;
       let executablePath: string | undefined;
       try {
@@ -253,7 +257,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       if (actionId === 'computer.target.select') {
         const request = ComputerTargetSelectRequestV1Schema.parse(parsed.data);
         const access = resolveComputerAccess(request.access);
-        const existing = selected(provider);
+        // What this choice replaces: the named driver's share, or the open one even when another driver opened it.
+        const existing = findOpenSource();
         const select = (source: import('./source').ComputerCaptureSource) => {
           // Choosing the window for this Session's agent, in the picker or on its request, is the person's yes to its first look
           // or click. A choice on the Machine's own page is for watching, until it is shared with Voice.
@@ -262,7 +267,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
           return selection(provider);
         };
         if (request.target && conflictingSelection(sourceIdentity, provider, request.target)) return failure('computer_target_in_use');
-        if (request.target && existing && !existing.status().uncertain && !existing.isClosed()
+        if (request.target && existing?.provider === provider && !existing.status().uncertain && !existing.isClosed()
           && access === existing.access && computerTargetKey(request.target) === computerTargetKey(existing.target)) return select(existing);
         let connection: Awaited<ReturnType<typeof resolveConnection>>;
         let driver: Awaited<ReturnType<typeof createManagedComputerDriver>>;
@@ -290,12 +295,12 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         finally { await driver.close(); }
         context.signal?.throwIfAborted();
         if (conflictingSelection(sourceIdentity, provider, target)) return failure('computer_target_in_use');
-        if (selected(provider) !== existing) return failure('computer_target_selection_changed');
-        if (existing && !existing.isClosed() && !existing.status().uncertain
+        if (findOpenSource() !== existing) return failure('computer_target_selection_changed');
+        if (existing?.provider === provider && !existing.isClosed() && !existing.status().uncertain
           && access === existing.access && computerTargetKey(target) === computerTargetKey(existing.target)) return select(existing);
         if (existing) {
           try { await closeSource(existing); } catch (error) { return computerNativeFailure(error, actionId); }
-          if (selected(provider) !== existing) return failure('computer_target_selection_changed');
+          if (findOpenSource() !== existing) return failure('computer_target_selection_changed');
           input.registry.unregister(existing.sourceId);
         }
         // Native enumeration may await: recheck the single owning registry before replacement.

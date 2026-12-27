@@ -237,7 +237,7 @@ export function useComputerSessionControl(input: Readonly<{
                     updateLocalPresentation({ busy: null, failure: 'invalid_action_output' });
                     return;
                 }
-                const recovered = await owner.selectTarget(selected.selectedTarget, access);
+                const recovered = await owner.selectTarget(selected.selectedTarget, access, undefined, selected.provider);
                 if (clientRef.current !== owner || !owner.isCurrent()) return;
                 if (!recovered.ok || !recovered.value.selectedTarget || !recovered.value.sourceId) {
                     updateLocalPresentation({ failure: recovered.ok ? 'invalid_action_output' : recovered.code,

@@ -92,12 +92,13 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
             { ...machine, ...(operation.kind === 'write' ? { text: operation.text } : {}) }, ComputerClipboardResultV1Schema),
         getTarget: () => run<ComputerSelectedTargetResponseV1>('computer.target.get', machine, ComputerSelectedTargetResponseV1Schema),
         listTargets: () => run<ComputerTargetsListResponseV1>('computer.targets.list', machine, ComputerTargetsListResponseV1Schema),
-        selectTarget: (target: ComputerTargetV1, access?: ComputerAccessV1, operation?: Readonly<{ confirmed: true }>) =>
-            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, target, access: resolveComputerAccess(access) },
+        /** A new choice goes to the person's default driver; opening the shared window again names the driver that has it. */
+        selectTarget: (target: ComputerTargetV1, access?: ComputerAccessV1, operation?: Readonly<{ confirmed: true }>, provider?: ComputerTargetRequestV1['provider']) =>
+            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, target, ...(provider ? { provider } : {}), access: resolveComputerAccess(access) },
                 ComputerSelectedTargetResponseV1Schema, operation),
         /** The person confirmed the share, so the Machine need not ask for this target again. */
-        consentToTarget: (target: ComputerTargetV1, access: ComputerAccessV1, signal: AbortSignal) =>
-            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, target, access, agentConsent: true },
+        consentToTarget: (share: Pick<SharedComputerIdentity, 'target' | 'provider'>, access: ComputerAccessV1, signal: AbortSignal) =>
+            run<ComputerSelectedTargetResponseV1>('computer.target.select', { ...machine, ...share, access, agentConsent: true },
                 ComputerSelectedTargetResponseV1Schema, { confirmed: true, signal }),
         openSettings: (permission: 'capture' | 'input') => run(
             'computer.permissions.openSettings', { ...machine, permission }, ComputerOpenSettingsResponseV1Schema),
