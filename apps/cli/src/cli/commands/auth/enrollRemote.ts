@@ -126,23 +126,26 @@ export async function prepareRemoteEnrollmentHomeTarget(input: HomeTargetInput):
   input = await resolveTransferableRemoteEnrollmentInput(input);
   const guestTarget = await resolveCliHomeTarget(input);
   const adopted = input.kind === 'descriptor'
-    ? (await adoptServerProfileHomeConnectionDescriptor({
+    ? await adoptServerProfileHomeConnectionDescriptor({
         descriptor: input.descriptor,
         suggestedName: input.descriptor.homeServerIdentityId,
         observation: 'exact',
         use: false,
-      })).profile
-    : await upsertServerProfileByUrl({
+      })
+    : { profile: await upsertServerProfileByUrl({
         name: new URL(input.url).hostname,
         serverUrl: input.url,
         ...(input.localUrl ? { localServerUrl: input.localUrl } : {}),
         webappUrl: input.webappUrl ?? new URL(input.url).origin,
         use: false,
-      });
-  // Explicitly replace a route retained from a previous controller-local enrollment.
-  const profile = await setServerProfileEndpointsById({ id: adopted.id,
-    serverUrl: adopted.serverUrl, localServerUrl: guestTarget.applicationUrl,
-    webappUrl: adopted.webappUrl, use: false });
+      }) };
+  const saved = adopted.profile;
+  // Only a current enrollment can replace a route retained from a previous controller.
+  const profile = 'outcome' in adopted && adopted.outcome === 'stale'
+    ? saved
+    : await setServerProfileEndpointsById({ id: saved.id,
+        serverUrl: saved.serverUrl, localServerUrl: guestTarget.applicationUrl,
+        webappUrl: saved.webappUrl, use: false });
   const target = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id });
   await applyResolvedServerSelectionNonFocusing({
     homeTarget: target,

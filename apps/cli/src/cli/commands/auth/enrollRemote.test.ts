@@ -71,7 +71,7 @@ describe('prepareRemoteEnrollmentHomeTarget', () => {
     });
   }, 60_000);
 
-  it('keeps the enrolled Home identity while using its declared reachable route after a guest restart', async () => {
+  it.each([false, true])('keeps the reachable Home route after a guest restart (stale: %s)', async stale => {
     await withTempDir('happier-cli-remote-home-route-', async (homeDir) => {
       const cleanEnvironment = { HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
         HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined,
@@ -82,11 +82,15 @@ describe('prepareRemoteEnrollmentHomeTarget', () => {
       const applicationUrl = 'https://home-route.example.test';
       const descriptor = { v: 1 as const, homeServerIdentityId: 'srv_guest_route', canonicalServerUrl, revision: 1,
         endpoints: [{ kind: 'https' as const, url: canonicalServerUrl }, { kind: 'https' as const, url: applicationUrl }] };
-      const old = await adoptServerProfileHomeConnectionDescriptor({ descriptor, observation: 'exact', use: false });
+      const old = await adoptServerProfileHomeConnectionDescriptor({
+        descriptor: stale ? { ...descriptor, revision: 2 } : descriptor, observation: 'exact', use: false,
+      });
       await setServerProfileEndpointsById({ id: old.profile.id, serverUrl: canonicalServerUrl,
-        localServerUrl: 'http://127.0.0.1:3010', webappUrl: applicationUrl, use: false });
+        localServerUrl: stale ? applicationUrl : 'http://127.0.0.1:3010', webappUrl: applicationUrl, use: false });
+      const staleDescriptor = { ...descriptor,
+        endpoints: [{ kind: 'https' as const, url: 'https://previous-home-route.example.test' }] };
       const prepared = await prepareRemoteEnrollmentHomeTarget({ kind: 'descriptor', authority: 'trusted_enrollment',
-        descriptor });
+        descriptor: stale ? staleDescriptor : descriptor });
       await useServerProfile(prepared.profileId);
       // A later command starts with the persisted profile, without enrollment's process-local route.
       envScope.patch(cleanEnvironment);
