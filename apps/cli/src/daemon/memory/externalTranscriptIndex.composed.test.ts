@@ -21,6 +21,7 @@ import { openSummaryShardIndexDb } from './summaryShardIndexDb';
 import { syncDeepIndexForSessionsOnce } from './deepIndex/syncDeepIndexForSessionsOnce';
 import { enforceMemoryDiskBudgets } from './enforceMemoryDiskBudgets';
 import { getMemoryWindow } from './getMemoryWindow';
+import { searchTier2Memory } from './searchMemory';
 import { hasConversationSearchScanFallback, searchConversations } from '../../../../../apps/ui/sources/sync/domains/search/searchConversations';
 import { RPC_METHODS } from '@happier-dev/protocol';
 import { MemoryIndexSourceStatusV1Schema } from '@happier-dev/protocol/memory/memoryStatus';
@@ -945,6 +946,114 @@ describe('external memory transcript ingestion', () => {
         cursor: advanced.value.nextCursor })).resolves.toMatchObject({ ok: false, code: 'invalid_request' });
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
+  it('backfills changed embedding models across unchanged native tails and recovers after an outage', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-memory-native-vectors-'));
+    const dbPath = join(dir, 'deep.sqlite');
+    const db = openDeepIndexDb({ dbPath });
+    const signal = new AbortController().signal;
+    try {
+      const sessionDir = join(dir, 'sessions');
+      await mkdir(sessionDir);
+      const nativeSessionId = 'unchanged-native-history';
+      const pageSize = EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxItems;
+      const nativeTexts = ['topaz preferred', ...Array.from({ length: pageSize - 1 }, (_, index) => `historical record ${index}`),
+        'topaz alternative'];
+      const timestamp = new Date().toISOString();
+      await writeFile(join(sessionDir, `rollout-${nativeSessionId}.jsonl`),
+        JSON.stringify({ type: 'session_meta', timestamp, payload: { id: nativeSessionId, timestamp, cwd: '/workspace' } }) + '\n'
+        + nativeTexts.map(text => JSON.stringify({ type: 'response_item', timestamp, payload: { type: 'message', role: 'user',
+          content: [{ type: 'input_text', text }] } })).join('\n') + '\n');
+      const reader = createBoundedAgentExternalSessionsContribution({
+        contribution: createCodexExternalSessionsContribution({ env: { CODEX_HOME: dir } }),
+        identity: { pluginId: 'fixture.codex', agentId: 'codex', occurrenceId: 'current',
+          contributionQualifiedId: 'fixture.codex/agents/codex', sourceCustody: { kind: 'development', registeredRootId: 'fixture' } },
+        retirementSignal: signal, isCurrent: () => true, createInvocationExec: async () => createUnavailablePluginServices().exec,
+      });
+      const native = { agentId: 'codex', sourceKey: 'local', source: { kind: 'codexHome', home: 'user' }, reader };
+      const source = { type: 'external_transcript' as const, agentId: 'codex', sourceKey: 'local', nativeSessionId };
+      const settings = normalizeMemorySettings({ enabled: true, indexMode: 'deep', coveragePolicy: { type: 'full' },
+        conversationSearch: { indexExternal: { enabled: true, agents: ['codex'] } } });
+      const sessionId = externalMemoryStorageId(source);
+      type Provider = NonNullable<Parameters<typeof syncExternalMemoryTranscriptOnce>[0]['embeddings']>;
+      const freshTraversal = () => {
+        const traversal = createMemoryExternalTranscriptTraversal();
+        traversal.replace([{ source, native }]);
+        return {
+          pending: traversal.hasPendingWork,
+          tick: (embeddings?: Provider) => syncExternalMemoryTranscriptsBatch({ candidates: traversal.take(1),
+            db, settings, nowMs: Date.now(), signal, embeddings, onSourceResult: traversal.noteSyncResult }),
+        };
+      };
+      const disabled = freshTraversal();
+      await disabled.tick();
+      expect(disabled.pending()).toBe(true);
+      await disabled.tick();
+      expect(disabled.pending()).toBe(false);
+      const frontier = db.getExternalSourceState({ sessionId });
+      expect(frontier).toMatchObject({ coverageComplete: true, nextOrdinal: nativeTexts.length + 1 });
+
+      const providerKind = 'local_transformers' as const;
+      const modelA = 'original-preset';
+      const modelB = 'new-preset';
+      const missing = (modelId: string) => db.listChunksWithoutEmbeddings({
+        sessionId, provider: providerKind, modelId, limit: nativeTexts.length,
+      });
+      const search = (modelId: string) => searchTier2Memory({
+        dbPath, query: { v: 1, query: 'topaz', scope: { type: 'global' }, mode: 'deep',
+          corpora: ['external_transcripts'], maxResults: 2 },
+        previewChars: 200,
+        embeddings: { enabled: true, mode: 'custom', presetId: null, providerKind, modelId, providerConfig: null,
+          blend: { ftsWeight: 0.1, embeddingWeight: 0.9 } },
+        embedQuery: async () => ({ providerKind, modelId, vector: new Float32Array([1, 0]) }),
+      });
+      const embed = (preferred: string) => vi.fn(async (texts: readonly string[]) =>
+        texts.map(text => new Float32Array(text.includes(preferred) ? [1, 0] : [0, 1])));
+      const missingReads = vi.spyOn(db, 'listChunksWithoutEmbeddings');
+      const tickAtUnchangedFrontier = async (traversal: ReturnType<typeof freshTraversal>, embeddings: Provider) => {
+        missingReads.mockClear();
+        await traversal.tick(embeddings);
+        expect(missingReads).toHaveBeenCalledOnce();
+        expect(missingReads).toHaveBeenCalledWith({
+          sessionId, provider: embeddings.providerKind, modelId: embeddings.modelId, limit: pageSize + 1,
+        });
+      };
+      const current = freshTraversal();
+      const originalProvider = { providerKind, modelId: modelA, embedDocuments: embed('alternative') };
+      await tickAtUnchangedFrontier(current, originalProvider);
+      expect(originalProvider.embedDocuments.mock.calls.map(([texts]) => texts.length)).toEqual([pageSize]);
+      expect(current.pending()).toBe(true);
+      await tickAtUnchangedFrontier(current, originalProvider);
+      expect(current.pending()).toBe(false);
+      expect(missing(modelA)).toEqual([]);
+      expect(await search(modelA)).toMatchObject({ ok: true, hits: [
+        { summary: expect.stringContaining('topaz alternative') }, { summary: expect.stringContaining('topaz preferred') },
+      ] });
+
+      const failing = freshTraversal();
+      const outage = vi.fn(async () => { throw new Error('embedding service unavailable'); });
+      await tickAtUnchangedFrontier(failing, { providerKind, modelId: modelB, embedDocuments: outage });
+      expect(outage).toHaveBeenCalledOnce();
+      expect(failing.pending()).toBe(false);
+      expect(missing(modelB)).toHaveLength(nativeTexts.length);
+      expect(db.getExternalSourceState({ sessionId })).toEqual(frontier);
+
+      const recovered = freshTraversal();
+      const newProvider = { providerKind, modelId: modelB, embedDocuments: embed('preferred') };
+      await tickAtUnchangedFrontier(recovered, newProvider);
+      await tickAtUnchangedFrontier(recovered, newProvider);
+      expect(recovered.pending()).toBe(false);
+      expect(missing(modelB)).toEqual([]);
+      expect(await search(modelB)).toMatchObject({ ok: true, hits: [
+        { summary: expect.stringContaining('topaz preferred') }, { summary: expect.stringContaining('topaz alternative') },
+      ] });
+      expect(newProvider.embedDocuments.mock.calls.map(([texts]) => texts.length)).toEqual([pageSize, 1]);
+      newProvider.embedDocuments.mockClear();
+      await tickAtUnchangedFrontier(freshTraversal(), newProvider);
+      expect(newProvider.embedDocuments).not.toHaveBeenCalled();
+      expect(db.getExternalSourceState({ sessionId })).toEqual(frontier);
+    } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   it.each(['claude', 'codex', 'pi'] as const)('indexes real %s pages incrementally and removes a disappeared transcript', async (agentId) => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-memory-native-'));
     const db = openDeepIndexDb({ dbPath: join(dir, 'memory.sqlite') });

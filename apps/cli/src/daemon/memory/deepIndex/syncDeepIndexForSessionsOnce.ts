@@ -69,18 +69,23 @@ export async function backfillDeepChunkEmbeddings(params: Readonly<{
   nowMs: number;
   signal?: AbortSignal;
   newChunkCount?: number;
-}>): Promise<void> {
-  const { sessionId, deep, nowMs, signal } = params;
+  /** A native source shares the transcript worker's page budget. */
+  batchSize?: number;
+}>): Promise<'current' | 'more'> {
+  const { sessionId, deep, nowMs, signal, batchSize } = params;
   const { providerKind: provider, modelId, embedDocuments } = params.embeddings;
-  const limit = Math.max(params.newChunkCount ?? 0, resolveTranscriptPageLimit());
+  const limit = batchSize ?? Math.max(params.newChunkCount ?? 0, resolveTranscriptPageLimit());
   try {
     for (;;) {
       signal?.throwIfAborted();
-      const chunks = deep.listChunksWithoutEmbeddings({ sessionId, provider, modelId, limit });
-      if (chunks.length === 0) return;
+      // One lookahead row lets a full bounded batch settle without another turn.
+      const missing = deep.listChunksWithoutEmbeddings({ sessionId, provider, modelId, limit: batchSize === undefined ? limit : limit + 1 });
+      if (missing.length === 0) return 'current';
+      const hasMore = missing.length > limit;
+      const chunks = hasMore ? missing.slice(0, limit) : missing;
       const vectors = await embedDocuments(chunks.map(chunk => chunk.text), signal);
       signal?.throwIfAborted();
-      if (!Array.isArray(vectors) || vectors.length !== chunks.length) return;
+      if (!Array.isArray(vectors) || vectors.length !== chunks.length) return 'current';
       let complete = true;
       for (const [index, chunk] of chunks.entries()) {
         const embedding = vectors[index];
@@ -90,14 +95,17 @@ export async function backfillDeepChunkEmbeddings(params: Readonly<{
         }
         deep.upsertEmbedding({ ...chunk, provider, modelId, embedding, updatedAtMs: nowMs });
       }
+      if (!complete) return 'current';
+      if (batchSize !== undefined) return hasMore ? 'more' : 'current';
       // A retained snapshot can have several pages of missing vectors for a new model.
-      if (!complete || chunks.length < limit || params.newChunkCount !== undefined) return;
+      if (chunks.length < limit || params.newChunkCount !== undefined) return 'current';
     }
   } catch (error) {
     signal?.throwIfAborted();
     logger.debug('[memoryWorker] Missing chunk embeddings backfill failed (best-effort)', {
       sessionId, provider, modelId, message: error instanceof Error ? error.message : String(error),
     });
+    return 'current';
   }
 }
 
