@@ -3701,7 +3701,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     if (args.input.invocations.every((choice) => choice.kind === 'reattach')) {
       return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({
-        run: openedAccepted.snapshot.run,
+        run: (await getSnapshot(args.input.runId, signal)).run,
         intent: 'recovery_required',
       });
     }

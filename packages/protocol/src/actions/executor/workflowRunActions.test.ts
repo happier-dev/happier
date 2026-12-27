@@ -6534,12 +6534,13 @@ definition:
     const rows = [root, { index, contentEnvelope }, ...('stale' in scenario ? [{ index: latestIndex, contentEnvelope: latestEnvelope }] : []), ...history];
     const reads = { exact: 0, indexPages: 0, contentPages: 0 };
     let reattachments = 0;
+    const reattachedRun = { ...snapshot.run, revision: 3, state: 'running' as const };
     let replacements = 0;
     let observations = 0;
     let restorations = 0;
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async (operation) => {
-        if (operation.operation === 'get') return snapshot;
+        if (operation.operation === 'get') return reattachments ? { ...snapshot, run: reattachedRun } : snapshot;
         if (operation.operation === 'invocations.get') {
           reads.exact++;
           return { invocation: { ...rows.find(row => row.index.id === operation.invocationId), parentRevision: 2 } };
@@ -6613,9 +6614,10 @@ definition:
         context: { authority: 'present_user', callerPermissionMode: 'safe-yolo' } })).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
     }
     if (scenario.reattach) {
-      await owner.execute({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
+      const result = await owner.execute({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
         invocations: [{ kind: 'reattach', invocation: { recordId } }] }, context: {} });
       expect(reattachments).toBe(1);
+      expect(result).toMatchObject({ run: reattachedRun, intent: 'recovery_required' });
     }
     expect(replacements).toBe(0);
   });
