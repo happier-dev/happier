@@ -27,6 +27,7 @@ import { requestActiveReviewFileForComparison } from '@/components/workspaces/sc
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { Modal } from '@/modal';
 import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
+import { classifyMachineReadAccessRefusal } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -247,8 +248,7 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
             onOpenFile={context.layout === 'phone' ? openPhoneFile : openFile} />
     ), [capture, comparison, machine, marks, openFile, openPhoneFile, scopeLabel, serverId]);
     const unavailable = reachability.unreachable ? describeCheckoutUnreachable(reachability) : index.error;
-    // A failed read on a Machine this viewer doesn't have is not a Git problem to retry.
-    const notShared = !index.comparison && Boolean(index.error) && reachability.runtime.status === 'unknown';
+    const notShared = !index.comparison && index.failure !== null && classifyMachineReadAccessRefusal(index.failure) === 'access-denied';
     if (reachability.unreachable || notShared) return <ReviewChangesUnavailable reason={notShared ? null : unavailable} comments={props.comments} onOpenComment={props.onOpenComment} />;
     const filesState = index.comparison ? null : unavailable ? <>
         <SurfaceStateCard size="line" kind="error" title={unavailable} action={{ label: t('common.retry'), onPress: index.retry }} />

@@ -19,6 +19,7 @@ import { TranscriptFindProvider } from '@/components/sessions/transcript/find/Tr
 import { createTranscriptFindRowStore } from '@/components/sessions/transcript/find/transcriptFindRowStore';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -272,6 +273,7 @@ afterEach(async () => {
 
 // Imported after the module mocks above are installed (a static import would load the real modules),
 // once, so no single test pays the card's cold import.
+let ReviewFindingPluginContent!: typeof import('@/components/reviews/plugins/ReviewPluginContent').ReviewFindingPluginContent;
 let ReviewFindingsMessageCard!: typeof import('./ReviewFindingsMessageCard').ReviewFindingsMessageCard;
 let StructuredFindMessageProvider!: typeof import('@/components/sessions/transcript/structured/structuredFindText').StructuredFindMessageProvider;
 let renderExecutionRunStructuredMeta!: typeof import('@/components/sessions/runs/renderExecutionRunStructuredMeta').renderExecutionRunStructuredMeta;
@@ -283,6 +285,7 @@ beforeAll(async () => {
         import('@/components/sessions/reviews/findings/ReviewFollowUpComposer'),
     ]);
     ({ StructuredFindMessageProvider } = await import('@/components/sessions/transcript/structured/structuredFindText'));
+    ({ ReviewFindingPluginContent } = await import('@/components/reviews/plugins/ReviewPluginContent'));
     ({ ReviewFindingsMessageCard } = await import('./ReviewFindingsMessageCard'));
     ({ renderExecutionRunStructuredMeta } = await import('@/components/sessions/runs/renderExecutionRunStructuredMeta'));
 }, 600_000);
@@ -926,6 +929,46 @@ describe('ReviewFindingsMessageCard', () => {
             { runId: 'run_1', actionId: 'review.follow_up', input: { findingIds: ['f1'], messageMarkdown: 'Same key in both places?' } },
             { runId: 'run_2', actionId: 'review.follow_up', input: { findingIds: ['g1'], messageMarkdown: 'Same key in both places?' } },
         ]));
+    });
+
+    it('opens the displayed reviewer’s plugin data with that reviewer’s saved comment', async () => {
+        const namespace = 'acme.reviewer';
+        const reviewId = 'review-1';
+        const article = createPlainArtifactHttpFixture({
+            id: reviewId, title: 'Review', isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'account-1');
+        const claude = commentFor('f1', { reviewId, roundOrdinal: 1, findingIdentity: IDENTITY_A });
+        const codex = commentFor('g1', { reviewId, roundOrdinal: 1, runId: 'run_2', findingIdentity: IDENTITY_A });
+        serveComments([claude, codex]);
+        const commentRoute = homeRoute.current;
+        homeRoute.current = request => request.path === '/v1/artifacts/read'
+            ? createArtifactReadBatchHttpResponse(request.body, artifactId =>
+                ({ artifactId, ok: true, artifact: projectArtifactBoundaryReadRow(article) }))
+            : commentRoute?.(request);
+        const reference = (comment: ReviewCommentV1) => ({
+            id: comment.id, reviewId, workspace: WORKSPACE, state: comment.state, serverRevision: comment.serverRevision,
+        });
+        serveSibling({ runId: 'run_2', agentId: 'codex', payload: payloadFor([
+            finding('g1', 'high', { comment: reference(codex), extensions: { [namespace]: { evidence: 'Codex request trace' } } }),
+        ], { runId: 'run_2', callId: 'call_2', backendId: 'codex' }) });
+        const screen = await renderScreen(
+            <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([
+                finding('f1', 'medium', { comment: reference(claude), extensions: { [namespace]: { evidence: 'Claude request trace' } } }),
+            ])} sessionId="sess_1" canSendMessages={false} presentation="page" groupId="review_group_1" />,
+        );
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('review-finding:run_1:f1')).not.toBeNull();
+            expect(screen.findByTestId('review-finding:run_2:g1')).toBeNull();
+        });
+        expect(screen.findByTestId('review-finding:run_1:f1')!.findAll(node => node.props.children === 'Title g1')).not.toHaveLength(0);
+        await screen.pressByTestIdAsync('review-finding-toggle:run_1:f1');
+        const fallback = `review-finding-extension-fallback:${namespace}`;
+        expect(screen.findByTestId(fallback)).not.toBeNull();
+        expect(screen.findAllByType(ReviewFindingPluginContent).map(node => node.props.commentId)).toEqual(['comment-g1']);
+        await screen.pressByTestIdAsync(fallback);
+        expect(screen.getTextContent()).toContain('Codex request trace');
+        expect(screen.getTextContent()).not.toContain('Claude request trace');
     });
 
     it('lists a reviewer of the group that did not finish instead of dropping it', async () => {

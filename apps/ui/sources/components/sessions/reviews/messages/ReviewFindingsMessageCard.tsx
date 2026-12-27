@@ -427,6 +427,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                                     rowId={row.rowId}
                                     finding={row.finding}
                                     currentBodyMarkdown={row.currentBodyMarkdown}
+                                    reviewContext={row.reviewContext}
                                     attribution={row.attribution}
                                     reviewers={row.reviewers}
                                     original={row.original}

@@ -6,12 +6,15 @@ import { ScmComparisonSchema, type ScmComparisonSource } from '@happier-dev/prot
 import { buildScmFileReviewUnits, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
 import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
 import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { t } from '@/text';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -223,7 +226,65 @@ it('tells a teammate the changes are on a computer they do not have, and shows t
     });
     await vi.waitFor(() => expect(screen.findHostByTestId('review-changes-unavailable'), screen.getTextContent()).not.toBeNull());
     expect(screen.getTextContent()).toContain('the line it is about');
+    expect(screen.findAllByType(SurfaceStateCard).some(card => card.props.action?.label === t('common.retry'))).toBe(false);
     await screen.unmount();
+});
+
+it('retries the same capture after a transient failure on a computer with unknown presence and after reopening', async () => {
+    const source = { kind: 'workingTree' } as const;
+    const comparisonId = 'c'.repeat(64);
+    const comparison = ScmComparisonSchema.parse({ id: comparisonId, source, repository: { rootPath: '/repo' }, endpoints: {},
+        inventory: { state: 'complete', reasons: [], files: [] } });
+    const attempts: unknown[] = [];
+    let available = false;
+    const machineId = 'teammates-computer';
+    const row = createPlainMachineRowFixture({ id: machineId, accountId: 'alice' });
+    fixture = await createSessionFilesViewFixture({ machine: null, rootPath: '/repo', request: async (url, init) => {
+        const path = new URL(url).pathname;
+        if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machineId ? row : null);
+        if (path === `/v1/machines/${machineId}`) return Response.json({ machine: row });
+        return null;
+    }, rpc: request => {
+        if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+        attempts.push(request.payload);
+        return available
+            ? { success: true, comparison, metadata: { sourceKey: comparisonId, source } }
+            : { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Temporary capture read failure' };
+    } });
+    const comment = buildReviewCommentFixture({ id: 'transient-finding', snapshot: { kind: 'text', selectedLinesHash: 'sealed-lines',
+        contextWindowHash: 'sealed-context', capturedAt: 1, fileLength: 1, source: 'workingTree', isUncommitted: false,
+        isUntracked: false, beforeContext: [], selectedLines: ['the excerpt stays visible'], afterContext: [], truncated: false,
+        hasBidiControls: false, likelyMinified: false } });
+    const open = async (expectedAttempts: number) => {
+        const screen = await fixture.render(<RetainedReviewChangesHost reviewId="transient-review" roundOrdinal={1}
+            scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }} comments={[comment]}
+            capture={{ target: { kind: 'machine', machineId }, input: { cwd: '/repo', comparisonId, source } }}
+            view="files" onSelectView={() => {}} onOpenComment={() => {}} />);
+        await act(async () => {
+            screen.findAllByType(RetainedReviewBody)[0]?.findAll(node => typeof node.props.onLayout === 'function')[0]
+                ?.props.onLayout({ nativeEvent: { layout: { width: 900, height: 360 } } });
+        });
+        const retry = () => screen.findAllByType(SurfaceStateCard).flatMap(card => card.props.action?.label === t('common.retry')
+            ? [card.props.action] : []);
+        await vi.waitFor(() => expect(attempts).toHaveLength(expectedAttempts));
+        await vi.waitFor(() => expect(retry(), screen.getTextContent()).toHaveLength(1));
+        expect(screen.getTextContent()).toContain('the excerpt stays visible');
+        return { screen, retry };
+    };
+    const first = await open(1);
+    await act(async () => { first.retry()[0]?.onPress(); });
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    await vi.waitFor(() => expect(first.retry()).toHaveLength(1));
+    await first.screen.unmount();
+
+    const reopened = await open(2);
+    expect(attempts).toHaveLength(2);
+    available = true;
+    await act(async () => { reopened.retry()[0]?.onPress(); });
+    await vi.waitFor(() => expect(attempts).toHaveLength(3));
+    await vi.waitFor(() => expect(reopened.screen.getTextContent()).not.toContain('the excerpt stays visible'));
+    for (const attempt of attempts) expect(attempt).toMatchObject({ cwd: '/repo', comparisonId, source });
+    await reopened.screen.unmount();
 });
 
 it('reads and updates saved Walkthrough marks under the captured repository root before Files opens', async () => {

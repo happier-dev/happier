@@ -152,15 +152,25 @@ describe('demanded run comment continuation', () => {
     });
 });
 
-it('keeps a linked comment open through a reload, and reads it alone in a window already loaded', async () => {
+it('reloads only the latest linked comment and keeps it visible', async () => {
     const target = { scope: { serverId: 'home', accountId: 'account' }, reviewId: 'review' };
-    const linked = finding('linked');
     const reads: string[] = [];
+    let reloading = false;
     const execute: ReviewCommentUiActionExecutor = async (actionId, input) => {
-        reads.push(actionId);
-        if (actionId === 'reviews.comments.list') return { items: [finding('listed')], cursor: 'next' };
-        expect(input).toMatchObject({ reviewId: 'review', commentId: 'linked' });
-        return { comment: linked };
+        if (actionId === 'reviews.comments.list') {
+            reads.push('list');
+            return { items: [finding('listed')], cursor: 'next' };
+        }
+        expect(input).toMatchObject({ reviewId: 'review' });
+        if (!input || typeof input !== 'object' || !('commentId' in input) || typeof input.commentId !== 'string') {
+            throw new Error('Expected the addressed comment ID');
+        }
+        const { commentId } = input;
+        reads.push(commentId);
+        if (reloading && commentId === 'earlier-link') {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'offline', error: 'offline' });
+        }
+        return { comment: finding(commentId) };
     };
     const shown: string[][] = [];
     const ids = () => comments.readReviewRunComments(target).comments.map(comment => comment.id);
@@ -168,17 +178,19 @@ it('keeps a linked comment open through a reload, and reads it alone in a window
     try {
         await comments.ensureReviewRunComments({ ...target, execute });
         expect(ids()).toEqual(['listed']);
-        await comments.ensureReviewRunComments({ ...target, execute, addressedCommentId: 'linked' });
-        expect(ids()).toEqual(['listed', 'linked']);
-        expect(reads).toEqual(['reviews.comments.list', 'reviews.comments.get']);
-        // Already here: opening the same link again reads nothing.
-        await comments.ensureReviewRunComments({ ...target, execute, addressedCommentId: 'linked' });
-        expect(reads).toHaveLength(2);
+        await comments.ensureReviewRunComments({ ...target, execute, addressedCommentId: 'earlier-link' });
+        await comments.ensureReviewRunComments({ ...target, execute, addressedCommentId: 'latest-link' });
+        expect(ids()).toEqual(['listed', 'earlier-link', 'latest-link']);
+        await comments.ensureReviewRunComments({ ...target, execute, addressedCommentId: 'latest-link' });
+        expect(reads).toEqual(['list', 'earlier-link', 'latest-link']);
         shown.length = 0;
-        // A reconnect reloads the first page; the page the person reads never disappears under them.
+        reloading = true;
         await comments.loadReviewRunComments({ ...target, execute });
-        expect(ids()).toEqual(['listed', 'linked']);
-        expect(shown.every(row => row.includes('linked'))).toBe(true);
+        expect(reads).toEqual(['list', 'earlier-link', 'latest-link', 'list', 'latest-link']);
+        expect(comments.readReviewRunComments(target).status).toBe('loaded');
+        expect(ids()).toEqual(['listed', 'latest-link']);
+        expect(shown.length).toBeGreaterThan(0);
+        expect(shown.every(row => row.includes('latest-link'))).toBe(true);
     } finally { release(); }
 });
 
