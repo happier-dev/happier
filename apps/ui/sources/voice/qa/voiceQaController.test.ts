@@ -413,7 +413,7 @@ describe('voiceQaController', () => {
   it('actual target guard does not expose a raw metadata id as the selected-session human label', async () => {
     const controller = prepareLocalQaSession();
     storage.getState().applySessions([createSessionFixture({ id: 's-explicit', serverId: localVoiceHomeId,
-      active: false, pendingVersion: 0, pendingCount: 0, metadata: { path: '', host: '', name: 's-explicit' },
+      active: false, archivedAt: 1, pendingVersion: 0, pendingCount: 0, metadata: { path: '', host: '', name: 's-explicit' },
     })]);
     replaceLocalVoiceSessionHttpSeed('s-explicit');
     await expect(controller.start({ sessionAddress: qaAddress('s-explicit') }))

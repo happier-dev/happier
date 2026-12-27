@@ -8654,6 +8654,7 @@ export const zhHans: TranslationStructure = {
       requesterSessionCustodyUnavailable: "无法恢复此会话请求者的访问权限。请从原来的账户重新打开，或请机器管理员检查访问权限。",
       agentIsolationWorkspaceUnavailable: "请为此会话选择允许的工作区或路径，然后重试。",
       reviewedFormChanged: '未发送任何内容，因为询问之后表单发生了变化。智能体需要重新询问。',
+      browserFieldValueRejected: '页面未接受在该字段中输入的内容。',
       personHadControl: '当时由人控制，因此智能体已停止。请交还控制权，然后让它重试。',
       agentIsolationUnavailable:
         "这台机器上的智能体隔离尚未就绪。请让机器所有者检查设置，然后重试。",
@@ -16651,7 +16652,6 @@ settingsSession: {
         authentication_required: "连接所选代理以使用语音。",
         agent_signed_out: ({ agent }: { agent: string; machine: string }) => `请为 ${agent} 连接账户，或在运行 Voice 的电脑上登录。`,
         target_session_inactive: "所选会话已结束。请先打开并恢复会话，再启动 Voice。",
-        target_session_offline: "所选会话已离线。请先重新连接，再启动 Voice。",
         session_unavailable: "所选会话已无法用于语音。",
         unsupported_runtime: "安装所选代理运行时以使用语音。",
         update_required: "更新所选代理运行时以使用语音。",

@@ -1402,69 +1402,6 @@ describe('VoiceExecutionTransport (persistence)', () => {
     });
   });
 
-  it('fails fast when a global hidden voice binding points at an inactive target session', async () => {
-    state.sessions.s_inactive = {
-      id: 's_inactive',
-      updatedAt: 1,
-      active: false,
-      modelMode: 'default',
-      metadata: { flavor: 'claude' },
-    };
-
-    const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport, voiceSessionBindingStore } =
-      await loadVoiceAgentPersistenceHarness();
-    voiceSessionBindingStore.getState().bind({
-      adapterId: 'local_conversation',
-      controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      conversationSessionId: 'sys_voice',
-      conversationSessionAddress: { serverId: homeId, sessionId: 'sys_voice' },
-      transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: homeId, sessionId: 's_inactive' },
-      updatedAt: 1,
-    });
-    const controller = createVoiceExecutionTransport();
-
-    await expect(controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello')).rejects.toMatchObject({
-      message: 'Target session is inactive. Resume it before starting local voice.',
-      code: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT',
-      pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
-    });
-
-    expect(daemonStart).not.toHaveBeenCalled();
-  });
-
-  it('fails fast when a global hidden voice binding points at an offline target session', async () => {
-    state.sessions.s_offline = {
-      id: 's_offline',
-      updatedAt: 1,
-      active: true,
-      presence: 'offline',
-      modelMode: 'default',
-      metadata: { flavor: 'claude' },
-    };
-
-    const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport, voiceSessionBindingStore } =
-      await loadVoiceAgentPersistenceHarness();
-    voiceSessionBindingStore.getState().bind({
-      adapterId: 'local_conversation',
-      controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      conversationSessionId: 'sys_voice',
-      conversationSessionAddress: { serverId: homeId, sessionId: 'sys_voice' },
-      transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: homeId, sessionId: 's_offline' },
-      updatedAt: 1,
-    });
-    const controller = createVoiceExecutionTransport();
-
-    await expect(controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello')).rejects.toMatchObject({
-      message: 'Target session is offline. Reconnect it before starting local voice.',
-      code: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT',
-      pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
-    });
-
-    expect(daemonStart).not.toHaveBeenCalled();
-  });
-
   it('fails fast when a global hidden voice binding points at a target whose machine daemon is offline', async () => {
     state.sessions.s_machine_offline = {
       id: 's_machine_offline',

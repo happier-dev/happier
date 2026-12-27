@@ -18,7 +18,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import type { VoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
 import type { VoiceIdleTarget } from '@/voice/runtime/voiceTargetStore';
 import { createSpokenActionConfirmation, type SpokenActionConfirmation } from '@/voice/tools/spokenActionConfirmation';
-import { resolveRetainedVoiceTarget } from '@/voice/binding/resolveRetainedVoiceTarget';
+import { resolveVoiceAgentSessionFromState } from '@/voice/agent/voiceAgentRunState';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 
@@ -545,10 +545,11 @@ export function getVoiceSessionRestartTarget(providerId: string, accountScope: S
   const adapterId = ended?.adapterId ?? (failed ? lastAttemptSnapshot.adapterId : null);
   const scope = ended?.accountScope ?? (failed ? activeAttemptConversationContext?.accountScope : null);
   if (adapterId !== providerId || !areServerAccountScopesEqual(scope, accountScope)) return null;
-  const target = resolveRetainedVoiceTarget(ended ? ended.targetSessionAddress
+  const target = ended ? ended.targetSessionAddress
     : activeAttemptBinding ? activeAttemptBinding.targetSessionAddress
-    : activeAttemptConversationContext?.targetSessionAddress ?? null);
-  return target ? { kind: 'session', sessionAddress: target } : { kind: 'global' };
+    : activeAttemptConversationContext?.targetSessionAddress ?? null;
+  return target && resolveVoiceAgentSessionFromState(target)?.archivedAt == null
+    ? { kind: 'session', sessionAddress: target } : { kind: 'global' };
 }
 
 /** The canonical observed start boundary; presentation never starts its own clock on mount. */

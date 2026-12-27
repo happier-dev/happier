@@ -1,4 +1,3 @@
-import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { sessionExecutionRunStop } from '@/sync/ops/sessionExecutionRuns';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
@@ -111,16 +110,12 @@ export async function assertActiveDaemonTargetSession(target: SessionAddress | s
     const machineId = normalizeNonEmptyString(metadata?.machineId);
     // The coding target supplies context, not a terminal attachment. The
     // carrier's Execution Run owner admits the selected Voice Agent runtime.
-    if (session.active === false) {
+    // Its own Agent need not run: a message Voice sends there starts it again, or waits
+    // when a person stopped it, and the send says which. An archived Session takes none.
+    if (session.archivedAt != null) {
         throw Object.assign(
-            new Error('Target session is inactive. Resume it before starting local voice.'),
+            new Error('Target session is archived. Reopen it before starting local voice.'),
             { code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' },
-        );
-    }
-    if (!isSessionRuntimeRunning(session)) {
-        throw Object.assign(
-            new Error('Target session is offline. Reconnect it before starting local voice.'),
-            { code: 'VOICE_AGENT_TARGET_SESSION_OFFLINE' },
         );
     }
     const machine = machineId ? resolveMachineForActiveServerFromState(state, machineId, { serverId: address?.serverId }) : null;

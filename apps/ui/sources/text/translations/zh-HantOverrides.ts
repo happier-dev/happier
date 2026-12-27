@@ -7751,6 +7751,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         pluginCodeUnreadableOpenSecurity: "你的獨立使用者無法存取外掛程式碼。請開啟此機器的「安全性」頁面，設定獨立使用者，然後重新啟動機器上的 Happier 並重試。",
         requesterSessionCustodyUnavailable: "無法還原此工作階段請求者的存取權限。請從原本的帳戶重新開啟，或請機器管理員檢查存取權限。",
         reviewedFormChanged: '未傳送任何內容，因為詢問之後表單發生了變化。代理需要重新詢問。',
+        browserFieldValueRejected: '頁面未接受在該欄位中輸入的內容。',
         personHadControl: '當時由人控制，因此代理已停止。請交還控制權，然後讓它重試。',
         agentIsolationUnavailable:
             '這台機器上的智慧體隔離尚未就緒。請讓機器擁有者檢查設定，然後重試。',
@@ -14190,7 +14191,6 @@ settingsSession: {
         authentication_required: "連線所選代理程式以使用語音。",
         agent_signed_out: ({ agent }: { agent: string; machine: string }) => `請為 ${agent} 連接帳戶，或在執行 Voice 的電腦上登入。`,
         target_session_inactive: "所選對話已結束。請先開啟並繼續對話，再啟動 Voice。",
-        target_session_offline: "所選對話已離線。請先重新連線，再啟動 Voice。",
         session_unavailable: "所選工作階段已無法用於語音。",
         unsupported_runtime: "安裝所選代理程式執行階段以使用語音。",
         update_required: "更新所選代理程式執行階段以使用語音。",

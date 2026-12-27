@@ -9243,6 +9243,7 @@ localTailscale: {
       requesterSessionCustodyUnavailable: "このセッションの要求者のアクセスを復元できませんでした。元のアカウントから開き直すか、マシンの管理者にアクセスの確認を依頼してください。",
       agentIsolationWorkspaceUnavailable: "このセッションで使用できるワークスペースまたはパスを選んで、再試行してください。",
       reviewedFormChanged: '確認の後にフォームが変わったため、何も送信されませんでした。エージェントがもう一度確認する必要があります。',
+      browserFieldValueRejected: 'ページは、そのフィールドへの入力を受け付けませんでした。',
       personHadControl: '人が操作していたため、エージェントは停止しました。操作を戻してから、もう一度試すよう依頼してください。',
       agentIsolationUnavailable:
         "このマシンではエージェントの分離の準備ができていません。マシンの所有者に設定の確認を依頼してから、もう一度お試しください。",
@@ -17412,7 +17413,6 @@ settingsSession: {
         authentication_required: "音声を使用するには、選択したエージェントを接続してください。",
         agent_signed_out: ({ agent }: { agent: string; machine: string }) => `${agent} のアカウントを接続するか、Voice を実行しているコンピューターでサインインしてください。`,
         target_session_inactive: "選択したセッションは終了しています。Voice を開始する前に開いて再開してください。",
-        target_session_offline: "選択したセッションはオフラインです。Voice を開始する前に再接続してください。",
         session_unavailable: "選択したセッションは音声では利用できなくなりました。",
         unsupported_runtime: "音声を使用するには、選択したエージェントのランタイムをインストールしてください。",
         update_required: "音声を使用するには、選択したエージェントのランタイムを更新してください。",

@@ -9301,6 +9301,7 @@ const enErrors = {
   pluginCodeUnreadableOpenSecurity: "Plugin code isn’t available to your separate user. Open this Machine’s Security page and run separate-user setup, then restart Happier on the Machine and try again.",
   requesterSessionCustodyUnavailable: "This session’s requester access could not be restored. Reopen it from the original Account or ask a Machine manager to check access.",
   reviewedFormChanged: 'Nothing was sent, because the form changed after you were asked. The Agent has to ask again.',
+  browserFieldValueRejected: 'The page didn’t accept what was entered in that field.',
   personHadControl: 'A person had control, so the Agent stopped. Hand control back, then ask it to try again.',
   agentIsolationUnavailable:
     'Agent isolation isn’t ready on this machine. Ask the machine owner to check its setup, then try again.',
@@ -19082,7 +19083,6 @@ const enSettingsVoice = {
       authentication_required: 'Connect the selected agent to use Voice.',
       agent_signed_out: ({ agent }: { agent: string; machine: string }) => `Connect an account for ${agent}, or sign in on the computer running Voice.`,
       target_session_inactive: "The selected session has ended. Open it and resume it before starting Voice.",
-      target_session_offline: "The selected session is offline. Reconnect it before starting Voice.",
       session_unavailable:
         'The selected session is no longer available for Voice.',
       unsupported_runtime: 'Install the selected agent runtime to use Voice.',

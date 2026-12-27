@@ -69,7 +69,6 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     empty_transcript: 'voiceAssistant.dictationNoSpeech',
     audio_user_gesture_required: 'settingsVoice.local.machineErrors.audio_user_gesture_required',
     voice_agent_target_session_inactive: 'settingsVoice.local.machineErrors.target_session_inactive',
-    voice_agent_target_session_offline: 'settingsVoice.local.machineErrors.target_session_offline',
     voice_agent_target_machine_offline: 'voice.readiness.execution_machine_incompatible',
     execution_machine_incompatible: 'voice.readiness.execution_machine_incompatible',
     execution_machine_missing: 'voice.readiness.execution_machine_missing',

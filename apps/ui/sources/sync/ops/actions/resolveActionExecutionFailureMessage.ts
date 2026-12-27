@@ -548,6 +548,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return resolveReasonCopy({ kind: 'browserFrame', reasonCode: code }).body;
     }
     if (code === 'reviewed_form_changed') return t('errors.reviewedFormChanged');
+    if (code === 'field_value_rejected') return t('errors.browserFieldValueRejected');
     if (code === 'no_changes_in_scope') return t('reviewWalkthrough.detail.noChangesToReview');
     if (code === 'human_interrupted') return t('errors.personHadControl');
     if (code === 'profile_exists') return t('browserShell.profile.management.profileExists');

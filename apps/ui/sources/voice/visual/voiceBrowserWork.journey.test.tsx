@@ -1373,6 +1373,34 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         ['browser.automation.navigate', { payload: { url: 'https://mail.example.test/drafts' } }],
     ] as const;
 
+    it('says that the page did not accept a field\'s value, on the card and to Voice, without the value', async () => {
+        const { heard, tool } = draft;
+        const refused = '2026-02-31';
+        const setValue = { actionId: 'browser.automation.setValue', input: { payload: { locator: '#due', value: refused } } };
+        document.body.insertAdjacentHTML('beforeend', '<label>Due <input id="due" type="date" value="2026-12-27"></label>');
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            const result = await tool('action_execute', setValue);
+            expect(result).toMatchObject({ status: 'error' });
+            expect(value('#due')).toBe('2026-12-27');
+            expect(JSON.stringify(result)).toContain('field_value_rejected');
+            expect(JSON.stringify(result)).not.toContain(refused);
+            await vi.waitFor(() => expect(card.getTextContent()).toContain(t('errors.browserFieldValueRejected')));
+            expect(card.getTextContent()).not.toContain(t('common.requestFailed'));
+            expect(draft.work.read()?.messages).toEqual([t('errors.browserFieldValueRejected')]);
+
+            // Behind the person's own yes, the outcome is reported to Voice afterwards.
+            await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'ask');
+            await tool('action_execute', setValue);
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-browser-work-approval-approve');
+            await vi.waitFor(() => expect(heard).toHaveLength(1));
+            expect(heard[0]!.text).toContain('field_value_rejected');
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('takes every kind of step in the shared tab without a question', async () => {
         document.body.insertAdjacentHTML('beforeend', '<button id="more" type="button">More</button>');
         const tapped = vi.fn();
