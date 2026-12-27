@@ -118,12 +118,11 @@ import {
     type WorkflowSaveConflict,
     type WorkflowSaveStatusState,
 } from '../editor/WorkflowSaveStatus';
-import { WorkflowFlowView } from '../flow/WorkflowFlowView';
 import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
 import { useWorkflowEditorRun } from '../editor/useWorkflowEditorRun';
 import { useWorkflowTestRunPresentation } from '../editor/useWorkflowTestRunPresentation';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
-import { projectWorkflowFlow, resolveWorkflowFlowEditTarget, retainWorkflowFlowProjection, type WorkflowFlowEditTarget, type WorkflowFlowProjection } from '../flow/workflowFlowProjection';
+import { projectWorkflowFlow, retainWorkflowFlowProjection, type WorkflowFlowEditTarget, type WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import { useWorkflowFlowChildren } from '../flow/useWorkflowFlowChildren';
 import { describeWorkflowCommandBlockedReason } from '../presentation/workflowBlockedReasonText';
 import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -909,12 +908,10 @@ function WorkflowEditorFlowContent(props: Readonly<{
     selectedBlockId: string | null;
     documentEditable: boolean;
     onSelectBlock: (blockId: string | null) => void;
-    onChangeView: (view: WorkflowEditorView) => void;
-    requestPromptFocus: (blockId: string) => void;
     /** The editor's one step opener (the Step I/O overlay): the Canvas edits a step in place through it. */
     onOpenStep: (target: WorkflowFlowEditTarget) => void;
     /** The desktop Canvas: authoring on the map, read-only for a document this person cannot change. Absent on a phone. */
-    canvas?: Omit<React.ComponentProps<typeof WorkflowEditorCanvas>, 'draftStore' | 'projection' | 'definition'
+    canvas: Omit<React.ComponentProps<typeof WorkflowEditorCanvas>, 'draftStore' | 'projection' | 'definition'
         | 'selectedBlockId' | 'onSelectBlock' | 'onEditStep' | 'issueTexts' | 'stepsMissingDefaultAgent' | 'testIDPrefix'>;
     revealIssues?: boolean;
 }>) {
@@ -927,7 +924,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
         for (const issue of validation.issues) {
             if (issue.severity !== 'error') continue;
             const blockId = resolveWorkflowIssueBlockId(draft, issue);
-            if (blockId !== null && props.canvas?.onOpenSettings !== undefined && isWorkflowDefaultAgentIssue(issue, draft)) {
+            if (blockId !== null && props.canvas.onOpenSettings !== undefined && isWorkflowDefaultAgentIssue(issue, draft)) {
                 stepsMissingDefaultAgent[blockId] = true;
                 continue;
             }
@@ -940,9 +937,8 @@ function WorkflowEditorFlowContent(props: Readonly<{
     // An edit rebuilds the whole definition; every part it left alone keeps its identity, so its card is not drawn again.
     const [shown] = React.useState((): { facts?: typeof incomingFacts; projection?: WorkflowFlowProjection } => ({}));
     const facts = shown.facts = retainDeep(shown.facts, incomingFacts);
-    // A mid-edit or brand-new draft (a step with no prompt yet) still draws its live candidate map, on the Canvas and on
-    // a phone, rather than collapsing to one line about what it needs: the step itself asks for that.
-    const editableLists = props.canvas !== undefined && props.documentEditable;
+    // A mid-edit or brand-new draft still draws its candidate map so its cards can say what each step needs.
+    const editableLists = props.documentEditable;
     const { drawn } = facts;
     const flowChildren = useWorkflowFlowChildren(drawn, true);
     const flowProjection = React.useMemo(
@@ -952,19 +948,19 @@ function WorkflowEditorFlowContent(props: Readonly<{
     );
     // On the Canvas a card says what stops its own block; only an issue with no card is said for the page.
     const shownIssue = props.revealIssues !== true ? '' : facts.pageIssueText
-        || (Object.entries(facts.issueTexts).find(([blockId]) => props.canvas === undefined || !flowProjection.nodes.some((node) => node.nodeId === blockId))?.[1] ?? '');
+        || (Object.entries(facts.issueTexts).find(([blockId]) => !flowProjection.nodes.some((node) => node.nodeId === blockId))?.[1] ?? '');
     const blockingIssue = shownIssue === '' ? null : (
         <Text testID={`${testIDPrefix}-flow-unavailable`} accessibilityRole="alert" style={styles.reason}>
             {shownIssue}
         </Text>
     );
-    const openSettings = props.canvas?.onOpenSettings;
+    const openSettings = props.canvas.onOpenSettings;
     const showDefaultAgent = props.revealIssues === true && openSettings !== undefined
         && Object.keys(facts.stepsMissingDefaultAgent).length !== 0;
     return (
         <>
             {/* On the Canvas the reason floats in the map's top inset, so revealing it never pushes the map down. */}
-            {props.canvas === undefined ? blockingIssue : showDefaultAgent || blockingIssue !== null ? (
+            {showDefaultAgent || blockingIssue !== null ? (
                 <View style={styles.canvasReason} pointerEvents={showDefaultAgent ? 'box-none' : 'none'}>
                     {showDefaultAgent ? <WorkflowStatusReadout testID={`${testIDPrefix}-flow-defaults-repair`} link
                         text={t('workflows.issue.chooseWorkflowAgent')} onPress={() => openSettings('defaults')} /> : null}
@@ -980,30 +976,14 @@ function WorkflowEditorFlowContent(props: Readonly<{
                 </View>
             )}
             {flowChildren.loading ? <Text accessibilityLiveRegion="polite" role="status" style={styles.reason}>{t('common.loading')}</Text> : null}
-            {props.canvas !== undefined ? (
-                <WorkflowEditorCanvas {...props.canvas} draftStore={props.draftStore} projection={flowProjection}
-                    definition={drawn} selectedBlockId={props.selectedBlockId} onSelectBlock={props.onSelectBlock}
-                    {...(props.revealIssues === true ? { issueTexts: facts.issueTexts, stepsMissingDefaultAgent: facts.stepsMissingDefaultAgent } : {})}
-                    onEditStep={(target) => {
-                        props.onSelectBlock(target.blockId);
-                        props.onOpenStep(target);
-                    }}
-                    testIDPrefix={`${testIDPrefix}-flow`} />
-            ) : <WorkflowFlowView
-                projection={flowProjection}
-                selectedNodeId={props.selectedBlockId}
-                // Selection is the editor's: a branch frame has no block of its
-                // own, so the projection resolves it to the group it belongs to.
-                onSelectNode={(nodeId) => props.onSelectBlock(
-                    resolveWorkflowFlowEditTarget(flowProjection, nodeId)?.blockId ?? nodeId,
-                )}
-                {...(props.documentEditable ? { onEditStep: (target: WorkflowFlowEditTarget) => {
+            <WorkflowEditorCanvas {...props.canvas} draftStore={props.draftStore} projection={flowProjection}
+                definition={drawn} selectedBlockId={props.selectedBlockId} onSelectBlock={props.onSelectBlock}
+                {...(props.revealIssues === true ? { issueTexts: facts.issueTexts, stepsMissingDefaultAgent: facts.stepsMissingDefaultAgent } : {})}
+                onEditStep={(target) => {
                     props.onSelectBlock(target.blockId);
-                    props.onChangeView('steps');
-                    if (target.kind === 'prompt') props.requestPromptFocus(target.blockId);
-                } } : {})}
-                testIDPrefix={`${testIDPrefix}-flow`}
-            />}
+                    props.onOpenStep(target);
+                }}
+                testIDPrefix={`${testIDPrefix}-flow`} />
         </>
     );
 }
@@ -1095,7 +1075,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Placement follows the pane host, not the window: a phone has no side
     // slots, so its panes become `@/modal` and the Steps | Flow switch.
     const detailsPaneAvailable = useDetailsPaneAvailable();
-    const compactLayout = !detailsPaneAvailable;
     // Whether the editor's pane is narrower than a page's one toolbar row; set once per crossing, not per resize frame.
     const [bandNarrow, setBandNarrow] = React.useState(false);
     const measureBandShell = React.useCallback((event: LayoutChangeEvent) => {
@@ -1374,7 +1353,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // A phone has no side slots: Flow is the Steps | Flow switch there, so a Flow pane left
     // open at a wide width closes when the page recomposes for a phone.
     const closeFlowPane = pane.closeRight;
-    React.useEffect(() => { if (compactLayout && flowOpen) closeFlowPane(); }, [closeFlowPane, compactLayout, flowOpen]);
+    React.useEffect(() => { if (!detailsPaneAvailable && flowOpen) closeFlowPane(); }, [closeFlowPane, detailsPaneAvailable, flowOpen]);
     const closeSettings = React.useCallback(() => setDetailsCompanion(null), []);
     const liveEventsAnchorRef = React.useRef<View | null>(null);
     const shownCompanion = detailsCompanion;
@@ -1428,7 +1407,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const settingsBlockKind = useWorkflowEditorSelector(draftStore, (draft) => settingsPopover === null ? null
         : findWorkflowBlock(draft, settingsPopover.blockId)?.kind ?? null);
     const settingsPopoverShown = settingsPopover !== null && settingsBlockKind !== null;
-    const phoneStepOpen = phoneNavigation && compactLayout && settingsPopoverShown;
+    const phoneStepOpen = phoneNavigation && settingsPopoverShown;
     const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: draftId, scope: navigationScope,
         activeId: shownView,
         phone: phoneNavigation, presented: hasPageCommands, phoneStepOpen,
@@ -1548,9 +1527,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         const blockId = blockingIssueBlockId;
         if (blockId === null) return;
         props.onSelectBlock(blockId);
-        if (compactLayout || shownView === 'flow') openStep(blockId, canvasStepAnchorRef);
+        if (!detailsPaneAvailable || shownView === 'flow') openStep(blockId, canvasStepAnchorRef);
         else requestPromptFocus(blockId);
-    }, [blockingIssueBlockId, commandFacts.blockingIssueNeedsDefaultAgent, compactLayout, openSettingsDrawer, openStep, props.onSelectBlock, requestPromptFocus, shownView]);
+    }, [blockingIssueBlockId, commandFacts.blockingIssueNeedsDefaultAgent, detailsPaneAvailable, openSettingsDrawer, openStep, props.onSelectBlock, requestPromptFocus, shownView]);
     const openIssueList = React.useCallback(() => props.onChangeView('steps'), [props.onChangeView]);
     // The overlay's previous and next steps reopen it through the same opener, focus still returning to its first anchor.
     const openStepIoBlock = React.useCallback((blockId: string) => {
@@ -1563,7 +1542,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     // The mounted editor shares one inspected Run across Output, Canvas and in-place test results.
     // A read-only or built-in workflow reads on the same Canvas, its editing affordances off (plan D UD3).
-    const canvasShown = !compactLayout && (shownView === 'flow' || flowOpen);
+    const desktopCanvasFullBleed = shownView === 'flow';
+    const canvasShown = desktopCanvasFullBleed || (detailsPaneAvailable && flowOpen);
     const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
     const latestRunDemanded = settingsPopoverShown || (explicitRunId === null && canvasShown);
     const latestRunIds = React.useMemo(() => latestRunDemanded && props.currentWorkflowRef ? [props.currentWorkflowRef] : NO_WORKFLOW_IDS,
@@ -1619,7 +1599,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
             onInsertPromptValue={composerCustody.insertPromptValue}
             editable={documentEditable}
-            compact={compactLayout}
+            compact={!detailsPaneAvailable}
             anchorRef={settingsPopover.anchorRef}
             renderStepTab={workflowStepIoEditorTab(settingsBlockKind, {
                 draftStore,
@@ -1662,7 +1642,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             testStepPending={props.testStepPending === true}
             onClose={closeSettingsPopover}
             onOpenBlock={openStepIoBlock}
-            topInsetPx={!compactLayout && hasPageCommands ? bandBottomPx : 0}
+            topInsetPx={!phoneNavigation && hasPageCommands ? bandBottomPx : 0}
             testIDPrefix={testIDPrefix}
         />
     );
@@ -1730,11 +1710,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         useExample,
     ]);
     const blockList = <WorkflowEditorBlockList {...blockListProps} rootFoot={resultFoot} rootAddRow
-        {...(compactLayout ? { onOpenStep: openStep } : {})} />;
+        {...(!detailsPaneAvailable ? { onOpenStep: openStep } : {})} />;
 
     // The Sentence view (round 1116c): the same draft, triggers, Where, step cards and Result owners.
     const sentenceContent = shownView !== 'sentence' ? null : (
-        <WorkflowDocumentGridContext.Provider value={compactLayout ? 'compact' : 'wide'}>
+        <WorkflowDocumentGridContext.Provider value={phoneNavigation ? 'compact' : 'wide'}>
             <WorkflowSentenceView
                 draftStore={draftStore}
                 onChange={onChange}
@@ -1774,9 +1754,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowEditorFlowContent draftStore={draftStore} readValidation={readValidation} presented={!settingsPopoverShown}
             testIDPrefix={testIDPrefix}
             selectedBlockId={props.selectedBlockId} documentEditable={documentEditable} onSelectBlock={props.onSelectBlock}
-            onChangeView={props.onChangeView} requestPromptFocus={requestPromptFocus} onOpenStep={openCanvasStep}
+            onOpenStep={openCanvasStep}
             revealIssues={revealIssues}
-            {...(canvasShown ? { canvas: {
+            canvas={{
                 onChange,
                 onCopyBlockYaml: copyBlockYaml,
                 ...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange }),
@@ -1795,7 +1775,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 runFrozenChildren: inspectedRun.detail?.acceptedContext?.frozenChildren,
                 runScope: inspectedRun.lifetime?.scope,
                 dragScope: props.sessionBindingScope ?? null,
-            } } : {})} />
+            }} />
     );
 
     const duplicateButton = props.onDuplicate === undefined ? null : (
@@ -1812,13 +1792,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             onPress={errorCount === 1 ? focusFirstIssue : openIssueList} />
     );
     // A phone has no line under a band, so its save line itself says a name is missing.
-    const saveReadout = compactLayout && nameRequiredReason !== null ? (
+    const saveReadout = phoneNavigation && nameRequiredReason !== null ? (
         <WorkflowStatusReadout testID={`${testIDPrefix}-name-required`} text={nameRequiredReason} onPress={() => nameInputRef.current?.focus()} />
     ) : validityNode;
     // Run now is the page's one primary and Save is the status line's own action (07 §3 "One primary per view",
     // lab `editor-E1`), at every width. A phone has no bar of its own: the shell's tab bar keeps the bottom (owner 25).
     // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
-    const toolBand = !compactLayout && hasPageCommands;
+    const toolBand = !phoneNavigation && hasPageCommands;
     const saveStatusNode = props.onDuplicate !== undefined ? null : (
         <WorkflowEditorSaveStatus
             draftStore={draftStore}
@@ -1848,7 +1828,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Beside an open pane, or in a pane narrower than a page's one toolbar row (`toolbarFoldBelowWidthPx`: the
     // Workflows column open at 1024), the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its
     // place as its icon, so the title, the view switch, its actions and the one primary stay on one line.
-    const headerCompact = !compactLayout && (settingsOpen || flowOpen || bandNarrow);
+    const headerCompact = !phoneNavigation && (settingsOpen || flowOpen || bandNarrow);
     // Test run stands beside Run now while the band holds a page's one toolbar row; narrower, it waits in `⋯`
     // as on a phone, so the view switch keeps room for the open view's name.
     const testRunBeside = toolBand && !bandNarrow;
@@ -1907,11 +1887,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         </View>
     ));
 
-    const phoneRunNowAction = compactLayout && hasPageCommands && onRunNow !== undefined && props.runNowAction === undefined ? {
+    const phoneRunNowAction = phoneNavigation && hasPageCommands && onRunNow !== undefined && props.runNowAction === undefined ? {
         title: t('workflows.editor.runNow'), onPress: submitRun, disabled: runUnavailable, testID: `${testIDPrefix}-run-now`,
         preserveFocusOnPress: true,
     } : undefined;
-    const phonePageControls = compactLayout && (props.runNowAction !== undefined || duplicateButton !== null)
+    const phonePageControls = phoneNavigation && (props.runNowAction !== undefined || duplicateButton !== null)
         ? <>{duplicateButton}{props.runNowAction ?? null}</> : null;
 
     const validationPublisher = props.onValidationChange === undefined ? null : (
@@ -1975,7 +1955,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             draftStore={draftStore}
             testIDPrefix={testIDPrefix}
             hasPageCommands={hasPageCommands}
-            chromeOptions={compactLayout && settingsPopoverShown ? stepPageChromeOptions : chromeOptions}
+            chromeOptions={!detailsPaneAvailable && settingsPopoverShown ? stepPageChromeOptions : chromeOptions}
             backControl={columnVisible ? null : hasPageCommands && (hostedDestination || appShellPresent) ? pageBackControl : inheritedBackControl}
             entityItem={props.currentWorkflowRef && props.accountLifetime?.scope ? {
                 kind: 'workflow', scope: props.accountLifetime.scope, workflowId: props.currentWorkflowRef,
@@ -1987,7 +1967,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 // recomposes (DESIGN.md "Phones recompose", owner 11-15 H2): the name and its summary keep the full
                 // width and the controls the page still draws (a built-in's Duplicate and session chooser) wrap
                 // beneath them, as the run page does.
-                ...(compactLayout ? {} : { actionsLayout: 'hang' as const }),
+                ...(phoneNavigation ? {} : { actionsLayout: 'hang' as const }),
                 // The save line is the header's status slot: wide, it sits under the actions at their width, its
                 // two lines reserved, so "Saved" against "Unsaved changes · Save" or a conflict sentence never
                 // changes the title's wrap or drops the controls off the title's line (FIN-DESIGN-ACCEPT-2 F5).
@@ -2002,12 +1982,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 meta: documentEditable ? props.headerMeta : undefined,
                 // A phone's page gives its width to the editable name (lab `editor-P1`: no mark); wide
                 // pages lead with the workflow's mark, its steps' ordinals hanging under it.
-                ...(compactLayout ? {} : { leading: <PageHeaderMarkIcon name="tree-structure" /> }),
+                ...(phoneNavigation ? {} : { leading: <PageHeaderMarkIcon name="tree-structure" /> }),
                 // A phone's navigation bar carries what it can describe (Run now, the menu); a host-drawn
                 // control (a built-in's session chooser) and Duplicate stay on the page's title row.
                 ...(phoneRunNowAction === undefined ? {} : { primaryAction: phoneRunNowAction }),
                 ...(phonePageControls === null ? {} : { actionsPlacement: 'page' as const }),
-                actions: !hasPageCommands ? menu : compactLayout ? (phonePageControls === null ? menu : (
+                actions: !hasPageCommands ? menu : phoneNavigation ? (phonePageControls === null ? menu : (
                     <View style={styles.headerActionRow}>{menu}{phonePageControls}</View>
                 )) : (
                     <View style={styles.headerActionRow}>
@@ -2081,7 +2061,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             <View style={styles.settingsDrawerBody}>
                 <WorkflowDocumentGridContext.Provider value="compact">
                     {/* As the step panel's rows: beside their labels in a pane, under them on a phone's sheet. */}
-                    <WorkflowKindCardLabelTrack.Provider value={compactLayout ? WORKFLOW_STACKED_LABEL_TRACK : null}>
+                    <WorkflowKindCardLabelTrack.Provider value={phoneNavigation ? WORKFLOW_STACKED_LABEL_TRACK : null}>
                         {runBlockedReason === 'target_required' && runReason !== null ? (
                             <WorkflowStatusReadout testID={`${testIDPrefix}-settings-drawer-run-reason`} text={runReason} />
                         ) : null}
@@ -2124,8 +2104,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         return (
             <View testID={testIDPrefix} style={{ gap: theme.space.s16 }}>
                 {props.showNameField === false && props.onBackToRun === undefined ? null : identity}
-                <WorkflowDocumentGridContext.Provider value={compactLayout ? 'compact' : 'wide'}>{firstCards}</WorkflowDocumentGridContext.Provider>
-                <WorkflowDocumentGridContext.Provider value={compactLayout ? 'compact' : 'wide'}>{blockList}</WorkflowDocumentGridContext.Provider>
+                <WorkflowDocumentGridContext.Provider value={phoneNavigation ? 'compact' : 'wide'}>{firstCards}</WorkflowDocumentGridContext.Provider>
+                <WorkflowDocumentGridContext.Provider value={phoneNavigation ? 'compact' : 'wide'}>{blockList}</WorkflowDocumentGridContext.Provider>
                 {historyActions}
                 {settingsPopoverNode}
                 {validationPublisher}
@@ -2133,20 +2113,18 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         );
     }
 
-    // Steps stays mounted across a narrow page's List | Flow switch, so its place and open cards hold;
-    // Flow holds no editing state and mounts on demand. The same Flow can also be opened beside Steps.
-    const desktopCanvasFullBleed = shownView === 'flow' && !compactLayout;
+    // Keep the List mounted so its place and open cards hold across view changes.
     const stepsPresentation = (
         <View
             testID={`${testIDPrefix}-steps-presentation`}
-            style={[styles.document, compactLayout ? null : styles.documentUnderTitle, stepsHidden ? { display: 'none' } : null]}
+            style={[styles.document, phoneNavigation ? null : styles.documentUnderTitle, stepsHidden ? { display: 'none' } : null]}
             {...(stepsHidden ? {
                 accessibilityElementsHidden: true,
                 importantForAccessibility: 'no-hide-descendants' as const,
                 pointerEvents: 'none' as const,
             } : {})}
         >
-            <WorkflowDocumentGridContext.Provider value={compactLayout ? 'compact' : 'wide'}>
+            <WorkflowDocumentGridContext.Provider value={phoneNavigation ? 'compact' : 'wide'}>
                 {firstCards}
                 {blockList}
             </WorkflowDocumentGridContext.Provider>
@@ -2154,14 +2132,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     );
     const pageTabsNode = phoneStepOpen ? null : (
         <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
-            history={props.history} onTitleEdge={!compactLayout} testIDPrefix={testIDPrefix} />
+            history={props.history} onTitleEdge={!phoneNavigation} testIDPrefix={testIDPrefix} />
     );
     // One page tree at every width, so a breakpoint never remounts the document, its cards or the scroll (E09).
     // Wide: the tool band stands over whichever view fills the rest; the canvas takes the remaining height and
     // List and Sentence scroll under the band (lab workflow-canvas-v2 `wc-eh`). Phone: the page header and the
     // view tabs scroll with the document (the lab's phone page).
     const page = (
-        <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={compactLayout ? undefined : measureBandShell}>
+        <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={phoneNavigation ? undefined : measureBandShell}>
             {toolBand ? <PaneMainTopAnchor><View onLayout={measureBand}>{identity}</View></PaneMainTopAnchor> : null}
             <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
                 onFlowFolded={closeSettings} />
@@ -2192,8 +2170,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                         {props.reviewNotice}
                         {toolBand ? null : pageTabsNode}
                         {stepsPresentation}
-                        {shownView === 'flow' ? <View ref={canvasStepAnchorRef} style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{flowContent}</View> : null}
-                        {sentenceContent === null ? null : <View style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{sentenceContent}</View>}
+                        {sentenceContent === null ? null : <View style={[styles.document, phoneNavigation ? null : styles.onTitleEdge]}>{sentenceContent}</View>}
                     </View>
                 </KeyboardAwareScrollView>
             )}
@@ -2217,7 +2194,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             </View>
         ),
     };
-    const companionDetails: AppPaneDestinationDetails | null = compactLayout || shownCompanion === null ? null : {
+    const companionDetails: AppPaneDestinationDetails | null = !detailsPaneAvailable || shownCompanion === null ? null : {
         pane: (
             <View testID={`${testIDPrefix}-${shownCompanion}-pane`} style={styles.paneBody}>
                 {shownCompanion === 'events' ? <WorkflowLiveEventsPane testID={`${testIDPrefix}-live-events`} active
@@ -2253,7 +2230,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             />
             {validationPublisher}
             {settingsPopoverNode}
-            {compactLayout && shownCompanion === 'settings' ? (
+            {!detailsPaneAvailable && shownCompanion === 'settings' ? (
                 <Popover open anchorRef={liveEventsAnchorRef} boundaryRef={null} placement="auto-vertical" phonePresentation="sheet"
                     // The sheet draws the panel's own head, as beside the editor, so title and rows share one edge.
                     sheetHeader="none" sheetMaterial="solid" accessibilityLabel={t('workflows.run.stepIo.workflowSettings')} onRequestClose={closeSettings}
@@ -2264,7 +2241,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     </View>}
                 </Popover>
             ) : null}
-            {compactLayout && shownCompanion === 'events' ? (
+            {!detailsPaneAvailable && shownCompanion === 'events' ? (
                 // A phone opens Live events from More as the shared sheet, over the page it adds to.
                 // The pane draws its own head, as beside the editor, so its list and its bar of actions fit the sheet's height.
                 <Popover open anchorRef={liveEventsAnchorRef} boundaryRef={null} placement="auto-vertical" phonePresentation="sheet"

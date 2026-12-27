@@ -1978,6 +1978,13 @@ describe('editor workflow composer', () => {
         const wide = await open(1280);
         await act(async () => wide.root.findByType(WorkflowEditorBody).props.onChangeView('flow'));
         expect(shown(wide)).toEqual({ list: false, canvas: true });
+        const localSettings = getStorage().getState().localSettings;
+        try {
+            await act(async () => getStorage().setState({ localSettings: { ...localSettings, uiMultiPanePanelsEnabled: false } }));
+            expect(shown(wide)).toEqual({ list: false, canvas: true });
+        } finally {
+            await act(async () => getStorage().setState({ localSettings }));
+        }
         await resize(wide, 390);
         expect(shown(wide)).toEqual({ list: true, canvas: false });
         expect(wide.findHostByTestId(`${prefix}-list-root`)).not.toBeNull();
