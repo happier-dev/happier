@@ -77,5 +77,9 @@ export function useAddressedProjectCheckoutCensus(lifetime: ServerAccountScopeLi
         void readAddressedProjectCheckoutCensus(lifetime, abort.signal).then(settle);
         return () => abort.abort();
     }, [attempt, lifetime]);
-    return { result: result?.lifetime === lifetime && result.attempt === attempt ? result : null, retry };
+    const updateSnapshot = (update: (snapshot: ProjectAccountRowsSnapshot) => ProjectAccountRowsSnapshot) => {
+        setResult(previous => previous?.snapshot && previous.lifetime === lifetime && previous.attempt === attempt
+            ? { ...previous, snapshot: update(previous.snapshot) } : previous);
+    };
+    return { result: result?.lifetime === lifetime && result.attempt === attempt ? result : null, retry, updateSnapshot };
 }

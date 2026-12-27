@@ -14,6 +14,7 @@ import { useResourceAutomationsSectionDeferred } from '@/components/workflows/tr
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
+import { useAddressedProjectCheckoutCensus } from '@/components/projects/detail/useAddressedProjectCheckoutCensus';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { REVEAL_DELAY_MS, useSettingReveal } from '@/components/settings/shell/SettingRow';
 import { buildServiceCheckHref, DEPLOYMENT_DATABASE_CATALOG_FILTER, ENVIRONMENT_AUTOMATIONS_DESTINATION } from './deploymentNavigation';
@@ -72,6 +73,7 @@ import { StatusPill, StatusWord } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import {
+  useActiveServerAccountScope,
   useMachineDisplayNamesById,
   useServerScopedMachine,
 } from '@/sync/store/hooks';
@@ -195,7 +197,7 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
 import {
   useDeploymentDataServicePage,
@@ -233,8 +235,9 @@ import { DeploymentLiveAddressActions } from './deploymentLiveAddress';
 import { formatDeploymentLiveAddress, resolveDeploymentLiveAddress } from './deploymentLiveAddressFacts';
 import { DomainStateLine } from './DeploymentDomainRow';
 import { readPlatformResourceName } from './platformTargetLink';
-import { usePinnedEnvironmentIds } from '@/sync/domains/workspaces/projectAccountRows';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { pinProjectService } from '@/sync/ops/actions/projectWorkspaceActions';
+import { resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 const DeploymentSecretRequests = React.lazy(() => import('./DeploymentSecretRequests').then(module => ({ default: module.DeploymentSecretRequests })));
 const DeploymentVariablesPanel = React.lazy(() => import('./DeploymentVariablesPanel').then(module => ({ default: module.DeploymentVariablesPanel })));
@@ -331,8 +334,16 @@ export const DeploymentEnvironmentDetail = React.memo(
   ) {
     const { theme } = useUnistyles();
     const router = useRouter();
-    // The person's pinned services on this Home, for the page menu's Pin (only this Home's pins wake it).
-    const pinned = usePinnedEnvironmentIds(props.serverId);
+    const pinLifetime = props.lifetime ?? null;
+    const focusedScope = useActiveServerAccountScope(props.serverId, pinLifetime !== null);
+    const focusedPinHome = pinLifetime !== null && areServerAccountScopesEqual(pinLifetime.scope, focusedScope);
+    const focusedPin = useProjectAccountRows(rows => Boolean(rows && areServerAccountScopesEqual(rows.scope, pinLifetime?.scope)
+      && rows.pinnedEnvironmentIds?.includes(props.environmentId)), focusedPinHome);
+    const { result: addressedPinRead, updateSnapshot: updateAddressedPinSnapshot } = useAddressedProjectCheckoutCensus(
+      !focusedPinHome && isDeploymentReadDemandActiveV1(props.demand) ? pinLifetime : null);
+    const addressedRows = addressedPinRead?.snapshot;
+    const isPinned = focusedPinHome ? focusedPin : addressedRows?.status === 'ready'
+      ? addressedRows.pinnedEnvironmentIds?.includes(props.environmentId) ?? false : undefined;
     const environment = useDeploymentEnvironment(
       props.controller,
       props.environmentId,
@@ -1298,7 +1309,6 @@ export const DeploymentEnvironmentDetail = React.memo(
     const promotionTarget = activeReceipt && readDeploymentPromotionTarget(activeReceipt, detail, platform?.promote);
     const canOpenHistory = activeId !== null && history.result.items.some((receipt) => receipt.id !== activeId && isDeploymentRollbackSourceEligibleV1(receipt.state));
     const canDeployProduction = canDeploy && Boolean(props.promote && detail.environment.protection === 'nonProduction' && activeReceipt && promotionTarget);
-    const isPinned = pinned.includes(detail.environment.id);
     const withEnvironmentMenu = (children: (menu: React.ReactElement) => React.ReactNode) => (
       <EnvironmentHeaderMenu
         canDuplicate={Boolean(props.onDuplicate)}
@@ -1336,8 +1346,16 @@ export const DeploymentEnvironmentDetail = React.memo(
           });
         }}
         isPinned={isPinned}
-        onTogglePin={() => {
-          void pinProjectService({ serverId: props.serverId, environmentId: detail.environment.id, pinned: !isPinned });
+        onTogglePin={async () => {
+          if (!pinLifetime || isPinned === undefined) return;
+          const outcome = await pinProjectService({ serverId: pinLifetime.scope.serverId, environmentId: detail.environment.id, pinned: !isPinned }, pinLifetime);
+          if (!pinLifetime.isCurrent()) return;
+          if (!outcome.ok) {
+            const fallback = t('common.requestFailed');
+            void Modal.alert(resolveActionExecutionFailureTitle(outcome, fallback), resolveActionExecutionFailureMessage(outcome, fallback) ?? fallback);
+          } else if (addressedRows && 'pinnedEnvironmentIds' in outcome) {
+            updateAddressedPinSnapshot(rows => ({ ...rows, pinnedEnvironmentIds: outcome.pinnedEnvironmentIds }));
+          }
         }}
       >
         {children}
@@ -2961,7 +2979,7 @@ function EnvironmentHeaderMenu(props: Readonly<{
   onDelete: () => void;
   canDeployProduction: boolean;
   onDeployProduction: () => void;
-  isPinned: boolean;
+  isPinned: boolean | undefined;
   onTogglePin: () => void;
 }>) {
   const onDuplicate = useEventCallback(props.onDuplicate);
@@ -2985,7 +3003,7 @@ function EnvironmentHeaderMenu(props: Readonly<{
       deleteTitle: props.deleteTitle,
       onDelete,
       deployProduction: props.canDeployProduction ? onDeployProduction : undefined,
-      pin: { pinned: props.isPinned, toggle: onTogglePin },
+      pin: props.isPinned === undefined ? undefined : { pinned: props.isPinned, toggle: onTogglePin },
     }),
     [
       props.canDuplicate, props.moveMenu, props.canOpenHistory, props.canToggleMaintenance,

@@ -75,13 +75,13 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
-async function restoreDeploymentPlatformFixtureHome(serverUrl: string, serverIdentityId: string): Promise<string> {
+async function restoreDeploymentPlatformFixtureHome(serverUrl: string, serverIdentityId: string, additionalRequestOrigins?: readonly string[]): Promise<string> {
   const token = homes.findByServerUrl(serverUrl)?.token;
   if (!token) throw new Error('Expected credentials for the platform fixture Home');
   const { configureConnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
   const connection = await restoreServerAccountForTest({
     serverUrl, serverIdentityId, credentials: { token }, request: homes.request,
-    configureSocket: configureConnectedServerSocketBoundary,
+    configureSocket: configureConnectedServerSocketBoundary, additionalRequestOrigins,
   });
   onTestFinished(() => connection.dispose());
   return connection.serverId;
@@ -1336,6 +1336,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
   input: Readonly<{
     detail?: TDetail;
     homeId?: string;
+    accountScope?: typeof scope;
     receipt?: ReturnType<typeof createDeploymentReceiptDetailV1>;
     history?: readonly ReturnType<typeof createDeploymentReceiptDetailV1>[];
     destinations?: readonly ReturnType<typeof createDeploymentEnvironmentHeaderV1>[];
@@ -1396,7 +1397,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
       value: retained.find(row => row.deployment.id === id) ?? (id === receipt.deployment.id ? receipt : serving) })),
   };
   return {
-    controller: createDeploymentReadControllerV1({ scope: input.homeId ? { ...scope, serverId: input.homeId } : scope, transport }),
+    controller: createDeploymentReadControllerV1({ scope: input.accountScope ?? (input.homeId ? { ...scope, serverId: input.homeId } : scope), transport }),
     detail,
     receipt,
   };
@@ -1878,10 +1879,14 @@ describe('Project deployments page', () => {
 
   it('offers Pin in the Environment page menu (Services column Pinned, owner 2026-11-15 13:34Z)', async () => {
     const { ModalProvider } = await import('@/modal');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    expect(lifetime?.scope).toEqual({ serverId: scope.serverId, accountId: scope.accountId });
     const { controller, detail } = controllerFor({});
     try {
       const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
-        demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+        demand={shown} accountId={scope.accountId} serverId={scope.serverId} lifetime={lifetime} phone={false} deploy={null}
         review={noReview} onOpenReceipt={() => {}} /></ModalProvider>);
       await waitForContent(screen, 'project-deployments.environment.menu');
       await screen.pressByTestIdAsync('project-deployments.environment.menu');
@@ -1890,6 +1895,60 @@ describe('Project deployments page', () => {
         && node.props.items.some((item: { id?: string }) => item.id === 'pin'))[0];
       expect(menu?.props.items[0]).toMatchObject({ id: 'pin', title: 'Pin' });
     } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('unpins the Environment from its route Home while a different Home stays focused', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { ProjectAccountRowMutationRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    type ProjectAccountRowV1 = import('@happier-dev/protocol/projects/projectAccountRowsV1').ProjectAccountRowV1;
+    const routeUrl = 'https://deployment-pin-route.test';
+    const routeHome = await homes.addHome({ name: 'Deployment route Home', serverUrl: routeUrl,
+      serverIdentityId: 'srv_deployment_pin_route', accountId: 'route-pin-account' });
+    await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation', [routeUrl]);
+    const routeAccount = await captureLazyActionAccountContext(routeHome);
+    const { scope: routeScope } = routeAccount.accountLifetime;
+    const base = environmentDetailForHome();
+    const detail = { ...base, environment: { ...base.environment, serverId: routeScope.serverId } };
+    const { controller } = controllerFor({ detail, accountScope: routeScope });
+    const pinRow = (serverId: string, ids: string[]): ProjectAccountRowV1 => {
+      const key = { kind: 'services-organization' as const, serverId };
+      return { key, revision: 1, content: { t: 'plain', v: { key, value: { pinnedEnvironmentIds: ids } } } };
+    };
+    const focused = pinRow(scope.serverId, ['focused-pin']);
+    let remote = pinRow(routeScope.serverId, [detail.environment.id, 'route-pin']);
+    const rows = createPlainProjectAccountRowListFixture();
+    const list = (row: ProjectAccountRowV1) => ({ body: { ...rows, rows: [...rows.rows, row] } });
+    homes.answer(scope.serverId, 'POST /v1/account/project-rows/list', { select: () => list(focused) });
+    homes.answer(routeScope.serverId, 'POST /v1/account/project-rows/list', { select: () => list(remote) });
+    homes.answer(routeScope.serverId, 'POST /v1/account/project-rows/mutate', { select: payload => {
+      const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(payload).mutations;
+      expect(mutation).toMatchObject({ key: remote.key, expectedRevision: remote.revision });
+      remote = { key: mutation!.key, revision: remote.revision + 1, content: mutation!.content };
+      return { body: { status: 'updated', rows: [remote], cursor: 1 } };
+    } });
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: scope.serverId, accountId: scope.accountId });
+      screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId={routeScope.accountId} serverId={routeScope.serverId} lifetime={routeAccount.accountLifetime}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} /></ModalProvider>);
+      await waitForContent(screen, 'project-deployments.environment.menu');
+      await screen.pressByTestIdAsync('project-deployments.environment.menu');
+      await waitForContent(screen, 'project-deployments.environment.menu.pin');
+      const label = () => screen!.root.findAll(node => Array.isArray(node.props.items))
+        .flatMap(node => node.props.items).find((item: { id?: string }) => item.id === 'pin')?.title;
+      await waitForHomeGovernance(() => expect(label()).toBe('Unpin'));
+      const writesBefore = homes.requestsFor('/v1/account/project-rows/mutate').length;
+      await screen.pressByTestIdAsync('project-deployments.environment.menu.pin');
+      await waitForHomeGovernance(() => expect(remote.content).toMatchObject({ t: 'plain', v: { value: { pinnedEnvironmentIds: ['route-pin'] } } }));
+      expect(homes.requestsFor('/v1/account/project-rows/mutate').slice(writesBefore).map(request => request.serverUrl)).toEqual([routeUrl]);
+      expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: scope.serverId, accountId: scope.accountId });
+      await screen.pressByTestIdAsync('project-deployments.environment.menu');
+      await waitForHomeGovernance(() => expect(label()).toBe('Pin'));
+    } finally { await screen?.unmount(); routeAccount.dispose(); await act(async () => { controller.retire(); }); }
   });
 
   it.each(['standard', 'preview'] as const)(
