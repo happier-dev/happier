@@ -1161,7 +1161,7 @@ const memoryEmbeddingsTranslationExtension = {
       title: 'プロバイダ',
       options: {
         localTitle: 'ローカルモデル',
-        localSubtitle: 'Happier によって管理され、初回使用時にダウンロードされます',
+        localSubtitle: '初回使用時に Hugging Face からモデルをダウンロードする場合があります。バージョンは固定されません。',
         openAiCompatibleTitle: 'OpenAI 互換エンドポイント',
         openAiCompatibleSubtitle: '独自の埋め込みサーバーと API キーを使用します',
       },

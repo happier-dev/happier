@@ -1154,7 +1154,7 @@ const memoryEmbeddingsTranslationExtension = {
       title: 'Proveïdor',
       options: {
         localTitle: 'Model local',
-        localSubtitle: 'Gestionat per Happier i baixat en el primer ús',
+        localSubtitle: 'Pot baixar una versió no fixada del model des de Hugging Face el primer cop que es fa servir.',
         openAiCompatibleTitle: 'Endpoint compatible amb OpenAI',
         openAiCompatibleSubtitle: 'Fes servir el teu propi servidor d’embeddings i clau API',
       },

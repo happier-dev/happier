@@ -1152,7 +1152,7 @@ const memoryEmbeddingsTranslationExtension = {
       title: 'Provider',
       options: {
         localTitle: 'Modello locale',
-        localSubtitle: 'Gestito da Happier e scaricato al primo utilizzo',
+        localSubtitle: 'Al primo utilizzo, può scaricare da Hugging Face una versione del modello non fissata.',
         openAiCompatibleTitle: 'Endpoint compatibile con OpenAI',
         openAiCompatibleSubtitle: 'Usa il tuo server embeddings e la tua API key',
       },

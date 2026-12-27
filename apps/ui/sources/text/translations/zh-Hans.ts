@@ -1159,7 +1159,7 @@ const memoryEmbeddingsTranslationExtension = {
       title: '提供方',
       options: {
         localTitle: '本地模型',
-        localSubtitle: '由 Happier 管理，并在首次使用时下载',
+        localSubtitle: '首次使用时可能从 Hugging Face 下载模型，版本不固定。',
         openAiCompatibleTitle: '兼容 OpenAI 的端点',
         openAiCompatibleSubtitle: '使用你自己的嵌入服务器和 API 密钥',
       },

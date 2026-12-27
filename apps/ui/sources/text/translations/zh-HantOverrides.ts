@@ -1154,7 +1154,6 @@ const memoryEmbeddingsTranslationExtension = {
       title: '提供者',
       options: {
         localTitle: '本機模型',
-        localSubtitle: '由 Happier 管理，並在首次使用時下載',
         openAiCompatibleTitle: '相容 OpenAI 的端點',
         openAiCompatibleSubtitle: '使用你自己的嵌入伺服器與 API 金鑰',
       },
@@ -3380,7 +3379,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 title: '提供者',
                 options: {
                     localTitle: '本機模型',
-                    localSubtitle: '由 Happier 管理，首次使用時下載',
+                    localSubtitle: '首次使用時可能從 Hugging Face 下載模型，版本不固定。',
                     openAiCompatibleTitle: 'OpenAI 相容端點',
                     openAiCompatibleSubtitle: '使用你自己的嵌入伺服器與 API 金鑰',
                 },
