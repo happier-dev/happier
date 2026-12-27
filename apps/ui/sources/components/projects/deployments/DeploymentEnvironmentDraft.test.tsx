@@ -2336,7 +2336,7 @@ describe('Environment draft Machine Home', () => {
               },
             } },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
-          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
           attempts.push('deploy');
           return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         } } as typeof realActions : continuation === 'useExisting' ? { ...realActions,
@@ -2349,7 +2349,7 @@ describe('Environment draft Machine Home', () => {
             preview: { hostReviewedChildren: { children: [{ action: { pluginId, localId: 'beta' }, role: 'deploy.source',
               input: { machineId: 'runtime' } }] } },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
-          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
           deployedExisting.push(input);
           return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'existing-deploy', deploymentRevision: 1, state: 'cancelled' as const };
         } } as typeof realActions : realActions;

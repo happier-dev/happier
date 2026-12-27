@@ -958,7 +958,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
             preview: { kind: 'deployment-steps', facts: ['Upload the reviewed compiled Worker'] },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
-          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
           deployed.push(input);
           return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         },
@@ -1046,7 +1046,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
                 hostReviewedChildren: { children: [{ action: { pluginId: 'happier.deploy.vercel', localId: 'runtime' },
                   role: 'deploy.source', input: { machineId: 'elsewhere', projectSourceId: 'created-project' } }] } },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
-          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
           deployed.push(input);
           return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         },
@@ -1492,7 +1492,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
             preview: { hostReviewedChildren: { children: [{ action: { pluginId: 'fixture.platform', localId: 'runtime' },
               role: 'deploy.source', input: { machineId: 'runtime' } }] } },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
-          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
           deployed.push(input);
           return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         },
@@ -1836,7 +1836,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
             },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'],
           });
-          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
           return {
             ok: true as const,
             environmentId: input.environmentId,
