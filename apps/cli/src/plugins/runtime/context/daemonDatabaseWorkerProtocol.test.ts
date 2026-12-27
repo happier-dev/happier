@@ -44,6 +44,20 @@ describe('daemon database worker protocol', () => {
         }));
     });
 
+    it.each([
+        ['a write', { id: 'run-1', kind: 'run', sql: 'INSERT INTO notes VALUES (?)', values: ['Zoë 👋 日本'] }],
+        ['a read', { id: 'get-1', ok: true, result: { kind: 'row', row: { text: 'Zoë 👋 日本' } } }],
+    ])('keeps the exact text of %s split anywhere between two pipe chunks', (_name, message) => {
+        const line = encodeLine(message);
+        for (let split = 1; split < line.length; split += 1) {
+            const frames: unknown[] = [];
+            const receive = decodeLineFrames((frame) => frames.push(frame));
+            receive(line.subarray(0, split));
+            receive(line.subarray(split));
+            expect(frames).toEqual([message]);
+        }
+    });
+
     it('keeps canonical typed errors for invalid wire values and unsupported SQLite rows', () => {
         for (const value of [{ type: 'bigint', value: 'not-an-integer' }, { type: 'unknown' }]) {
             expect(() => decodeDatabaseValue(value)).toThrow(PluginContextServiceError);

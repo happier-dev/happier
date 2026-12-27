@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import type { DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 
 // Pure zero-dependency wire codec shared by the parent database worker client
@@ -138,9 +139,11 @@ export function createDaemonDatabaseWorkerWireCodec<TError extends Error>(
 }
 
 export function decodeLineFrames(onFrame: (value: unknown) => void): (chunk: Buffer) => void {
+    // A pipe chunk can end inside a character; the decoder keeps those bytes for the next one.
+    const decoder = new StringDecoder('utf8');
     let buffered = '';
     return (chunk: Buffer) => {
-        buffered += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : Buffer.from(chunk).toString('utf8');
+        buffered += decoder.write(chunk);
         while (true) {
             const newline = buffered.indexOf('\n');
             if (newline < 0) return;
