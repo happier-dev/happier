@@ -22,7 +22,7 @@ import { decodeBase64 } from '@/encryption/base64';
 const sharedUtf8Decoder = new TextDecoder();
 
 import { useSimulatorRelayIngestion, type SimulatorRelayTransport } from '@/components/devices/simulator/relay/useSimulatorRelayIngestion';
-import { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
+import { VIEWER_UNREACHABLE_STATE, useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
 import { dispatchBrowserDaemonControlCommandViaMachineRpc, listBrowserDaemonViewsViaMachineRpc, watchBrowserDaemonViewsViaMachineRpc, type BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
@@ -187,7 +187,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     const captureSource = discoveredView?.captureSource ?? null;
     const sourceId = captureSource ? discoveredView?.sourceId ?? null : null;
     const sourceOccurrenceId = discoveredView?.sourceOccurrenceId;
-    const { socket } = useMachineLiveStreamRelaySocket({
+    const { socket, failure: socketFailure, retry: retrySocket } = useMachineLiveStreamRelaySocket({
         machineId,
         serverId,
         ...(sessionRpcSessionId ? { sessionId: sessionRpcSessionId } : {}),
@@ -289,7 +289,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         });
     }, [captureSource?.inputMode, input.interactionEnabled, socket, sourceId, streamId, viewerSocketId]);
 
-    const streamPlayerState = sourceId ? ingestion.playerStatesBySimulatorId[sourceId] ?? null : null;
+    const streamPlayerState = socketFailure ? VIEWER_UNREACHABLE_STATE : sourceId ? ingestion.playerStatesBySimulatorId[sourceId] ?? null : null;
     // A Chrome tab that closes or disconnects retires its stream, while the person still wants to see where the
     // agent was. The last picture stays with its view until that view streams again or this surface closes.
     const chromeTabEnded = readChromeTabEnd(view) !== null;
@@ -350,7 +350,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                 return result.text;
             },
         }, writeClipboard) : undefined, [inputRelay, metadata?.viewerInput?.controlling, writeClipboard]);
-    const retryPicture = ingestion.retry;
+    const retryPicture = socketFailure ? retrySocket : ingestion.retry;
     const pictureFailed = streamPlayerState?.phase === 'error';
     const retry = React.useCallback(() => {
         setAttempt((current) => current + 1);
@@ -438,7 +438,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
             : null;
         const discoveryFailure = readActionFailureEnvelope(failedDiscovery);
         const connecting = !discoveryFailure && (discoveryStatus === 'discovering'
-            || (Boolean(sourceId) && (!socket || !playerState)));
+            || (Boolean(sourceId) && !socketFailure && (!socket || !playerState)));
         return {
             machineName,
             connecting,
@@ -453,5 +453,5 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     saveDownload, clipboardShortcut }
                 : null,
         };
-    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, clipboardShortcut, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, playerState, retry, saveDownload, sendControl, sendInput, socket, sourceId, streamId, unavailableReason, view, viewerKey]);
+    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, clipboardShortcut, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, playerState, retry, saveDownload, sendControl, sendInput, socket, socketFailure, sourceId, streamId, unavailableReason, view, viewerKey]);
 }

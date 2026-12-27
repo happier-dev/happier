@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
-import type { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
+import { VIEWER_UNREACHABLE_STATE, type useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { projectMachineActionRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { MachineLiveStreamCapsV1} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import type { SimulatorDeviceResourceV1 } from '@happier-dev/protocol/devices/simulator/v1';
@@ -76,13 +76,8 @@ function createViewerSocketUnavailablePlayerStates(input: Readonly<{
     }
 
     const streamState: SimulatorPreviewStreamState = {
-        phase: 'error',
+        ...VIEWER_UNREACHABLE_STATE,
         selectedCodec: resource.capture.supportedCodecs[0] ?? null,
-        activeRenderer: null,
-        decodedFrames: 0,
-        droppedFrames: 0,
-        bufferedBytes: 0,
-        diagnostic: { reasonCode: 'viewer_unreachable' },
         ...(failure ? { connectionFailure: projectMachineActionRpcFailure(failure.error)
             ?? { ok: false, errorCode: 'viewer_unreachable', error: 'viewer_unreachable' } } : {}),
     };

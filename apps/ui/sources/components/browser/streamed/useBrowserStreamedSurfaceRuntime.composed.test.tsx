@@ -110,6 +110,7 @@ const boundary = vi.hoisted(() => ({
     relaySend: null as ((raw: unknown) => void) | null,
     maxFrameBytes: undefined as number | undefined,
     sourceAdmission: null as ((payload: unknown) => Promise<unknown>) | null,
+    socketFailure: null as Error | null,
     startRelay: null as ((payload: unknown) => Promise<unknown>) | null,
     sharedViewer: false as false | 'use' | 'manage',
     sessionBrowserAccess: null as SocketRpcSessionBrowserAuthorizationContext | null,
@@ -177,7 +178,7 @@ async function waitForStreamAdmission(): Promise<void> {
 }
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStreamRelaySocket', () => ({
-    resolveServerScopedMachineLiveStreamRelaySocket: async () => ({
+    resolveServerScopedMachineLiveStreamRelaySocket: async () => boundary.socketFailure ? Promise.reject(boundary.socketFailure) : ({
         machineId: 'machine_1',
         viewerId: 'viewer_1',
         socketId: 'tab_1',
@@ -884,6 +885,23 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             await flushHookEffects({ cycles: 4, turns: 4 });
             expect(hook.getCurrent()?.playerState?.phase).not.toBe('error');
         } finally { boundary.startRelay = null; boundary.watchViews = null; await hook.unmount(); }
+    });
+
+    it('says that the picture could not be reached, and opens it when the person tries again', async () => {
+        boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
+            supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];
+        boundary.watchViews = async () => new Promise(() => {});
+        boundary.socketFailure = new Error('Connection refused');
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const hook = await renderHook(() => useBrowserStreamedSurfaceRuntime({ view, machineId: 'machine_1', serverId }));
+        try {
+            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ connecting: false, input: null,
+                playerState: { phase: 'error', diagnostic: { reasonCode: 'viewer_unreachable' } } })); });
+            boundary.socketFailure = null;
+            await act(async () => { hook.getCurrent()?.onRetry?.(); });
+            await waitForStreamAdmission();
+            expect(hook.getCurrent()?.playerState?.phase).not.toBe('error');
+        } finally { boundary.socketFailure = null; boundary.watchViews = null; await hook.unmount(); }
     });
 
     it('keeps the Machine’s refusal for an existing view’s discovery recovery', async () => {
