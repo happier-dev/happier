@@ -76,6 +76,7 @@ it('fails the Agent screenshot Action when its own Session has no page with that
     source: createCdpBrowserContextSource({
       resolveView: () => null,
       transport: { dispatchPageCommand: async () => { throw new Error('there is no CDP page'); } },
+      screenshotMediaWriter: { write: async () => { throw new Error('there is no screenshot'); } },
     }),
     resolveGate: () => ({ featureEnabled: true, policyAllowed: false, runtimeAvailable: false }),
   });

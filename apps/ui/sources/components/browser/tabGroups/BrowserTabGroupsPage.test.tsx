@@ -20,14 +20,15 @@ vi.mock('react-native', async () => {
 const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => undefined) }));
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
 // The daemon's live stream is the network boundary: the page only reads its picture and its events.
-const stream = vi.hoisted(() => ({ byGroup: new Map<string, { enabled?: boolean; interactionEnabled?: boolean; onBrowserEvent?: (event: unknown) => void }>() }));
+type StreamInput = { browserSessionId: string; enabled?: boolean; interactionEnabled?: boolean; onBrowserEvent?: (event: unknown) => void };
+const stream = vi.hoisted(() => ({ byGroup: new Map<string, StreamInput>() }));
 const machineRequest = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>()),
     machineRpcWithServerScope: machineRequest,
 }));
 vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => ({
-    useBrowserStreamedSurfaceRuntime: (input: { browserSessionId: string }) => {
+    useBrowserStreamedSurfaceRuntime: (input: StreamInput) => {
         stream.byGroup.set(input.browserSessionId, input);
         return { machineName: null, playerState: { lastFrameUrl: `data:image/png;base64,${input.browserSessionId}` } };
     },

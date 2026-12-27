@@ -4210,6 +4210,7 @@ describe('PluginSurfacePlacementHost', () => {
                 reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {},
             };
             const pagePlacement = current.surfacePlacementsById[page.id]!;
+            if (!isPluginUiDestinationSurfacePlacementProjection(pagePlacement)) throw new Error('Expected a page');
             const routedPage = resolvePluginPages({ target: { kind: 'app' }, placements: [pagePlacement] })[0]!;
             return <AppShellPluginUiProjectionValueProvider value={projectionValue}>
                 {entryPoint === 'page route'

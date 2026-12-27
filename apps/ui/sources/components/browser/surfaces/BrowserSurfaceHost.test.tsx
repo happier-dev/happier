@@ -1660,7 +1660,7 @@ describe('BrowserSurfaceHost', () => {
             ? await new Promise<never>(() => {}) : null;
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web', keepAliveAboveRouter: true,
             machineId: target.machineId, serverId: scope.serverId, browserFeatureDecision: enabledBrowserDecision });
-        const tab = createBrowserViewDetailsTab({ target, browserSessionId: 'retained-cold-preview' });
+        const tab = { ...createBrowserViewDetailsTab({ target, browserSessionId: 'retained-cold-preview' }), isPinned: true, isPreview: false };
         const render = (shown: boolean) => <RetainedPresentationSlotsProvider>{shown ? renderer.render({ tab,
             descriptor: { surfaceId: 'retained-cold-preview', resourceKey: 'retained-cold-preview',
                 scope: { kind: 'global' }, region: 'details', status: 'available' },

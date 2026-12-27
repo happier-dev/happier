@@ -28,7 +28,7 @@ const operations = [
 describe('Services transport failure projection', () => {
     afterEach(() => rpc.mockReset());
     it.each(operations)('retains typed refusal evidence in %s for returned and thrown carriers', async (_name, run) => {
-        const failureCause = { phase: 'rpc.discovery', errorClass: 'RpcError',
+        const failureCause = { phase: 'rpc.discovery', errorClass: 'RpcError' as const,
             errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null };
         const returned = { error: 'private request details', errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, failureCause, requestId: 'service-refusal', effectAttempted: false };
         rpc.mockResolvedValueOnce(returned);
@@ -45,7 +45,7 @@ describe('Services transport failure projection', () => {
             reasonCode: 'action_failed', failure: { errorCode: 'action_failed', failureCause } });
     });
     it('retains a lost launcher acknowledgement as unknown with its transport cause', async () => {
-        const failureCause = { phase: 'rpc.dispatch', errorClass: 'RpcError',
+        const failureCause = { phase: 'rpc.dispatch', errorClass: 'RpcError' as const,
             errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, httpStatus: null };
         rpc.mockRejectedValueOnce(new RpcError('private request details', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, failureCause));
         await expect(launcher.startLocalServiceLauncherTargetViaMachineRpc(target)).resolves.toMatchObject({

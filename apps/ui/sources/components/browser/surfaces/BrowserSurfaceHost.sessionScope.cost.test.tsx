@@ -184,6 +184,7 @@ describe('BrowserSurfaceHost session subscription cost contract', () => {
                     targetSwitcher={{
                         selectedTarget: 'managed' as const,
                         extensionConnected: true,
+                        extensionAutomationAvailable: true,
                         session: { id: target.sessionId, serverId: target.serverId, title: target.fallbackTitle },
                         onSelectTarget: NOOP_SELECT_TARGET,
                     }}

@@ -8,7 +8,7 @@ import type {
     SimulatorDeviceResourceV1,
 } from '@happier-dev/protocol/devices/simulator/v1';
 
-const availableResource: SimulatorDeviceResourceV1 = {
+const availableResource = {
     v: 1,
     simulatorId: 'sim_1',
     platform: 'ios',
@@ -28,7 +28,7 @@ const availableResource: SimulatorDeviceResourceV1 = {
             setScale: false,
         },
     },
-};
+} satisfies SimulatorDeviceResourceV1;
 
 const activeLease: MachineLiveStreamControlLeaseV1 = {
     v: 1,

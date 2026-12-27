@@ -14,7 +14,7 @@ vi.mock('@/text', async () => {
 
 const lumen = { target: { kind: 'window', displayId: ':0', pid: 10, windowId: 1 }, title: 'Sign in to Lumen' } as const;
 const screenTarget = { target: { kind: 'display', displayId: ':0' } } as const;
-const ready: ComputerTargetPickerState = { kind: 'ready', targets: [lumen, screenTarget], grants: { capture: 'granted', input: 'granted' } };
+const ready: Extract<ComputerTargetPickerState, { kind: 'ready' }> = { kind: 'ready', targets: [lumen, screenTarget], grants: { capture: 'granted', input: 'granted' } };
 
 function pickerProps(overrides: Partial<React.ComponentProps<typeof ComputerTargetPicker>> = {}) {
     const props: React.ComponentProps<typeof ComputerTargetPicker> = {

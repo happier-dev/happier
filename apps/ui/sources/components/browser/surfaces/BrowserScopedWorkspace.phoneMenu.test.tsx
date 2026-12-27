@@ -172,11 +172,11 @@ describe('the phone Browser offers Pin and Close on every path (DESIGN-ACCEPT-14
         const ids = menuItemIds(screen);
         expect(ids).toContain('details-tab-pin');
         expect(ids).toContain('details-tab-close');
-        await act(async () =>
+        await act(async () => {
           pane.current!.pinDetailsTab(
             pane.current!.scopeState!.details.tabs[0]!.key,
-          ),
-        );
+          );
+        });
         await flushHookEffects({ cycles: 10 });
         expect(menuItemIds(screen)).toContain('details-tab-unpin');
         // Closing the last page leaves the Browser for the chat, as a phone Details pane does; it never strands the

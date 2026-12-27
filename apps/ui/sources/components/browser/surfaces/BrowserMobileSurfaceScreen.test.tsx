@@ -174,7 +174,7 @@ describe('BrowserMobileSurfaceScreen (scoped workspace)', () => {
         paneStub.current = {
             ...basePane(),
             scopeState: { details: createEmptyPaneDetailsState() },
-        } as AppPaneScopeApi;
+        } as unknown as AppPaneScopeApi;
 
         const screen = await renderScreen(
             <BrowserMobileSurfaceScreen sessionId="session_1" scopeId="session:session_1:mobile-browser" />,

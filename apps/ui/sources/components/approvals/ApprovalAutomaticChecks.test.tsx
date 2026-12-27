@@ -200,7 +200,7 @@ describe('Action before checks on the approval card', () => {
         results: [{ ...ref, runId, outcome: 'failed', reason: 'content_unavailable' }] })}
       actionTitle="Deploy" serverId={null} accountLifetime={null}
       onOpenRoute={() => undefined} testID="private-check" />);
-    expect(screen.findByTestId('private-check:reason').props.children).toBe('workflows.contentUnavailable');
+    expect(screen.findByTestId('private-check:reason')?.props.children).toBe('workflows.contentUnavailable');
     expect(screen.getTextContent()).not.toContain('workflows.triggers.checks.aCheckLead');
     expect(screen.getTextContent()).toContain('workflows.triggers.checks.openRun');
   });
