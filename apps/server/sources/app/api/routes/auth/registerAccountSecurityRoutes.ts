@@ -36,6 +36,7 @@ import {
     AccountSessionOwnerMetadataFenceAccountNotFoundError,
 } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { isTrulyKeylessPlainAccountRow } from "@/app/encryption/accountEncryptionMode";
+import type { z } from "zod/mini";
 import type { Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
@@ -359,6 +360,8 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 email: normalized.normalizedEmail,
                 credential: body.targetCredential,
             });
+            const keyProof = body.kind === "e2ee" ? body.proof
+                : "challengeId" in body.reauthentication ? body.reauthentication : null;
             if (body.kind === "plain" && !("challengeId" in body.reauthentication)) {
                 const proof = await consumeAccountPasswordEnrollmentExternalAuthProofInTx(tx, {
                     accountId: request.userId,
@@ -367,9 +370,9 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 });
                 if (!proof.ok || proof.provider === "email_password") return "reauthentication" as const;
             } else {
-                const accepted = await consumePasswordMutationKeyChallengeInTx(tx, {
+                const accepted = keyProof && await consumePasswordMutationKeyChallengeInTx(tx, {
                     mutation: passwordMutation,
-                    proof: body.kind === "e2ee" ? body.proof : body.reauthentication,
+                    proof: keyProof,
                     env: requestHomeEnv,
                 });
                 if (!accepted) return "reauthentication" as const;
