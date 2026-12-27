@@ -44,7 +44,8 @@ export const PluginSurfacePageHeaderContext = React.createContext<PluginSurfaceP
 
 /** Machine-owner recovery presented outside the surface's inert snapshot. */
 export const PluginSurfaceMachineRecoveryContext = React.createContext<Readonly<{
-    retry?: SurfaceStateAction;
+    /** Retry, or the Machines page while every Machine is off. */
+    primary?: SurfaceStateAction;
     chooseMachine?: SurfaceStateAction;
     /** The presence owner's words naming the one Machine that cannot answer ("MacBook Pro is offline"). */
     machineSentence?: string;

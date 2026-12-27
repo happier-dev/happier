@@ -60,6 +60,7 @@ it('takes an approved Slack app back to the page that asked for it', async () =>
     provider: 'slack',
     returnTo: '/channels?machineId=computer',
     serverId: 'home-a',
+    accountId: 'account-a',
     serverUrl: 'https://home-a.test',
   });
   await renderReturn({ provider: 'slack', flow: 'connect', channelAppInstallation: 'pending-approval' });
@@ -69,6 +70,7 @@ it('takes an approved Slack app back to the page that asked for it', async () =>
   expect(readHomeChannelAppReturn()).toEqual({
     pluginId: 'happier.channel.slack',
     installation: 'pending-approval',
+    requestedBy: { serverId: 'home-a', accountId: 'account-a' },
   });
   expect(await TokenStorage.getPendingExternalConnect()).toBeNull();
 });
@@ -89,6 +91,7 @@ it('takes an approved Discord place back to the page that asked for it', async (
     provider: 'discord',
     returnTo: '/channels?machineId=computer',
     serverId: 'home-a',
+    accountId: 'account-a',
     serverUrl: 'https://home-a.test',
   });
   await renderReturn({ provider: 'discord', flow: 'connect', channelAppInstallation: '{"approved":true}' });
@@ -98,6 +101,7 @@ it('takes an approved Discord place back to the page that asked for it', async (
   expect(readHomeChannelAppReturn()).toEqual({
     pluginId: 'happier.channel.discord',
     installation: '{"approved":true}',
+    requestedBy: { serverId: 'home-a', accountId: 'account-a' },
   });
 });
 

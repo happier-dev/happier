@@ -701,7 +701,7 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const { status, loading, loadingMore, error, refresh, loadMore, acknowledgeDelivery, acknowledgeEndpoint } =
         useWebhookAdministrationStatus(client, scope, webhooksAvailable);
-    const githubReturn = useGithubHomeAppReturn(client.executeAction, webhooksAvailable && binding !== null);
+    const githubReturn = useGithubHomeAppReturn(client.executeAction, webhooksAvailable && binding !== null, scope);
     const [retainedItemKeys, setRetainedItemKeys] = React.useState<readonly string[]>([]);
     const onRetentionChange = React.useCallback((key: string, retained: boolean) => {
         setRetainedItemKeys(current => current.includes(key) === retained ? current

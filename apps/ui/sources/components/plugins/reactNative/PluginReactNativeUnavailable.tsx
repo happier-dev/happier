@@ -87,7 +87,7 @@ export function PluginReactNativeUnavailable(props: PluginReactNativeUnavailable
             {...(claimedSentence !== null ? { size: inWidget ? undefined : 'line' as const }
                 : { reason: offline ? offlineNotice.reason : card.reason })}
             action={claimedSentence !== null && hostNotice?.action !== undefined ? hostNotice.action ?? undefined
-                : action ?? (offline ? machineRecovery?.retry : undefined)}
+                : action ?? (offline ? machineRecovery?.primary : undefined)}
             secondaryAction={claimedSentence === null && offline ? machineRecovery?.chooseMachine : undefined}
             accessibilitySemantics={card.accessibilitySemantics}
             animationEnabled={props.animationEnabled}

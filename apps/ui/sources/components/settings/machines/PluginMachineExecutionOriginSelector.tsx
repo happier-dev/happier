@@ -341,6 +341,8 @@ export function resolvePluginMachineExecutionOriginPresentation(
         detail: selection.state.kind === 'unavailable'
             ? selection.state.reasons.map(originReasonDetail).join(' · ')
             : t('settingsPlugins.targetSelection.selectionRequired'),
+        ...(selection.state.kind === 'unavailable' && selection.state.reasons.length > 0
+            && selection.state.reasons.every(reason => reason === 'offline') ? { presence: 'offline' as const } : {}),
         selected: false,
         unavailable: false,
         needsPerson: true,

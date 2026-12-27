@@ -37,9 +37,9 @@ export async function postToHome(lifetime: ServerAccountScopeLifetime, path: str
 export async function openHomeAppApproval(
     lifetime: ServerAccountScopeLifetime, provider: string, authorizeUrl: string, returnTo: string,
 ): Promise<void> {
-    const { serverId } = lifetime.scope;
+    const { serverId, accountId } = lifetime.scope;
     await TokenStorage.setPendingExternalConnect({
-        provider, serverId, serverUrl: getServerProfileById(serverId)?.serverUrl, returnTo,
+        provider, serverId, accountId, serverUrl: getServerProfileById(serverId)?.serverUrl, returnTo,
     });
     if (!await openExternalUrl(authorizeUrl)) throw homeAppRefusal(null);
 }

@@ -568,14 +568,18 @@ it('draws the section row as value and chevron, and as an inert reason when no M
 });
 
 it('names the unavailable Run-on state on the chip while the body keeps the failure sentence', async () => {
-    // Auto's only Machine went offline: the chip says what it can do now, as the rail chip does,
-    // and leaves the reason and its recovery to the body.
+    // Auto's only Machine went offline: the chip says so, as for a chosen one, and leaves the way on to the body.
     const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
     const fixture = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
     const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />);
     const filter = screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
     expect(filter?.label).toBeTruthy();
-    expect(filter?.valueLabel).toBe('settingsPlugins.surfaces.runOnAutoUnavailable');
+    expect(filter?.valueLabel).toBe('settingsPlugins.surfaces.runOnMachineOffline');
+    // Another cause is still Auto's: no Machine is off.
+    const refused = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline', 'activation_refused'] } });
+    await screen.update(<PluginMachineExecutionOriginSelectorView selection={refused.value} presentation="chip" testIDPrefix="run-on" />);
+    expect(screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter?.valueLabel)
+        .toBe('settingsPlugins.surfaces.runOnAutoUnavailable');
     await screen.unmount();
 });
 

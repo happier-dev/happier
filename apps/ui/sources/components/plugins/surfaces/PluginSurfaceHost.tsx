@@ -25,7 +25,7 @@ import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientDragSourceRegistration, resolvePluginUiClientDropTargetRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
-import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { buildPluginDetailRoute, buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
@@ -58,7 +58,8 @@ import type { PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1 } from '@
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePicker, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
-import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
+import { MACHINES_ADD_ROUTE, MACHINES_COLLECTION_ROOT } from '@/components/settings/machines/collection/machineCollectionModel';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useMissingMachineRecovery } from '@/components/machines/add/useMissingMachineRecovery';
 import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
@@ -2388,21 +2389,26 @@ function PluginSurfaceHostMount(props: Readonly<(
     const accountLifetime: ActiveServerAccountScopeLifetime | null = addressed ? addressed.accountLifetime : serverId
         ? routedAccountBindings.values().next().value ?? null
         : activeAccountLifetime;
-    // Machines that are all off come back by themselves: Retry, never another Machine to add.
+    // Machines that are all off come back by themselves and Retry starts none: their page starts a stopped one, or adds one.
     const everyMachineOff = homeMachineAvailability.kind === 'unreachable';
+    const openMachines = React.useMemo(() => ({
+        label: t('connectedServicesSettings.emptyAction'),
+        onPress: () => { runGuardedNavigation(() => router.push(MACHINES_COLLECTION_ROOT)); },
+    }), [router]);
     const missingMachine = useMissingMachineRecovery({
         serverId: accountLifetime?.scope.serverId ?? null,
         missing: needsMachineExecution && homeMachineAvailability.kind === 'empty',
     });
     const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
         && (pluginExecution.unverified || selectionOffline) ? {
-        retry: { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
+        primary: everyMachineOff ? openMachines
+            : { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
         // With every computer off, or no other one, there is nothing to choose.
         ...(openMachinePicker && !everyMachineOff ? { chooseMachine: {
             label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
         } } : {}),
         ...(selectionOffline && homeMachineOutage ? { machineSentence: homeMachineOutage.title ?? homeMachineOutage.sentence } : {}),
-    } : null, [ephemeralMachineChoice, everyMachineOff, homeMachineOutage, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
+    } : null, [ephemeralMachineChoice, everyMachineOff, homeMachineOutage, needsMachineExecution, openMachinePicker, openMachines, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
     const daemonInteraction = usePluginSurfaceDaemonInteraction({
         machineId,
         serverId,
@@ -3515,11 +3521,13 @@ function PluginSurfaceHostMount(props: Readonly<(
         const notice = describeUnreachableMachine?.();
         if (!notice) return undefined;
         if (notice.addMachine) return { description: missingMachine.sentence ?? notice.sentence, action: missingMachine.action };
-        const action = !everyMachineOff && openMachinePicker && sourceCause === 'required'
+        const action = everyMachineOff ? openMachines : openMachinePicker && sourceCause === 'required'
             ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openMachinePicker }
-            : machineRecovery?.retry;
+                : notice.managePluginId ? { label: t('settingsPlugins.managePlugin'),
+                    onPress: () => { runGuardedNavigation(() => router.push(buildPluginDetailRoute('settings', notice.managePluginId!) as never)); } }
+                    : machineRecovery?.primary;
         return { description: notice.sentence, action };
-    }, [describeUnreachableMachine, everyMachineOff, machineRecovery, missingMachine, openMachinePicker, sourceCause]);
+    }, [describeUnreachableMachine, everyMachineOff, machineRecovery, missingMachine, openMachinePicker, openMachines, router, sourceCause]);
     const prepareMountedRenderScope = React.useCallback((): HostedMountedRenderScope | undefined => {
         if (!machineId || !accountLifetime?.isCurrent()) return;
         // The incumbent reverse RPC socket belongs to the applied Home. A

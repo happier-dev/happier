@@ -183,6 +183,46 @@ it.each([SLACK, DISCORD])('does not consume the %s Home approval on return witho
     expect(machineRpc).not.toHaveBeenCalled();
 });
 
+it.each([SLACK, DISCORD])('leaves a returned %s approval to the Account that asked for it', async pluginId => {
+    answerFeatures([SLACK, DISCORD]);
+    const provider = pluginId === SLACK ? 'slack' : 'discord';
+    home.answer(serverId, `/v1/plugins/webhooks/${provider}/install`, { body: { authorizeUrl: `https://${provider}.test/authorize` } });
+    home.answer(serverId, '/v1/plugins/webhooks/slack/complete', { status: 403, body: { error: 'always_on_required' } });
+    const row = `channels-provider-setup-${pluginId}-slack-provider-home`;
+    const asking = await mountPage(pluginId);
+    await waitForHomeGovernance(() => expect(asking.screen.findByTestId(row)).not.toBeNull());
+    await asking.screen.pressByTestIdAsync(row);
+    if (pluginId === DISCORD) {
+        await asking.screen.pressByTestIdAsync('channels-home-app-place-direct');
+        await asking.screen.pressByTestIdAsync('channels-home-app-place-continue');
+    }
+    await waitForHomeGovernance(() => expect(openExternalUrl).toHaveBeenCalled());
+    const pending = await TokenStorage.getPendingExternalConnect();
+    expect(pending).toMatchObject({ provider, serverId: expect.any(String), accountId: 'owner' });
+    await asking.screen.unmount();
+
+    // Another Account of the same Home is open in this App when the browser comes back.
+    await home.switchAccount(serverId, 'other', { currentAccount: true });
+    answerFeatures([SLACK, DISCORD]);
+    const returned = { pluginId, requestedBy: { serverId: pending!.serverId!, accountId: pending!.accountId! }, installation: pluginId === SLACK ? 'pending-approval' : JSON.stringify({
+        applicationId: '100', scope: { kind: 'guildChannel', guildId: '200', channelId: '300', guildJoinedAtMs: 1 }, installationAuthorizationRef: APPROVAL }) };
+    recordHomeChannelAppReturn(returned);
+    const other = await mountPage(pluginId);
+    await waitForHomeGovernance(() => expect(other.screen.findByTestId(row)).not.toBeNull());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(readHomeChannelAppReturn()).toEqual(returned);
+    expect(home.requestsFor('/v1/plugins/webhooks/slack/complete')).toEqual([]);
+    expect(other.selections).toEqual([]);
+    await other.screen.unmount();
+
+    await home.switchAccount(serverId, 'owner', { currentAccount: true });
+    answerFeatures([SLACK, DISCORD]);
+    const back = await mountPage(pluginId);
+    await waitForHomeGovernance(() => expect(readHomeChannelAppReturn()).toBeNull());
+    if (pluginId === SLACK) await waitForHomeGovernance(() => expect(home.requestsFor('/v1/plugins/webhooks/slack/complete')).toHaveLength(1));
+    else await waitForHomeGovernance(() => expect(back.selections).toHaveLength(1));
+});
+
 describe('connecting Slack with the app this Home runs', () => {
     it('opens the approval, and back on the page creates the connection with that approval and its own account', async () => {
         answerFeatures([SLACK]);
@@ -190,6 +230,7 @@ describe('connecting Slack with the app this Home runs', () => {
         const { screen, selections, creations } = await mountPage();
         await waitForHomeGovernance(() => expect(screen.findByTestId(HOME_ROW)).not.toBeNull());
         expect(screen.findByTestId(OWN_ROW)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('wake a sleeping cloud computer');
         await screen.pressByTestIdAsync(HOME_ROW);
         await waitForHomeGovernance(() => expect(openExternalUrl).toHaveBeenCalledWith('https://slack.test/oauth/v2/authorize?state=s'));
         await waitForHomeGovernance(() => expect(screen.findByTestId('channels-home-app-approving')).not.toBeNull());
@@ -283,6 +324,7 @@ describe('connecting Discord with the bot this Home runs', () => {
         home.answer(serverId, '/v1/plugins/webhooks/discord/install', { body: { authorizeUrl: 'https://discord.test/oauth2/authorize?state=s' } });
         const { screen, selections, creations } = await mountPage(DISCORD);
         await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('wake a sleeping cloud computer');
         await screen.pressByTestIdAsync(row);
         await waitForHomeGovernance(() => expect(screen.findByTestId('channels-home-app-place-link')).not.toBeNull());
         expect(screen.getTextContent()).toContain('pass through this Home in readable form');

@@ -1299,7 +1299,8 @@ function OAuthProviderReturnBody() {
             if (channelAppReturn) {
                 // The page that connects channels finishes it, as the Account that asked for it.
                 await TokenStorage.clearPendingExternalConnect();
-                recordHomeChannelAppReturn(channelAppReturn);
+                recordHomeChannelAppReturn(boundConnect?.serverId && boundConnect.accountId ? { ...channelAppReturn,
+                    requestedBy: { serverId: boundConnect.serverId, accountId: boundConnect.accountId } } : channelAppReturn);
                 safeReplace(boundConnect ? connectReturnTo : homeChannelAppReturnHref(channelAppReturn.pluginId));
                 return;
             }

@@ -55,7 +55,7 @@ export function PluginSurfaceInteractionBoundary(
     // whenever the boundary would draw that line: offline, or its Machine unreachable while the surface is still enabled.
     // A source still connecting is resolving: the surface waits inert and says nothing is offline.
     const resolving = offlineNotice.kind === 'loading';
-    const claimedAction = machineRecovery?.retry;
+    const claimedAction = machineRecovery?.primary;
     const offlineClaim = useClaimableOfflineNotice({
         offline: (!props.enabled || Boolean(machineRecovery)) && !offlineNotice.nothingLoaded && !companion && !resolving,
         ...(claimedAction ? { action: claimedAction } : {}),
@@ -120,7 +120,7 @@ export function PluginSurfaceInteractionBoundary(
                     kind="unavailable" size="line"
                     title={offlineNotice.title}
                     reason={offlineNotice.reason}
-                    action={machineRecovery.retry}
+                    action={machineRecovery.primary}
                     secondaryAction={machineRecovery.chooseMachine}
                 />
             ) : null}
@@ -163,7 +163,7 @@ export function PluginSurfaceInteractionBoundary(
                     replacesContent
                     title={offlineNotice.title}
                     reason={offlineNotice.reason}
-                    action={offlineNotice.kind === 'unavailable' ? machineRecovery?.retry : undefined}
+                    action={offlineNotice.kind === 'unavailable' ? machineRecovery?.primary : undefined}
                     secondaryAction={offlineNotice.kind === 'unavailable' ? machineRecovery?.chooseMachine : undefined}
                 />
             ) : !props.enabled && !resolving && !machineRecovery && !offlineClaim.claimed ? (

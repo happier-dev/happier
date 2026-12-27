@@ -12910,8 +12910,8 @@ function useProviderSetupChoicePresentation(t: Translate) {
       title: choice.app === 'own' ? t('plugins.channels.surface.ownAppTitle', '{provider}, your own app', { provider }) : provider,
       description: choice.app === 'home'
         ? choice.forPlace
-          ? t('plugins.channels.surface.homeAppPlaceDescription', 'Use this Home’s bot in one channel or in direct messages. No bot to create.')
-          : t('plugins.channels.surface.homeAppDescription', 'Approve this Home’s app in your workspace. Nothing to copy.')
+          ? t('plugins.channels.surface.homeAppPlaceDescription', 'Use this Home’s bot in one channel or in direct messages. It can wake a sleeping cloud computer; your own app can’t.')
+          : t('plugins.channels.surface.homeAppDescription', 'Approve this Home’s app in your workspace. It can wake a sleeping cloud computer; your own app can’t.')
         : resolveDescription(pluginId),
       testIdSuffix: `${pluginId}-${contributionId}${choice.app === 'home' ? '-home' : ''}`,
     };

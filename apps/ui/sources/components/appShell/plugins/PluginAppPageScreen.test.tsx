@@ -1200,7 +1200,7 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.update(render(offlineModel));
         const surface = reactNativeSurfaceProps.at(-1) as { surfaceId: string };
         await vi.waitFor(() => expect(screen.findByTestId(`plugin-surface-machine-unavailable:${surface.surfaceId}`)).toBeTruthy());
-        // The only computer is the one that is off: Retry stands alone until there is another to choose.
+        // The only computer is the one that is off: there is no other to choose until one is on.
         expect(screen.getTextContent()).not.toContain('settingsPlugins.targetSelection.chooseAnother');
         await showMachines([offline, { ...machine, id: 'machine-2' }]);
         expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.chooseAnother');
@@ -1209,19 +1209,19 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.unmount();
     }, pagePopoverWebGlobals()));
 
-    it('offers Retry, never another Machine, on a page with nothing cached while every Machine of the Home is off', async () => {
+    it('leads to the Machines page, where one starts or is added, while every Machine of the Home is off', async () => {
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [
             { ...storage.getState().machines['machine-1']!, active: false, activeAt: 1 },
         ]);
         const screen = await renderPage({ machineId: null, serverId: null });
         await vi.waitFor(() => expect(screen.findByTestId('plugin-react-native-surface-proxy')?.props.offeredAction)
-            .toBe('common.retry'));
+            .toBe('connectedServicesSettings.emptyAction'));
         // A page whose own Resource failed for the same reason asks here instead (live 2026-12-24: Channels named the computer, no way on).
         const mounted = reactNativeSurfaceProps.at(-1) as {
             privateHostBindings?: { presentationHost?: Pick<PluginUiPresentationHost, 'readMachineResourceRecovery'> };
         };
-        expect(mounted.privateHostBindings?.presentationHost?.readMachineResourceRecovery?.()?.action?.label).toBe('common.retry');
+        expect(mounted.privateHostBindings?.presentationHost?.readMachineResourceRecovery?.()?.action?.label).toBe('connectedServicesSettings.emptyAction');
         await screen.unmount();
     });
 

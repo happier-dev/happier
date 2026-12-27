@@ -13,6 +13,7 @@ import { createPluginProjectContextFixture } from '@/dev/testkit/fixtures/plugin
 import { derivePluginReactNativeBundleCacheKey } from '@/components/plugins/reactNative/bundleCache';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPluginArtifactTransferBoundary, pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
+import { PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY } from '@/components/plugins/pluginUiPrivateCarrierKeys';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -2386,13 +2387,25 @@ function createHostedWebFixturePackage(input: Readonly<{
 
 // App declarations are physical package facts, acquired once by Availability
 // before Home restoration. Install this stable package before the first scope.
+const bundledChannelsManifest = PluginPortableReleaseManifestV1Schema.parse(
+    (await import('../../../../../../packages/plugins/channels/src/manifest')).PLUGIN_MANIFEST);
+const bundledChannelsFile = { relativePath: 'react-native/channels-app-native/entry.cjs.bundle', bytes: new TextEncoder().encode('module.exports = {};') };
+const bundledChannelsGraph = { artifactId: 'channels-app-native', tier: 'reactNative' as const, entry: bundledChannelsFile.relativePath,
+    files: [{ relativePath: bundledChannelsFile.relativePath, digest: computePluginUiArtifactSha256DigestV1(bundledChannelsFile.bytes),
+        byteSize: bundledChannelsFile.bytes.byteLength }],
+    digest: computePluginUiArtifactFileSetSha256DigestV1([bundledChannelsFile]), builtWith: { bundler: 'esbuild' as const, version: '0.27.2' },
+    executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' };
 const bundledHostedWebFixture = createHostedWebFixturePackage({ pluginId: 'happier.hosted-fixture',
     bundleMarker: 'verified-release-less-bundled-hosted-fixture' });
 afterAll(installBundledPluginUiDeclarationsForTests([{ pluginId: bundledHostedWebFixture.pluginId,
     pluginVersion: bundledHostedWebFixture.version, packageName: '@happier-dev/plugins-hosted-fixture',
     displayName: 'Hosted fixture',
     normalizedManifest: bundledHostedWebFixture.releaseManifest, artifactGraphs: [bundledHostedWebFixture.graph],
-    entriesById: projectPluginPortableUiDeclarationsV1(bundledHostedWebFixture.releaseManifest, [bundledHostedWebFixture.graph]) }]));
+    entriesById: projectPluginPortableUiDeclarationsV1(bundledHostedWebFixture.releaseManifest, [bundledHostedWebFixture.graph]) },
+{ pluginId: bundledChannelsManifest.id, pluginVersion: bundledChannelsManifest.version, packageName: '@happier-dev/plugins-channels',
+    displayName: 'Channels', normalizedManifest: bundledChannelsManifest, artifactGraphs: [bundledChannelsGraph],
+    declaredExecution: { daemonActions: true, contributionPoints: true },
+    entriesById: projectPluginPortableUiDeclarationsV1(bundledChannelsManifest, [bundledChannelsGraph]) }]));
 
 async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     accountId?: 'account-a' | 'account-b';
@@ -4628,6 +4641,92 @@ describe('PluginSurfacePlacementHost', () => {
                     createConfiguration: { serverId: lifetime.scope.serverId, accountId: 'account-a', preset: null } });
             }
             expect(retry).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([['appPage', 'none'], ['appPage', 'beingMade'], ['appPage', 'off'], ['appPage', 'withoutPlugin'],
+        ['settingsPage', 'none'], ['settingsPage', 'beingMade'], ['settingsPage', 'off'], ['settingsPage', 'withoutPlugin']] as const)(
+        'gives the Channels %s its cause and one way on while no computer can answer (%s)', async (container, computers) => {
+        const { renderSurface } = await import('../../../../../../packages/plugins/channels/src/ui/renderSurface');
+        const { PluginSettingsPageHost, PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { router } = await import('expo-router');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const pluginId = 'happier.channels';
+        const push = vi.spyOn(router, 'push');
+        onTestFinished(() => push.mockRestore());
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('machine-add');
+        onTestFinished(() => show.mockRestore());
+        const cloudMachine = { id: 'cloud-1', homeId: 'srv_server_a', custodianAccountId: 'account-a',
+            launch: { provider: { pluginId: 'acme.cloud', localId: 'cloud' }, schemaVersion: 1, name: 'Always box', choices: {} },
+            allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } satisfies ManagedMachineV1;
+        const active = computers === 'withoutPlugin';
+        const machine = createMachineFixture({ id: 'studio-machine', active, activeAt: Date.now(), presenceProtocolVersion: 1,
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Studio machine' } });
+        const machines = computers === 'off' || active ? [machine] : [];
+        reactNativeSurfaceRuntime.enabled = true;
+        // The Account's saved connections are the Home's database: this person has none.
+        const dataClient = completePresentationPluginUiDataClient({
+            collection: () => ({ query: async () => ({ rows: [], changeCursor: 1 }) }) as never,
+            openCollectionQuery: async () => { throw new Error('No server-readable query on this page.'); },
+        });
+        const WithAccountData = ({ element, ...host }: Readonly<{ element: React.ReactElement }>) =>
+            React.cloneElement(element as React.ReactElement<Record<string, unknown>>, { ...host, dataClient });
+        // The host hands its own bindings only to an element that carries this mark.
+        Object.assign(WithAccountData, { [PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY]: true });
+        reactNativeSurfaceRuntime.module = {
+            renderSurface: (context: RenderContext) => <WithAccountData element={renderSurface(context) as React.ReactElement} />,
+        };
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' },
+            path => path === '/v1/machines' ? Response.json(machines.map(machine => ({
+                ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }), active, activeAt: machine.activeAt, presenceProtocolVersion: 1,
+                metadata: encodePlainMachineStoredContent(machine.metadata!) })))
+                : path === '/v1/machines/managed/actions/list' ? Response.json({ machines: computers === 'beingMade' ? [cloudMachine] : [] }) : undefined);
+        const lifetime = pluginSurfaceAccountLifetime.value!;
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await act(async () => publishMachineInventoryForTest(lifetime.scope, machines));
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [], inventoryComplete: true,
+        } });
+        // Without a computer the page exists through the Account's own bundled declaration.
+        const accountProjection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const placement = accountProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:conversations`];
+        const page = accountProjection?.settingsPagesById[`settingsPage:${pluginId}:connections`];
+        if (!accountProjection || !placement || !page) throw new Error('Expected the bundled Channels declaration');
+        const projection = accountProjection;
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId: lifetime.scope.serverId, platform: 'web', accountLifetime: lifetime,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        }}>
+            {container === 'settingsPage'
+                ? <PluginSettingsPageHost page={page} pluginUiProjection={projection} platform="web"
+                    reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />
+                : <PluginSurfacePlacementHost placement={placement} pluginUiProjection={projection} platform="web"
+                    reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />}
+        </AppShellPluginUiProjectionValueProvider>);
+        const label = { none: 'settings.addMachine', beingMade: 'runs.openMachine', off: 'connectedServicesSettings.emptyAction',
+            withoutPlugin: 'settingsPlugins.managePlugin' }[computers];
+        const sentence = { none: 'settingsPlugins.targetSelection.noMachine', beingMade: 'addFlows.cloudMachineBeingSetUp',
+            off: 'widgetGlances.appUnlistedOffline', withoutPlugin: t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin: 'Channels' }) }[computers];
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain(sentence));
+            expect(screen.getTextContent()).toContain(label);
+            const action = screen.root.findAll(node => typeof node.props.onPress === 'function' && screen.getTextContent(node).trim() === label).at(-1);
+            expect(action).toBeDefined();
+            await act(async () => { action!.props.onPress(); });
+            if (computers === 'none') {
+                expect(push).not.toHaveBeenCalled();
+                expect(show.mock.calls.at(-1)![0].props).toMatchObject({ purpose: 'machine', serverId: lifetime.scope.serverId });
+            } else {
+                expect(push).toHaveBeenCalledWith(computers === 'beingMade'
+                    ? `/settings/machines/managed/cloud-1?serverId=${encodeURIComponent(lifetime.scope.serverId)}`
+                    // The list there starts a stopped computer and adds another.
+                    : computers === 'off' ? '/settings/machines'
+                        : { pathname: '/(app)/settings/plugins/[pluginId]', params: { pluginId } });
+                expect(show).not.toHaveBeenCalled();
+            }
         } finally { await screen.unmount(); }
     });
 

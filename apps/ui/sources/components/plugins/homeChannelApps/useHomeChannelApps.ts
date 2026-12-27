@@ -19,6 +19,7 @@ import { t } from '@/text';
 
 import { homeAppRefusal, openHomeAppApproval, postToHome, readHomeAppRefusalCode } from './homeAppApproval';
 import {
+    isHomeChannelAppReturnFor,
     readHomeChannelAppReturn,
     recordHomeChannelAppReturn,
     subscribeHomeChannelAppReturn,
@@ -94,7 +95,8 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
 
     React.useEffect(() => {
         const pluginId = returned?.pluginId;
-        if (!returned || (pluginId !== SLACK && pluginId !== DISCORD) || !lifetime?.isCurrent() || !machineId) return;
+        if (!returned || (pluginId !== SLACK && pluginId !== DISCORD) || !lifetime?.isCurrent() || !machineId
+            || !isHomeChannelAppReturnFor(returned, lifetime.scope)) return;
         recordHomeChannelAppReturn(null);
         run(pluginId, async (show) => {
             if ('error' in returned) throw homeAppRefusal(returned.error);

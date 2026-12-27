@@ -130,7 +130,7 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         }
         const retry = { label: t('common.retry'), onPress: vi.fn() };
         const mount = (enabled: boolean, failure: boolean) => (
-            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: retry }}>
                 <PluginSurfaceInteractionBoundary surfaceId="widget" snapshotTitle="New for you" enabled={enabled}>
                     <Claimant failure={failure} />
                 </PluginSurfaceInteractionBoundary>
@@ -156,7 +156,7 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         const { PluginSurfaceMachineRecoveryContext, PluginSurfaceSourceCauseContext } = await import('./pluginSurfaceInteractionAvailability');
         const screen = await renderScreen(
             <PluginSurfaceSourceCauseContext.Provider value={cause}>
-                <PluginSurfaceMachineRecoveryContext.Provider value={{ machineSentence: 'MacBook Pro is offline', retry: { label: t('common.retry'), onPress: vi.fn() } }}>
+                <PluginSurfaceMachineRecoveryContext.Provider value={{ machineSentence: 'MacBook Pro is offline', primary: { label: t('common.retry'), onPress: vi.fn() } }}>
                     <PluginSurfaceInteractionBoundary surfaceId="pane" snapshotTitle="PRs & Issues" enabled hasContent>
                         <span>rows</span>
                     </PluginSurfaceInteractionBoundary>
@@ -176,7 +176,7 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         const { PluginSurfaceMachineRecoveryContext } = await import('./pluginSurfaceInteractionAvailability');
         const retry = { label: t('common.retry'), onPress: vi.fn() };
         const screen = await renderScreen(
-            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: retry }}>
                 <PluginSurfaceInteractionBoundary surfaceId="usable" snapshotTitle="PRs & Issues" enabled hasContent>
                     <span>rows</span>
                 </PluginSurfaceInteractionBoundary>
@@ -187,7 +187,7 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.offline.reasonUsable'));
         expect(screen.getTextContent()).not.toContain(t('pluginSurfaces.state.offline.reason'));
         await screen.update(
-            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: retry }}>
                 <PluginSurfaceInteractionBoundary surfaceId="usable" snapshotTitle="PRs & Issues" enabled={false} hasContent>
                     <span>rows</span>
                 </PluginSurfaceInteractionBoundary>

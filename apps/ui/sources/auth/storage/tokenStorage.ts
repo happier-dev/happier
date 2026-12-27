@@ -1367,6 +1367,8 @@ export interface PendingExternalConnect {
     presentation?: AuthEntryProviderPresentationV1;
     returnTo: string;
     serverId?: string;
+    /** The Account that asked, when only it may finish the return. */
+    accountId?: string;
     serverUrl?: string;
 }
 
@@ -1921,6 +1923,7 @@ function isPendingExternalConnectRecord(value: unknown): value is PendingExterna
     if (!isNonEmptyString(maybe.provider) || !isNonEmptyString(maybe.returnTo)) return false;
     if (!isOptionalPendingProviderPresentation(maybe.presentation)) return false;
     if (maybe.serverId !== undefined && !isNonEmptyString(maybe.serverId)) return false;
+    if (maybe.accountId !== undefined && !isNonEmptyString(maybe.accountId)) return false;
     if (maybe.serverUrl !== undefined && !isNonEmptyString(maybe.serverUrl)) return false;
     return true;
 }
