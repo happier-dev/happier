@@ -6,7 +6,6 @@ import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { db } from "@/storage/db";
 import type { AutomationV3WorkerAssignmentsResponse, AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
@@ -21,7 +20,7 @@ import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionReci
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
-import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
+import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markRunPickupChangedTx } from "./automationChangePublisher";
 import { lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
@@ -1447,21 +1446,12 @@ export async function claimAutomationRun(params: {
             } satisfies AutomationClaimRun;
             const projectedRun = await projectClaimedRunWithTriggerCurrentness(tx, run, preclaimCurrentness);
 
-            let cursor: AccountChangePublication;
-            if (run.originKind === "direct") {
-                cursor = await markAccountChanged(tx, {
-                    accountId: params.accountId,
-                    kind: "account",
-                    entityId: `workflow-run:${run.id}`,
-                });
-            } else {
-                assertAutomationClaimRun(run);
-                cursor = await markAutomationRunSummaryChangedTx(tx, {
-                    accountId: params.accountId,
-                    automationId: run.automationId,
-                    runId: run.id,
-                });
-            }
+            if (run.originKind !== "direct") assertAutomationClaimRun(run);
+            const cursor = await markRunPickupChangedTx(tx, {
+                accountId: params.accountId,
+                automationId: run.originKind === "direct" ? null : run.automationId,
+                runId: run.id,
+            });
             const accountCurrentness = preclaimCurrentness;
 
             if (candidateState === "pause_requested") {

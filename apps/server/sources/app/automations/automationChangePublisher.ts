@@ -76,6 +76,17 @@ export function markAutomationRunSummaryChangedTx(tx: Tx, params: Readonly<{
     });
 }
 
+/** A queued or picked-up Run has the same page invalidation key. */
+export function markRunPickupChangedTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    automationId: string | null;
+    runId: string;
+}>): Promise<AccountChangePublication> {
+    return params.automationId === null
+        ? markAccountChanged(tx, { accountId: params.accountId, kind: 'account', entityId: `workflow-run:${params.runId}` })
+        : markAutomationRunSummaryChangedTx(tx, { ...params, automationId: params.automationId });
+}
+
 export async function markAutomationRunSummariesChangedBatchTx(
     tx: Tx,
     runs: readonly Readonly<{ accountId: string; automationId: string; runId: string }>[],

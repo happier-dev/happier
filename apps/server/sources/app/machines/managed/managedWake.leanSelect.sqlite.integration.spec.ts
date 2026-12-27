@@ -7,6 +7,8 @@ import {
     encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
 
+import { buildAutomationRunSummaryChangeEntityIdV1 } from '@happier-dev/protocol/changes';
+
 import { projectAdmittedAutomationPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -234,7 +236,7 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         });
     }
 
-    it('omits unused TOAST/JSON columns on AutomationRun and ManagedMachine during preset Run bind and idempotent replay', async () => {
+    it.each(['automation', 'direct'] as const)('binds a %s Run, invalidates its page and keeps Run bind and replay selects lean', async (originKind) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = await createMachineFixture({ accountId: account.id, host: 'controller' });
         const guest = await createMachineFixture({
@@ -254,10 +256,13 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         const run = await db.automationRun.create({
             data: {
                 accountId: account.id,
-                automationId: automation.id,
+                originKind,
+                automationId: originKind === 'automation' ? automation.id : null,
+                linkedAccountId: account.id,
                 state: 'queued',
-                causeKind: 'manual',
-                causeOccurredAt: now,
+                causeKind: originKind === 'automation' ? 'manual' : null,
+                causeOccurredAt: originKind === 'automation' ? now : null,
+                workflowCustodyState: originKind === 'direct' ? 'pending' : null,
                 scheduledAt: now,
                 dueAt: now,
                 admittedPresetPlacement: projectAdmittedAutomationPresetPlacement({
@@ -304,6 +309,12 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         );
 
         expect(bound.result).toEqual({ bound: true });
+
+        const [kind, entityId] = originKind === 'direct'
+            ? ['account', `workflow-run:${run.id}`] as const
+            : ['automation', buildAutomationRunSummaryChangeEntityIdV1(automation.id, run.id)] as const;
+        expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: { accountId: account.id, kind, entityId } } }))
+            .not.toBeNull();
 
         // Functional parity: the Run and its Assignment are atomically bound.
         const storedRun = await db.automationRun.findUniqueOrThrow({

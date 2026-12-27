@@ -37,7 +37,7 @@ import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions
 import { buildPendingChangedUpdate, eventRouter } from '@/app/events/eventRouter';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
+import { emitAutomationRunUpdatedToMachineOnly, markRunPickupChangedTx } from '@/app/automations/automationChangePublisher';
 import { db } from '@/storage/db';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -703,23 +703,16 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         },
     });
     await setRunWaitForPresetComputerInTx(tx, run);
-    const runCursor = await markAccountChanged(tx, {
+    const cursor = await markRunPickupChangedTx(tx, {
         accountId: run.accountId,
-        kind: 'automation',
-        entityId: run.id,
+        automationId: run.automationId,
+        runId: run.id,
     });
-    const machineCursor = guest.accountId === run.accountId
-        ? runCursor
-        : await markAccountChanged(tx, {
-            accountId: guest.accountId,
-            kind: 'automation',
-            entityId: run.id,
-        });
     afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({
         accountId: guest.accountId,
         machineId: input.enrolledMachineId,
         run,
-        cursor: machineCursor.resolveCursor(),
+        cursor: cursor.resolveCursor(),
     }));
     return { bound: true };
 }
