@@ -14,6 +14,7 @@ import { claudeModelPoolBindings, startClaudeModelPoolDaemon } from '@/agent/run
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials } from '@/persistence';
@@ -99,7 +100,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -117,6 +118,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   let host: ExecutionRunHostBridge | null = null;
   const bootDaemon = () => startClaudeModelPoolDaemon({ directory: engine.cwd, machineId: MACHINE, serverId: SERVER,
     accountIds: [OWNER, GUEST], readRunHost: () => host, useSetupTokens, ...(sessionId ? { sessionId } : {}),
+    afterRecoveryMaterialize,
     beforeMaterialize: async materialize => {
       if (signedGuest?.custody === 'retired') custodyCurrent = false;
       if (signedGuest?.custody !== 'briefly_unavailable' || checkedTransientRefusal) return;
@@ -618,6 +620,47 @@ const recoveries = [
 ] as const;
 const shapes = [['one task', 'bounded'], ['a kept Run', 'long_lived']] as const;
 const cases = recoveries.flatMap(([when, reach]) => shapes.map(([shape, runClass]) => ({ when, reach, shape, runClass })));
+
+it('uses the switched login for the next message after Stop during recovery', () =>
+  withClaudeEngine(engine => {
+    const swapped = Promise.withResolvers<string>();
+    const reply = Promise.withResolvers<void>();
+    return withComputer(engine, async computer => {
+      const { vendor } = engine;
+      const ask = computer.as(OWNER);
+      const runId = await startRun(ask, engine, claudeModelPoolBindings, 'long_lived');
+      let backupActivationId: string;
+      try {
+        await prompted(ask, engine, runId, 1);
+        const { inputTurns } = (await readRun(ask, runId)).run;
+        await vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+        backupActivationId = await swapped.promise;
+        expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+        expect(await ask('execution.run.cancelTurn.v1', {
+          runId, occurrenceId: inputTurns!.occurrenceId, turnId: inputTurns!.current!.turnId,
+        })).toMatchObject({ ok: true });
+      } finally {
+        reply.resolve();
+      }
+      await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+        status: 'running', turnInFlight: false, inputTurns: { last: { state: 'cancelled' } },
+      }), { timeout: 5_000 });
+      expect((await listExecutionRunMarkersForRehydration()).find(marker => marker.runId === runId))
+        .toMatchObject({ executionRunConnectedServicesCleanupReceiptV1: { activationId: backupActivationId } });
+      expect(await ask('execution.run.send', {
+        runId, message: 'Also run the tests', delivery: 'prompt', localInputId: 'next',
+      })).toMatchObject({ ok: true });
+      await prompted(ask, engine, runId, 2);
+      expect(computer.logins).toEqual([
+        computer.daemon.loginDirectory(OWNER, 'primary'),
+        computer.daemon.loginDirectory(OWNER, 'backup'),
+      ]);
+      expect(vendor.prompts[1]).toMatchObject({ text: 'Also run the tests', resumed: vendor.prompts[0]!.conversation });
+    }, undefined, null, true, async activationId => {
+      swapped.resolve(activationId);
+      await reply.promise;
+    });
+  }), 60_000);
 
 it.each(cases)('stops only the current message $when ($shape)', ({ when, reach, runClass }) =>
   withClaudeEngine(engine => withComputer(engine, async computer => {

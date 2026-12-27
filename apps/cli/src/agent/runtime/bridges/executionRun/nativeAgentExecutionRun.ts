@@ -1460,7 +1460,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         nativeContextPromise = null;
     }
 
-    async function resumeNative(nativeIdentity: string, environment: AgentLaunchEnvironment | undefined): Promise<void> {
+    async function resumeNative(nativeIdentity: string, environment: AgentLaunchEnvironment | undefined, recoverySignal?: AbortSignal): Promise<void> {
         lastSequence = -1;
         openRequest = {
             kind: 'resume', runId, cwd: params.options.cwd, profile,
@@ -1468,6 +1468,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             ...(environment ? { launchEnvironment: environment } : {}),
             checkpointId: nativeIdentity,
         };
+        recoverySignal?.throwIfAborted();
         await openNative(openRequest);
     }
 
@@ -1496,7 +1497,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     for (const listener of runtimeEventListeners) listener({ kind: 'recovery-wait-ended', turnId });
                 },
                 retireNative,
-                resumeNative: environment => resumeNative(nativeIdentity, environment),
+                resumeNative: environment => resumeNative(nativeIdentity, environment, recoverySignal),
                 async sendContinuation(input) {
                     recovery = null;
                     admittedInputMeta = {
@@ -1527,9 +1528,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     /** Stop while nothing runs and the work waits to go on: this input ends as stopped, as if its turn had been running. */
-    function cancelRecovery(attempt: AbortController): void {
-        recovery = null;
+    async function cancelRecovery(attempt: AbortController): Promise<void> {
+        if (attempt.signal.aborted) return;
         attempt.abort(new Error('Execution Run recovery cancelled'));
+        await recoverySettled;
+        if (recovery !== attempt) return;
+        recovery = null;
         settleEvent({ kind: 'run-cancelled', runId, sequence: ++lastSequence, emittedAtMs: Date.now() });
     }
 
@@ -2250,7 +2254,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             if (attempt && usesSharedConversation) return async (runtimeId: string, turnId: string, onRequest?: () => boolean) => {
                 assertUsable();
                 if (runtimeId !== runId || recovery !== attempt || admittedInputMeta?.turnId !== turnId) return false;
-                if (onRequest?.() !== false) cancelRecovery(attempt);
+                if (onRequest?.() !== false) void cancelRecovery(attempt);
                 return true;
             };
             const opened = nativeRuntime;
@@ -2265,7 +2269,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             assertUsable();
             if (!provisionPromise || runtimeId !== runId) return;
             if (recovery) {
-                cancelRecovery(recovery);
+                void cancelRecovery(recovery);
                 return;
             }
             const opened = nativeRuntime ?? (nativeRuntimePromise ? await nativeRuntimePromise : null);

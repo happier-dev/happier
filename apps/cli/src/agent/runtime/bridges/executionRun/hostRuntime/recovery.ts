@@ -49,7 +49,6 @@ export async function continueNativeRuntimeAfterFailure(params: Readonly<{
     await params.retireNative();
     signal.throwIfAborted();
     const environment = await result.prepareResume();
-    signal.throwIfAborted();
     await params.resumeNative(environment);
     signal.throwIfAborted();
     result.onResumed?.();
@@ -149,6 +148,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     await session.dispose('runtime_recovery');
                 },
                 async resumeNative(launchEnvironment) {
+                    signal.throwIfAborted();
                     const resumedRequest = {
                         ...request,
                         kind: 'resume' as const,

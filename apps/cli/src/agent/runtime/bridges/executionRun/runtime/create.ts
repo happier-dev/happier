@@ -751,11 +751,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             connectedServicesEnv = next;
                             activeConnectedServicesEnv = next;
                             ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = await composeIsolationEnvironment(next));
-                            input.signal.throwIfAborted();
                             runnerAccount = prepareRunnerLaunch();
                             await opts.onConnectedServicesRegistration?.(next.registration);
                         }
-                        input.signal.throwIfAborted();
                         return { values: isolationEnv, unset: isolationUnsetEnvKeys };
                     },
                 };

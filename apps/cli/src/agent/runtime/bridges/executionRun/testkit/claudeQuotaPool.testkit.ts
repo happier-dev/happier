@@ -134,6 +134,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     useSetupTokens?: boolean;
     readRunHost(): ExecutionRunHostBridge | null;
     beforeMaterialize?(materialize: () => ReturnType<ReturnType<typeof createExecutionRunConnectedServicesBridge>['materialize']>): void | Promise<void>;
+    afterRecoveryMaterialize?(activationId: string): Promise<void>;
 }>) {
     const [ownerAccountId] = input.accountIds;
     const pools = new Map(input.accountIds.map(accountId => [accountId, createClaudeModelPool(join(input.directory, accountId))]));
@@ -223,7 +224,9 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         materializeConnectedServicesForExecutionRun: async materialization => {
             const materialize = () => bridge.materialize(materialization);
             await input.beforeMaterialize?.(materialize);
-            return materialize();
+            const result = await materialize();
+            if (materialization.recovery && result.ok) await input.afterRecoveryMaterialize?.(materialization.activationId);
+            return result;
         },
         recoverConnectedServiceRuntimeFailureForExecutionRun: (request, signal, onWaiting) => {
             recoveryRequestsAtMs.push(Date.now());
