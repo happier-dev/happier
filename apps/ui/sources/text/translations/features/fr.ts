@@ -19909,6 +19909,7 @@ const shareSheetTranslations = { fr: {
                 roleUse: "appliquer le rôle dans ses sessions ; ses changements personnels restent dans ses Réglages",
                 profileUse: 'démarrer des sessions avec',
                 documentUse: 'l’ouvrir et le copier sur tous ses appareils',
+                viewAndComment: 'l’ouvrir et le commenter',
                 promptUse: "insérer le prompt dans ses sessions",
                 boardUse: 'voir le tableau ; chaque carte n’ouvre que ce qu’il peut déjà ouvrir',
                 editForEveryone: 'le modifier pour toutes les personnes concernées',

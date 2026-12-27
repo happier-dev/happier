@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createDocumentShareAdapter } from './documentShareAdapter';
 import { t } from '@/text';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ASSET_PACK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 
@@ -56,6 +56,19 @@ describe('createDocumentShareAdapter', () => {
         expect(levels('prompt_doc.v2').view.label).toBe(workflow.view.label);
         // Every kind keeps the same edit and admin meaning.
         expect(levels('work-board.v1').edit).toEqual(workflow.edit);
+    });
+    it('says that Can view allows comments only where a reader can comment', () => {
+        const view = (kind: string | null, readersComment?: boolean) =>
+            createDocumentShareAdapter({ ...base, kind, ...(readersComment ? { readersComment } : {}) }).levels.view;
+        const comments = t('shareSheet.documents.help.viewAndComment');
+        expect(view(DESIGN_WORK_ARTIFACT_KIND_V1)).toEqual({ label: t('shareSheet.levels.canView'), help: comments });
+        expect(view(null, true).help).toBe(comments);
+        expect(view('markdown', true).help).toBe(comments);
+        // A code file or a page has no passage comments, and a design system has no canvas to comment on.
+        expect(view(null).help).not.toBe(comments);
+        expect(view(DESIGN_SYSTEM_ARTIFACT_KIND_V1).help).toBeUndefined();
+        // A kind with its own sentence keeps it.
+        expect(view('workflow-definition.v1', true).help).toBe(view('workflow-definition.v1').help);
     });
     it('gives no meaning to a level that does not do what it would say', () => {
         const levels = (kind: string | null) => createDocumentShareAdapter({ ...base, kind }).levels;

@@ -123,6 +123,7 @@ export type ShareSheetTranslations = Readonly<{
         help: Readonly<{
             workflowUse: string;
             documentUse: string;
+            viewAndComment: string;
             promptUse: string;
             boardUse: string;
             roleUse: string;
@@ -282,6 +283,7 @@ export const shareSheetTranslationsEnglish = { en: {
                 roleUse: "apply it in their sessions; personal changes stay in their Settings",
                 profileUse: 'start sessions with it',
                 documentUse: 'open and copy it on any of their devices',
+                viewAndComment: 'open it and comment',
                 promptUse: "insert it in their sessions",
                 boardUse: 'see the board; each card opens only what they can already open',
                 editForEveryone: 'change it for everyone it’s shared with',

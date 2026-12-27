@@ -88,6 +88,20 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         await screen.unmount();
     });
 
+    it('tells Share that a reader can comment on a prose document, not on a code file or a page', async () => {
+        const { artifact } = await setup();
+        const shared = async (target: DecryptedArtifact) => {
+            const hook = await renderOperations(target);
+            await act(async () => { hook.getCurrent().share(); });
+            const props = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props as Readonly<{ readersComment?: boolean }>;
+            Modal.hideAll();
+            return props.readersComment === true;
+        };
+        expect(await shared(artifact)).toBe(true);
+        expect(await shared({ ...artifact, title: 'invoice.ts', header: { title: 'invoice.ts' } })).toBe(false);
+        expect(await shared({ ...artifact, header: { ...artifact.header, kind: 'html' } })).toBe(false);
+    });
+
     it('opens History against the Artifact Home', async () => {
         const { home, artifact } = await setup();
         const screen = await renderScreen(<ModalProvider />);

@@ -19642,6 +19642,7 @@ const shareSheetTranslations = { de: {
                 roleUse: "die Rolle in eigenen Sessions anwenden; persönliche Änderungen bleiben in den eigenen Einstellungen",
                 profileUse: 'Sessions damit starten',
                 documentUse: 'es auf allen eigenen Geräten öffnen und kopieren',
+                viewAndComment: 'es öffnen und kommentieren',
                 promptUse: "den Prompt in eigenen Sessions einfügen",
                 boardUse: 'das Board sehen; jede Karte öffnet nur, was bereits zugänglich ist',
                 editForEveryone: 'für alle ändern, mit denen es geteilt ist',

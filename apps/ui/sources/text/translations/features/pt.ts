@@ -19821,6 +19821,7 @@ const shareSheetTranslations = { pt: {
                 roleUse: "aplicar o papel nas próprias sessões; as alterações pessoais ficam nas próprias Configurações",
                 profileUse: 'iniciar sessões com ele',
                 documentUse: 'abri-lo e copiá-lo em qualquer um dos seus dispositivos',
+                viewAndComment: 'abri-lo e comentá-lo',
                 promptUse: "inserir o prompt nas próprias sessões",
                 boardUse: 'ver o quadro; cada cartão abre só o que já pode abrir',
                 editForEveryone: 'alterar para todos com quem é compartilhado',

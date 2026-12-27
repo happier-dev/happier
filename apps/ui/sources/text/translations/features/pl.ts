@@ -19864,6 +19864,7 @@ const shareSheetTranslations = { pl: {
                 roleUse: "stosować rolę w swoich sesjach; osobiste zmiany pozostają we własnych Ustawieniach",
                 profileUse: 'uruchamiać z nim sesje',
                 documentUse: 'otwierać i kopiować na dowolnym swoim urządzeniu',
+                viewAndComment: 'otwierać i komentować',
                 promptUse: "wstawiać prompt w swoich sesjach",
                 boardUse: 'widzieć tablicę; każda karta otwiera tylko to, do czego ma już dostęp',
                 editForEveryone: 'zmieniać dla wszystkich, którym udostępniono',

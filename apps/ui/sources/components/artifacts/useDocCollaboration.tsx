@@ -18,7 +18,7 @@ import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListR
 import { t } from '@/text';
 
 import { useArtifactActionsClient } from './artifactActionsClient';
-import { isArtifactTextDocument, readArtifactCodeLanguage } from './artifactBrowserModel';
+import { isArtifactProseDocument } from './artifactBrowserModel';
 import type { ArtifactPassageMargin } from './ArtifactPassageSelection';
 import { ArtifactPassageThreadCard } from './ArtifactPassageThreadCard';
 import type { AdmittedDocRead } from './ArtifactEditProposal';
@@ -33,7 +33,6 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 import { useDocPassageThreads } from './useDocPassageThreads';
 import { rememberDocReturn } from './docThreadReturn';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
-import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { planDocSuggestionPaint } from './docSuggestionPaint';
 import { useArtifactAudience } from './useArtifactAudience';
 import { ArtifactNewPassageThread, type DocNewPassageComment } from './ArtifactNewPassageThread';
@@ -98,9 +97,7 @@ export function useDocCollaboration(
   const eligible =
     artifact !== null &&
     artifact.isDecrypted !== false &&
-    !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) &&
-    !readArtifactCodeLanguage(artifact) &&
-    isArtifactTextDocument(artifact)
+    isArtifactProseDocument(artifact)
       ? artifact
       : null;
   const candidate = openedProse || knownDocIdentity ? eligible : null;

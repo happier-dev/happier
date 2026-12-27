@@ -19849,6 +19849,7 @@ const shareSheetTranslations = { ca: {
                 roleUse: "aplicar el rol a les seves sessions; els canvis personals queden a la seva Configuració",
                 profileUse: 'iniciar sessions amb ell',
                 documentUse: 'obrir-lo i copiar-lo a qualsevol dels seus dispositius',
+                viewAndComment: 'obrir-lo i comentar-lo',
                 promptUse: "inserir el prompt a les seves sessions",
                 boardUse: 'veure el tauler; cada targeta obre només el que ja pot obrir',
                 editForEveryone: 'canviar-lo per a tothom amb qui es comparteix',

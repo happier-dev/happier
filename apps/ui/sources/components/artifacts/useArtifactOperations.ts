@@ -23,7 +23,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { createArtifactActionsClient, createMountedArtifactActionExecute } from './artifactActionsClient';
-import { artifactViewRoute, classifyArtifactViewKind, type ArtifactBrowserArtifact } from './artifactBrowserModel';
+import { artifactViewRoute, classifyArtifactViewKind, isArtifactProseDocument, type ArtifactBrowserArtifact } from './artifactBrowserModel';
 import { artifactKindLabel } from './artifactKindPresentation';
 import { homeShareLinkPath } from './homeShareLinkPath';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
@@ -54,7 +54,7 @@ export function canRemoveArtifact(artifact: DecryptedArtifact | null): artifact 
 
 /** What sharing reads of an item: a listed row has it, and so does a Prompt Document opened in its editor. */
 export type ShareableArtifact = ArtifactBrowserArtifact
-    & Pick<DecryptedArtifact, 'owner' | 'canManageGrants' | 'canDelete' | 'storageMode'>
+    & Pick<DecryptedArtifact, 'owner' | 'canManageGrants' | 'canDelete' | 'storageMode' | 'provenance'>
     & Readonly<{ isDecrypted?: boolean; revision?: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
 
 export function canShareArtifact(artifact: ShareableArtifact | null): boolean {
@@ -78,6 +78,7 @@ export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableAr
         kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
         name: target.title || t('artifacts.untitled'), linkPath: homeShareLinkPath(artifactViewRoute(target.id), scope.serverId), ...(anchor ? { anchor } : {}),
         ...(target.revision ? { revision: target.revision } : {}),
+        ...(isArtifactProseDocument(target) ? { readersComment: true } : {}),
         ...(typeof projectKey === 'string' ? { projectKey } : {}),
         ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });
 }

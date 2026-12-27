@@ -19772,6 +19772,7 @@ const shareSheetTranslations = { ja: {
                 roleUse: "自分のセッションにロールを適用できます。個人の変更は自分の設定に残ります",
                 profileUse: 'これでセッションを開始',
                 documentUse: '自分のどのデバイスでも開いてコピーできます',
+                viewAndComment: '開いてコメントできます',
                 promptUse: "自分のセッションにプロンプトを挿入できます",
                 boardUse: 'ボードを表示できます。各カードはすでに開けるものだけを開きます',
                 editForEveryone: '共有先の全員に向けて変更',

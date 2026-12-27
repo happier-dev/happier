@@ -19712,6 +19712,7 @@ const shareSheetTranslations = { 'zh-Hans': {
                 roleUse: "在自己的会话中应用此角色；个人更改保留在自己的设置中",
                 profileUse: '用它启动会话',
                 documentUse: '在其任意设备上打开和复制',
+                viewAndComment: '打开并评论',
                 promptUse: "在自己的会话中插入此提示",
                 boardUse: '查看看板；每张卡片只打开其已有权限的内容',
                 editForEveryone: '为所有共享对象更改',

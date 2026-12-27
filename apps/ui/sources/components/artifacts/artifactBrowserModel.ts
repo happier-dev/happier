@@ -163,6 +163,11 @@ export function isArtifactTextDocument(artifact: Pick<ArtifactBrowserArtifact, '
     return readArtifactBinaryKind(artifact) === null && artifactKindIsTextDocumentV1((artifact.rawHeader ?? artifact.header)?.kind);
 }
 
+/** Whether everyone who reads this document can comment on its passages: prose, not a page or a code file. */
+export function isArtifactProseDocument(artifact: Parameters<typeof isArtifactTextDocument>[0] & Parameters<typeof readArtifactCodeLanguage>[0]): boolean {
+    return !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) && !readArtifactCodeLanguage(artifact) && isArtifactTextDocument(artifact);
+}
+
 /**
  * Where an edit link goes instead of the text editor: the kind's own destination, or its view when its
  * policy says it is not a text document. `null` when the text editor may open it.
@@ -212,7 +217,7 @@ export function readArtifactProvenance(artifact: Pick<DecryptedArtifact, 'proven
 export type ArtifactPreview = HappierArtifactPreview;
 
 /** The artifact's content language for a code document (from its source path or title), else `null`. */
-export function readArtifactCodeLanguage(artifact: Pick<DecryptedArtifact, 'header' | 'title' | 'provenance'>): string | null {
+export function readArtifactCodeLanguage(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'title'> & Pick<DecryptedArtifact, 'provenance'>): string | null {
     return resolveArtifactCodeLanguage({ mime: artifact.header?.mime, path: readArtifactProvenance(artifact)?.path, title: artifact.title });
 }
 

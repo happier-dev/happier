@@ -19732,6 +19732,7 @@ const shareSheetTranslations = { 'zh-Hant': {
                 roleUse: "在自己的工作階段中套用此角色；個人變更保留在自己的設定中",
                 profileUse: '用它啟動工作階段',
                 documentUse: '在其任何裝置上開啟和複製',
+                viewAndComment: '開啟並留言',
                 promptUse: "在自己的工作階段中插入此提示",
                 boardUse: '檢視看板；每張卡片只開啟其已有權限的內容',
                 editForEveryone: '為所有共享對象變更',

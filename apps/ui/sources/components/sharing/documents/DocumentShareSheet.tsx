@@ -33,6 +33,8 @@ import { useConnectHappierCloud, useHappierCloudSuggestion } from '@/components/
 export type DocumentShareSheetProps = Readonly<{
     artifactId: string;
     kind: DocumentShareKind;
+    /** Everyone who can view this document can comment on it: only the document itself tells prose from code. */
+    readersComment?: boolean;
     description?: string;
     /** A saved-copy handoff stays bound to the Account that acknowledged it. */
     scope?: ServerAccountScope;
@@ -175,6 +177,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const baseAdapter = createDocumentShareAdapter({
         artifactId: props.artifactId,
         kind: props.kind,
+        readersComment: props.readersComment,
         description: props.description,
         grants: controller.grants,
         grantRows: controller.model.grants,
