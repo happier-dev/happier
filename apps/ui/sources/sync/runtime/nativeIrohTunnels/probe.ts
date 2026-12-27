@@ -1,7 +1,7 @@
 import type { LoopbackTunnelProbeResult } from '@/sync/runtime/nativeLoopbackTunnels/types';
 
-import { createEndpointReadinessProbe } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
-import type { ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { createEndpointReadinessProbe, type EndpointReadinessProbeResult } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
+import { reportHomeCarrierIdentityVerified, type ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { readServerFeaturesCertificateFailure, verifyHomeEndpointIdentity } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { captureHomeCredentialRecovery } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -89,9 +89,7 @@ export async function probeIrohHomeTunnelOrigin(
             ) ? { transient: true } : {}),
         };
     }
-    if (identity.hasPublishedReadiness) return { ok: true };
-
-    const readiness = await createEndpointReadinessProbe({
+    const readiness: EndpointReadinessProbeResult = identity.hasPublishedReadiness ? { status: 'ready' } : await createEndpointReadinessProbe({
         endpoint: url,
         token: readCurrentCredentials?.()?.token ?? token,
         ...(readCurrentCredentials ? { readToken: () => readCurrentCredentials()?.token ?? null } : {}),
@@ -107,6 +105,10 @@ export async function probeIrohHomeTunnelOrigin(
     }
     if (readiness.status === 'auth_failed') {
         return { ok: false, reason: 'auth-failed' };
+    }
+    if (token && !options?.probeReadinessOnce && !readiness.blockedBy
+        && (readiness.status !== 'server_unreachable' || readiness.failure?.retryable !== false)) {
+        reportHomeCarrierIdentityVerified(request.canonicalServerUrl, token);
     }
     if (readiness.status !== 'ready') {
         const transient = readiness.blockedBy !== 'mixed_content'

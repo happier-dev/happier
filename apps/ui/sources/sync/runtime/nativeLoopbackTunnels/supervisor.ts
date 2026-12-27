@@ -296,7 +296,8 @@ export function createLoopbackTunnelSupervisor<
                 }
                 const existing = store.getByKey(key);
                 let retainedReferenceCount = 0;
-                if (existing?.lease.status === 'ready' && existing.lease.localUrl) {
+                // The last release can still be removing its stopped lease after the native stop settles.
+                if (existing?.lease.status === 'ready' && existing.referenceCount > 0 && existing.lease.localUrl) {
                     const alreadyVerified = input.buildVerificationKey !== undefined
                         && input.buildVerificationKey(existing.request) === input.buildVerificationKey(request);
                     const existingProbe = alreadyVerified

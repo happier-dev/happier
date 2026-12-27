@@ -952,6 +952,13 @@ export async function invalidateAllServerReachabilitySupervisors(): Promise<void
     ));
 }
 
+/** Wake the paused admission owned by this Home and sign-in. */
+export function reportHomeCarrierIdentityVerified(serverUrl: string, token: string): void {
+    const entry = findEntryForRead(serverUrl, token);
+    if (!entry?.carrierAdmission || entry.state.phase !== 'offline' || entry.state.nextRetryAt === null) return;
+    void invalidateEntrySupervisor(entry).catch(() => undefined);
+}
+
 export function reportServerUnreachable(
     serverUrl: string, error: unknown, token?: string | null, certificateEndpoint?: PreparedHomeCertificateEndpoint,
 ): void {

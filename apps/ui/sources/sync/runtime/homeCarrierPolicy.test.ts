@@ -30,6 +30,7 @@ vi.mock('react-native', async () => {
 import {
     acquireEligibleHomeCarrier,
     drainRetainedHomeCarrierReleases,
+    isTransientHomeCarrierFailure,
     withApprovedHomeCertificateDispatch,
 } from './homeCarrierPolicy';
 import { prepareHomeClientCertificateEndpoint } from './homeClientCertificates/runtime';
@@ -38,7 +39,11 @@ import type { HomeCertificateBindingResolution } from './homeClientCertificates/
 import { createIrohHomeTunnelSupervisor } from './nativeIrohTunnels/supervisor';
 import type { IrohHomeTunnelAcquireInput } from './nativeIrohTunnels/types';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { resetServerReachabilitySupervisors } from './connectivity/serverReachabilitySupervisorPool';
+import {
+    peekServerReachabilityState,
+    recoverServerReachabilityCarrier,
+    resetServerReachabilitySupervisors,
+} from './connectivity/serverReachabilitySupervisorPool';
 
 const TAURI_INTERNALS_KEY = '__TAURI_INTERNALS__';
 const BROWSER_USER_AGENT =
@@ -440,6 +445,103 @@ describe('acquireEligibleHomeCarrier', () => {
             expect(acquireNativeSpy).not.toHaveBeenCalled();
         } finally {
             store.setState({ localSettings: previous });
+        }
+    });
+
+    it.each([
+        { name: 'the saved address', status: 200 },
+        { name: 'the saved address with an expired sign-in', status: 401 },
+        { name: 'a prepared personal certificate endpoint', status: 200, certificate: true },
+        { name: 'a request-scoped personal certificate endpoint', status: 200, certificate: true, requestScoped: true },
+        { name: 'a different verified runtime address', status: 200, alternateAddress: true },
+    ])('retries paused Home admission after a verified read at $name', async ({ status, certificate, alternateAddress, requestScoped }) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        const jitter = vi.spyOn(Math, 'random').mockReturnValue(0.75);
+        const controller = new AbortController();
+        const runtimeOrigin = certificate ? 'https://public.example.test:8443' : 'https://public.example.test';
+        const serverUrl = alternateAddress ? baseInput.descriptor.canonicalServerUrl : runtimeOrigin;
+        if (certificate) {
+            setHost('desktop');
+            nativeCertificate.prepareBinding.mockResolvedValue({ status: 'ready', bindingId: 'native-held' });
+        }
+        const prepared = certificate && !requestScoped ? await prepareHomeClientCertificateEndpoint(runtimeOrigin, null) : null;
+        if (certificate && !requestScoped) expect(prepared?.bindingId).toBe('native-held');
+        const token = baseInput.verification.token;
+        const input = {
+            ...baseInput,
+            applicationCarrierEligibility: 'standard_only' as const,
+            descriptor: {
+                ...baseInput.descriptor,
+                canonicalServerUrl: serverUrl,
+                endpoints: [baseInput.descriptor.endpoints[0]!, { kind: 'https' as const, url: runtimeOrigin }],
+            },
+        };
+        let available = false;
+        const signed: Array<{ url: string; binding: string | null }> = [];
+        setRuntimeFetch(async (request, init) => {
+            const url = String(request);
+            const headers = new Headers(init?.headers);
+            if (headers.has('Authorization')) {
+                signed.push({ url, binding: headers.get('x-happier-home-client-certificate-admission') });
+            }
+            if (!available) throw new TypeError('Failed to fetch');
+            if (url === runtimeOrigin + '/v1/features') {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: input.descriptor.homeServerIdentityId } } });
+            }
+            if (url === runtimeOrigin + '/v1/auth/ping') {
+                return Response.json(status === 401 ? { error: 'invalid_token' } : {}, { status });
+            }
+            throw new Error(`Unexpected Home request ${url}`);
+        });
+        const outcome = vi.fn();
+        const recovery = recoverServerReachabilityCarrier({
+            serverUrl, token, signal: controller.signal,
+            admit: async (signal) => {
+                const verdict = await acquireEligibleHomeCarrier({ ...input, certificate: { signal }, probeReadinessOnce: true });
+                if (verdict.kind !== 'https') throw verdict;
+                return verdict;
+            },
+            isTransient: (verdict) => isTransientHomeCarrierFailure(verdict as Awaited<ReturnType<typeof acquireEligibleHomeCarrier>>),
+            release: async () => {},
+        }).then(outcome, outcome);
+        try {
+            await vi.advanceTimersByTimeAsync(180_000);
+            const paused = peekServerReachabilityState(serverUrl, token);
+            expect(paused).toMatchObject({ phase: 'offline' });
+            expect(paused?.nextRetryAt).toBeGreaterThan(Date.now() + 5_000);
+
+            await expect(acquireEligibleHomeCarrier(input)).resolves.toMatchObject({ kind: 'unavailable' });
+            expect(peekServerReachabilityState(serverUrl, token)?.nextRetryAt).toBe(paused?.nextRetryAt);
+            expect(signed).toEqual([]);
+
+            available = true;
+            const read = await acquireEligibleHomeCarrier(input);
+            const binding = certificate ? 'native-held' : null;
+            const ping = { url: runtimeOrigin + '/v1/auth/ping', binding };
+            const healthyReadiness = certificate || alternateAddress;
+            if (healthyReadiness) {
+                expect(read).toEqual({
+                    kind: 'https', runtimeOrigin,
+                    verifiedHttpsBindingId: binding,
+                });
+                expect(signed[0]).toEqual(ping);
+            }
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(outcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(
+                status === 401 ? { kind: 'fail_closed', fallbackAllowed: false } : { kind: 'https', runtimeOrigin },
+            ));
+
+            const expectedPings = healthyReadiness ? [ping, ping] : [ping];
+            expect(signed).toEqual(expectedPings);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(signed).toEqual(expectedPings);
+        } finally {
+            controller.abort();
+            await recovery;
+            await prepared?.endpoint.release();
+            jitter.mockRestore();
+            vi.useRealTimers();
         }
     });
 
