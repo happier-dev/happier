@@ -242,7 +242,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonServerUrl: 'https://relay.example.test',
           daemonMachineRegistered: true,
           daemonAccountId: null,
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
         }),
       });
       expect(fakeCli.readInvocations()).toContainEqual(['daemon', 'status', '--json']);
@@ -318,7 +318,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonServerUrl: 'https://relay.example.test',
           daemonMachineRegistered: true,
           daemonAccountId: null,
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
         }),
       });
       expect(fakeCli.readInvocations()).toContainEqual(['service', 'start', '--json']);
@@ -394,7 +394,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonServerUrl: 'https://relay.example.test',
           daemonMachineRegistered: true,
           daemonAccountId: null,
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
         }),
       });
       expect(fakeCli.readInvocations()).toContainEqual(['service', 'stop', '--json']);
@@ -470,7 +470,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           daemonServerUrl: 'https://relay.example.test',
           daemonMachineRegistered: true,
           daemonAccountId: null,
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
         }),
       });
       expect(fakeCli.readInvocations()).toContainEqual(['service', 'restart', '--json']);
@@ -846,7 +846,7 @@ describe('createHsetupSystemTaskRegistry', () => {
           needsAuth: false,
           machineId: 'machine-local-1',
           daemonServerUrl: 'https://relay.example.test',
-          daemonComparableKey: null,
+          daemonComparableKey: 'https://relay.example.test',
           daemonAccountId: null,
           daemonMachineRegistered: true,
           daemonAccountLabel: null,
