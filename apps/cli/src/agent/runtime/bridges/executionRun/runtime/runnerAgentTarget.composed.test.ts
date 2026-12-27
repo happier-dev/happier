@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest';
 import { createServer } from 'node:http';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { convertBackendTargetRefV2ToV1, ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
@@ -18,7 +21,10 @@ import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review
 const reviewer = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } })!;
 
 type EngineCase = Readonly<{ workspaceWrites?: 'deny'; runnerDeniesWrites: boolean; engineDeniesWrites: boolean; admitted: boolean;
-    review?: Readonly<{ role: typeof reviewer; requestedBy: 'account_owner' | 'not_named'; ownWorkflowStep?: true; writes: 'allow' | 'deny' }> }>;
+    review?: Readonly<{ role: typeof reviewer; requestedBy: 'account_owner' | 'not_named'; ownWorkflowStep?: true;
+        requester?: 'person' | 'app' | 'token' | 'agent'; accountId?: string; limit?: 'hands_off_session' | 'read_only_turn' | 'read_only_token'; writes: 'allow' | 'deny' }> }>;
+
+const owner = 'fixture-account';
 
 it.each<EngineCase>([
     { workspaceWrites: undefined, runnerDeniesWrites: false, engineDeniesWrites: false, admitted: true },
@@ -32,6 +38,20 @@ it.each<EngineCase & Readonly<{ name: string }>>([
         review: { role: reviewer, requestedBy: 'account_owner', writes: 'allow' } },
     { name: 'starts one its person saved in a Workflow', ...unable, admitted: true,
         review: { role: reviewer, requestedBy: 'not_named', ownWorkflowStep: true, writes: 'allow' } },
+    ...(['person', 'app', 'token', 'agent'] as const).flatMap(requester => {
+        const direct = requester === 'person' || requester === 'app';
+        const requestedBy = direct ? 'account_owner' as const : 'not_named' as const;
+        return [
+            { name: `starts one requested by the owner's ${requester}`, ...unable, admitted: true,
+                review: { role: reviewer, requester, accountId: owner, requestedBy, writes: 'allow' as const } },
+            { name: `refuses one requested by another person's ${requester}`, ...unable, admitted: false,
+                review: { role: reviewer, requester, accountId: 'other-account', requestedBy: 'not_named' as const, writes: 'deny' as const } },
+        ];
+    }),
+    ...(['hands_off_session', 'read_only_turn', 'read_only_token'] as const).map(limit => ({
+        name: `refuses the owner's own ${limit}`, ...unable, admitted: false,
+        review: { role: reviewer, requester: limit === 'read_only_token' ? 'token' as const : 'agent' as const, accountId: owner, limit,
+            requestedBy: 'not_named' as const, writes: 'deny' as const } })),
     { name: 'refuses one nobody is known to have picked', ...unable, admitted: false,
         review: { role: reviewer, requestedBy: 'not_named', writes: 'deny' } },
     { name: 'refuses one on a Role its person made Hands-off', ...unable, admitted: false,
@@ -93,12 +113,35 @@ async function runEngine({ workspaceWrites, runnerDeniesWrites, engineDeniesWrit
             resolveAgentIdentity: () => ({ pluginId: 'acme.managed-run', localId: 'engine' }),
         });
         manager = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: fixture.happyHomeDir,
-            happyHomeDir: fixture.happyHomeDir, machineId: fixture.machineId, sendAcp: async () => {},
+            happyHomeDir: fixture.happyHomeDir, machineId: fixture.machineId, runtimeAccountId: owner, sendAcp: async () => {},
+            ...(review?.limit === 'hands_off_session' ? { sessionInteractionHost: { session: {
+                sessionId: 'hands-off-session', getMetadataSnapshot: () => ({ workspaceWrites: 'deny' }), updateMetadata: async () => {}, updateAgentState: async () => {},
+            } } as never } : {}), // Session transport boundary; only its saved write ban is read here.
             resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => fixture.snapshot,
             resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry, providerLaunch }),
         });
+        const accountId = review?.accountId;
+        const requester = accountId ? { serverId: 'fixture-home', accountId } : undefined;
+        const authorization = requester && (review?.requester === 'token' || review?.requester === 'app') ? ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'fixture-token', binding: {
+                accountId, ...(review.requester === 'app' ? { authentication: { kind: 'account', tokenEpoch: 0 } } : { principalId: accountId, credentialId: 'pat',
+                    grant: review.limit === 'read_only_token' ? { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only'] } : API_TOKEN_FULL_GRANT_V1 }),
+                custodianAccountId: owner, serverIdentityId: requester.serverId, machineId: fixture.machineId,
+                installationId: 'fixture-installation', actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+                requestId: 'fixture-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: fixture.machineId },
+            },
+        }) : undefined;
         const started = await manager.start({ sessionId: null, intent: review ? 'review' : 'agent',
-            ...(review ? { roleId: review.role.roleId, resolvedRole: review.role, requestedBy: review.requestedBy, ownWorkflowStep: review.ownWorkflowStep } : {}), backendTarget: convertBackendTargetRefV2ToV1(backendTarget),
+            ...(review ? {
+                roleId: review.role.roleId, resolvedRole: review.role, ownWorkflowStep: review.ownWorkflowStep,
+                requestedBy: requester && review.requester === 'agent'
+                    ? { requestRef: 'fixture-request', requester, persona: { serverId: requester.serverId, sessionId: 'requesting-session' }, origin: null }
+                    : review.requestedBy,
+                ...(accountId ? { admittedAccountId: accountId } : {}),
+                ...(authorization ? { requesterExecutionAuthorization: authorization } : {}),
+                ...(review.limit === 'read_only_turn' ? { causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const } } : {}),
+            } : {}),
+            backendTarget: convertBackendTargetRefV2ToV1(backendTarget),
             runnerAgentTarget,
             modelSelection: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' },
             accountSettings: fixture.snapshot.settings, instructions: 'Review with selected runner.', permissionMode: 'read_only',
@@ -110,14 +153,16 @@ async function runEngine({ workspaceWrites, runnerDeniesWrites, engineDeniesWrit
         // The fixture tool answers in plain words, which a Review reads as a failed result after it ran.
         if (review) expect(manager.get(started.runId)?.workspaceWrites).toBe(review.writes);
         else expect(completed?.status, JSON.stringify(completed?.error)).toBe(admitted ? 'succeeded' : 'failed');
-        if (!admitted) expect(completed?.error).toMatchObject({ code: 'role_policy_unenforceable' });
+        const otherAccount = accountId !== undefined && accountId !== owner;
+        if (otherAccount) expect(completed?.status).toBe('failed');
+        else if (!admitted) expect(completed?.error).toMatchObject({ code: 'role_policy_unenforceable' });
         else expect(completed?.error).not.toMatchObject({ code: 'role_policy_unenforceable' });
         expect(areExecutionRunBackendTargetsEqual(completed!.backendTarget, backendTarget)).toBe(true);
         expect(requests).toBe(admitted ? 1 : 0);
-        expect(acquisitions).toBe(1);
+        if (!otherAccount) expect(acquisitions).toBe(1);
         await manager.dispose();
         await resources.retire();
-        expect(released).toBe(1);
+        expect(released).toBe(acquisitions);
     } finally {
         await manager?.dispose();
         await resources.retire();

@@ -9,7 +9,10 @@ import { createExecutionRunHeldChildJobs } from '@/agent/executionRuns/controlle
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { isFromAnotherPersonV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { isOriginalExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { readExecutionRunStartLimits } from './rolePolicy';
 import { toVoiceAgentStartError } from '@/agent/voice/agent/voiceAgentStartError';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -497,6 +500,7 @@ async function startAdmittedExecutionRunInWorkspace(
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
   const task = readExecutionRunBackgroundTaskIdV1(args.params);
+  const callerPermissionCeiling = args.params.causalPermissionAuthority?.admittedPermissionCeiling;
   // Bounded starts dispatch their first input directly, outside Session Pending admission.
   if (args.params.sessionId === null || args.params.runClass === 'bounded') {
     const authority = resolveExecutionRunInputAuthority({ permissionMode: args.params.permissionMode,
@@ -620,9 +624,23 @@ async function startAdmittedExecutionRunInWorkspace(
         };
       }
       const reviewToolId = resolveExecutionRunRuntimeBackendId(args.params.backendTarget);
-      const mayChangeFiles = (args.requestedByOwner || args.params.ownWorkflowStep) && args.params.intent === 'review' && role?.workspaceWrites === 'deny'
-        && decidePickedReviewToolWritesV1(role, readAgentExecutionRunCapabilities((args.contributions?.agentDefinitionsById
-          ?? readAgentCatalogSnapshot({ agentId: reviewToolId }).agentDefinitionsById).get(reviewToolId)?.richDefinition?.definition)) === 'may_change_files';
+      let mayChangeFiles = false;
+      if (args.params.intent === 'review' && role?.workspaceWrites === 'deny') {
+        const ownerAccountId = args.runtimeAccountId;
+        const cause = args.params.actionRequestAttributionV1;
+        const binding = (executionAuthorization ?? readRunRequesterAuthorization(ingress))?.binding;
+        // The owner's own Agent, unless it may not write itself, or the owner's own unlimited token.
+        const ownerDelegated = ownerAccountId !== undefined && !foreign && args.params.admittedAccountId === ownerAccountId
+          && !isFromAnotherPersonV1(cause, ownerAccountId)
+          && readExecutionRunStartLimits(null, args.params.roleSessionMetadata).workspaceWrites !== 'deny'
+          && callerPermissionCeiling !== 'read-only' && callerPermissionCeiling !== 'plan'
+          && !(binding && 'credentialId' in binding && isApiTokenGrantRestrictedV1(binding.grant))
+          && (cause?.requester?.accountId === ownerAccountId
+            || binding?.accountId === ownerAccountId && 'credentialId' in binding && isOriginalExternalActionCustody(binding));
+        mayChangeFiles = Boolean(args.requestedByOwner || args.params.ownWorkflowStep || ownerDelegated)
+          && decidePickedReviewToolWritesV1(role, readAgentExecutionRunCapabilities((args.contributions?.agentDefinitionsById
+            ?? readAgentCatalogSnapshot({ agentId: reviewToolId }).agentDefinitionsById).get(reviewToolId)?.richDefinition?.definition)) === 'may_change_files';
+      }
       args = {
         ...args,
         params: {

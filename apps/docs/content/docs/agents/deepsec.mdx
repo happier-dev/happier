@@ -14,14 +14,10 @@ not supported.
 - For development Runs, a selected compatible Provider connection, Codex or Claude
   Connected Account, or delivered `AI_GATEWAY_API_KEY`
 
-The native investigation can edit the workspace, and Happier can't keep it from
-doing so. When you pick DeepSec for a review yourself, it starts, and the review
-form says that it may change files in this folder. If you turned **Hands-off** on
-for a [role](/agents/roles) of your own, DeepSec doesn't run as that role. The same
-holds in a workflow that you or your agent saved, when you run it or a trigger you
-turned on does. When an agent or an API token starts DeepSec directly, choose a
-role with **Hands-off** off: the built-in Reviewer is hands-off, so DeepSec is
-refused there.
+You, your agent, or your API token without limits can start DeepSec with
+Happier's built-in Reviewer. The review form warns that the investigation may
+change files in this folder. DeepSec doesn't start from a hands-off or read-only
+session, with a write ban, or on a [role](/agents/roles) you made **Hands-off**.
 
 ## Install DeepSec
 
