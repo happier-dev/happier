@@ -266,7 +266,7 @@ export function readBackendTargetRefV2(input: BackendTargetRefV2Input): BackendT
 /** An Agent somebody set up on their own Account; nobody else has it. */
 export function isConfiguredBackendTargetV2(value: unknown): boolean {
   try {
-    return readBackendTargetRefV2(value as BackendTargetRefV2Input).sourceKind === 'configured';
+    return readBackendTargetRefV2(value as BackendTargetRefV2Input).configuredBackendId !== undefined;
   } catch {
     return false;
   }
