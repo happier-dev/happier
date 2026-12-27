@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { spawn } from 'node:child_process';
 
 import {
@@ -154,6 +155,8 @@ function runZellijUnbounded(
       windowsHide: true,
     });
 
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -181,11 +184,11 @@ function runZellijUnbounded(
       : undefined;
     timeoutHandle?.unref?.();
 
-    child.stdout?.on('data', (chunk) => {
-      stdout += chunk.toString();
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += stdoutDecoder.write(chunk);
     });
-    child.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString();
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += stderrDecoder.write(chunk);
     });
     child.on('error', (error) => {
       if (!timedOut) finish(() => reject(error));
@@ -193,7 +196,11 @@ function runZellijUnbounded(
     child.on('close', (code) => {
       if (timedOut) return;
       finish(() => {
-        resolve({ exitCode: code ?? 1, stdout, stderr });
+        resolve({
+          exitCode: code ?? 1,
+          stdout: stdout + stdoutDecoder.end(),
+          stderr: stderr + stderrDecoder.end(),
+        });
       });
     });
   });

@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { spawn, type SpawnOptions } from 'child_process';
 import { mkdir } from 'node:fs/promises';
 import { classifySpawnFailure, spawnFailureMessage, SpawnFailureError, type SpawnFailure, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
@@ -314,6 +315,8 @@ export class TmuxUtilities {
         env: mergedEnv,
       });
 
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
       let stdout = '';
       let stderr = '';
       let timedOut = false;
@@ -325,8 +328,8 @@ export class TmuxUtilities {
         if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
         resolve({
           exitCode: normalizeExitCode(code),
-          stdout,
-          stderr,
+          stdout: stdout + stdoutDecoder.end(),
+          stderr: stderr + stderrDecoder.end(),
           ...(timedOut ? { timedOut: true } : {}),
         });
       };
@@ -353,12 +356,12 @@ export class TmuxUtilities {
         }, commandTimeoutMs);
       }
 
-      child.stdout?.on('data', (data) => {
-        stdout += data.toString();
+      child.stdout?.on('data', (data: Buffer) => {
+        stdout += stdoutDecoder.write(data);
       });
 
-      child.stderr?.on('data', (data) => {
-        stderr += data.toString();
+      child.stderr?.on('data', (data: Buffer) => {
+        stderr += stderrDecoder.write(data);
       });
 
       child.on('close', (code) => {
