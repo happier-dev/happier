@@ -39,6 +39,7 @@ const LEAF_ENTRY_BARRELS = new Map([
   ['./actions/input-hints', './actions'],
   ['./database/value-draft', './database'],
   ['./ui/icon-tokens', './ui'],
+  ['./ui/media', './ui'],
   ['./ui/theme-surfaces', './ui'],
 ]);
 /**

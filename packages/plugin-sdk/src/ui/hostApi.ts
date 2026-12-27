@@ -3,8 +3,6 @@ import type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '
 import type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
 export type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui/client';
 export type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
-export { UnsplashPhotoCreditV1Schema, UnsplashPhotoImageUrlV1Schema,
-    type UnsplashPhotoCreditV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { EntityDragItemV1 } from '../entityDragDrop.js';
 export type {
     PluginUiDownloadFileRequestV1,

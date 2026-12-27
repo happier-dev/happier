@@ -1,5 +1,5 @@
 import type { PluginMediaSourceAcquireResultV1 } from '@happier-dev/plugin-sdk';
-import { UnsplashPhotoCreditV1Schema, UnsplashPhotoImageUrlV1Schema, type UnsplashPhotoCreditV1 } from '@happier-dev/plugin-sdk/ui';
+import { UnsplashPhotoCreditV1Schema, UnsplashPhotoImageUrlV1Schema, type UnsplashPhotoCreditV1 } from '@happier-dev/plugin-sdk/ui/media';
 import { z } from 'zod/v4';
 
 import type { DesignLayerV1 } from './designMarkup.js';

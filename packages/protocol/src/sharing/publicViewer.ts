@@ -13,7 +13,7 @@ export { openPublicShareDataKeyV1 } from '../crypto/publicShareEncryptedDataKeyE
 export { openSessionDataKeyBundle, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleWebCrypto.js';
 export { sealBoxBundle } from '../crypto/boxBundle.js';
 export { DiscussionTextMessageContentV1Schema, readDiscussionMessageExpressionV1 } from '../discussions/content.js';
-export { readRegistryPublishedAssetMemberAddressV1 } from '../registries/communityIndexReadV1.js';
+export { readRegistryPublishedAssetMemberAddressV1 } from '../registries/communityIndexAssetAddressV1.js';
 export { RegistryAssetMediaTypeV1Schema } from '../registries/registryAssetPackV1.js';
 export { HAPPIER_COMMUNITY_SOURCE_ID } from '../registries/registrySourcesV1.js';
 export { decodePlainArtifactStoredContent, isPlainArtifactStoredContent } from '../storage/artifactStoredContent.js';

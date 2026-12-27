@@ -325,6 +325,11 @@
       "types": "./dist/ui/icon-tokens/index.d.ts",
       "default": "./dist/ui/icon-tokens/index.js"
     },
+    "./ui/media": {
+      "happier-source": "./src/ui/media/index.ts",
+      "types": "./dist/ui/media/index.d.ts",
+      "default": "./dist/ui/media/index.js"
+    },
     "./ui/theme-surfaces": {
       "happier-source": "./src/ui/theme-surfaces/index.ts",
       "types": "./dist/ui/theme-surfaces/index.d.ts",

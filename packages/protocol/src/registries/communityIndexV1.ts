@@ -1,12 +1,13 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema } from './communityIndexAssetAddressV1.js';
 import { CommunityIndexCreatorProfileV1Schema } from './communityIndexCreatorProfileV1.js';
 import { CommunityIndexIndexedTextV1Schema as indexedText, CommunityIndexListingDetailsV1Schema } from './communityIndexListingMetadataV1.js';
 import { RegistryAssetMediaTypeV1Schema } from './registryAssetPackV1.js';
 import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema } from './registryItemsV1.js';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, RegistryKindV1Schema } from './registrySourcesV1.js';
 
-export { COMMUNITY_INDEX_HTTP_PATH_V1 };
+export { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema };
 export const COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1 = '/v1/account-directory/community-index/publisher-credential';
 export const COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/publisher-preview`;
 export const COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/updates`;
@@ -15,9 +16,6 @@ const nonemptyText = z.string().check(z.trim(), z.minLength(1));
 const count = z.number().check(z.int(), z.nonnegative());
 const publicReportKinds = ['abuse', 'malware', 'impersonation'] as const;
 export const COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1 = [...publicReportKinds, 'copyright_dmca'] as const;
-export const CommunityIndexSlugV1Schema = indexedText.check(z.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-  z.refine(value => !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value), 'UUIDs identify Artifact packs'));
-export const CommunityIndexVersionV1Schema = indexedText.check(z.regex(/^[0-9A-Za-z][0-9A-Za-z._+-]*$/));
 export const CommunityIndexSlugParamsV1Schema = z.strictObject({ slug: CommunityIndexSlugV1Schema });
 export const CommunityIndexVersionParamsV1Schema = z.strictObject({ slug: CommunityIndexSlugV1Schema, version: CommunityIndexVersionV1Schema });
 export const CommunityIndexCreatorParamsV1Schema = z.strictObject({ accountId: indexedText });
