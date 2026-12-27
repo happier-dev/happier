@@ -1033,7 +1033,7 @@ test('a worker keeps disk free for the runs that have just started there', { ski
   assert.match(second.stderr, /w: 19 GB of disk left \(23 free, less what runs that just started will write\), needs 20/);
   assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
   // Runs that name their tests write less, so less is kept for them.
-  const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 20', 'a.test.mjs');
+  const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 30', 'a.test.mjs');
   small.stdout.on('data', data => { said += data; });
   t.after(() => small.kill());
   while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
@@ -1042,6 +1042,9 @@ test('a worker keeps disk free for the runs that have just started there', { ski
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 21000000 0% /\n', { mode: 0o755 });
   execFileSync('touch', ['-d', '4 minutes ago', join(worker, '.happier-stack/run/places/small-1.start')]);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'fourth').stderr, /waiting/);
+  // A small run needs less free disk than a large one.
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 14000000 0% /\n', { mode: 0o755 });
+  assert.doesNotMatch(run('--worker', '--', 'echo', 'a.test.mjs').stderr, /waiting/);
 });
 
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
