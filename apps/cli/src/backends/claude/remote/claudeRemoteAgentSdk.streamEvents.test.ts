@@ -18,8 +18,9 @@ describe('claudeRemoteAgentSdk stream events', () => {
         const converter = new SDKToLogConverter({ sessionId, cwd: '/tmp', gitBranch: 'test' });
         const onMainStreamEvent = vi.fn((event: unknown) => converter.observeMainStreamEvent(event));
         const resultRows: ReturnType<SDKToLogConverter['convert']>[] = [];
+        const assistantRows: ReturnType<SDKToLogConverter['convert']>[] = [];
         const stream = { type: 'stream_event', session_id: sessionId, parent_tool_use_id: null };
-        const start = { type: 'message_start', message: { usage: { input_tokens: 0 } } };
+        const start = { type: 'message_start', message: { model, usage: { input_tokens: 0 } } };
         const stop = { type: 'message_stop' };
         const rootUsage = {
             type: 'message_delta',
@@ -35,6 +36,9 @@ describe('claudeRemoteAgentSdk stream events', () => {
                 yield { ...child, event: stop };
                 yield { ...stream, event: rootUsage };
                 yield { ...stream, event: stop };
+                yield { type: 'assistant', session_id: sessionId, parent_tool_use_id: null,
+                    message: { id: 'root-response', role: 'assistant', model,
+                        content: [{ type: 'text', text: 'Completed' }], usage: { input_tokens: 720, output_tokens: 2 } } };
                 const replay = { ...stream, isReplay: true };
                 yield { ...replay, event: start };
                 yield { ...replay, event: { type: 'message_delta', usage: { input_tokens: 777_000 } } };
@@ -43,7 +47,7 @@ describe('claudeRemoteAgentSdk stream events', () => {
                     type: 'result', subtype: 'success', is_error: false, session_id: sessionId, result: 'completed',
                     num_turns: 1, total_cost_usd: 0, duration_ms: 1, duration_api_ms: 1,
                     usage: { input_tokens: 80_000, output_tokens: 10 },
-                    modelUsage: { [model]: { contextWindow: 872_000 } },
+                    modelUsage: { [model]: { contextWindow: 872_000 }, 'child-model': { contextWindow: 1_000_000 } },
                 };
             },
             close() {}, async setPermissionMode() {}, async setModel() {}, async setMaxThinkingTokens() {},
@@ -64,11 +68,17 @@ describe('claudeRemoteAgentSdk stream events', () => {
             onMessage(message) {
                 const row = converter.convert(message);
                 if (message.type === 'result') resultRows.push(row);
+                if (message.type === 'assistant') assistantRows.push(row);
             },
             createQuery: () => query as unknown as Query,
         });
 
         expect(onMainStreamEvent.mock.calls).toEqual([[start], [rootUsage], [stop]]);
+        expect(assistantRows).toContainEqual(expect.objectContaining({
+            message: expect.objectContaining({
+                usage: { input_tokens: 720, output_tokens: 2, context_usage_scope: 'accounting_only' },
+            }),
+        }));
         expect(resultRows).toMatchObject([{
             message: { usage: { input_tokens: 80_000, context_used_tokens: 37_400, context_window_tokens: 872_000 } },
         }]);

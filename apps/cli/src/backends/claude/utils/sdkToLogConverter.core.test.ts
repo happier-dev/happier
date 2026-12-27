@@ -256,7 +256,22 @@ describe('SDKToLogConverter core conversion', () => {
       converter.convert(zeroAssistant);
       expectContext(13_346);
 
-      converter.observeMainStreamEvent({ type: 'message_start', message: { usage: { input_tokens: 90 } } });
+      converter.observeMainStreamEvent({ type: 'message_start', message: { usage: { input_tokens: 720 } } });
+      converter.convert({
+        ...zeroAssistant,
+        message: { ...zeroAssistant.message, usage: { input_tokens: 720, output_tokens: 1 } },
+      });
+      expect(converter.convert({ ...result, subtype: 'error_during_execution', is_error: true })).toBeNull();
+      expectContext(13_346);
+
+      converter.convert({
+        type: 'system', subtype: 'compact_boundary', isReplay: true, compact_metadata: { post_tokens: 600 },
+      });
+      expectContext(13_346);
+      converter.convert({
+        ...zeroAssistant, is_replay: true,
+        message: { ...zeroAssistant.message, usage: { input_tokens: 810, output_tokens: 1 } },
+      });
       expectContext(13_346);
 
       converter.convert({

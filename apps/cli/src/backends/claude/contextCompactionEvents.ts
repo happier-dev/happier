@@ -53,6 +53,27 @@ export function buildClaudeCompactionStartedEvent(params: Readonly<{
   };
 }
 
+type ClaudeCompactionMeasurement = Pick<Parameters<typeof buildClaudeCompactionCompletedEvent>[0],
+  'trigger' | 'tokenCountBefore' | 'tokenCountAfter' | 'tokenCountSource'>;
+
+export function readClaudeSdkCompactBoundaryMetadata(metadata: unknown): ClaudeCompactionMeasurement {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return {};
+  const record = metadata as Record<string, unknown>;
+  const trigger = record.trigger;
+  const before = record.pre_tokens;
+  const after = record.post_tokens;
+  const tokenCountBefore = typeof before === 'number' && Number.isSafeInteger(before) && before >= 0 ? before : undefined;
+  const tokenCountAfter = typeof after === 'number' && Number.isSafeInteger(after) && after >= 0 ? after : undefined;
+  return {
+    ...(trigger === 'manual' || trigger === 'auto' || trigger === 'threshold' || trigger === 'overflow' || trigger === 'unknown'
+      ? { trigger } : {}),
+    ...(tokenCountBefore === undefined ? {} : { tokenCountBefore }),
+    ...(tokenCountAfter === undefined ? {} : { tokenCountAfter }),
+    ...(tokenCountBefore === undefined && tokenCountAfter === undefined ? {}
+      : { tokenCountSource: tokenCountBefore === undefined ? 'claude-compact-metadata.post_tokens' : 'claude-compact-metadata.pre_tokens' }),
+  };
+}
+
 export function buildClaudeCompactionCompletedEvent(params: Readonly<{
   lifecycleId: string;
   source?: 'provider-event' | 'runtime';
@@ -60,6 +81,7 @@ export function buildClaudeCompactionCompletedEvent(params: Readonly<{
   providerEventId?: string;
   providerSessionId?: string;
   tokenCountBefore?: number;
+  tokenCountAfter?: number;
   tokenCountSource?: string;
 }>): SessionEventMessage {
   return {
@@ -72,6 +94,7 @@ export function buildClaudeCompactionCompletedEvent(params: Readonly<{
     ...(params.providerEventId ? { providerEventId: params.providerEventId } : {}),
     ...(params.providerSessionId ? { providerSessionId: params.providerSessionId } : {}),
     ...(typeof params.tokenCountBefore === 'number' ? { tokenCountBefore: params.tokenCountBefore } : {}),
+    ...(typeof params.tokenCountAfter === 'number' ? { tokenCountAfter: params.tokenCountAfter } : {}),
     ...(params.tokenCountSource ? { tokenCountSource: params.tokenCountSource } : {}),
   };
 }

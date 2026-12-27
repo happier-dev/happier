@@ -22,6 +22,10 @@ import { createClaudeTaskNotificationToolResultProjector, isClaudeTaskLifecycleR
 import { projectClaudePeerMessage } from '../attachments/claudePeerMessageProjection'
 import { embedClaudeToolResultMetadata } from './claudeToolResultMetadata'
 import { isClaudeInternalUserTextMessage } from './readClaudeUserMessageText'
+import { isLivePrimaryClaudeProviderMessage } from './sessionHookAttribution'
+import { isReplaySdkMessage } from '../remote/runtimeActivityEvidence'
+import { readClaudeMainChainAssistantModelId } from '../sessionModels/readClaudeMainChainAssistantModelId'
+import { readClaudeSdkCompactBoundaryMetadata } from '../contextCompactionEvents'
 
 /**
  * Context for converting SDK messages to log format
@@ -61,6 +65,7 @@ function readNonNegativeInteger(value: unknown): number | null {
 
 const INPUT_USAGE_FIELDS = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'] as const
 type InputUsage = Partial<Record<(typeof INPUT_USAGE_FIELDS)[number], number>>
+type ContextReading = Readonly<{ usedTokens: number; modelId: string | null }>
 
 function readInputUsage(value: unknown): InputUsage {
     const usage = asRecord(value)
@@ -82,8 +87,10 @@ function countContextInputTokens(usage: InputUsage): number {
  */
 export class SDKToLogConverter {
     private lastMainUuid: string | null = null
-    private latestMainContextUsedTokens: number | null = null
-    private pendingMainStreamUsage: InputUsage | null = null
+    private latestContext: ContextReading | null = null
+    private assistantContextCandidate: ContextReading | null = null
+    private pendingStream: { usage: InputUsage; modelId: string | null } | null = null
+    private sawStreamStart = false
     private context: ConversionContext
     private responses?: Map<string, { approved: boolean, mode?: PermissionMode, reason?: string }>
     private sidechainLastUUID = new Map<string, string>();
@@ -114,30 +121,41 @@ export class SDKToLogConverter {
      */
     resetParentChain(): void {
         this.lastMainUuid = null
-        this.latestMainContextUsedTokens = null
-        this.pendingMainStreamUsage = null
+        this.latestContext = null
+        this.clearTurnContextEvidence()
         this.context.parentUuid = null
         this.sidechainLastUUID.clear()
         this.taskNotificationProjector.clear()
     }
 
+    private clearTurnContextEvidence(): void {
+        this.pendingStream = null
+        this.sawStreamStart = false
+        this.assistantContextCandidate = null
+    }
+
     observeMainStreamEvent(value: unknown): void {
         const event = asRecord(value)
         switch (event?.type) {
-            case 'message_start':
-                this.pendingMainStreamUsage = readInputUsage(asRecord(event.message)?.usage)
-                break
-            case 'message_delta':
-                if (this.pendingMainStreamUsage) {
-                    Object.assign(this.pendingMainStreamUsage, readInputUsage(event.usage))
+            case 'message_start': {
+                const message = asRecord(event.message)
+                this.sawStreamStart = true
+                this.pendingStream = {
+                    usage: readInputUsage(message?.usage),
+                    modelId: readNonBlankOpaqueIdentifier(message?.model),
                 }
                 break
-            case 'message_stop': {
-                const tokens = countContextInputTokens(this.pendingMainStreamUsage ?? {})
-                if (tokens > 0) this.latestMainContextUsedTokens = tokens
-                this.pendingMainStreamUsage = null
-                break
             }
+            case 'message_delta':
+                if (this.pendingStream) Object.assign(this.pendingStream.usage, readInputUsage(event.usage))
+                break
+            case 'message_stop':
+                if (this.pendingStream) {
+                    const usedTokens = countContextInputTokens(this.pendingStream.usage)
+                    if (usedTokens > 0) this.latestContext = { usedTokens, modelId: this.pendingStream.modelId }
+                }
+                this.pendingStream = null
+                break
         }
     }
 
@@ -224,9 +242,12 @@ export class SDKToLogConverter {
 
             case 'assistant': {
                 const assistantMsg = normalizeClaudeToolUseNamesInSdkMessage(sdkMessage) as SDKAssistantMessage
-                const contextUsedTokens = countContextInputTokens(readInputUsage(asRecord(assistantMsg.message)?.usage))
-                if (!isSidechain && contextUsedTokens > 0) {
-                    this.latestMainContextUsedTokens = contextUsedTokens
+                if (!this.sawStreamStart && assistantMsg.isSynthetic !== true && assistantMsg.message?.model !== '<synthetic>'
+                    && isLivePrimaryClaudeProviderMessage(assistantMsg, (id) => id === this.context.sessionId)) {
+                    const usedTokens = countContextInputTokens(readInputUsage(assistantMsg.message?.usage))
+                    if (usedTokens > 0) {
+                        this.assistantContextCandidate = { usedTokens, modelId: readClaudeMainChainAssistantModelId(assistantMsg) }
+                    }
                 }
                 logMessage = {
                     ...baseFields,
@@ -252,10 +273,14 @@ export class SDKToLogConverter {
                 if (systemMsg.subtype === 'init' && systemMsg.session_id) {
                     this.updateSessionId(systemMsg.session_id)
                 }
-                if (!isSidechain && systemMsg.subtype === 'compact_boundary') {
-                    const postTokens = readNonNegativeInteger(asRecord(systemMsg.compact_metadata)?.post_tokens)
-                    if (postTokens !== null) this.latestMainContextUsedTokens = postTokens
-                    this.pendingMainStreamUsage = null
+                if (systemMsg.subtype === 'compact_boundary'
+                    && (!systemMsg.session_id || systemMsg.session_id === this.context.sessionId)
+                    && isLivePrimaryClaudeProviderMessage(systemMsg, (id) => id === this.context.sessionId)) {
+                    const { tokenCountAfter } = readClaudeSdkCompactBoundaryMetadata(systemMsg.compact_metadata)
+                    if (tokenCountAfter !== undefined) {
+                        this.latestContext = { usedTokens: tokenCountAfter, modelId: this.latestContext?.modelId ?? null }
+                    }
+                    this.clearTurnContextEvidence()
                 }
 
                 // System messages are typically not sent to logs
@@ -273,8 +298,15 @@ export class SDKToLogConverter {
             }
 
             case 'result': {
-                const resultUsageTelemetry = buildClaudeSdkResultUsageTelemetry(sdkMessage as SDKResultMessage, {
-                    ...(this.latestMainContextUsedTokens !== null ? { contextUsedTokens: this.latestMainContextUsedTokens } : {}),
+                if (isSidechain || isReplaySdkMessage(sdkMessage)) break
+                const result = sdkMessage as SDKResultMessage
+                if (result.subtype === 'success' && !result.is_error && !this.sawStreamStart && this.assistantContextCandidate) {
+                    this.latestContext = this.assistantContextCandidate
+                }
+                this.clearTurnContextEvidence()
+                const resultUsageTelemetry = buildClaudeSdkResultUsageTelemetry(result, {
+                    contextUsedTokens: this.latestContext?.usedTokens,
+                    contextModelId: this.latestContext?.modelId,
                 })
                 if (resultUsageTelemetry) {
                     logMessage = {

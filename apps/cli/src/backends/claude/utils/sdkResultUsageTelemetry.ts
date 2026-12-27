@@ -10,6 +10,7 @@ export type ClaudeSdkResultUsageTelemetry = Readonly<{
 
 export type BuildClaudeSdkResultUsageTelemetryOptions = Readonly<{
     contextUsedTokens?: number | null
+    contextModelId?: string | null
 }>
 
 function readNonNegativeInteger(value: unknown): number | undefined {
@@ -27,12 +28,20 @@ function sumDefinedNumbers(values: Array<number | undefined>): number {
     return values.reduce<number>((total, value) => total + (value ?? 0), 0)
 }
 
-function selectResultModelUsage(modelUsage: SDKResultMessage['modelUsage']): Readonly<{
+function selectResultModelUsage(
+    modelUsage: SDKResultMessage['modelUsage'],
+    contextModelId: string | null | undefined,
+): Readonly<{
     modelId: string
     usage: ClaudeResultModelUsageEntry
     contextWindowTokens: number
 }> | null {
     if (!modelUsage) return null
+    const contextModelUsage = contextModelId ? modelUsage[contextModelId] : undefined
+    if (contextModelUsage && contextModelId) {
+        const contextWindowTokens = readPositiveInteger(contextModelUsage.contextWindow)
+        if (contextWindowTokens !== undefined) return { modelId: contextModelId, usage: contextModelUsage, contextWindowTokens }
+    }
 
     let selected: Readonly<{
         modelId: string
@@ -77,7 +86,7 @@ export function buildClaudeSdkResultUsageTelemetry(
 ): ClaudeSdkResultUsageTelemetry | null {
     if (result.subtype !== 'success') return null
 
-    const selectedModelUsage = selectResultModelUsage(result.modelUsage)
+    const selectedModelUsage = selectResultModelUsage(result.modelUsage, options.contextModelId)
     if (!selectedModelUsage) return null
 
     const inputTokens = readNonNegativeInteger(result.usage?.input_tokens)

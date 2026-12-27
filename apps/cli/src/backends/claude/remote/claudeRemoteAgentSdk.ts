@@ -6,7 +6,7 @@ import {
     type SpawnOptions as AgentSdkSpawnOptions,
     type SpawnedProcess as AgentSdkSpawnedProcess,
 } from '@anthropic-ai/claude-agent-sdk';
-import { redactBugReportSensitiveText } from '@happier-dev/protocol';
+import { redactBugReportSensitiveText, type TranscriptRawUsageDataV1 } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
@@ -88,6 +88,7 @@ import {
 } from '@/backends/claude/workState/claudeWorkState';
 import {
     buildClaudeCompactBoundaryEventIdentity,
+    readClaudeSdkCompactBoundaryMetadata,
     buildClaudeCompactionCompletedEvent,
     buildClaudeCompactionLifecycleId,
     buildClaudeCompactionStartedEvent,
@@ -344,31 +345,6 @@ export async function claudeRemoteAgentSdk(opts: {
             ...(typeof params?.tokenCountBefore === 'number' ? { tokenCountBefore: params.tokenCountBefore } : {}),
             ...(params?.tokenCountSource ? { tokenCountSource: params.tokenCountSource } : {}),
         }));
-    };
-    const readCompactBoundaryMetadata = (system: Record<string, unknown>) => {
-        const metadata = system.compact_metadata;
-        const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-            ? metadata as Record<string, unknown>
-            : {};
-        const rawTrigger = record.trigger;
-        const trigger: 'manual' | 'auto' | 'threshold' | 'overflow' | 'unknown' | undefined =
-            rawTrigger === 'manual' ||
-                rawTrigger === 'auto' ||
-                rawTrigger === 'threshold' ||
-                rawTrigger === 'overflow' ||
-                rawTrigger === 'unknown'
-                ? rawTrigger
-                : undefined;
-        const rawPreTokens = record.pre_tokens;
-        const tokenCountBefore = typeof rawPreTokens === 'number' && Number.isFinite(rawPreTokens)
-            ? rawPreTokens
-            : undefined;
-        return {
-            ...(trigger ? { trigger } : {}),
-            ...(typeof tokenCountBefore === 'number'
-                ? { tokenCountBefore, tokenCountSource: 'claude-compact-metadata.pre_tokens' }
-                : {}),
-        };
     };
     const readCompactBoundaryEventIdentity = (system: Record<string, unknown>) => buildClaudeCompactBoundaryEventIdentity({
         providerSessionId: typeof system.session_id === 'string' ? system.session_id : null,
@@ -696,7 +672,18 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         const normalized = normalizeClaudeToolUseNamesInSdkMessage(message);
         publishTodoWriteWorkStateFromMessage(normalized);
         publishTaskToolWorkStateFromMessage(normalized);
-        opts.onMessage(normalizeSdkMessageForUiCompatibility(normalized, hints));
+        const outgoing = normalizeSdkMessageForUiCompatibility(normalized, hints);
+        const assistant = outgoing.type === 'assistant' && isRecordObject(outgoing.message) ? outgoing.message : null;
+        if (assistant && isRecordObject(assistant.usage)) {
+            // The result projects context occupancy. Keep these counters for per-message accounting.
+            const contextScope: TranscriptRawUsageDataV1['context_usage_scope'] = 'accounting_only';
+            opts.onMessage({
+                ...outgoing,
+                message: { ...assistant, usage: { ...assistant.usage, context_usage_scope: contextScope } },
+            });
+        } else {
+            opts.onMessage(outgoing);
+        }
     };
 
     const buildSystemPrompt = (): any => {
@@ -2318,7 +2305,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         }
                     }
 
-                    if (subtype === 'init' || subtype === 'compact_boundary') {
+                    if (subtype === 'init' || (subtype === 'compact_boundary'
+                        && isLivePrimaryClaudeProviderMessage(message, providerActivityLedger.isOwnedSessionId))) {
                         if (system.session_id) {
                             const transcriptPath = latestClaudeSessionId === system.session_id ? latestTranscriptPath : null;
                             logger.debug(
@@ -2346,7 +2334,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                                 source: 'provider-event',
                                 ...(providerEventId ? { providerEventId } : {}),
                                 providerSessionId: typeof system.session_id === 'string' ? system.session_id : undefined,
-                                ...readCompactBoundaryMetadata(system as Record<string, unknown>),
+                                ...readClaudeSdkCompactBoundaryMetadata(system.compact_metadata),
                             });
                             activeCompactionLifecycleId = null;
                             isCompactCommand = false;
