@@ -601,8 +601,8 @@ function usageFacts(detail: MachineServiceDetailFacts | null): FactStripFact[] |
 }
 
 const NO_IDS: readonly string[] = [];
-const MEASURED_FORMAT: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
-const SINCE_FORMAT: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+const MEASURED_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+const SINCE_FORMAT: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
 
 const styles = StyleSheet.create((theme) => ({
   controls: {

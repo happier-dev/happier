@@ -81,7 +81,7 @@ export function guardLevelWord(level: 'elevated' | 'critical'): string {
     return t(level === 'critical' ? 'machineGuard.memory.levelWordCritical' : 'machineGuard.memory.levelWordElevated');
 }
 
-const GUARD_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+const GUARD_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
 
 /** "15:04": a clock time as the reader's language says it. */
 export function formatGuardClock(at: number): string {

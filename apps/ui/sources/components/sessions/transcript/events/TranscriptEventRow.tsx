@@ -304,7 +304,7 @@ function TerminalComposerClearEventAction(props: Readonly<{
 function formatLimitReachedTime(timestamp: number): string {
     try {
         const date = new Date(timestamp * 1000);
-        return formatWithCachedDateTimeFormatter(date, undefined, { hour: '2-digit', minute: '2-digit' });
+        return formatWithCachedDateTimeFormatter(date, undefined, { hour: 'numeric', minute: '2-digit' });
     } catch {
         return t('message.unknownTime');
     }
@@ -313,7 +313,7 @@ function formatLimitReachedTime(timestamp: number): string {
 function formatQuotaResetTime(timestampMs: number): string {
     try {
         const date = new Date(timestampMs);
-        return formatWithCachedDateTimeFormatter(date, undefined, { hour: '2-digit', minute: '2-digit' });
+        return formatWithCachedDateTimeFormatter(date, undefined, { hour: 'numeric', minute: '2-digit' });
     } catch {
         return t('message.unknownTime');
     }
@@ -321,7 +321,7 @@ function formatQuotaResetTime(timestampMs: number): string {
 
 /** A reset can be days away, so the day is part of it. */
 function formatAccountAvailableAgain(timestampMs: number): string {
-    return formatWithCachedDateTimeFormatter(new Date(timestampMs), undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return formatWithCachedDateTimeFormatter(new Date(timestampMs), undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 function formatConnectedServiceSwitchAttemptFailureText(event: Extract<AgentEvent, { type: 'connected-service-account-switch-attempt' }>): string {

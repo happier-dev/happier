@@ -18,7 +18,7 @@ import { t } from '@/text';
 
 /** "Mon 07:05": when a window resets, a credit expires or a subscription ends, on the viewer's clock. */
 function formatNoticeMoment(atMs: number): string {
-    return formatWithCachedDateTimeFormatter(new Date(atMs), undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    return formatWithCachedDateTimeFormatter(new Date(atMs), undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 }
 
 /**

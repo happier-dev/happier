@@ -248,7 +248,7 @@ export function resolveComputerPresenceCapsule(
 }
 
 function formatFrameTime(atMs: number): string {
-    return formatWithCachedDateTimeFormatter(atMs, undefined, { hour: '2-digit', minute: '2-digit' });
+    return formatWithCachedDateTimeFormatter(atMs, undefined, { hour: 'numeric', minute: '2-digit' });
 }
 
 function ViewerStreamInput(props: Readonly<{

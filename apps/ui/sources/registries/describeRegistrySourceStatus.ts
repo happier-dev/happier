@@ -33,7 +33,7 @@ export function describeRegistrySourceStatus(status: RegistrySourceStatusV1): st
         case 'ok': return '';
         case 'rate_limited': return t('promptLibrary.registriesStatus.limited', {
             time: status.retryAt === undefined ? undefined
-                : formatWithCachedDateTimeFormatter(status.retryAt, undefined, { hour: '2-digit', minute: '2-digit' }),
+                : formatWithCachedDateTimeFormatter(status.retryAt, undefined, { hour: 'numeric', minute: '2-digit' }),
         });
         case 'unreachable': return t('promptLibrary.registriesStatus.unreachable');
         case 'github_account_required': return t('settings.connectGithubAccount');

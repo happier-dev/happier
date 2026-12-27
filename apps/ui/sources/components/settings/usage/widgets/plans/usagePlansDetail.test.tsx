@@ -384,7 +384,7 @@ it.each([...new Set((['30days', '90days', 'year', 'all'] as const).map(period =>
     .toEqual([[[day, 7], [recentDay, 40], [currentDay, 60]], [[day, 35], [recentDay, 40], [currentDay, 60]]]);
   expect(fromSummaries.series[0].points[0].annotation).toContain(t('usage.board.plans.dailyHistoryReset', {
     time: formatUsageCalendarDate(day + 10 * HOUR, 0,
-      { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), value: '35',
+      { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), value: '35',
   }));
   // Compaction may supply daily facts but never an exact observation witness for a reset action.
   const allCompacted = projectProviderAccountUsageQuotaReadV1({ input, current, daySummaries: summaries, nowMs,

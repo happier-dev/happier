@@ -14,7 +14,7 @@ import { t } from '@/text';
  * When an offline machine was last known, in the short form the legend's narrow line can hold whole: the clock time
  * today, the date otherwise ("Offline · last known 09:12").
  */
-const LAST_KNOWN_TIME = Object.freeze({ hour: '2-digit', minute: '2-digit' } as const);
+const LAST_KNOWN_TIME = Object.freeze({ hour: 'numeric', minute: '2-digit' } as const);
 const LAST_KNOWN_DATE = Object.freeze({ month: 'short', day: 'numeric' } as const);
 
 function formatLastKnown(ms: number, now: number = Date.now()): string {

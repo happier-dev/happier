@@ -33,7 +33,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const RUN_CLOCK_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
 });
 

@@ -522,7 +522,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 : '';
         const detailsModified =
             typeof node.modifiedMs === 'number'
-                ? formatWithCachedDateTimeFormatter(node.modifiedMs, undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+                ? formatWithCachedDateTimeFormatter(node.modifiedMs, undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
                 : '';
 
         const metadata = rowState.renderRowMetadata?.(node);

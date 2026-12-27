@@ -166,7 +166,7 @@ describe('TranscriptEventRow', () => {
             profileId: 'work', groupId: 'pool', terminal: true, reason: 'pool_used_up', ...(nextRetryAtMs ? { nextRetryAtMs } : {}),
         }} />);
         expect(screen.getTextContent()).toContain(key === 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil'
-            ? t(key, { time: new Date(nextRetryAtMs!).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })
+            ? t(key, { time: new Date(nextRetryAtMs!).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) })
             : t(key));
     });
     it('keeps a guard stop intent quiet without claiming exit or freed memory before current settlement', async () => {
@@ -710,7 +710,7 @@ describe('TranscriptEventRow', () => {
         expect(waiting.findByProps({ testID: 'transcript-event-agent-quota-wait' })).toBeTruthy();
         expect(waiting.getTextContent()).toContain(t('multiProviderPools.exhausted'));
         expect(waiting.getTextContent()).toContain(t('message.agentQuotaWait', {
-            time: new Date(1_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            time: new Date(1_000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
         }));
 
         const recovered = await renderScreen(

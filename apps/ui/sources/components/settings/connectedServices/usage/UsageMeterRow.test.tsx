@@ -90,7 +90,7 @@ describe('UsageMeterRow (lab csvc MT, the one meter)', () => {
 
     it('drops the redundant clock time when a wide meter is measured in a narrow pane', async () => {
         const screen = await renderScreen(<UsageMeterRow testID="meter" label="5-hour" remainingPct={42} resetsAt={NOW + 135 * MIN} tone="neutral" now={NOW} size="wide" />);
-        const at = new Date(NOW + 135 * MIN).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const at = new Date(NOW + 135 * MIN).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         act(() => screen.findHostByTestId('meter')?.props.onLayout?.({ nativeEvent: { layout: { width: 320, height: 20, x: 0, y: 0 } } }));
         expect(texts(screen)).toContain('in 2h 15m');
         expect(texts(screen)).not.toContain(`· ${at}`);
@@ -114,7 +114,7 @@ describe('UsageMeterRow (lab csvc MT, the one meter)', () => {
         const wide = await renderScreen(
             <UsageMeterRow label="5-hour" remainingPct={42} resetsAt={NOW + 135 * MIN} tone="neutral" now={NOW} size="wide" />,
         );
-        const at = new Date(NOW + 135 * MIN).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const at = new Date(NOW + 135 * MIN).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         expect(texts(wide)).toContain(`in 2h 15m · ${at}`);
     });
 

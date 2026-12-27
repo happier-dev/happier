@@ -368,7 +368,7 @@ function DetailFrame(
 
 function formatClock(at: number): string {
   return formatWithCachedDateTimeFormatter(at, undefined, {
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
   });
 }

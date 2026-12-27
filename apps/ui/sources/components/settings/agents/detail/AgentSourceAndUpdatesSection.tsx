@@ -56,7 +56,7 @@ function launchVersion(definition: AcpBackendDefinitionV1): string | null {
 
 function formatClock(ms: number): string {
   return formatWithCachedDateTimeFormatter(ms, undefined, {
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
   });
 }

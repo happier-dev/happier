@@ -43,7 +43,7 @@ const BLAME_DATE_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
 });
 
 const BLAME_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
-  hour: '2-digit',
+  hour: 'numeric',
   minute: '2-digit',
 });
 

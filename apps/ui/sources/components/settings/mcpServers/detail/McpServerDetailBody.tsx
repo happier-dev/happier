@@ -51,7 +51,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { refreshMcpServerCatalog } from '@/sync/engine/settings/mcpServerCatalogEngine';
 import { useMcpAgentTakes } from '../add/useMcpAddPlaces';
 
-const MCP_DETAIL_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
+const MCP_DETAIL_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });
 const MCP_DETAIL_DAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ month: 'short', day: 'numeric' });
 
 function formatTime(ms: number): string {

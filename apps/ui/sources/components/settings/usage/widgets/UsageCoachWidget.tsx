@@ -1058,7 +1058,7 @@ function UsageCoachFindingMethod({ finding, line, textStyle, testID, children }:
       {children}
       {records.rows.map(reference => <Text selectable key={`${reference.kind}:${reference.id}`} testID={`${testID}.${reference.id}`} style={[styles.evidence, textStyle]}>
         {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${formatWithCachedDateTimeFormatter(reference.observedAtMs, undefined, {
-          year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+          year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
         })}`}<Text style={styles.quiet}>{` · ${reference.id}`}</Text>
       </Text>)}
       <UsageShowAllRows label={t('usage.board.coach.observationsTitle')} testID={`${testID}.showAll`}

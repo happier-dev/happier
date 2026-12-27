@@ -22,7 +22,7 @@ import type { useMcpServerUpdate } from './useMcpServerUpdate';
 type Update = ReturnType<typeof useMcpServerUpdate>;
 type Ready = Extract<Update['review'], { status: 'ready' }>;
 
-const MCP_UPDATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
+const MCP_UPDATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });
 
 function formatTime(ms: number): string {
   return formatWithCachedDateTimeFormatter(ms, undefined, MCP_UPDATE_TIME_OPTIONS);

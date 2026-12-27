@@ -46,7 +46,7 @@ const KIND_TITLE: Readonly<Record<StoreUpdateKind, () => string>> = {
 };
 const UPDATE_PAGE_LAYOUT = { estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight };
 
-const LAST_CHECK_TIME = Object.freeze({ hour: '2-digit', minute: '2-digit' } as const);
+const LAST_CHECK_TIME = Object.freeze({ hour: 'numeric', minute: '2-digit' } as const);
 
 function formatTime(ms: number): string {
   return formatWithCachedDateTimeFormatter(ms, undefined, LAST_CHECK_TIME);
