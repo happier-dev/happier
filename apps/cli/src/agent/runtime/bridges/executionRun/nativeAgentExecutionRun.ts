@@ -43,7 +43,7 @@ import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-sta
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { sessionActionTransportUnavailable } from '@/mcp/runtime/sessionMcpLocalContext';
-import { createExecutionRunProviderRefusal, ExecutionRunTurnCancelledError, readExecutionRunRuntimeIssue } from './errors';
+import { createExecutionRunProviderRefusal, ExecutionRunTurnCancelledError, ExecutionRunTurnStoppedByPersonError, readExecutionRunRuntimeIssue } from './errors';
 import { buildExecutionRunConfiguration } from './runtime/openInputs';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
 
@@ -1300,6 +1300,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
     const readRefusedTurnEnd = createRefusedToolTurnEndReader({
         readRefusedTool: (params.createExecutionRunContext ?? params.createSessionContext)?.readRefusedTool,
+        retained: usesSharedConversation && !bounded,
         readOnly: normalizeExecutionRunPermissionMode(params.options.permissionMode) === 'read-only',
     });
     const processOwner = params.options.scope === 'detached'
@@ -1606,14 +1607,20 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             ? Omit<Event, 'sequence' | 'runId' | 'emittedAtMs'> : never;
         const reportTurnId = 'turnId' in event && event.turnId === autonomousTurnId ? autonomousTurnId : undefined;
         // Read now: the turn's end below takes the refusal back.
-        const refusedTurnEnd = readRefusedTurnEnd(event);
+        const refusal = readRefusedTurnEnd(event);
+        const refusedTurnEnd = refusal?.kind === 'failed' ? refusal.diagnostic : undefined;
+        if (refusal?.kind === 'stopped_by_person' && (event.kind === 'turn-complete' || event.kind === 'turn-cancelled')) {
+            event = { ...event, kind: 'turn-cancelled', cause: 'user' };
+        }
         const emitRunEvent = (value: RunEventInput, allowRecovery = true,
             failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>): void => {
             const emittedAtMs = event.emittedAtMs ?? Date.now();
-            const turnEndError = event.kind === 'turn-cancelled' && event.cause === 'user' ? new ExecutionRunTurnCancelledError(
+            const refusedTurn = refusal?.kind === 'stopped_by_person' ? new ExecutionRunTurnStoppedByPersonError()
+                : refusedTurnEnd ? createExecutionRunDiagnosticError(refusedTurnEnd, emittedAtMs) : undefined;
+            const turnEndError = refusedTurn ?? (event.kind === 'turn-cancelled' && event.cause === 'user' ? new ExecutionRunTurnCancelledError(
                 event.diagnostic ? createExecutionRunDiagnosticError(event.diagnostic, emittedAtMs, params.lease.agentId) : undefined,
                 'stopped_by_person',
-            ) : refusedTurnEnd ? createExecutionRunDiagnosticError(refusedTurnEnd, emittedAtMs) : undefined;
+            ) : undefined);
             handleEvent({ ...value, runId, sequence: lastSequence + 1, emittedAtMs }, allowRecovery,
                 turnEndError, failedTurn, reportTurnId);
         };
@@ -2429,6 +2436,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     let retainedTurnError: Error | null = null;
     const readRefusedTurnEnd = createRefusedToolTurnEndReader({
         readRefusedTool: params.createSessionContext.readRefusedTool,
+        retained: params.options.start?.runClass === 'long_lived',
         readOnly: normalizeExecutionRunPermissionMode(params.options.permissionMode) === 'read-only',
     });
     let pendingTurnInputId: string | null = null;
@@ -2615,10 +2623,15 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 unsubscribeEvents = operations.subscribeRuntimeEvents((observed) => {
                     if ('type' in observed) return;
                     // Read now: the end of the turn below takes the refusal back.
-                    const refusedTurnEnd = readRefusedTurnEnd(observed);
-                    const event = refusedTurnEnd && observed.kind === 'turn-complete'
-                        ? { ...observed, kind: 'turn-failed' as const, diagnostic: refusedTurnEnd } : observed;
-                    if (event.kind === 'turn-cancelled' && params.options.start?.intent !== 'voice_agent') {
+                    const refusal = readRefusedTurnEnd(observed);
+                    const refusedTurnEnd = refusal?.kind === 'failed' ? refusal.diagnostic : undefined;
+                    const stoppedByPerson = refusal?.kind === 'stopped_by_person';
+                    const event = stoppedByPerson && (observed.kind === 'turn-complete' || observed.kind === 'turn-cancelled')
+                        ? { ...observed, kind: 'turn-cancelled' as const, cause: 'user' as const }
+                        : refusedTurnEnd && observed.kind === 'turn-complete'
+                            ? { ...observed, kind: 'turn-failed' as const, diagnostic: refusedTurnEnd } : observed;
+                    if (stoppedByPerson) retainedTurnError = new ExecutionRunTurnStoppedByPersonError();
+                    else if (event.kind === 'turn-cancelled' && params.options.start?.intent !== 'voice_agent') {
                         retainedTurnError = new ExecutionRunTurnCancelledError(event.diagnostic
                             ? createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, params.lease.agentId)
                             : undefined);
@@ -2690,6 +2703,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 if (pendingTurnTerminalSettlement === settlement) pendingTurnTerminalSettlement = null;
             }
         }
+        if (retainedTurnError instanceof ExecutionRunTurnStoppedByPersonError) throw retainedTurnError;
         if (!completionError) {
             if (retainedTurnError) throw retainedTurnError;
             return;

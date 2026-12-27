@@ -193,6 +193,7 @@ export interface ExecutionRunHostBridgeContract {
   completePermissionRequest(
     runId: string,
     params: ExecutionRunPermissionCompletionInput,
+    actor?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionAccountUserDecisionActorV1,
   ): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
   applyAction(
     runId: string,

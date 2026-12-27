@@ -1018,8 +1018,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const submitRunMessage = state.status === 'loaded' && state.run.intent === 'scm_diff_summary'
         ? submitScmConversationMessage : props.sessionId === null || promotedSideQuestion ? submitRunConversationMessage : undefined;
     const expressionAttachmentDelivery = submitRunMessage ? 'unavailable' as const : undefined;
-    const failedTurn = state.status === 'loaded' && state.run.status === 'running' && !state.run.inputTurns?.current && state.run.inputTurns?.last?.state === 'failed'
-        ? state.run.inputTurns.last : null;
+    const lastIdleTurn = state.status === 'loaded' && state.run.status === 'running' && !state.run.inputTurns?.current
+        ? state.run.inputTurns?.last : undefined;
+    const failedTurn = lastIdleTurn?.state === 'failed' ? lastIdleTurn : null;
+    const stoppedDetachedTurn = props.sessionId === null && lastIdleTurn?.state === 'cancelled';
     // A failed Run says its typed cause the same way a failed turn does: one line and its account action.
     const runError = failedTurn?.error ?? (state.status === 'loaded' && state.run.status === 'failed' ? state.run.error : undefined);
     const turnIssue = runError?.runtimeIssueV1;
@@ -1151,6 +1153,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         waiting
                     />
                 ) : null}
+                {stoppedDetachedTurn ? <Text testID="session-run-details-turn-stopped" style={{ color: theme.colors.text.secondary }}>
+                    {t('status.canceled')}
+                </Text> : null}
                 {turnFailure && !transcriptStatesFailure && !conversationStatesFailure ? <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
                     {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                 </Text> : null}

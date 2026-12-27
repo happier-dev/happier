@@ -755,7 +755,8 @@ export async function startRun(
           : { approved: answer === 'approved' };
         const result = runOptions?.attached
           ? await runOptions.attached.rpc.handlers.get('session.permission.respond')!({ id: requestId, ...response }) as PermissionRespondRpcResult
-          : await host.completePermissionRequest(runId, { requestId, ...response });
+          : await host.completePermissionRequest(runId, { requestId, ...response },
+            { kind: 'accountUser', relationship: 'owner', accountId: 'engine-test-person' });
         if (result?.ok === false) throw new Error(`The answer was refused: ${result.errorCode}`);
         answered++;
       },

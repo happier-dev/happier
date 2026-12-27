@@ -9,7 +9,8 @@ import {
 } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { logger } from '@/ui/logger';
-import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
+import { markPermissionRefusalByPerson, type PermissionResult } from '@/agent/permissions/BasePermissionHandler';
+import { SessionPermissionDecisionActorV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
 import { StructuredQuestionAnswersV1Schema, StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 
@@ -121,8 +122,11 @@ export function readExecutionRunPermissionResponseFromDispatch(
   dispatch: AgentStateResponseTargetDispatch,
 ): PermissionResult | boolean | null {
   const completed = dispatch.completedRequest;
+  const actor = completed.permissionDecisionActorV1 === undefined ? undefined
+    : SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1).data;
   if (completed.nativeChoices != null) {
-    return resolveNativePermissionChoice(completed.nativeChoices, completed.nativeChoice)?.result ?? null;
+    const result = resolveNativePermissionChoice(completed.nativeChoices, completed.nativeChoice)?.result;
+    return result ? markPermissionRefusalByPerson(result, actor) : null;
   }
   if (completed.structuredAnswersV1 !== undefined) {
     const answers = StructuredQuestionAnswersV1Schema.safeParse(completed.structuredAnswersV1);
@@ -132,5 +136,8 @@ export function readExecutionRunPermissionResponseFromDispatch(
     return { decision: 'approved', answers: answers.data,
       ...(details?.success ? { answerDetails: details.data } : {}) };
   }
-  return readExecutionRunPermissionResponseApprovedFromDispatch(dispatch);
+  const approved = readExecutionRunPermissionResponseApprovedFromDispatch(dispatch);
+  if (approved !== false || !actor) return approved;
+  const refusal = markPermissionRefusalByPerson({ decision: 'denied' }, actor);
+  return refusal.personRefused ? refusal : false;
 }

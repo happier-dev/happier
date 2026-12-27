@@ -366,9 +366,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   // Its plan is a to-do list, a tool call; a Run without a Session keeps no record of its tool calls.
   'Kilo, background Run: shows the drafted plan (conversation recorded': '5',
   // The retained Run host reinterprets native completion or cancellation after a denied tool.
-  'Claude, background Run: settles after the vendor ends a refused tool turn': '43',
-  'Codex, background Run: settles after the vendor ends a refused tool turn': '43',
-  'Muse, background Run: settles after the vendor ends a refused tool turn': '43',
 };
 
 /** The processes that were started for this conversation's folder: the Agent and what holds it. */
@@ -619,7 +616,9 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       // ACP PromptResponse.stopReason, from the recorded Grok denial in issue 43.
       else await vendor.replay!([{ id: '$prompt', result: { stopReason: 'cancelled' } }]);
       const outcome = await conversation.outcome();
-      expect(outcome).toEqual({ status: expect.stringMatching(/^(cancelled|completed)$/), reason: '' });
+      const status = surface === 'background Run' && agent !== 'Pi'
+        ? 'cancelled' : expect.stringMatching(/^(cancelled|completed)$/);
+      expect(outcome).toEqual({ status, reason: '' });
       expect(vendor.stops).toBe(0);
     }, () => agent === 'Custom ACP' ? 'covered with the later approval control in acpStopReason.composed.test.ts' : false);
 

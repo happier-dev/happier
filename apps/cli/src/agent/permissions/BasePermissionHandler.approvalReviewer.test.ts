@@ -313,7 +313,7 @@ describe('BasePermissionHandler approval reviewer', () => {
         await vi.waitFor(() => expect(session.executionRuns.wait).toHaveBeenCalled());
         await session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'read', approved: false, decision: 'denied' });
         reply.resolve({ ok: true, data: { ok: true, status: 'succeeded', result: completed({ decision: 'allow_once' }) } });
-        await expect(pending).resolves.toEqual({ decision: 'denied' });
+        await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
         expect(session.state.completedRequests?.read?.permissionDecisionActorV1).toMatchObject({ kind: 'accountUser' });
         expect(session.claims).not.toContainEqual(expect.objectContaining({ origin: 'approvalReviewer' }));
     });

@@ -198,12 +198,15 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
             resolve: (response, nativeChoices) => {
               const denied = readImmediate(toolName, input, context)?.decision === 'denied';
               if (!nativeChoices) {
+                if (typeof response !== 'boolean' && response.personRefused) return response;
                 return denied ? { decision: 'denied' } : typeof response === 'boolean'
                   ? { decision: response ? 'approved' : 'denied' } : response;
               }
               const selected = typeof response !== 'boolean' && resolveNativePermissionChoice(nativeChoices, response.nativeChoice);
               if (!selected || (denied && selected.result.decision !== 'denied' && selected.result.decision !== 'abort')) return null;
-              return selected.result;
+              return typeof response !== 'boolean' && response.personRefused
+                ? { ...selected.result, personRefused: true }
+                : selected.result;
             },
           },
         });

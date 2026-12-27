@@ -1459,6 +1459,15 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
         expect(screen.getTextContent()).toContain(expected);
     });
+    it('shows that the last response stopped and keeps the detached Run open for another message', async () => {
+        runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', last: {
+            turnId: 'turn-1', inputIds: ['input-1'], state: 'cancelled',
+        } } });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } }); await loaded();
+        expect(screen.findByTestId('session-run-details-turn-stopped')).not.toBeNull();
+        expect(screen.findByTestId('session-run-details-turn-failure')).toBeNull();
+        expect(screen.findAllByType(AgentInput)).toHaveLength(1);
+    });
     it('says on a kept Run that goes on that its last turn ended on a refused tool', async () => {
         runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'failed',
             error: { code: 'execution_run_tool_refused', message: 'raw', refusedTool: { name: 'Write', readOnly: true } } } } });

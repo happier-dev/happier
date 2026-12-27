@@ -8,7 +8,7 @@ import type { RpcHandler } from '@/api/rpc/types';
  */
 type RegisteredRpcHandler = (payload: unknown, context?: unknown) => unknown | Promise<unknown>;
 
-function serverStampedPermissionContext(sessionId: string) {
+export function serverStampedPermissionContext(sessionId: string) {
     return {
         signal: new AbortController().signal,
         authorization: {

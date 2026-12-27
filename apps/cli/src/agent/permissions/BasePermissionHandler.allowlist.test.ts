@@ -4636,7 +4636,7 @@ describe('BasePermissionHandler allowlist', () => {
       approved,
       decision: approved ? 'approved' : 'denied',
     })).resolves.toBeUndefined();
-    await expect(pending).resolves.toEqual({ decision: policyDecision });
+    await expect(pending).resolves.toEqual({ decision: policyDecision, ...(attributed ? { personRefused: true } : {}) });
     const completed = session.agentState.completedRequests['policy-attribution'];
     expect(completed).toEqual(expect.objectContaining({ status: 'denied', decision: policyDecision }));
     if (attributed) {

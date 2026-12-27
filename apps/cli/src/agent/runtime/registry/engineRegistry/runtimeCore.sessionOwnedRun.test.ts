@@ -16,7 +16,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { accountSettingsParse, ActionsSettingsV1Schema, createActionExecutor, FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { ServerBoundPermissionRpcHandlerManager, serverStampedPermissionContext } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -524,7 +524,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
             async sessionPermissionRespond({ requestId, nativeChoice, turnId }) {
               const received = await rpc.handlers.get('session.permission.respond')!(buildSessionPermissionRespondRpcParamsV1({
                 id: requestId!, nativeChoice, ...(turnId ? { turnId } : {}),
-              }));
+              }), { ...serverStampedPermissionContext(parent.sessionId), callerAuthority: 'account_automation' });
               return received ?? { ok: true };
             },
           });

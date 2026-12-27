@@ -748,10 +748,14 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     if (!detachedExecutionRunManager) {
       return { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Execution-run target unavailable' };
     }
-    const run = await detachedExecutionRunManager.getForRequest(runId, null,
-      projectRpcRequesterWorkAttribution(context, params.deps?.currentServerId ?? configuration.activeServerId));
+    const requester = projectRpcRequesterWorkAttribution(context, params.deps?.currentServerId ?? configuration.activeServerId);
+    const run = await detachedExecutionRunManager.getForRequest(runId, null, requester);
     if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Execution run not found' };
-    return await detachedExecutionRunManager.completePermissionRequest(runId, response);
+    const authority = context?.localActionContext?.authority ?? context?.callerAuthority;
+    const actor = authority === 'present_user' && requester
+      ? { kind: 'accountUser' as const, relationship: 'owner' as const, accountId: requester.accountId }
+      : undefined;
+    return await detachedExecutionRunManager.completePermissionRequest(runId, response, actor);
   });
   registerSessionPermissionRpcHandlers({ rpcHandlerManager });
   registerSubagentRpcHandlers({ rpcHandlerManager });

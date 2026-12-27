@@ -10,7 +10,7 @@ import { buildRunScopedExecutionPermissionRequestId, readRunScopedExecutionPermi
 export { buildRunScopedExecutionPermissionRequestId };
 
 /** The tool this turn was refused last, with the Agent's own call id. */
-export type RefusedRunTool = Readonly<{ toolCallId: string; toolName: string }>;
+export type RefusedRunTool = Readonly<{ toolCallId: string; toolName: string; personRefused?: true }>;
 
 export function readRunScopedExecutionProviderRequestId(params: Readonly<{
   runId: string;
@@ -58,9 +58,11 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   const cleanupRequestIds = new Set<string>();
   const abortingRequestIds = new Set<string>();
   let refusedTool: RefusedRunTool | null = null;
-  const noteDecision = (toolCallId: string, toolName: string, decision: PermissionResult['decision']) => {
+  const noteDecision = (toolCallId: string, toolName: string, result: PermissionResult) => {
     // `abort` refuses the tool too; for some Agents it is the only "no", and they still end the turn themselves.
-    refusedTool = decision === 'denied' || decision === 'abort' ? { toolCallId, toolName } : null;
+    refusedTool = result.decision === 'denied' || result.decision === 'abort'
+      ? { toolCallId, toolName, ...(result.personRefused ? { personRefused: true } : {}) }
+      : null;
   };
   const scopedRequestId = (requestId: string) => buildRunScopedExecutionPermissionRequestId({
     runId,
@@ -107,7 +109,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
         ? {
             getImmediateDecision: (toolCallId, toolName, input, context) => {
               const result = params.handler.getImmediateDecision!(scopedRequestId(toolCallId), toolName, input, scopedContext(toolName, context));
-              if (result) noteDecision(toolCallId, toolName, result.decision);
+              if (result) noteDecision(toolCallId, toolName, result);
               return result;
             },
           }
@@ -118,7 +120,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
         try {
           const result = await params.handler.handleToolCall(requestId, toolName, input, scopedContext(toolName, context));
           // An answer that arrives while the request is taken back is not about the tool.
-          if (!abortingRequestIds.has(requestId)) noteDecision(toolCallId, toolName, result.decision);
+          if (!abortingRequestIds.has(requestId)) noteDecision(toolCallId, toolName, result);
           return result;
         } finally {
           const count = pendingRequestCounts.get(requestId);

@@ -33,7 +33,7 @@ const REFUSED_WRITE = { code: 'execution_run_tool_refused', refusedTool: { name:
 /** What the external Agent does in one turn. Like Droid, it ends the turn itself after a refused tool. */
 type AgentStep = 'refused write' | 'text' | 'later tool';
 
-function composeDetachedBridge(turns: readonly (readonly AgentStep[])[]) {
+function composeDetachedBridge(turns: readonly (readonly AgentStep[])[], permissionMode: 'default' | 'read_only' = 'read_only') {
   const decisions: string[] = [];
   let turnIndex = 0;
   const openRun: NonNullable<Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['openRun']> = async (_request, context) => {
@@ -68,6 +68,7 @@ function composeDetachedBridge(turns: readonly (readonly AgentStep[])[]) {
   runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation((options: Record<string, unknown>) => {
     const createExecutionRunContext = createNativeAgentExecutionRunContextLeaseFactory({
       lease, runId: String(options.runId), controllerOccurrenceId: String(options.controllerOccurrenceId),
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
       callId: String(options.callId), sidechainId: String(options.sidechainId), runtimeRegistry: null,
       directory: String(options.cwd), machineId: 'machine-1', accountSettings: null,
       permissionMode: String(options.permissionMode), start: options.start as never,
@@ -84,8 +85,10 @@ function composeDetachedBridge(turns: readonly (readonly AgentStep[])[]) {
   const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: '/repo', sendAcp: async () => {} });
   const start = (runClass: 'bounded' | 'long_lived') => manager.start({
     sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
-    instructions: 'Write the file.', localInputId: 'first-input', permissionMode: 'read_only',
-    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+    instructions: 'Write the file.', localInputId: 'first-input', permissionMode,
+    ...(permissionMode === 'read_only' ? {
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+    } : {}),
     retentionPolicy: runClass === 'bounded' ? 'ephemeral' : 'resumable', runClass, ioMode: 'request_response',
   });
   return { manager, start, decisions };
@@ -132,6 +135,44 @@ describe('a Run turn that ends on a refused tool', () => {
       await expect(manager.send(started.runId, { message: 'Then only read', localInputId: 'second-input' })).resolves.toEqual({ ok: true });
       await vi.waitFor(() => expect(manager.getPublic(started.runId)?.inputTurns?.last)
         .toMatchObject({ inputIds: ['second-input'], state: 'completed' }));
+    } finally { await manager.dispose(); }
+  });
+
+  async function declineTool(manager: ExecutionRunHostBridge, runId: string) {
+    await vi.waitFor(() => expect(manager.getPublic(runId)?.attention?.requestIds).toHaveLength(1));
+    const requestId = manager.getPublic(runId)!.attention!.requestIds[0]!;
+    await expect(manager.completePermissionRequest(runId, { requestId, approved: false },
+      { kind: 'accountUser', relationship: 'owner', accountId: 'person' })).resolves.toEqual({ ok: true });
+  }
+
+  it('settles the waiting parent with the cancelled turn and keeps its earlier text', async () => {
+    const { manager, start } = composeDetachedBridge([['text', 'refused write'], ['text']], 'default');
+    try {
+      const { runId } = await start('long_lived');
+      const waiting = manager.waitForInputTurn(runId, 'first-input');
+      await declineTool(manager, runId);
+      await expect(waiting).resolves.toMatchObject({ turn: {
+        inputIds: ['first-input'], state: 'cancelled', result: { kind: 'text', value: 'I may not write here.' },
+      } });
+      expect(manager.getPublic(runId)?.status).toBe('running');
+      await expect(manager.send(runId, { message: 'Then only read', localInputId: 'second-input' })).resolves.toEqual({ ok: true });
+      await expect(manager.waitForInputTurn(runId, 'second-input')).resolves.toMatchObject({ turn: {
+        inputIds: ['second-input'], state: 'completed', result: { kind: 'text', value: 'I may not write here.' },
+      } });
+    } finally { await manager.dispose(); }
+  });
+
+  it('settles the waiting Workflow step as cancelled after the person declines the tool', async () => {
+    const { manager, start } = composeDetachedBridge([['refused write']], 'default');
+    try {
+      const { runId } = await start('long_lived');
+      const observe = () => observeWorkflowDetachedExecutionRunInput({
+        runId, localInputId: 'first-input', get: async ({ runId }) => ({ run: manager.getPublic(runId) }),
+      });
+      await expect(observe()).resolves.toEqual({ kind: 'pending' });
+      await declineTool(manager, runId);
+      await manager.waitForInputTurn(runId, 'first-input');
+      await expect(observe()).resolves.toMatchObject({ kind: 'cancelled', code: 'execution_run_input_cancelled' });
     } finally { await manager.dispose(); }
   });
 

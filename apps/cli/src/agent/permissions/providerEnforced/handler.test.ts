@@ -830,7 +830,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       approved: false,
       decision: 'denied',
     });
-    await expect(pending).resolves.toEqual({ decision: 'denied' });
+    await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('re-decides a pending request of the user\'s own turn under the mode the user switches the session to', async () => {
@@ -871,7 +871,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       approved: false,
       decision: 'denied',
     });
-    await expect(idOnlyPending).resolves.toEqual({ decision: 'denied' });
+    await expect(idOnlyPending).resolves.toEqual({ decision: 'denied', personRefused: true });
 
     await expect(handler.handleToolCall('execution-run-1', 'mcp__happier__execution_run_start', {
       intent: 'delegate',
@@ -884,7 +884,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     const respond = session.rpcHandlerManager.handlers.get('permission');
     expect(respond).toBeTruthy();
     await respond?.({ id: 'pending-1', approved: false, decision: 'denied' });
-    await expect(pending).resolves.toEqual({ decision: 'denied' });
+    await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
     expect(session.agentState.requests['pending-1']).toBeFalsy();
   });
 
@@ -1291,7 +1291,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       approved: false,
       decision: 'denied',
     });
-    await expect(pending).resolves.toEqual({ decision: 'denied' });
+    await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('cancels only pending requests owned by the deactivated plugin', async () => {
@@ -1322,7 +1322,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
 
     const respond = session.rpcHandlerManager.handlers.get('permission');
     await respond?.({ id: 'plugin-b-request', approved: false, decision: 'denied' });
-    await expect(pluginB).resolves.toEqual({ decision: 'denied' });
+    await expect(pluginB).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('terminalizes a caller-aborted plugin request and rejects a later user-action answer as not found', async () => {
@@ -1415,7 +1415,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       approved: false,
       decision: 'denied',
     });
-    await expect(pending).resolves.toEqual({ decision: 'denied' });
+    await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('does not reuse plugin-owned approved-for-session decisions across plugin owners', async () => {
@@ -1442,7 +1442,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     });
 
     await respond?.({ id: 'plugin-a-sibling-runtime-request', approved: false, decision: 'denied' });
-    await expect(pluginASiblingRuntime).resolves.toEqual({ decision: 'denied' });
+    await expect(pluginASiblingRuntime).resolves.toEqual({ decision: 'denied', personRefused: true });
 
     const pluginB = handler.handleToolCall('plugin-b-request', 'Bash', input, {
       owner: { kind: 'plugin', pluginId: 'plugin-b', runtimeId: 'runtime-b' },
@@ -1455,7 +1455,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     });
 
     await respond?.({ id: 'plugin-b-request', approved: false, decision: 'denied' });
-    await expect(pluginB).resolves.toEqual({ decision: 'denied' });
+    await expect(pluginB).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('reuses approved-for-session decisions across invocations of one stable plugin runtime owner', async () => {
@@ -1501,7 +1501,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     expect(session.agentState.requests['shared-request-id']?.owner).toBeUndefined();
 
     await respond?.({ id: 'shared-request-id', approved: false, decision: 'denied' });
-    await expect(unowned).resolves.toEqual({ decision: 'denied' });
+    await expect(unowned).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('records permission-request tool trace events when enabled', async () => {
@@ -1537,7 +1537,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       const respond = session.rpcHandlerManager.handlers.get('permission');
       expect(respond).toBeTruthy();
       await respond?.({ id: 'perm-1', approved: false, decision: 'denied' });
-      await expect(pending).resolves.toEqual({ decision: 'denied' });
+      await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1596,7 +1596,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
         approved: false,
         decision: 'denied',
       });
-      await expect(pending).resolves.toEqual({ decision: 'denied' });
+      await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

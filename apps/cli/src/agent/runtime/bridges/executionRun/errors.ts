@@ -80,6 +80,14 @@ export class ExecutionRunTurnCancelledError extends Error {
   }
 }
 
+/** The Agent ended this turn in response to an explicit permission refusal. */
+export class ExecutionRunTurnStoppedByPersonError extends Error {
+  constructor() {
+    super('Native Agent turn stopped after a person refused permission');
+    this.name = 'AbortError';
+  }
+}
+
 /** What a turn that ended on a refused tool failed with; the error below is made from it. */
 export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRunRefusedTool): AgentRuntimeDiagnosticDataV1 {
   return {

@@ -5360,15 +5360,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async completePermissionRequest(
     runId: string,
     params: ExecutionRunPermissionCompletionInput,
+    actor?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionAccountUserDecisionActorV1,
   ): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>> {
     // The person's answer arrives through its own call; the request's stored form and its comparisons use this Run's scope.
     return await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId),
-      () => this.completePermissionRequestInRunSecretScope(runId, params));
+      () => this.completePermissionRequestInRunSecretScope(runId, params, actor));
   }
 
   private async completePermissionRequestInRunSecretScope(
     runId: string,
     params: ExecutionRunPermissionCompletionInput,
+    actor?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionAccountUserDecisionActorV1,
   ): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>> {
     const run = this.runs.get(runId) ?? null;
     if (!run || run.status !== 'running') {
@@ -5428,7 +5430,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       requestId: params.requestId,
       status: response.decision === 'abort' ? 'canceled' : response.decision === 'denied' ? 'denied' : 'approved',
       decision: response.decision,
-      extraCompletedFields: { ...response },
+      extraCompletedFields: { ...response, ...(actor ? { permissionDecisionActorV1: actor } : {}) },
       ...(question ? { expectedQuestionOccurrence: question } : {}),
       ...(answers ? { structuredAnswersV1: answers,
         ...(answerDetails === undefined ? {} : { answerDetails }) } : {}),

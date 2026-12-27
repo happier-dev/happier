@@ -3,24 +3,30 @@ import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime
 import type { RefusedRunTool } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { createExecutionRunRefusedToolDiagnostic } from './errors';
 
-/**
- * Some Agents end their turn at the first refused tool and say nothing. That turn did not do the work, though the
- * Agent reports it as complete. An empty answer alone is no failure: a task may rightly end with changed files only.
- */
+type RefusedToolTurnEnd = Readonly<{ kind: 'stopped_by_person' } | { kind: 'failed'; diagnostic: AgentRuntimeDiagnosticDataV1 }>;
+
+/** Interpret a silent end in the context of the turn's last refused tool. */
 export function createRefusedToolTurnEndReader(params: Readonly<{
     readRefusedTool: (() => RefusedRunTool | null) | undefined;
     readOnly: boolean;
-}>): (event: AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1) => AgentRuntimeDiagnosticDataV1 | null {
+    retained: boolean;
+}>): (event: AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1) => RefusedToolTurnEnd | null {
     let answered = false;
+    let answeredAfterRefusal: RefusedRunTool | null = null;
+    const noteAssistantText = (text: string) => {
+        if (!text.trim()) return;
+        answered = true;
+        answeredAfterRefusal = params.readRefusedTool?.() ?? null;
+    };
     /** The refusal after which another tool still worked. */
     let passedRefusal: RefusedRunTool | null = null;
     return (event) => {
         switch (event.kind) {
             case 'message-delta':
-                if (event.sidechainId === undefined && event.channel === 'assistant' && event.text.trim()) answered = true;
+                if (event.sidechainId === undefined && event.channel === 'assistant') noteAssistantText(event.text);
                 return null;
             case 'transcript-message-committed':
-                if (event.sidechainId === undefined && event.role === 'assistant' && event.text.trim()) answered = true;
+                if (event.sidechainId === undefined && event.role === 'assistant') noteAssistantText(event.text);
                 return null;
             case 'tool-result': {
                 const refused = params.readRefusedTool?.() ?? null;
@@ -31,11 +37,16 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
             case 'turn-failed':
             case 'turn-cancelled': {
                 const refused = params.readRefusedTool?.() ?? null;
-                const endedOnRefusal = event.kind === 'turn-complete' && !answered && refused && refused !== passedRefusal;
+                const endedOnRefusal = refused && refused !== passedRefusal;
+                const stopped = endedOnRefusal && params.retained && refused.personRefused
+                    && refused !== answeredAfterRefusal && (event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
+                const failed = endedOnRefusal && event.kind === 'turn-complete' && !answered;
                 answered = false;
+                answeredAfterRefusal = null;
                 passedRefusal = null;
-                return endedOnRefusal
-                    ? createExecutionRunRefusedToolDiagnostic({ name: refused.toolName, readOnly: params.readOnly }) : null;
+                if (stopped) return { kind: 'stopped_by_person' };
+                return failed ? { kind: 'failed',
+                    diagnostic: createExecutionRunRefusedToolDiagnostic({ name: refused.toolName, readOnly: params.readOnly }) } : null;
             }
             default:
                 return null;

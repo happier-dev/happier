@@ -175,6 +175,8 @@ export interface PendingRequest {
  * Result of a permission request.
  */
 export interface PermissionResult {
+    /** The refusal was an explicit answer from a person. */
+    personRefused?: true;
     nativeChoice?: NativePermissionChoiceAnswerV1;
     rationale?: string;
     /** A host policy code suitable for native Agent replies. */
@@ -188,6 +190,16 @@ export interface PermissionResult {
     };
     answers?: StructuredQuestionAnswersV1;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
+}
+
+export function markPermissionRefusalByPerson(
+    result: PermissionResult,
+    actor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 | undefined,
+): PermissionResult {
+    return (actor?.kind === 'accountUser' || actor?.kind === 'externalHuman')
+        && (result.decision === 'denied' || result.decision === 'abort')
+        ? { ...result, personRefused: true }
+        : result;
 }
 
 /**
@@ -4070,7 +4082,10 @@ export abstract class BasePermissionHandler {
             : response;
         const responseAllowedTools = effectiveResponse.allowedTools ?? effectiveResponse.allowTools;
         const updatedPermissions = effectiveResponse.updatedPermissions;
-        const result = this.buildPermissionResult(effectiveResponse);
+        const result = markPermissionRefusalByPerson(
+            this.buildPermissionResult(effectiveResponse),
+            currentDecisionBlocksApproval ? undefined : permissionDecisionActorV1,
+        );
         if (!this.applyPermissionResponseAnswers(effectiveResponse, result)) {
             throw new Error('Invalid structured question answers');
         }

@@ -46,7 +46,7 @@ describe('createProviderEnforcedPermissionHandler', () => {
     const pending = handler.handleToolCall('pending-1', 'Edit', {});
     await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.requests?.['pending-1']).toBeTruthy());
     await rpc.handlers.get('permission')?.({ id: 'pending-1', approved: false, decision: 'denied' });
-    await expect(pending).resolves.toEqual({ decision: 'denied' });
+    await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('exposes typed pending permission abort and flush support', async () => {
