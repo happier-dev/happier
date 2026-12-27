@@ -805,7 +805,8 @@ amount is unknown and the Team's total says "at least". Records without proof of
 need the choice to include outside use. This is separate from `teams.usage.get`,
 which reports the Team's billed quota.
 
-For a whole-Team read through yesterday UTC, the same analytics batch also folds
+When a whole-Team read reaches the Home's finished-day cutoff, including when
+the requested end is later and the Home clamps it, the same analytics batch folds
 Agent totals for each of the latest two finished seven-day periods for every member
 who shares usage. Each sharing member adds up to two result rows per Agent, with no
 second API request or event sweep.

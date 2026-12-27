@@ -176,7 +176,7 @@ describe('Team usage sharing', () => {
         }
         vi.useFakeTimers({ toFake: ['Date'], now: today });
         try {
-            const measure = async (length: number, accountId?: string) => {
+            const measure = async (length: number, accountId?: string, lastDay = day(-1)) => {
                 let eventReads = 0;
                 let eventRows = 0;
                 const stop = observePrismaRequests(db, { after(request, result) {
@@ -185,7 +185,7 @@ describe('Team usage sharing', () => {
                     if (Array.isArray(result)) eventRows += result.length;
                 } });
                 const response = await post('/v1/teams/usage/shared', owner.id,
-                    { v: 1, teamId, firstDay: day(-length), lastDay: day(-1), ...(accountId ? { accountId } : {}) }).finally(stop);
+                    { v: 1, teamId, firstDay: day(-length), lastDay, ...(accountId ? { accountId } : {}) }).finally(stop);
                 expect(response.statusCode, response.body).toBe(200);
                 const body = TeamSharedUsageResponseV1Schema.parse(response.json());
                 return { members: new Map(body.members.map(({ accountId, usage }) => [accountId, usage])), eventReads, eventRows };
@@ -195,11 +195,13 @@ describe('Team usage sharing', () => {
             const baselineWeek = [await measure(7, projects.id), await measure(7, totals.id)];
             const long = await measure(30);
             const week = await measure(7);
+            const clampedWeek = await measure(7, undefined, day(0));
             const agent = (key: string, total: number) => expect.objectContaining({ key, tokens: expect.objectContaining({ total }) });
             const agentWeeks = { current: { agents: expect.arrayContaining([agent('codex', 30), agent('claude', 40)]) },
                 previous: { agents: expect.arrayContaining([agent('codex', 10), agent('claude', 20)]) } };
             for (const { id } of [projects, totals]) {
                 expect(week.members.get(id)).toMatchObject({ totals: { tokens: { total: 70 } }, agentWeeks });
+                expect(clampedWeek.members.get(id)).toEqual(week.members.get(id));
                 expect(long.members.get(id)).toMatchObject({ totals: { tokens: { total: 600 } }, agentWeeks });
                 const weeks = week.members.get(id)?.agentWeeks;
                 expect([weeks?.current.agents.length, weeks?.previous.agents.length]).toEqual([2, 2]);
@@ -209,6 +211,8 @@ describe('Team usage sharing', () => {
             expect(long.eventRows).toBe(baselineLong.reduce((sum, read) => sum + read.eventRows, 0));
             expect(week.eventReads).toBe(baselineWeek.reduce((sum, read) => sum + read.eventReads, 0));
             expect(week.eventRows).toBe(baselineWeek.reduce((sum, read) => sum + read.eventRows, 0));
+            expect(clampedWeek.eventReads).toBe(week.eventReads);
+            expect(clampedWeek.eventRows).toBe(week.eventRows);
             expect((await measure(30, projects.id)).members.get(projects.id)).not.toHaveProperty('agentWeeks');
             expect((await share(projects.id, teamId, 'none')).statusCode).toBe(200);
             expect((await measure(30)).members.get(projects.id)).toBeNull();
