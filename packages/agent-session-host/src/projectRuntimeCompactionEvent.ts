@@ -11,6 +11,7 @@ export async function projectRuntimeCompactionEvent(params: Readonly<{
   provider?: string;
   admission?: CommittedTranscriptAdmission;
   historicalSource?: true;
+  onTurnRowCommitted?: (turnId: string, sequence: number) => void;
   event: Extract<AgentSessionRuntimeEvent, { kind: 'context-compaction' }>;
 }>): Promise<RuntimeTranscriptProjectionResult> {
   const { event } = params;
@@ -20,7 +21,7 @@ export async function projectRuntimeCompactionEvent(params: Readonly<{
     ? ['history', `compaction-${event.compactionId}`, event.phase, event.emittedAtMs]
     : [trigger, `compaction-${event.compactionId}`, event.phase, event.sequence]);
   const diagnostic = 'diagnostic' in event ? event.diagnostic : undefined;
-  await commitRuntimeSessionEvent({
+  const { committedSequence } = await commitRuntimeSessionEvent({
     session: params.session,
     agentId: params.provider,
     localId,
@@ -48,5 +49,8 @@ export async function projectRuntimeCompactionEvent(params: Readonly<{
       ...(event.turnId === undefined ? {} : { runtimeTurnId: event.turnId }) },
     ...(params.admission === undefined ? {} : { admission: params.admission }),
   });
+  if (event.turnId !== undefined && committedSequence !== undefined) {
+    params.onTurnRowCommitted?.(event.turnId, committedSequence);
+  }
   return { projected: true, kind: event.kind };
 }

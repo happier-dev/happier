@@ -30,11 +30,11 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
   admission?: CommittedTranscriptAdmission;
   awaitDelivery?: boolean;
   retainOnPersistenceFailure?: false;
-}>): Promise<Readonly<{ localId: string }>> {
+}>): Promise<Readonly<{ localId: string; committedSequence?: number }>> {
   const event = TranscriptRawAgentEventV1Schema.parse(params.event);
   const localId = params.localId;
   if (localId.trim().length === 0) throw new Error('Runtime Session event local id must not be empty');
-  await commitRequiredRuntimeTranscriptMessage({
+  const { committedSequence } = await commitRequiredRuntimeTranscriptMessage({
     session: params.session,
     provider: params.agentId,
     localId,
@@ -52,5 +52,5 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
     ...(params.awaitDelivery === undefined ? {} : { awaitDelivery: params.awaitDelivery }),
     ...(params.retainOnPersistenceFailure === undefined ? {} : { retainOnPersistenceFailure: params.retainOnPersistenceFailure }),
   });
-  return Object.freeze({ localId });
+  return Object.freeze({ localId, ...(committedSequence === undefined ? {} : { committedSequence }) });
 }

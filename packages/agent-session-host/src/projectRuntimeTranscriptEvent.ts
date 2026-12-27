@@ -178,16 +178,25 @@ function buildRuntimeMessageStreamArgs(
   };
 }
 
+type TurnRowReceipt = (turnId: string, sequence: number) => void;
+
+function readTurnRowSequence(delivered: boolean, sequence: number | undefined): number | undefined {
+  return delivered && sequence !== undefined && Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined;
+}
+
 function projectCommittedAssistantReceipt(
   event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
   result: TranscriptMessageCommitResult,
+  onTurnRowCommitted?: TurnRowReceipt,
   hasText = event.text.trim().length > 0,
 ): Readonly<{ finalAssistantMessageSeq?: number }> {
-  return isForegroundTurnRuntimeTranscriptEvent(event) && (!('phase' in event) || event.phase !== 'commentary')
+  if (!isForegroundTurnRuntimeTranscriptEvent(event)) return {};
+  const sequence = readTurnRowSequence(result.delivered, result.committedSequence);
+  if (sequence === undefined) return {};
+  onTurnRowCommitted?.(event.turnId, sequence);
+  return (!('phase' in event) || event.phase !== 'commentary')
     && (event.kind === 'message-delta' ? event.channel === 'assistant' : event.role === 'assistant') && hasText
-    && result.delivered && typeof result.committedSequence === 'number'
-    && Number.isSafeInteger(result.committedSequence) && result.committedSequence >= 0
-    ? { finalAssistantMessageSeq: result.committedSequence } : {};
+    ? { finalAssistantMessageSeq: sequence } : {};
 }
 
 function buildRuntimeToolLocalId(event: Readonly<{
@@ -414,6 +423,7 @@ export type RuntimeTurnChangeSetPublication = Readonly<{
   eventKind: string;
   /** Host-private evidence: opaque tools count even when they report no file paths. */
   hasToolActivity?: boolean;
+  onTurnRowCommitted?: TurnRowReceipt;
   onTurnChangeFacts?: (facts: Readonly<{ turnId: string; changedFiles: boolean | null }>) => void;
   admission?: CommittedTranscriptAdmission;
 }>;
@@ -431,6 +441,7 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
       eventKind: params.eventKind,
       ...(params.hasToolActivity === undefined ? {} : { hasToolActivity: params.hasToolActivity }),
       ...(params.onTurnChangeFacts === undefined ? {} : { onTurnChangeFacts: params.onTurnChangeFacts }),
+      ...(params.onTurnRowCommitted === undefined ? {} : { onTurnRowCommitted: params.onTurnRowCommitted }),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
     });
     return;
@@ -465,7 +476,7 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
     },
   });
   for (const message of messages) {
-    await commitRequiredRuntimeTranscriptMessage({
+    const receipt = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
       provider: params.provider,
       body: message.body,
@@ -475,6 +486,8 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
       toolNormalizationSource: params.source,
       ...(params.admission === undefined ? {} : { admission: params.admission }),
     });
+    const sequence = readTurnRowSequence(receipt.delivered, receipt.committedSequence);
+    if (sequence !== undefined) params.onTurnRowCommitted?.(params.turnChangeSet.turnId, sequence);
   }
 }
 
@@ -496,12 +509,13 @@ function assertStreamedTranscriptFlushDurability(
  * Unnamed output carries no message identity, so its rows end only where the projection closes
  * them. Named messages keep their own identity across these boundaries.
  */
-async function closeUnnamedForegroundStreams(bridge: RuntimeMessageDeltaBridge, turnId: string): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
+async function closeUnnamedForegroundStreams(bridge: RuntimeMessageDeltaBridge, turnId: string,
+  onTurnRowCommitted?: TurnRowReceipt): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
   const summaries = await bridge.flushAll({
     reason: 'tool-call-boundary',
     selectStream: (stream) => stream.foregroundTurnId === turnId && stream.messageId === undefined,
   });
-  return readFlushedAssistantReceipt(summaries);
+  return readFlushedAssistantReceipt(summaries, turnId, onTurnRowCommitted);
 }
 
 async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
@@ -512,6 +526,7 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   turnId: string;
   /** The Session whose main answer a person's Stop cuts off here. */
   stoppedSession?: RuntimeTranscriptProjectionSession;
+  onTurnRowCommitted?: TurnRowReceipt;
 }>): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
   let summaries: readonly StreamedTranscriptFlushSummary[];
   try {
@@ -530,7 +545,7 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   }
   assertStreamedTranscriptFlushDurability(summaries, params.eventKind);
   if (params.stoppedSession) keepStoppedAnswer(params.stoppedSession, summaries, null);
-  return readFlushedAssistantReceipt(summaries);
+  return readFlushedAssistantReceipt(summaries, params.turnId, params.onTurnRowCommitted);
 }
 
 function keepStoppedAnswer(session: RuntimeTranscriptProjectionSession, summaries: readonly StreamedTranscriptFlushSummary[],
@@ -589,13 +604,16 @@ export function joinStreamedAnswersToTranscript({ writer, session, sidechainId, 
 
 function readFlushedAssistantReceipt(
   summaries: readonly StreamedTranscriptFlushSummary[],
+  turnId: string,
+  onTurnRowCommitted?: TurnRowReceipt,
 ): Readonly<{ finalAssistantMessageSeq?: number }> {
   let finalAssistantMessageSeq: number | undefined;
   for (const summary of summaries) for (const segment of summary.segments) {
-    if (segment.kind === 'assistant' && segment.meta?.phase !== 'commentary' && segment.sidechainId === null && segment.didDeliver
-      && typeof segment.committedSequence === 'number' && Number.isSafeInteger(segment.committedSequence)
-      && segment.committedSequence >= 0) {
-      finalAssistantMessageSeq = Math.max(finalAssistantMessageSeq ?? 0, segment.committedSequence);
+    const sequence = readTurnRowSequence(segment.didDeliver, segment.committedSequence);
+    if (segment.sidechainId !== null || sequence === undefined) continue;
+    onTurnRowCommitted?.(turnId, sequence);
+    if (segment.kind === 'assistant' && segment.meta?.phase !== 'commentary') {
+      finalAssistantMessageSeq = Math.max(finalAssistantMessageSeq ?? 0, sequence);
     }
   }
   return finalAssistantMessageSeq === undefined ? {} : { finalAssistantMessageSeq };
@@ -614,6 +632,7 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   /** Foreground checkpoint finalization joins native evidence before publishing the single card. */
   publishTurnChangeSet?: (publication: RuntimeTurnChangeSetPublication) => Promise<void>;
   readTurnDiffBudget?: Parameters<typeof emitCanonicalTurnDiffTool>[0]['readTurnDiffBudget'];
+  onTurnRowCommitted?: TurnRowReceipt;
   onTurnChangeFacts?: RuntimeTurnChangeSetPublication['onTurnChangeFacts'];
   /** The person the event's turn works for, for the row that closes a failed turn. */
   actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -717,6 +736,11 @@ async function projectRuntimeTranscriptEventContent(
 ): Promise<RuntimeTranscriptProjectionResult> {
   const event = params.event;
   const holderReplay = getHolderReplayCommit(event);
+  const onTurnRowCommitted = params.onTurnRowCommitted;
+  const reportCommit = (turnId: string | undefined, receipt: TranscriptMessageCommitResult) => {
+    const sequence = readTurnRowSequence(receipt.delivered, receipt.committedSequence);
+    if (turnId !== undefined && sequence !== undefined) onTurnRowCommitted?.(turnId, sequence);
+  };
   if (event.kind === 'context-compaction') return projectRuntimeCompactionEvent({ ...params, event });
   let closedReply: Readonly<{ finalAssistantMessageSeq?: number }> | undefined;
   if (event.kind === 'usage-observed' && event.source === ACP_USAGE_UPDATE_SOURCE && event.turnId) {
@@ -728,7 +752,7 @@ async function projectRuntimeTranscriptEventContent(
       // reply, so a pending steer cut waits for the report that does.
       if (boundary.cutPending && reportEndsReply && params.runtimeMessageDeltaBridge) {
         boundary.cutPending = false;
-        closedReply = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId);
+        closedReply = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId, onTurnRowCommitted);
       }
     }
   }
@@ -775,6 +799,7 @@ async function projectRuntimeTranscriptEventContent(
         } } : {}),
       });
       if (!result.persisted) throw new Error('Usage could not be published');
+      reportCommit(turnId, result);
       if (projection && acpContext) {
         projection.acpContextUsage = {
           usedTokens: acpContext.usedTokens ?? previous?.usedTokens,
@@ -802,10 +827,11 @@ async function projectRuntimeTranscriptEventContent(
       ...(event.queuedTurnCount === undefined ? {} : { queuedTurnCount: event.queuedTurnCount }),
       coverage: bindings.length === event.servers.length ? event.coverage : 'partial', bindings });
     if (!usage.success) return { projected: false, reason: 'unsupported_event' };
-    await commitRequiredRuntimeTranscriptMessage({ session: params.session, provider: params.provider,
+    const receipt = await commitRequiredRuntimeTranscriptMessage({ session: params.session, provider: params.provider,
       body: { type: 'event', id: evidenceId, data: { type: 'mcp-binding-usage', usage: usage.data } }, localId: evidenceId,
       createdAt: event.window.endMs, provenance: { kind: 'non_dependent', source: 'external' },
       eventKind: event.kind, ...(params.admission ? { admission: params.admission } : {}) });
+    reportCommit(event.turnId, receipt);
     return { projected: true, kind: event.kind };
   }
   const sessionScopedTranscript = isSessionScopedRuntimeTranscriptEvent(event);
@@ -824,7 +850,7 @@ async function projectRuntimeTranscriptEventContent(
     // A reply that has not started yet also comes before the steer's reply.
     if (boundary && (boundary.replyStreamingSinceUsageReport || !boundary.replyStarted)) boundary.cutPending = true;
     else if (!endsRepliesWithFinalMessage(params.provider)) {
-      const receipt = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.delivery.turnId);
+      const receipt = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.delivery.turnId, onTurnRowCommitted);
       if (receipt.finalAssistantMessageSeq !== undefined) return { projected: true, kind: event.kind, ...receipt };
     }
     return { projected: false, reason: 'unsupported_event' };
@@ -836,7 +862,7 @@ async function projectRuntimeTranscriptEventContent(
       // File follow can observe the authoritative final before a delayed native
       // delta. Reuse its exact receipt rather than resurrecting a partial writer.
       return { projected: true, kind: event.kind,
-        ...projectCommittedAssistantReceipt(event, await committed.result, committed.hasText) };
+        ...projectCommittedAssistantReceipt(event, await committed.result, onTurnRowCommitted, committed.hasText) };
     }
     const deltaText = event.text;
     if (!params.runtimeMessageDeltaBridge) {
@@ -853,7 +879,7 @@ async function projectRuntimeTranscriptEventContent(
       && params.runtimeMessageDeltaBridge.hasStream(buildRuntimeMessageStreamArgs(event, 'assistant').streamKey)) {
       // Reasoning streamed after visible reply text starts a new model step, so it and the reply
       // that follows are new rows rather than continuations of the rows streamed before them.
-      closedReply = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId);
+      closedReply = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId, onTurnRowCommitted);
     }
     const appendDelta = event.channel === 'reasoning'
       ? params.runtimeMessageDeltaBridge.appendThinkingDelta
@@ -870,6 +896,9 @@ async function projectRuntimeTranscriptEventContent(
         },
       } } : {}),
     });
+    if (reusedSequence !== undefined && isForegroundTurnRuntimeTranscriptEvent(event)) {
+      onTurnRowCommitted?.(event.turnId, reusedSequence);
+    }
     return { projected: true, kind: event.kind, ...closedReply,
       ...(reusedSequence !== undefined && event.channel === 'assistant' && event.phase !== 'commentary' && isForegroundTurnRuntimeTranscriptEvent(event)
         ? { finalAssistantMessageSeq: reusedSequence } : {}),
@@ -926,6 +955,7 @@ async function projectRuntimeTranscriptEventContent(
         reason: 'tool-call-boundary',
         eventKind: event.kind,
         turnId: event.turnId,
+        onTurnRowCommitted,
       });
     }
     if (!params.provider) {
@@ -958,6 +988,7 @@ async function projectRuntimeTranscriptEventContent(
       ...(holderReplay ? { holderReplay } : {}),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
     });
+    if (isForegroundTurnRuntimeTranscriptEvent(event)) reportCommit(event.turnId, receipt);
     if (receipt.delivered && transcriptProjections.get(params.session)?.sessionScopedToolIds) {
       getSessionCommittedTranscriptLocalIds(params.session).add(localId);
     }
@@ -1009,6 +1040,7 @@ async function projectRuntimeTranscriptEventContent(
       ...(holderReplay ? { holderReplay } : {}),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
     });
+    if (isForegroundTurnRuntimeTranscriptEvent(event)) reportCommit(event.turnId, receipt);
     if (receipt.delivered && transcriptProjections.get(params.session)?.sessionScopedToolIds) {
       getSessionCommittedTranscriptLocalIds(params.session).add(localId);
     }
@@ -1024,7 +1056,7 @@ async function projectRuntimeTranscriptEventContent(
       return { projected: false, reason: 'unsupported_event' };
     }
     const localId = buildRuntimeFileEditLocalId(event);
-    await commitRequiredRuntimeTranscriptMessage({
+    const receipt = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
       provider: params.provider,
       localId,
@@ -1049,6 +1081,7 @@ async function projectRuntimeTranscriptEventContent(
       ...(holderReplay ? { holderReplay } : {}),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
     });
+    if (isForegroundTurnRuntimeTranscriptEvent(event)) reportCommit(event.turnId, receipt);
     if (!sessionScopedTranscript) params.normalizedToolTurnChangeTracker?.observeFileEdit({
       editId: event.editId,
       filePath: event.path,
@@ -1069,6 +1102,7 @@ async function projectRuntimeTranscriptEventContent(
       reason: 'turn-end',
       eventKind: event.kind,
       turnId: event.turnId,
+      onTurnRowCommitted,
     });
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
       sessionId: params.session.sessionId,
@@ -1082,6 +1116,7 @@ async function projectRuntimeTranscriptEventContent(
         publishTurnChangeSet: params.publishTurnChangeSet,
         readTurnDiffBudget: params.readTurnDiffBudget,
         onTurnChangeFacts: params.onTurnChangeFacts,
+        onTurnRowCommitted: params.onTurnRowCommitted,
         session: params.session,
         provider: params.provider,
         source: params.toolNormalizationSource,
@@ -1150,6 +1185,7 @@ async function projectRuntimeTranscriptEventContent(
         publishTurnChangeSet: params.publishTurnChangeSet,
         readTurnDiffBudget: params.readTurnDiffBudget,
         onTurnChangeFacts: params.onTurnChangeFacts,
+        onTurnRowCommitted: params.onTurnRowCommitted,
         session: params.session,
         provider: params.provider,
         source: params.toolNormalizationSource,
@@ -1182,6 +1218,7 @@ async function projectRuntimeTranscriptEventContent(
       turnId: event.turnId,
       ...(params.questionWaitTurnId === event.turnId ? {} : { interruptedReason: 'turn-cancelled' }),
       stoppedSession: params.session,
+      onTurnRowCommitted,
     });
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
       sessionId: params.session.sessionId,
@@ -1195,6 +1232,7 @@ async function projectRuntimeTranscriptEventContent(
         publishTurnChangeSet: params.publishTurnChangeSet,
         readTurnDiffBudget: params.readTurnDiffBudget,
         onTurnChangeFacts: params.onTurnChangeFacts,
+        onTurnRowCommitted: params.onTurnRowCommitted,
         session: params.session,
         provider: params.provider,
         source: params.toolNormalizationSource,
@@ -1234,7 +1272,7 @@ async function projectRuntimeTranscriptEventContent(
     if (params.admission?.requireDelivery && !result.delivered) {
       throw new RuntimeTranscriptRequiredAdmissionError('delivery_not_confirmed', event.kind);
     }
-    return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result) };
+    return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
   }
   if (committedLocalIds.has(event.messageId)) return { projected: true, kind: event.kind };
   if (projection.hostWritesAnswer && event.role === 'assistant' && event.phase !== 'commentary' && !event.sidechainId && !event.peer) {
@@ -1273,10 +1311,11 @@ async function projectRuntimeTranscriptEventContent(
       // tool call does, so the transcript keeps the order in which the Agent produced them.
       const reasoningStreamKey = buildRuntimeMessageStreamArgs(event, 'reasoning', null).streamKey;
       if (params.runtimeMessageDeltaBridge.hasStream(reasoningStreamKey)) {
-        await params.runtimeMessageDeltaBridge.flushAll({
+        const summaries = await params.runtimeMessageDeltaBridge.flushAll({
           reason: 'tool-call-boundary',
           selectStream: (stream) => stream.streamKey === reasoningStreamKey,
         });
+        readFlushedAssistantReceipt(summaries, event.turnId, onTurnRowCommitted);
       }
     }
     // Peer-delivered text is a whole message from another agent, never a stream segment of this Agent's reply.
@@ -1327,7 +1366,7 @@ async function projectRuntimeTranscriptEventContent(
     hasText: event.text.trim().length > 0, result: publication });
   try {
     const result = await publication;
-    return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result) };
+    return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
   } catch (error) {
     pending.delete(event.messageId);
     throw error;

@@ -566,6 +566,12 @@ describe('host ready after a provider successor starts', () => {
           transcriptAnchors: expect.objectContaining({ startUserMessageSeq: index === 0 ? 1 : secondHostSeq,
             userMessageSeqs: [index === 0 ? 1 : secondHostSeq],
             finalAssistantMessageSeq: answer ? committedAssistantSeqs.get(answer) : null }) }));
+        if (index === 0 && answer && !combinedCard) {
+          expect(terminalMutations).toContainEqual(expect.objectContaining({
+            action: 'complete', turnId: hostTurnIds[index],
+            transcriptAnchors: expect.objectContaining({ endSeqInclusive: committedAssistantSeqs.get(answer) }),
+          }));
+        }
       }
       const observed = await observeWorkflowSessionInputResult({ credentials: { token: 'token', encryption: null },
         sessionId, localId: 'host-input', deadlineMs: 0 });

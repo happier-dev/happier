@@ -488,7 +488,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     releaseNextTurnRows?: () => void;
     failureEvent?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>;
     terminalSourceMessage?: NonNullable<Extract<RuntimeTranscriptProjectionResult, { projected: true }>['terminalSourceMessage']>;
-    startSeqExclusive?: number;
+    projectedTranscriptRange?: { first: number; last: number };
     adoptedReadyCapture?: HostReadyCapture;
     /** The person this turn works for; absent when nobody but the Session's own Account does. */
     actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -642,17 +642,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const startUserMessageSeq = userMessageSeqs[0];
         const finalAssistantMessageSeq = turnState?.finalAssistantMessageSeq ?? null;
         const failureMessageSeq = mutation.action === 'fail' ? turnState?.failureMessageSeq : undefined;
-        // Context-only turns have no user row. Their turn-start frontier
-        // still bounds the reply; a non-null final anchor requires that range.
-        const startSeqInclusive = startUserMessageSeq ?? (finalAssistantMessageSeq === null
-          ? failureMessageSeq
-          : turnState?.startSeqExclusive != null
-            ? turnState.startSeqExclusive + 1
-            : finalAssistantMessageSeq);
-        const observedSeq = mutation.action === 'fail' ? failureMessageSeq : params.session.getLastObservedMessageSeq?.();
-        const endSeqs = [...userMessageSeqs,
-          ...(typeof observedSeq === 'number' && Number.isSafeInteger(observedSeq) && observedSeq >= 0 ? [observedSeq] : []),
-          ...(finalAssistantMessageSeq === null ? [] : [finalAssistantMessageSeq])];
+        const projectedRange = turnState?.projectedTranscriptRange;
+        const projectedTerminalSeq = turnState?.terminalSourceMessage?.committedSequence;
+        const ownedSequences = [...userMessageSeqs, projectedRange?.first, projectedRange?.last,
+          finalAssistantMessageSeq, projectedTerminalSeq].filter((sequence): sequence is number => sequence != null);
+        const startSeqInclusive = mutation.action === 'fail'
+          ? startUserMessageSeq ?? projectedRange?.first ?? failureMessageSeq
+          : ownedSequences.length > 0 ? Math.min(...ownedSequences) : undefined;
+        const endSeqInclusive = mutation.action === 'fail' ? failureMessageSeq ?? null
+          : ownedSequences.length > 0 ? Math.max(...ownedSequences) : null;
         // Terminal mutations are turn-scoped; Session-scoped session_opened never anchors a turn.
         if ('turnId' in mutation
           && (transcriptAdmissionFailure || mutation.action === 'fail' || mutation.action === 'cancel' || mutation.action === 'wait')
@@ -665,7 +663,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             transcriptAnchors: {
               ...(startUserMessageSeq !== undefined ? { startUserMessageSeq, userMessageSeqs } : {}),
               ...(startSeqInclusive !== undefined ? { startSeqInclusive } : {}),
-              endSeqInclusive: mutation.action === 'fail' ? failureMessageSeq ?? null : Math.max(...endSeqs),
+              endSeqInclusive,
               finalAssistantMessageSeq,
             },
           });
@@ -684,7 +682,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
                   ...mutation.transcriptAnchors,
                   ...(startUserMessageSeq !== undefined ? { startUserMessageSeq, userMessageSeqs } : {}),
                   ...(startSeqInclusive !== undefined ? {
-                    startSeqInclusive, endSeqInclusive: Math.max(...endSeqs),
+                    startSeqInclusive, endSeqInclusive,
                   } : {}),
                   finalAssistantMessageSeq,
                 },
@@ -1009,8 +1007,6 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       } else if (!state.hasAcceptedInput && tookOverTurn) {
         state.requesterLost = true;
       }
-      const startSeq = params.session.getLastObservedMessageSeq?.();
-      if (typeof startSeq === 'number' && Number.isSafeInteger(startSeq) && startSeq >= 0) state.startSeqExclusive = startSeq;
     }
     if (message.kind === 'turn-progress' && message.typedInTerminal) {
       const admission = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
@@ -1082,6 +1078,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       toolNormalizationSource,
       publishTurnChangeSet: repositoryCheckpointLifecycle?.publishTurnChangeSet,
       onTurnChangeFacts: ({ turnId, changedFiles }) => { readTurnTranscriptState(turnId).changedFiles = changedFiles; },
+      onTurnRowCommitted: (turnId, sequence) => {
+        const state = readTurnTranscriptState(turnId);
+        const range = state.projectedTranscriptRange;
+        state.projectedTranscriptRange = range
+          ? { first: Math.min(range.first, sequence), last: Math.max(range.last, sequence) }
+          : { first: sequence, last: sequence };
+      },
       mcpServerIdentities: params.config.mcpServerIdentities,
       skillDelivery: params.config.readSkillDelivery?.(),
       usageAccount: params.config.skillUsageAccount,
