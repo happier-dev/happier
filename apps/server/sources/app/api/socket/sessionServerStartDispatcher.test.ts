@@ -737,12 +737,10 @@ describe("Session server-start Automation ingress", () => {
         expect(forward).not.toHaveBeenCalled();
     });
 
-    it('wakes a parked managed target when session start hits machine_offline or target_unavailable, without waking on abort or submittedUnknown', async () => {
-        const wakeManagedTarget = vi.fn(async () => {});
+    it('preserves the offline, unavailable, and submitted-unknown transport outcomes', async () => {
         const offlineDispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             resolveCurrentTarget: async () => CURRENT,
-            wakeManagedTarget,
             forwardRpc: async () => {
                 throw new Error("socket disconnected");
             },
@@ -752,14 +750,9 @@ describe("Session server-start Automation ingress", () => {
             code: "machine_offline",
             retryable: true,
         });
-        expect(wakeManagedTarget).toHaveBeenCalledTimes(1);
-        expect(wakeManagedTarget).toHaveBeenCalledWith(request);
-
-        wakeManagedTarget.mockClear();
         const unavailableDispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             resolveCurrentTarget: async () => CURRENT,
-            wakeManagedTarget,
             forwardRpc: async () => ({ ok: false, error: "RPC method not available" }),
         });
         await expect(unavailableDispatcher(request)).resolves.toEqual({
@@ -767,13 +760,9 @@ describe("Session server-start Automation ingress", () => {
             code: "target_unavailable",
             retryable: true,
         });
-        expect(wakeManagedTarget).toHaveBeenCalledTimes(1);
-
-        wakeManagedTarget.mockClear();
         const unknownDispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             resolveCurrentTarget: async () => CURRENT,
-            wakeManagedTarget,
             forwardRpc: async ({ onSubmittedUnknown }) => {
                 onSubmittedUnknown?.();
                 return { ok: false, error: "ack timeout" };
@@ -784,6 +773,5 @@ describe("Session server-start Automation ingress", () => {
             retryWithSameCreationKey: true,
             outcome: "unknown",
         });
-        expect(wakeManagedTarget).not.toHaveBeenCalled();
     });
 });

@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { fetchAutomationAccountCurrentnessWitnessTx } from "@/app/automations/automationAccountCurrentness";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { cancelAutomationRun } from "@/app/automations/automationRunService";
+import { admitManagedWakeOriginInTx, readHomeStartWakeTargetsInTx } from "@/app/machines/managed/managedWake";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -233,10 +234,12 @@ function deferred<T>() {
 
 describe("Session server-start Automation ingress on SQLite", () => {
     let harness: LightSqliteHarness;
+    const homeId = `srv_${"e".repeat(32)}`;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-session-server-start-ingress-",
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
         });
     }, 120_000);
 
@@ -252,6 +255,7 @@ describe("Session server-start Automation ingress on SQLite", () => {
             () => db.automationAssignment.deleteMany(),
             () => db.automation.deleteMany(),
             () => db.session.deleteMany(),
+            () => db.managedMachine.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
@@ -334,6 +338,76 @@ describe("Session server-start Automation ingress on SQLite", () => {
             kind: "result",
             result: expect.objectContaining({ type: "success", sessionId: committedSession.id }),
         }));
+    });
+
+    it.each([true, false])("returns a retryable offline result without a stray wake hint (wake enabled: %s)", async (wakeOnAcceptedMessage) => {
+        const seeded = await seedCrossMachineRun();
+        const provider = { pluginId: "fixture.compute", localId: "vm" };
+        const managed = await db.managedMachine.create({
+            data: {
+                homeId,
+                custodianAccountId: seeded.account.id,
+                enrolledMachineId: seeded.targetMachineId,
+                presetId: randomUUID(),
+                presetRevision: 1,
+                admittedActionRequestId: randomUUID(),
+                admittedInput: {},
+                allocation: "bound",
+                creationState: "active",
+                desired: "stop",
+                wakeOnAcceptedMessage,
+                launch: {
+                    contentEncryptionMode: "plain",
+                    content: { t: "plain", v: { v: 1, name: "Sleeping computer", funding: { kind: "home", size: "small" } } },
+                    recipients: [],
+                },
+                resource: { contributionRef: provider, schemaVersion: 1, value: {} },
+                retention: { kind: "until-delete" },
+                observation: { observedAt: 1, availability: "present", power: "stopped", storage: "retained" },
+            },
+        });
+        const revision = 7;
+        await db.automationRun.update({
+            where: { id: seeded.run.id },
+            data: { revision, assignments: { create: { machineId: seeded.targetMachineId } } },
+        });
+        let reachableSessionId: string | undefined;
+        const forward = createSessionServerStartDaemonDispatcher({
+            io: {} as Server,
+            forwardRpc: async () => reachableSessionId === undefined
+                ? { ok: false, error: "RPC method not available" }
+                : { ok: true, result: sessionStartSuccess(reachableSessionId, seeded.targetMachineId) },
+        });
+        const ingress = createSessionServerStartAutomationIngress({ forward });
+        const submission = {
+            accountId: seeded.account.id,
+            sourceMachineId: seeded.sourceMachineId,
+            request: ingressRequest(seeded.run.id),
+        };
+        await expect(ingress(submission)).resolves.toMatchObject({
+            result: { type: "error", code: "target_unavailable", retryable: true },
+        });
+
+        await expect(inTx(tx => readHomeStartWakeTargetsInTx(tx, { homeId, machineIds: [seeded.targetMachineId] }))).resolves.toEqual([]);
+        await expect(inTx(tx => admitManagedWakeOriginInTx(tx, {
+            row: managed,
+            target: {
+                homeId, managedId: managed.id, enrolledMachineId: seeded.targetMachineId,
+                expectedIntentRevision: managed.intentRevision, reason: "admitted-work",
+                origin: { kind: "workflow-assignment", runId: seeded.run.id, revision, assignment: { machineId: seeded.targetMachineId } },
+            },
+        }))).rejects.toMatchObject({ code: "admission_unavailable" });
+        await expect(db.accountChange.findFirst({ where: { accountId: seeded.account.id, entityId: managed.id } })).resolves.toBeNull();
+
+        const session = await createCanonicalSession(seeded);
+        reachableSessionId = session.id;
+        await expect(ingress(submission)).resolves.toMatchObject({
+            result: { type: "success", sessionId: session.id },
+        });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: seeded.run.id },
+            select: { producedSessionId: true },
+        })).resolves.toEqual({ producedSessionId: session.id });
     });
 
     it("stamps the admitted E2EE envelope and refuses plain or wrong-purpose input at ingress", async () => {

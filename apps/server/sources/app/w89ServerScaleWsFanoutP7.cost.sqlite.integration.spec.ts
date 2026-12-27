@@ -212,7 +212,6 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 SQLite Cost Contracts (W4, W6, W7, W8)",
                 expect(guarded?.status).toBe("unavailable");
                 return { ok: false, error: "unavailable" };
             },
-            wakeManagedTarget: async () => undefined,
         });
         const { summary } = await captureSqlTelemetry(() => dispatcher(missingDispatch));
         expect(inTxSpy).toHaveBeenCalledTimes(0);

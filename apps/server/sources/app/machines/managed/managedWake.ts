@@ -716,30 +716,6 @@ export async function publishManagedWebhookDeliveryWakeInTx(tx: Tx, input: Reado
     return { power: binding?.observedPower ?? null };
 }
 
-/** Automation session-start dispatch wakes a parked managed target when wake-on-accepted-message is enabled. */
-export async function publishManagedSessionStartWakeInTx(tx: Tx, input: Readonly<{
-    accountId: string; machineId: string; runId: string;
-}>): Promise<boolean> {
-    const request: ManagedWakeTargetInput = {
-        actorAccountId: input.accountId,
-        machineId: input.machineId,
-        requireAcceptedInputWake: true,
-        origin: {
-            kind: 'workflow-assignment',
-            runId: input.runId,
-            revision: 0,
-            assignment: { machineId: input.machineId },
-        },
-    };
-    const binding = await readManagedWakeTargetBindingInTx(tx, request);
-    const target = projectManagedWakeTarget(request, binding);
-    const recipientAccountId = target === undefined ? undefined
-        : target.controller ? binding?.controllerAccountId : input.accountId;
-    if (!target || !recipientAccountId) return false;
-    await publishManagedWakeChangeInTx(tx, target, recipientAccountId);
-    return true;
-}
-
 /** Parked reply handoffs wake managed targets so they can deliver and stop again when idle. */
 export async function publishManagedReplyHandoffWakeInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; runId: string; handoffId: string; revision: number;
