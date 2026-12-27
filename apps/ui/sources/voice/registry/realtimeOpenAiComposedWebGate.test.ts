@@ -32,6 +32,7 @@ import {
   TestVoiceWebRtcPeer,
 } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { useVoiceAttemptControl } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -250,6 +251,7 @@ function renderAccountRetirementVoiceComposition(input: Readonly<{
   credentials: AuthCredentials;
   navigationBinding: ReturnType<typeof createPluginSurfaceDestinationNavigationBinding>;
   onReader: (reader: CurrentUiContextReader | null) => void;
+  children?: React.ReactNode;
 }>): React.ReactElement {
   return React.createElement(InjectedAuthProvider, {
     credentials: input.credentials,
@@ -274,6 +276,7 @@ function renderAccountRetirementVoiceComposition(input: Readonly<{
                     onReader: input.onReader,
                   }),
                   React.createElement(VoiceSessionRuntime),
+                  input.children,
                 ),
               },
             ),
@@ -473,6 +476,7 @@ function removeOpenAiSavedSecret(): void {
 
 const CONNECTED_ACCOUNT_CREDENTIAL_SUITE = 'with a Connected Account credential source';
 const LINKED_PROVIDER_CASE = 'keeps PCM turns, a client Action, and call recovery on the linked custom Provider origin';
+const ACCOUNT_RETIREMENT_CASE = 'fences an Account-retired real OpenAI attempt before retained current-UI read or command tool calls can reach A or B';
 
 describe('realtime_openai source-composed WebRTC gate', () => {
   let environment: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>;
@@ -492,7 +496,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     voiceRequest.mockReset();
     environment = await createOpenAiVoiceRuntimeEnvironment({
       credentialSource: context.task.suite?.name === CONNECTED_ACCOUNT_CREDENTIAL_SUITE ? 'connectedAccount' : 'savedSecret',
-      ...(context.task.name === LINKED_PROVIDER_CASE ? {
+      ...(context.task.name === LINKED_PROVIDER_CASE || context.task.name === ACCOUNT_RETIREMENT_CASE ? {
         serverFeatures: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
       } : {}),
       voiceRequest,
@@ -2556,11 +2560,12 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('fences an Account-retired real OpenAI attempt before retained current-UI read or command tool calls can reach A or B', async () => {
+  it(ACCOUNT_RETIREMENT_CASE, async () => {
     const browser = installVoiceWebRtcBrowserBoundary();
     // The real web Home mutation owner also reaches the browser Web Locks API.
     const webLocks = installWebLockManagerMock();
     storage.setState((current) => ({
+      localSettings: { ...current.localSettings, voiceHoldToTalkEnabled: true },
       settings: {
         ...current.settings,
         experiments: true,
@@ -2586,6 +2591,12 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     });
     let accountB: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
     const readerRef: { current: CurrentUiContextReader | null } = { current: null };
+    const holdControl: { begin?: ReturnType<typeof useVoiceAttemptControl>['beginHoldToTalk'] } = {};
+    function HoldControl() {
+      const { beginHoldToTalk } = useVoiceAttemptControl({ kind: 'global' });
+      React.useLayoutEffect(() => { holdControl.begin = beginHoldToTalk; }, [beginHoldToTalk]);
+      return null;
+    }
     let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
 
     try {
@@ -2594,6 +2605,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         credentials: accountConnection!.credentials,
         navigationBinding,
         onReader: (next) => { readerRef.current = next; },
+        children: React.createElement(HoldControl),
       }));
       await waitForTestEvent(screen!.subscribe, () => expect(readerRef.current?.readCurrentUiContext()?.entity?.label).toBe('Account A'));
       const commandA = readerRef.current?.readCurrentUiContext()?.commands[0]?.id ?? '';
@@ -2666,6 +2678,12 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       );
       openSurface.mockClear();
 
+      await act(async () => { await controller.setMuted(VOICE_AGENT_GLOBAL_SESSION_ID, true); });
+      expect(browser.micTrack.enabled).toBe(false);
+      const held = holdControl.begin?.();
+      await act(async () => { expect(await held?.ready).toBe(true); });
+      expect(browser.micTrack.enabled).toBe(true);
+
       // This is the deciding synchronous window: do not rerender or yield
       // before the old attempt receives real provider tool calls.
       retireActiveServerAccountScopeLifetime();
@@ -2716,6 +2734,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await waitForTestEvent(screen!.subscribe, () => expect(readerRef.current?.readCurrentUiContext()?.entity?.label).toBe('Account B'));
       const commandB = readerRef.current?.readCurrentUiContext()?.commands[0]?.id ?? '';
       expect(commandB).toMatch(/^current-ui-command:/);
+      await held!.release().catch(() => undefined);
+      expect(browser.peer.channel.sent.some(value => JSON.parse(value).type === 'input_audio_buffer.commit')).toBe(false);
 
       // The same real provider transport still has the late attempt event,
       // but no former handler can follow the stable port into Account B.

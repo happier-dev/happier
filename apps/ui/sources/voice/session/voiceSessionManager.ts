@@ -14,7 +14,7 @@ export type VoiceSessionManager = Readonly<{
   interrupt: (sessionId: string) => Promise<void>;
   commitInput: (sessionId: string) => Promise<void>;
   beginHoldToTalk: (sessionId: string) => VoiceHeldInput | null;
-  finishHoldToTalk: (sessionId: string, outcome: 'release' | 'cancel') => Promise<boolean>;
+  closeHoldCapture: (attemptId: string) => VoiceHeldInput | null;
   getAttemptTargetSessionAddress: () => SessionAddress | null;
   matchesAttempt: (attemptId: string | null) => boolean;
   setMuted: (sessionId: string, muted: boolean) => Promise<void>;
@@ -131,7 +131,8 @@ export function createVoiceSessionManager(deps: Readonly<{
     interrupt,
     commitInput,
     beginHoldToTalk: (sessionId) => resolveLifecycleController()?.beginHoldToTalk(sessionId) ?? null,
-    finishHoldToTalk: async (sessionId, outcome) => await resolveLifecycleController()?.finishHoldToTalk(sessionId, outcome) ?? false,
+    closeHoldCapture: (attemptId) => getVoiceSessionPresentedAttemptId() === attemptId
+      ? resolveLifecycleController()?.closeHoldCapture() ?? null : null,
     getAttemptTargetSessionAddress: () => preparing?.target ?? resolveLifecycleController()?.getAttemptTargetSessionAddress() ?? null,
     matchesAttempt: (attemptId) => getVoiceSessionPresentedAttemptId() === attemptId,
     setMuted,

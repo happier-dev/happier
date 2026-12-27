@@ -175,7 +175,7 @@ export type VoiceAdapterController = Readonly<{
   }>): Promise<void>;
   interrupt(input: Readonly<{ sessionId: string; replyOnly?: boolean }>): Promise<void>;
   commitInput?(input: Readonly<{ sessionId: string }>): Promise<void>;
-  beginHoldToTalk?(input: Readonly<{ sessionId: string }>): import('@/voice/runtime/controller/VoiceConversationController').VoiceHeldInput | null;
+  beginHoldToTalk?(input: Readonly<{ sessionId: string }>): import('@/voice/runtime/controller/VoiceConversationController').VoiceCaptureHold | null;
   cancelHoldToTalk?(input: Readonly<{ sessionId: string }>): Promise<void>;
   bargeIn?(input: Readonly<{ sessionId: string }>): Promise<void>;
   /**

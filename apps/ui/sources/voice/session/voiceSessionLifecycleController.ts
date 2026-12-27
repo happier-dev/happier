@@ -6,7 +6,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { captureVoiceAttemptRecoveryTarget } from './voiceAttemptRecoveryTarget';
 import { isVoiceSessionSnapshotEqual, canDismissVoiceSessionFailedAttempt, getVoiceSessionSnapshot, recordVoiceSessionEndReason, retireVoiceSessionAttempt, type VoiceSessionEndReason } from './voiceSessionStore';
 import type { VoiceAdapterController, VoiceAdapterId, VoiceSessionSnapshot } from './types';
-import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
+import type { VoiceCaptureHold, VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 import type { Message } from '@happier-dev/session-core/messages';
 import type {
     VoiceOutputFocusApplication,
@@ -50,7 +50,7 @@ export type VoiceSessionLifecycleController = Readonly<{
     interrupt: (sessionId: string) => Promise<void>;
     commitInput: (sessionId: string) => Promise<void>;
     beginHoldToTalk: (sessionId: string) => VoiceHeldInput | null;
-    finishHoldToTalk: (sessionId: string, outcome: 'release' | 'cancel') => Promise<boolean>;
+    closeHoldCapture: () => VoiceHeldInput | null;
     rearmAfterCredentialAuthorityChange: (options?: Readonly<{
         exactSessionAccountScopeChanged?: boolean;
         globalBindingAuthorityChanged?: boolean;
@@ -222,7 +222,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
     }> | null = null;
     let retiredAttemptStopStarted = false;
     let muteAttemptOwner: MuteAttemptOwner | null = null;
-    let heldInput: Readonly<{ sessionId: string; adapter: VoiceAdapterController; handle: VoiceHeldInput }> | null = null;
+    let heldInput: Readonly<{ sessionId: string; adapter: VoiceAdapterController; handle: VoiceCaptureHold }> | null = null;
     let disposed = false;
     let disposePromise: Promise<void> | null = null;
     let attemptTargetSnapshot: SessionAddress | null = null;
@@ -1366,21 +1366,27 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             const finish = async (outcome: 'release' | 'cancel') => {
                 try { await handle[outcome](); }
                 finally {
-                    if (heldInput?.handle === wrapper) heldInput = null;
-                    publishSnapshot();
+                    if (heldInput?.handle === wrapper) {
+                        heldInput = null;
+                        publishSnapshot();
+                    }
                 }
             };
-            const wrapper: VoiceHeldInput = Object.freeze({ ready: handle.ready, release: () => finish('release'), cancel: () => finish('cancel') });
+            const wrapper: VoiceCaptureHold = Object.freeze({ ready: handle.ready, closeCapture: handle.closeCapture,
+                release: () => finish('release'), cancel: () => finish('cancel') });
             heldInput = { sessionId, adapter: owned.adapter, handle: wrapper };
             // The adapter says when the held microphone is open; opening it is no event of its machine.
             void handle.ready.then(publishSnapshot, () => undefined);
             return wrapper;
         },
-        finishHoldToTalk: async (sessionId, outcome) => {
+        closeHoldCapture: () => {
             const held = heldInput;
-            if (!held || held.sessionId !== sessionId || resolveOwnedAdapter()?.adapter !== held.adapter) return false;
-            await held.handle[outcome]();
-            return true;
+            const owned = resolveOwnedAdapter();
+            if (!held || owned?.adapter !== held.adapter || owned.snapshot.sessionId !== held.sessionId) return null;
+            // Settlement observes any failure. The track closes before provider work settles.
+            void held.handle.closeCapture().catch(() => undefined);
+            publishSnapshot();
+            return held.handle;
         },
         rearmAfterCredentialAuthorityChange: (options) => {
             if (disposed) return;

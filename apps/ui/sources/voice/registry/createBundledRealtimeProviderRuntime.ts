@@ -898,8 +898,12 @@ export function createBundledRealtimeProviderRuntime(
         const attempt = resourceAttempts.get(attemptId);
         if (!attempt || attempt.releasePromise || runtime?.getOwnedAttemptId() !== attemptId) return;
         attempt.holdCaptureOpen = open;
+        if (open === false) {
+          mic.setMuted(true);
+          inputLevelWriter?.reset();
+        }
         const muted = await settleInputMute(controlSessionId, attemptId, attempt, () => attempt.inputMuted);
-        if (muted === null || resourceAttempts.get(attemptId) !== attempt
+        if (open === false || muted === null || resourceAttempts.get(attemptId) !== attempt
           || attempt.releasePromise || runtime?.getOwnedAttemptId() !== attemptId) return;
         const captureMuted = isPrivateEntryOpen() || (attempt.holdCaptureOpen === null ? muted : !attempt.holdCaptureOpen);
         mic.setMuted(captureMuted);

@@ -413,9 +413,13 @@ export async function executeVoiceConversationAction(
                 if (!current.voice.canHoldToTalk || !sessionId || !await holdInput(sessionId)) return unavailable('voice_hold_unavailable');
                 break;
             case 'ui.voice_global.hold_release':
-            case 'ui.voice_global.hold_cancel':
-                if (!sessionId || !await voiceSessionManager.finishHoldToTalk(sessionId, actionId === 'ui.voice_global.hold_release' ? 'release' : 'cancel')) return unavailable('voice_hold_unavailable');
+            case 'ui.voice_global.hold_cancel': {
+                const held = voiceSessionManager.closeHoldCapture(value.expectedAttempt);
+                if (!held) return unavailable('voice_hold_unavailable');
+                if (actionId === 'ui.voice_global.hold_release') await held.release();
+                else await held.cancel();
                 break;
+            }
             default: return unavailable('voice_action_unsupported');
         }
     }

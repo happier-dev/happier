@@ -236,7 +236,7 @@ export type VoiceConversationController = Readonly<{
   silentSince(): number | null;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
-  beginHoldToTalk(): VoiceHeldInput | null;
+  beginHoldToTalk(): VoiceCaptureHold | null;
   cancelHoldToTalk(): Promise<void>;
   getOwnedControlSessionId(): string | null;
   /** Existing attempt identity for a current owner-scoped side effect. */
@@ -257,6 +257,10 @@ export type VoiceHeldInput = Readonly<{
   ready: Promise<boolean>;
   release(): Promise<void>;
   cancel(): Promise<void>;
+}>;
+
+export type VoiceCaptureHold = VoiceHeldInput & Readonly<{
+  closeCapture(): Promise<void>;
 }>;
 
 export type CreateVoiceConversationController = (
@@ -1668,7 +1672,7 @@ export function createVoiceConversationController(
     && deps.adapter.encodeTurnControl('clear_input') !== null
     && (deps.adapter.encodePostInputCommitControls?.().length ?? 0) > 0;
 
-  const beginHoldToTalk = (): VoiceHeldInput | null => {
+  const beginHoldToTalk = (): VoiceCaptureHold | null => {
     const attempt = current;
     const capture = deps.holdCapture;
     if (!attempt?.connection || !capture || !canHoldToTalk() || attempt.heldInput) return null;
@@ -1676,7 +1680,7 @@ export function createVoiceConversationController(
     const isCurrent = () => owns(attempt) && deps.isSelectionCurrent()
       && attempt.connection === connection && connection.state() === 'open';
     let finishing: Promise<void> | null = null;
-    let settled = false;
+    let closing: Promise<void> | null = null;
     let opened = false;
     const setOpen = (open: boolean | null) => capture.setOpen({
       controlSessionId: attempt.controlSessionId, attemptId: attempt.id, open,
@@ -1685,26 +1689,27 @@ export function createVoiceConversationController(
     let turnHeld = false;
     const ready = (async () => {
       await setOpen(false);
-      if (settled || !isCurrent()) return false;
+      if (closing || !isCurrent()) return false;
       for (const event of turnControls?.begin ?? []) {
         turnHeld = true;
         await connection.sendControl(event);
-        if (settled || !isCurrent()) return false;
+        if (closing || !isCurrent()) return false;
       }
       await performTurnControl('clear_input');
-      if (settled || !isCurrent()) return false;
+      if (closing || !isCurrent()) return false;
       opened = true;
       await setOpen(true);
-      return !settled && isCurrent();
+      return !closing && isCurrent();
     })();
+    const closeCapture = () => closing ??= opened && isCurrent() ? setOpen(false) : Promise.resolve();
     const finish = (commit: boolean): Promise<void> => {
       if (finishing) return finishing;
-      settled = true;
+      const closed = closeCapture();
       finishing = (async () => {
         try {
           let admitted = false;
           try { admitted = await ready; }
-          finally { if (opened) await setOpen(false); }
+          finally { await closed; }
           if (!opened || !isCurrent()) return;
           await performTurnControl(commit && admitted ? 'commit_input' : 'clear_input', undefined, hold);
         } finally {
@@ -1722,7 +1727,7 @@ export function createVoiceConversationController(
       })();
       return finishing;
     };
-    const hold: VoiceHeldInput = Object.freeze({ ready, release: () => finish(true), cancel: () => finish(false) });
+    const hold: VoiceCaptureHold = Object.freeze({ ready, closeCapture, release: () => finish(true), cancel: () => finish(false) });
     attempt.heldInput = hold;
     // Retiring the attempt makes every late gesture inert; resource teardown
     // remains the capture owner's responsibility even if admission is pending.

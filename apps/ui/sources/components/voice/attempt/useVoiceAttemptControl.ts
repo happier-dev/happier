@@ -840,9 +840,14 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             // Releasing before admission must never open capture later, including while Ask first is pending.
             if (heldAttempt === null) admission.abort();
             finishing = (async () => {
-                if (!await ready) return;
-                // The admitted gesture must release capture even when its presenter just unmounted.
-                await finishAction(outcome === 'release' ? 'ui.voice_global.hold_release' : 'ui.voice_global.hold_cancel', { expectedAttempt: heldAttempt });
+                if (!await ready || heldAttempt === null) return;
+                const held = voiceSessionManager.closeHoldCapture(heldAttempt);
+                try {
+                    await finishAction(outcome === 'release' ? 'ui.voice_global.hold_release' : 'ui.voice_global.hold_cancel', { expectedAttempt: heldAttempt });
+                } finally {
+                    try { await held?.cancel(); }
+                    catch { console.info('[VoiceConversation] held turn cleanup failed'); }
+                }
             })();
             return finishing;
         };

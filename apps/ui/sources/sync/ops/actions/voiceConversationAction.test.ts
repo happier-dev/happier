@@ -958,6 +958,63 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(sent().slice(before).filter(value => value.type === 'input_audio_buffer.commit')).toHaveLength(1);
         } finally { await hook.unmount(); await lifecycle.dispose(); }
     });
+    it.each(['release', 'cancel', 'confirmation'] as const)('settles a held turn after a declined %s', async (outcome) => {
+        const { lifecycle, expectedAttempt, invoke, micTrack, sent } = await createHarness();
+        const { useVoiceAttemptControl } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { renderHook } = await import('@/dev/testkit');
+        const { Modal } = await import('@/modal');
+        const answer = createDeferred<boolean>();
+        const confirm = vi.mocked(Modal.confirm);
+        const input = { expectedAttempt };
+        const action = outcome === 'cancel' ? 'ui.voice_global.hold_cancel' : 'ui.voice_global.hold_release';
+        const commits = () => sent().filter(value => value.type === 'input_audio_buffer.commit');
+        const setPolicy = (restricted: boolean) => act(async () => storage.setState(state => ({
+            settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({
+                v: 1, actions: restricted ? { [action]: outcome === 'confirmation'
+                    ? { approvalRequiredSurfaces: ['ui'] } : { disabledSurfaces: ['ui'] } } : {},
+            }) },
+        })));
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+        const hook = await renderHook(() => useVoiceAttemptControl({ kind: 'global' }));
+        const begin = async () => {
+            const hold = hook.getCurrent().beginHoldToTalk();
+            expect(hold).not.toBeNull();
+            await act(async () => { expect(await hold!.ready).toBe(true); });
+            return hold!;
+        };
+        try {
+            await act(async () => { await invoke('ui.voice_global.set_muted', { ...input, muted: true }); });
+            expect(micTrack().enabled).toBe(false);
+            const hold = await begin();
+            expect(micTrack().enabled).toBe(true);
+            await setPolicy(true);
+            if (outcome === 'confirmation') confirm.mockImplementationOnce(() => answer.promise);
+            await act(async () => {
+                const finish = expect(hold[outcome === 'cancel' ? 'cancel' : 'release']()).rejects.toMatchObject({
+                    code: outcome === 'confirmation' ? 'approval_canceled' : 'action_disabled',
+                });
+                try {
+                    if (outcome === 'confirmation') {
+                        await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+                        expect(micTrack().enabled).toBe(false);
+                        expect(commits()).toHaveLength(0);
+                    }
+                } finally {
+                    answer.resolve(false);
+                    await finish;
+                }
+            });
+            expect(micTrack().enabled).toBe(false);
+            expect(hook.getCurrent().muted).toBe(true);
+            expect(commits()).toHaveLength(0);
+            await setPolicy(false);
+            const next = await begin();
+            expect(micTrack().enabled).toBe(true);
+            await act(async () => { await next.release(); });
+            expect(micTrack().enabled).toBe(false);
+            expect(commits()).toHaveLength(1);
+        } finally { answer.resolve(false); await hook.unmount(); await lifecycle.dispose(); }
+    });
     it('starts from rest for one held turn, and an early release leaves Voice at rest with nothing sent', async () => {
         const { lifecycle, sent } = await createHarness(false);
         const { useVoiceAttemptControl } = await import('@/components/voice/attempt/useVoiceAttemptControl');
@@ -1068,6 +1125,26 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             });
             expect(sent().slice(beforeCancel).some(event => event.type === 'input_audio_buffer.commit')).toBe(false);
             expect(lifecycle.getSnapshot().status).toBe('connected');
+
+            const sessionId = lifecycle.getSnapshot().sessionId!;
+            await act(async () => { await lifecycle.setMuted(sessionId, true); });
+            await act(async () => {
+                hold('press');
+                await vi.waitFor(() => expect(micTrack().enabled).toBe(true));
+            });
+            const clears = () => sent().filter(event => event.type === 'input_audio_buffer.clear');
+            const beforeUnmount = clears().length;
+            await act(async () => storage.setState(state => ({ settings: { ...state.settings,
+                actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+                    'ui.voice_global.hold_cancel': { disabledSurfaces: ['ui'] },
+                } }),
+            } })));
+            await screen.unmount();
+            screen = undefined;
+            await vi.waitFor(() => expect(clears()).toHaveLength(beforeUnmount + 1));
+            expect(micTrack().enabled).toBe(false);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+            expect(commits()).toHaveLength(0);
         } finally {
             await screen?.unmount();
             await lifecycle.dispose();
