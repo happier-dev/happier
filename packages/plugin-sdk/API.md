@@ -5105,6 +5105,7 @@
 | `./usage` | `readBigQueryOnDemandUsdPerTiB` | value | any |
 | `./usage` | `readUsageAppCallsAccounting` | value | any |
 | `./usage` | `readUsageAppCallsEnvironmentIds` | value | any |
+| `./usage` | `resolveUsageBucketBounds` | value | any |
 | `./usage` | `usageAppCallsSourceId` | value | any |
 | `./validation` | `PlainJsonValue` | type | any |
 | `./validation` | `PlainSafeParseResult` | type | any |
