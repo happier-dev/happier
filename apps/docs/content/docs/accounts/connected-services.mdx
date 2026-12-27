@@ -144,6 +144,12 @@ no account or several accounts fit, the command lists them with their ids, and
 you can pass an id instead. `--profile "Work"` does the same, and adds a new
 account under that name if you don't have one yet.
 
+To remove an account from Happier, run
+`happier connect disconnect codex --account "Work"`. The name, email or id works
+here too, and an Agent's name covers all of its services. An account that a pool
+still uses stays until you add `--remove-from-pools`. The command asks for
+approval where your settings require it; pass `--yes` to approve it right away.
+
 In 0.3 development, CLI Connect asks for required approval in the terminal.
 Confirm once to continue to configuration and sign-in fields, or pass `--yes`
 when starting the connection. Declining or closing input ends the request.

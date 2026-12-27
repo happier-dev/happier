@@ -12,11 +12,14 @@ export type ConnectParsedOptions = Readonly<{
   token?: boolean;
   import?: boolean;
   source?: string | null;
+  removeFromPools?: boolean;
 }>;
 
 export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   includeExperimental: boolean;
   subcommand: string | null;
+  /** What `disconnect` is for: the service or Agent typed after it. */
+  disconnectWord: string | null;
   options: ConnectParsedOptions;
 }> {
   const includeExperimental = args.includes('--all') || args.includes('--experimental');
@@ -80,12 +83,15 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
     .filter((a) => !a.startsWith('--'));
 
   const subcommand = positional[0] ?? null;
+  const disconnects = subcommand === 'disconnect';
   return {
     includeExperimental,
     subcommand,
+    disconnectWord: disconnects ? positional[1] ?? null : null,
     options: {
       profileId: profileId || 'default',
-      accountId: accountId || null,
+      // Only a sign-in can mean an account that does not exist yet by `--profile`.
+      accountId: accountId || (disconnects && profileId) || null,
       modeId: modeId || null,
       paste,
       device,
@@ -97,6 +103,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
       token,
       import: nativeImport,
       source,
+      removeFromPools: args.includes('--remove-from-pools'),
     },
   };
 }

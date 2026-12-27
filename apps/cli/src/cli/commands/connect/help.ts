@@ -109,6 +109,8 @@ export function showConnectHelp(targets: readonly ConnectTarget[]): void {
       `  ${cmd('happier connect status')}                      Show connection status`,
       `  ${cmd('happier connect <service> --account <account>')}   Reconnect an account by its name, email or id`,
       `  ${cmd('happier connect <service> --profile <name>')}   The same, or add a new account under that name`,
+      `  ${cmd('happier connect disconnect <service> --account <account>')} Remove an account from Happier`,
+      `  ${cmd('happier connect disconnect ... --remove-from-pools')} Also take it out of the account pools that use it`,
       `  ${cmd('happier connect <service> --mode <mode>')}     Select an authentication mode`,
       `  ${cmd('happier connect <service> --import --source <id>')} Import a native login on this machine`,
       `  ${cmd('happier connect <service> --oauth')}           Select authorization-code OAuth`,

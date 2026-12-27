@@ -55,6 +55,15 @@ export function resolveConnectTargets(
     .flatMap(serviceId => targets.filter(target => legacyServiceIdFor(target.service) === serviceId));
 }
 
+/** These services, or only the one the options choose (`claude --api-key` is the Anthropic key alone). */
+export function filterConnectTargets(
+  targets: readonly ConnectTarget[],
+  word: string,
+  options: ConnectParsedOptions,
+): readonly ConnectTarget[] {
+  return readChosenModeOptions(options).length > 0 || options.modeId ? [selectConnectMode(targets, word, options).target] : targets;
+}
+
 /** The first of these services that takes the chosen options, with its mode. A refusal names the options that work. */
 export function selectConnectMode(
   targets: readonly ConnectTarget[],

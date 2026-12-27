@@ -26,6 +26,7 @@ import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { openBrowser } from '@/ui/openBrowser';
 import { delay } from '@/utils/time';
 
+import { nameConnectedAccountsForCli, resolveChosenAccount } from './connect/chooseConnectedAccount';
 import type { ConnectedAccountDaemonClient } from './connect/connectedAccountDaemonClient';
 import { parseConnectArgs, type ConnectParsedOptions } from './connect/parseConnectArgs';
 import { resolveConnectNativeImportIntent } from './connect/resolveConnectNativeImportIntent';
@@ -656,7 +657,8 @@ async function handleConnectTarget(
   const chosen = options.accountId ?? profileName;
   // `--profile` names an account whether or not it exists yet; `--account` only ever means one that does.
   const accountId = chosen
-    ? await resolveChosenAccountId({ readAccountLabels }, described.accounts, target, chosen, { allowNew: profileName !== null }) : null;
+    ? (await resolveChosenAccount({ readAccountLabels }, described.accounts, [target], chosen,
+      profileName !== null ? 'connect' : 'reconnect'))?.ref.accountId ?? null : null;
   const newAccountName = accountId === null ? profileName : null;
   if (newAccountName) {
     console.log(`No ${localizedText(target.descriptor.title) || target.commandId} account is called "${newAccountName}". Adding a new account with that name.\n`);
@@ -708,66 +710,14 @@ async function handleConnectTarget(
   }
   // The list after connecting: a new account and its number are not in the one read before.
   const accounts = await client.listAccounts?.([target.service]).catch(() => null) ?? described.accounts;
-  const name = (await nameAccounts({ readAccountLabels }, accounts, [target]))(connected.account).join(' · ');
+  const name = (await nameConnectedAccountsForCli({ readAccountLabels }, accounts, [target]))(connected.account).join(' · ');
   console.log(ok(`${localizedText(described.descriptor.title) || target.commandId}: connected${name ? ` (${name})` : ''}`));
-}
-
-/** Every account of the listed services by its name in the App, plus its email when that is not the name. */
-async function nameAccounts(
-  client: Pick<ConnectedAccountDaemonClient, 'readAccountLabels'>,
-  accounts: readonly QualifiedConnectedAccountProfileV4[],
-  targets: readonly ConnectTarget[],
-): Promise<(account: QualifiedConnectedAccountProfileV4['ref']) => readonly string[]> {
-  if (accounts.length === 0) return () => [];
-  const [labelsByKey, { nameConnectedAccounts }, { connectedEntitySubjectKeyV1 }] = await Promise.all([
-    client.readAccountLabels?.() ?? null,
-    import('@/settings/connected/connectedAccountNames'),
-    import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1'),
-  ]);
-  const names = nameConnectedAccounts({ accounts, labelsByKey, resolveServiceTitle: service =>
-    localizedText(targets.find(target => sameService(target.service, service))?.descriptor.title) });
-  return account => {
-    const name = names.get(connectedEntitySubjectKeyV1({ kind: 'account', account }));
-    return [...new Set([name?.primaryLabel, name?.email])].filter(part => part != null);
-  };
-}
-
-/** The account id behind what the person typed: the id itself, or the name or email this command shows, in any letter case. */
-async function resolveChosenAccountId(
-  client: Pick<ConnectedAccountDaemonClient, 'readAccountLabels'>,
-  accounts: readonly QualifiedConnectedAccountProfileV4[],
-  target: ConnectTarget,
-  text: string,
-  { allowNew }: Readonly<{ allowNew: boolean }>,
-): Promise<string | null> {
-  if (accounts.some(account => account.ref.accountId === text)) return text;
-  const title = localizedText(target.descriptor.title) || target.commandId;
-  if (accounts.length === 0) {
-    if (allowNew) return null;
-    throw new Error(`There is no ${title} account to reconnect. To add one, use --profile "${text}".`);
-  }
-  const nameOf = await nameAccounts(client, accounts, [target]);
-  const wanted = text.toLowerCase();
-  const matches = accounts.filter(({ ref }) => {
-    const parts = nameOf(ref);
-    return [...parts, parts.join(' · ')].some(shown => shown.toLowerCase() === wanted);
-  });
-  if (matches.length === 1) return matches[0]!.ref.accountId;
-  if (matches.length === 0 && allowNew) {
-    if (await client.readAccountLabels?.()) return null;
-    throw new Error(`Your account names could not be read, so an account called "${text}" may already exist. Try again, or pass an account id.`);
-  }
-  throw new Error([
-    matches.length > 0 ? `"${text}" fits several ${title} accounts. Pass one of these ids:`
-      : `No ${title} account is called "${text}". To add an account with that name, use --profile. Your accounts:`,
-    ...(matches.length > 0 ? matches : accounts).map(({ ref }) => `  ${nameOf(ref).join(' · ')} (${ref.accountId})`),
-  ].join('\n'));
 }
 
 function renderTargetStatusLine(
   title: string,
   accounts: readonly QualifiedConnectedAccountProfileV4[],
-  nameOf: Awaited<ReturnType<typeof nameAccounts>>,
+  nameOf: Awaited<ReturnType<typeof nameConnectedAccountsForCli>>,
 ): string {
   const connected = accounts.filter((account) => account.status === 'connected');
   if (connected.length === 0) {
@@ -788,7 +738,7 @@ async function handleConnectStatus(client: ConnectedAccountDaemonClient, targets
   if (client.listAccounts && targets.length > 0) {
     try {
       const accounts = await client.listAccounts(targets.map((target) => target.service));
-      const nameOf = await nameAccounts(client, accounts, targets);
+      const nameOf = await nameConnectedAccountsForCli(client, accounts, targets);
       const accountsByServiceKey = new Map<string, QualifiedConnectedAccountProfileV4[]>();
       for (const account of accounts) {
         const key = `${account.ref.service.pluginId}\0${account.ref.service.localId}`;
@@ -827,7 +777,7 @@ async function handleConnectStatus(client: ConnectedAccountDaemonClient, targets
       return { title: fallbackTitle, accounts: null };
     }
   }));
-  const nameOf = await nameAccounts(client, describedServices.flatMap(service => service.accounts ?? []), targets);
+  const nameOf = await nameConnectedAccountsForCli(client, describedServices.flatMap(service => service.accounts ?? []), targets);
   for (const { title, accounts } of describedServices) {
     console.log(accounts ? renderTargetStatusLine(title, accounts, nameOf) : `  ${warn(`${title}: unknown (check failed)`)}`);
   }
@@ -835,17 +785,19 @@ async function handleConnectStatus(client: ConnectedAccountDaemonClient, targets
 }
 
 export async function handleConnectCommand(args: string[], signal?: AbortSignal): Promise<void> {
-  const { subcommand, options } = parseConnectArgs(args);
+  const { subcommand, disconnectWord, options } = parseConnectArgs(args);
 
   if (
     !subcommand ||
     subcommand === 'help' ||
-    subcommand === '--help' ||
-    subcommand === '-h'
+    args.includes('--help') ||
+    args.includes('-h')
   ) {
     await printConnectHelp(configuration.happyHomeDir);
     return;
   }
+  const word = subcommand === 'disconnect' ? disconnectWord : subcommand;
+  if (!word) throw new Error('Name the service to disconnect, for example: happier connect disconnect claude --account "Work"');
   const client = await createDaemonClient(signal, args.includes('--yes'));
   try {
     const registry = await client.readContributions();
@@ -855,10 +807,20 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
       return;
     }
     // Reads the Agent catalog, which `status` and `help` do not need.
-    const { resolveConnectTargets, selectConnectMode } = await import('./connect/resolveConnectSelection');
-    const selected = resolveConnectTargets(targets, subcommand);
+    const { filterConnectTargets, resolveConnectTargets, selectConnectMode } = await import('./connect/resolveConnectSelection');
+    const selected = resolveConnectTargets(targets, word);
     if (selected.length === 0) {
-      throw new Error(`Unknown or ambiguous connected-account service: ${subcommand}`);
+      throw new Error(`Unknown or ambiguous connected-account service: ${word}`);
+    }
+    if (subcommand === 'disconnect') {
+      const candidates = filterConnectTargets(selected, word, options);
+      const [described, { disconnectConnectedAccount }] = await Promise.all([
+        Promise.all(candidates.map(target => describeService(client, target))),
+        import('./connect/disconnectConnectedAccount'),
+      ]);
+      await disconnectConnectedAccount({ client, targets: candidates, accounts: described.flatMap(({ accounts }) => accounts),
+        chosen: options.accountId, removeFromPools: options.removeFromPools === true });
+      return;
     }
     const target = selected.length === 1 ? selected[0]! : selectConnectMode(selected, subcommand, options).target;
     await handleConnectTarget(client, target, subcommand, options, signal);
