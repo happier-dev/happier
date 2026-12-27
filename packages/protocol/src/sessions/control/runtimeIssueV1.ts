@@ -206,6 +206,7 @@ export const SESSION_PREPARATION_FAILURE_PREVIEWS = {
   mcp_tool_catalog_unavailable: 'An MCP tool catalog could not be read before Agent startup. Check the selected MCP servers, then retry the session.',
   mcp_catalog_unavailable: 'MCP catalog access changed during Session startup. Retry starting the Session.',
   project_association_unavailable: 'The Session’s Project association could not be read. Check the Home connection and Account encryption access, then retry the session.',
+  project_account_rows_unavailable: 'Your Home didn’t answer, or couldn’t read its data. Try again in a moment.',
   project_source_unavailable: 'The selected Project Source could not be read. Check your access to the Source, then retry the session.',
   project_prompt_entry_unavailable: 'A required Project prompt could not be read. Check the Project prompt library, then retry the session.',
   project_environment_binding_unavailable: 'Required Project environment bindings are unavailable. Review the Project variables and selected profile, then retry the session.',

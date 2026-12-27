@@ -254,6 +254,15 @@ it.each(['scope-retired', 'configuration-changed'] as const)(
         }
     });
 
+it('retains the Project read failure on the Session when startup was refused', () => {
+    const code = 'project_account_rows_unavailable';
+    const error = sanitizeNativeAgentSessionBoundaryError(new PluginError({ code, message: code }), true);
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error });
+    expect(SessionRuntimeIssueV1Schema.parse(issue)).toMatchObject({
+        code, source: 'dependency_failure', failureCause: { phase: 'client_start', failureReason: 'unknown' },
+    });
+});
+
 it('keeps ordinary MCP runtime failures and retryable Home preparation on their existing paths', () => {
     expect(classifyPrimarySessionRuntimeIssue({
         cause: 'session_error', error: new McpServerCatalogUnavailableError('scope-retired'),

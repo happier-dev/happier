@@ -365,6 +365,7 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     executionRunMessage?: string,
     startupAgentId?: string,
 ): string | null {
+    if (code === 'project_account_rows_unavailable') return t('workflows.readState.storageBody');
     const setupFailure = presentSetupProcessFailure(failureCause?.finiteCommandFailure);
     if (setupFailure) return setupFailure;
     // A refused start carries the typed cause and the launcher already knows the selected Agent.

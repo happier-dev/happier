@@ -748,6 +748,7 @@ export function classifyPrimarySessionRuntimeIssue(
     || sessionPreparationFailureCode === 'agent_isolation_unavailable'
     || sessionPreparationFailureCode === 'agent_cli_not_runnable'
     || sessionPreparationFailureCode === 'mcp_catalog_unavailable'
+    || sessionPreparationFailureCode === 'project_account_rows_unavailable'
     ? 'dependency_failure' as const
     : teamCredentialReason || brokerStartupCode
     ? 'team_credential' as const

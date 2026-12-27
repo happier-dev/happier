@@ -15,6 +15,9 @@ describe('a start the Machine could not make because the Home did not answer', (
     it.each([
         ['ECONNREFUSED', 'Home identity probe returned 503', undefined],
         ['preparation_pending', 'Agent native Session construction failed', { phase: 'client_start', failureReason: 'unknown', code: 'preparation_pending' }],
+        ['project_account_rows_unavailable', 'Agent native Session construction failed: project_account_rows_unavailable', {
+            phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'project_account_rows_unavailable', retryable: false,
+        }],
     ])('says so for %s instead of the machine text', (code, message, cause) => {
         expect(read(code, message, cause)).toBe(homeAway);
     });
