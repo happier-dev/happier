@@ -19,6 +19,9 @@ import { resolvePluginContributes } from '@/plugins/projection/registry/resolveP
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createPluginReloadController } from './reload/controller';
+import { createEphemeralPluginRuntimeRegistryLease } from './reload/runtimeLease';
+import { pluginReloadController } from './reload/singleton';
+import { createActionExecutionHookDeps } from '@/session/actions/createActionExecutionHookDeps';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
 import { createPackedTestConnectedAccountsRuntime } from '@/plugins/daemon/packedTestConnectedAccounts';
 import { logger } from '@/ui/logger';
@@ -184,6 +187,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
     pluginId?: string;
     includeAvailability?: boolean;
     includeNestedAction?: boolean;
+    includeReviewHook?: boolean;
     sharedRowOwner?: string;
     providerPluginId?: string;
     contributeToPluginId?: string;
@@ -218,6 +222,8 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
         },
         contributes: {
             ...(params.includeNestedAction ? { backgroundServices: [{ id: 'poll-source' }] } : {}),
+            ...(params.includeReviewHook ? { hooks: [{ id: 'after-review', on: 'action.execute.after',
+                filters: { actionIds: ['review.start'] }, hostAccess: [ACCOUNT_STORAGE_HOST_ACCESS_ID] }] } : {}),
             ...(nestedTarget ? {
                 pluginContributionPoints: nestedTarget.manifest.contributes?.pluginContributionPoints,
                 targetedPluginContributions: params.providerPluginId ? [] : [
@@ -333,6 +339,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
                 catch (error) { backgroundOutcome = { code: error.code, message: error.message }; }
             }
         });` : ''}
+        ${params.includeReviewHook ? `api.hooks.register('after-review', async (_payload, context) => { await readChannelState(context); });` : ''}
         api.actions.register('read-channel-state', async (_input, context) => {
             ${params.includeNestedAction ? 'if (_input.nest) return (await poll(context)).result;' : ''}
             return await readChannelState(context, _input);
@@ -939,6 +946,49 @@ describe('executable plugin Account Collections binding', () => {
                 });
             }
         } finally {
+            await runtime?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    }, 60_000);
+
+    it('lets a completed Review reach the Account Data of the person who started it, and of nobody else', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-review-hook-home-'));
+        const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-review-hook-plugin-'));
+        const installed = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'installed' })).toString('base64url')}.signature`,
+            encryption: null } satisfies StoredCredentials;
+        const principals: unknown[] = [];
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        const acquire = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry');
+        try {
+            await seedAccountCollectionsActionFixture({ happyHomeDir, pluginRoot, includeReviewHook: true });
+            const dependencies = createFixtureAccountStorageDependencies(installed);
+            runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, accountStorageDependencies: {
+                ...dependencies,
+                http: { get: dependencies.http!.get, async post(url, body, config) {
+                    if (url.endsWith('/v1/plugins/data/get')) principals.push((config.headers as Record<string, unknown>).Authorization);
+                    return await dependencies.http!.post(url, body, config);
+                } },
+            } });
+            const registry = runtime;
+            acquire.mockImplementation(() => ({ ...createEphemeralPluginRuntimeRegistryLease(registry), release: async () => {} }));
+            const observe = async (actorAccountId: string, turnOf?: string) => {
+                await createActionExecutionHookDeps().observeActionExecution?.({
+                    actionId: 'review.start', input: {}, caller: { kind: 'host' }, result: { ok: true, result: {} },
+                    context: { surface: 'ui', ...(turnOf ? { runtimeAccountId: actorAccountId, actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+                        actionRequestAttributionV1: { requestRef: 'turn', persona: { serverId: 'home', sessionId: 'shared' }, origin: null,
+                            requester: { serverId: 'home', accountId: turnOf } } } : {}), machineAdmission: { actorAccountId, custodianAccountId: 'installed',
+                        machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+                        verifyMachineAdmissionCurrent: async () => true },
+                });
+                return principals.splice(0);
+            };
+            await expect(observe('guest')).resolves.toEqual([]);
+            // Another person's turn in this Account's Session.
+            await expect(observe('installed', 'colleague')).resolves.toEqual([]);
+            await expect(observe('installed')).resolves.toEqual([`Bearer ${installed.token}`]);
+        } finally {
+            acquire.mockRestore();
             await runtime?.dispose();
             await rm(happyHomeDir, { recursive: true, force: true });
             await rm(pluginRoot, { recursive: true, force: true });

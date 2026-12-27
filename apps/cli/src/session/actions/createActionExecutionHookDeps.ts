@@ -5,8 +5,9 @@ import type {
   PluginJsonValueV2,
 } from '@happier-dev/protocol';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
-import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { hasInstalledRuntimeAccountCustody, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { clonePluginPlainData } from '@/plugins/runtime/plainData';
 import { matchesActionHookFilter } from '@/plugins/projection/hooks/matchesHookRegistrationFilters';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -133,17 +134,22 @@ export function createActionExecutionHookDeps(observeHostActionExecution?: Actio
     observeActionExecution: async (observation) => {
       await observeHostActionExecution?.(observation);
       let actionMachineId: string | undefined;
+      let actionRequesterAccountId: string | undefined;
       if (observation.actionId === REVIEW_START_ACTION_ID_V1) {
         // The installed plugin runtime resolves sources through the daemon's
         // Account. A foreign requester may run the Review here without sharing
-        // its settled receipt with the custodian's plugins.
+        // its settled receipt with the custodian's plugins, and neither may another person's
+        // turn in this Account's Session: the hook reads sources with this Account's sign-ins.
         const { machineAdmission, externalActionExecutionAuthorization, externalActionTarget,
           executionRunTargetMachineId, defaultSessionMachineId } = observation.context;
-        if (!hasInstalledRuntimeAccountCustody(machineAdmission, externalActionExecutionAuthorization)) return;
+        if (!hasInstalledRuntimeAccountCustody(machineAdmission, externalActionExecutionAuthorization)
+          || isUnapprovedWorkForAnotherPersonV1(observation.context)) return;
         // A provider read can return from the Account runtime to the Machine that admitted the Review.
         actionMachineId = (machineAdmission?.machineId
           ?? (externalActionTarget?.kind === 'machine' ? externalActionTarget.machineId : undefined)
           ?? executionRunTargetMachineId ?? defaultSessionMachineId) ?? undefined;
+        // The hook keeps the relation in this Account's storage, which refuses a caller it cannot name.
+        actionRequesterAccountId = readAdmittedActionRequesterAccountId(observation.context);
       }
       const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
       if (!lease) return;
@@ -153,6 +159,7 @@ export function createActionExecutionHookDeps(observeHostActionExecution?: Actio
           runtimeRegistry: lease.registry,
           payload: buildAfterPayload(observation),
           ...(actionMachineId === undefined ? {} : { actionMachineId }),
+          ...(actionRequesterAccountId === undefined ? {} : { actionRequesterAccountId }),
           ...(observation.context.signal ? { signal: observation.context.signal } : {}),
         });
       } finally {

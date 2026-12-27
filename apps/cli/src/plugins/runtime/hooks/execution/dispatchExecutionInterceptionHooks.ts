@@ -120,6 +120,7 @@ async function observeAfter(params: Readonly<{
   eventId: 'action.execute.after' | 'agent.tool.execute.after';
   payload: ActionExecuteAfterHookPayload | AgentToolExecuteAfterHookPayload;
   actionMachineId?: string;
+  actionRequesterAccountId?: string;
   signal?: AbortSignal;
 }>): Promise<void> {
   await dispatchPluginHookEvent({
@@ -129,8 +130,10 @@ async function observeAfter(params: Readonly<{
       category: 'lifecycle',
       payload: params.payload,
     }),
-    ...(params.actionMachineId === undefined && !params.signal ? {} : { context: {
+    ...(params.actionMachineId === undefined && params.actionRequesterAccountId === undefined && !params.signal ? {} : { context: {
       ...(params.actionMachineId === undefined ? {} : { actionMachineId: params.actionMachineId }),
+      ...(params.actionRequesterAccountId === undefined ? {}
+        : { actionRequesterAccountId: params.actionRequesterAccountId }),
       ...(params.signal ? { signal: params.signal } : {}),
     } }),
     // Action After observers can finish provider work after the Action settles.
@@ -144,6 +147,7 @@ export async function observeActionExecutionThroughRuntimeRegistry(params: Reado
   runtimeRegistry: HookRuntimeRegistry;
   payload: ActionExecuteAfterHookPayload;
   actionMachineId?: string;
+  actionRequesterAccountId?: string;
   signal?: AbortSignal;
 }>): Promise<void> {
   await observeAfter({

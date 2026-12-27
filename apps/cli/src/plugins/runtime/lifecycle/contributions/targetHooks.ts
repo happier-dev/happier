@@ -51,6 +51,8 @@ type TargetHookDispatcherContext = Readonly<{
     signal?: AbortSignal;
     sessionRequester?: TargetHookSessionRequester;
     actionMachineId?: string;
+    /** The Account an observed Action was admitted for; its host observer already matched it to this runtime. */
+    actionRequesterAccountId?: string;
     tools?: unknown;
 }>;
 
@@ -78,6 +80,8 @@ function readTargetHookDispatcherContext(context: unknown): TargetHookDispatcher
             sessionRequester: record.sessionRequester as TargetHookSessionRequester,
         } : {}),
         ...(typeof record.actionMachineId === 'string' ? { actionMachineId: record.actionMachineId } : {}),
+        ...(typeof record.actionRequesterAccountId === 'string'
+            ? { actionRequesterAccountId: record.actionRequesterAccountId } : {}),
         ...(Object.prototype.hasOwnProperty.call(record, 'tools') ? { tools: record.tools } : {}),
     };
 }
@@ -247,6 +251,7 @@ export function createTargetHookHandlerRegistry(params: Readonly<{
                     const services = invocationServices
                         ? (() => {
                             const requester = dispatcherContext.sessionRequester;
+                            const { actionMachineId, actionRequesterAccountId } = dispatcherContext;
                             const approvalContext = requester ? {
                                 defaultSessionMachineId: requester.attribution.machineId,
                                 runtimeAccountId: requester.attribution.accountId,
@@ -254,8 +259,9 @@ export function createTargetHookHandlerRegistry(params: Readonly<{
                                 ...(requester.homeServerIdentityId ? { serverIdentityId: requester.homeServerIdentityId } : {}),
                                 requesterWorkAttributionV1: requester.attribution,
                                 requesterSessionBootstrap: requester.bootstrap,
-                            } : dispatcherContext.actionMachineId === undefined ? undefined : {
-                                defaultSessionMachineId: dispatcherContext.actionMachineId,
+                            } : actionMachineId === undefined && actionRequesterAccountId === undefined ? undefined : {
+                                ...(actionMachineId === undefined ? {} : { defaultSessionMachineId: actionMachineId }),
+                                ...(actionRequesterAccountId === undefined ? {} : { runtimeAccountId: actionRequesterAccountId }),
                             };
                             const seed: PluginInvocationServicesSeed = Object.freeze({
                                 plugin,
@@ -266,7 +272,7 @@ export function createTargetHookHandlerRegistry(params: Readonly<{
                                 surface: 'agent',
                                 signal,
                                 requireAdmittedSessionInventoryRequester: true,
-                                admittedRequesterAccountId: requester?.attribution.accountId ?? null,
+                                admittedRequesterAccountId: requester?.attribution.accountId ?? actionRequesterAccountId ?? null,
                                 ...(requester ? { requesterAccount: requester.account, session: { id: requester.sessionId } } : {}),
                                 ...(approvalContext ? { approvalContext } : {}),
                                 bypassActionInterception: true,
