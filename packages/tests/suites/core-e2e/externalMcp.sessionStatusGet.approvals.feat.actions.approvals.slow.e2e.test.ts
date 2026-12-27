@@ -1,28 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { createDecipheriv, createHmac } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-import {
-  decodeBase64,
-  openEncryptedDataKeyEnvelopeV1,
-  type ApprovalRequestV1,
-} from '@happier-dev/protocol';
-
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
-import { connectExternalMcp, parseToolJson } from '../../src/testkit/externalMcp';
+import { connectExternalMcp, parseToolJson, type ExternalMcpClient } from '../../src/testkit/externalMcp';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { resolveCliTestLaunchSpec, shouldUseCliSourceEntrypoint, type CliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
-import { fetchArtifactViaApi, listArtifactsViaApi } from '../../src/testkit/artifactApi';
-import { sleep, waitFor } from '../../src/testkit/timing';
+import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -106,132 +99,36 @@ async function createScenario(): Promise<{
   };
 }
 
-function hmacSha512(key: Uint8Array, data: Uint8Array): Uint8Array {
-  return createHmac('sha512', key).update(data).digest();
-}
+type Scenario = Awaited<ReturnType<typeof createScenario>>;
 
-function deriveArtifactRecipientSecret(secret: Uint8Array): Uint8Array {
-  const textEncoder = new TextEncoder();
-  const root = hmacSha512(textEncoder.encode('Happy EnCoder Master Seed'), secret);
-  const childInput = new Uint8Array(1 + textEncoder.encode('content').length);
-  childInput[0] = 0;
-  childInput.set(textEncoder.encode('content'), 1);
-  return hmacSha512(root.slice(32), childInput).slice(0, 32);
-}
+const STATUS_CALL = 'session.status.get';
 
-function unwrapSerializedJsonValue<T>(value: unknown): T {
-  if (
-    value
-    && typeof value === 'object'
-    && !Array.isArray(value)
-    && (value as { __happierSerializedJsonValueV1?: unknown }).__happierSerializedJsonValueV1 === true
-    && (value as { type?: unknown }).type === 'json'
-    && Object.prototype.hasOwnProperty.call(value, 'value')
-  ) {
-    return (value as { value: T }).value;
-  }
-  return value as T;
-}
-
-function decryptArtifactJson<T>(params: Readonly<{
-  ciphertextBase64: string;
-  dataEncryptionKeyBase64: string;
-  secret: Uint8Array;
-}>): T | null {
-  const dataEncryptionKey = openEncryptedDataKeyEnvelopeV1({
-    envelope: decodeBase64(params.dataEncryptionKeyBase64, 'base64'),
-    recipientSecretKeyOrSeed: deriveArtifactRecipientSecret(params.secret),
+/** The caller gets the saved question at once; no tool call stays open until a person answers. */
+async function askForStatus(scenario: Scenario, client: ExternalMcpClient): Promise<string> {
+  const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(parseToolJson(await client.callTool({
+    name: 'action_execute',
+    arguments: { actionId: STATUS_CALL, input: { sessionId: scenario.sessionId, live: false } },
+  })));
+  // As the person's own App opens it.
+  expect(await scenario.person.readStoredApproval(artifactId)).toMatchObject({
+    status: 'open', actionId: STATUS_CALL, actionArgs: { sessionId: scenario.sessionId },
   });
-  if (!dataEncryptionKey) return null;
-
-  const bundle = decodeBase64(params.ciphertextBase64, 'base64');
-  if (bundle.length < 29 || bundle[0] !== 0) return null;
-
-  const nonce = bundle.slice(1, 13);
-  const ciphertext = bundle.slice(13, bundle.length - 16);
-  const authTag = bundle.slice(bundle.length - 16);
-  const decipher = createDecipheriv('aes-256-gcm', dataEncryptionKey, nonce);
-  decipher.setAuthTag(authTag);
-  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-  return unwrapSerializedJsonValue<T>(JSON.parse(decrypted));
-}
-
-async function waitForOpenApprovalArtifact(params: Readonly<{
-  baseUrl: string;
-  token: string;
-  actionId: string;
-  sessionId: string;
-  secret: Uint8Array;
-}>): Promise<string> {
-  let artifactId: string | null = null;
-  await waitFor(async () => {
-    const artifacts = await listArtifactsViaApi({ baseUrl: params.baseUrl, token: params.token });
-    for (const artifact of artifacts) {
-      const header = decryptArtifactJson<Record<string, unknown>>({
-        ciphertextBase64: artifact.header,
-        dataEncryptionKeyBase64: artifact.dataEncryptionKey,
-        secret: params.secret,
-      });
-      if (!header) continue;
-      if (
-        header.kind === 'approval_request.v1'
-        && header.approvalStatus === 'open'
-        && header.actionId === params.actionId
-        && (
-          header.sessionId === params.sessionId
-          || (Array.isArray(header.sessions) && header.sessions.includes(params.sessionId))
-        )
-      ) {
-        artifactId = artifact.id;
-        return true;
-      }
-    }
-    return false;
-  }, { timeoutMs: 30_000, intervalMs: 250, context: `open approval artifact for ${params.actionId}` });
-
-  if (!artifactId) {
-    throw new Error(`Expected open approval artifact for ${params.actionId}`);
-  }
   return artifactId;
 }
 
-async function expectApprovalExecutedOnce(params: Readonly<{
-  baseUrl: string;
-  token: string;
-  artifactId: string;
-  secret: Uint8Array;
-}>): Promise<void> {
-  const artifacts = await listArtifactsViaApi({ baseUrl: params.baseUrl, token: params.token });
-  const artifact = artifacts.find((item) => item.id === params.artifactId);
-  expect(artifact).toBeTruthy();
-  const fullArtifact = await fetchArtifactViaApi({
-    baseUrl: params.baseUrl,
-    token: params.token,
-    artifactId: params.artifactId,
+async function decide(scenario: Scenario, artifactId: string, decision: 'approve' | 'reject'): Promise<void> {
+  const decided = await scenario.person.executeConfirmed('approval.request.decide', { artifactId, decision }, {
+    surface: 'ui', authority: 'present_user', serverId: scenario.person.serverId, actionCaller: { kind: 'host' },
   });
-  const decrypted = decryptArtifactJson<{ body?: unknown }>({
-    ciphertextBase64: fullArtifact.body,
-    dataEncryptionKeyBase64: fullArtifact.dataEncryptionKey,
-    secret: params.secret,
-  });
-  const request = typeof decrypted?.body === 'string' ? JSON.parse(decrypted.body) as ApprovalRequestV1 : null;
-  expect(request).toEqual(expect.objectContaining({
-    status: 'executed',
-    execution: expect.objectContaining({
-      ok: true,
-      result: expect.objectContaining({ ok: true }),
-    }),
-  }));
-  const requestRecord = request as Record<string, unknown> | null;
-  expect(Array.isArray(requestRecord?.executions)).toBe(false);
+  if (!decided.ok) throw new Error(`Person decision refused (${decided.errorCode})`);
 }
 
-async function expectPromiseStillPending(promise: Promise<unknown>): Promise<void> {
-  const settled = await Promise.race([
-    promise.then(() => true, () => true),
-    sleep(500).then(() => false),
-  ]);
-  expect(settled).toBe(false);
+async function waitForExecutedOnce(scenario: Scenario, artifactId: string): Promise<void> {
+  await waitFor(async () => (await scenario.person.readStoredApproval(artifactId))?.status === 'executed',
+    { timeoutMs: 30_000, intervalMs: 250, context: 'approved session status read has run' });
+  const request = await scenario.person.readStoredApproval(artifactId);
+  expect(request).toMatchObject({ execution: { ok: true, result: { ok: true, session: { id: scenario.sessionId } } } });
+  expect(request).not.toHaveProperty('executions');
 }
 
 describe('core e2e: external MCP approvals for session.status.get', () => {
@@ -242,175 +139,63 @@ describe('core e2e: external MCP approvals for session.status.get', () => {
     server = null;
   });
 
-  it('returns the underlying session status result after a blocking approval is approved', async () => {
+  async function withCaller(use: (scenario: Scenario, client: ExternalMcpClient, disconnect: () => Promise<void>) => Promise<void>) {
     const scenario = await createScenario();
     server = scenario.server;
-
     const { client, transport, stderrLines } = await connectExternalMcp({
       cliLaunch: scenario.cliLaunch,
       sessionId: scenario.sessionId,
       cliHome: scenario.cliHome,
       serverBaseUrl: scenario.serverBaseUrl,
     });
-    try {
-      const tools = await client.listTools();
-      expect(tools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['session_status_get', 'action_execute']));
-
-      const statusCallPromise = client.callTool({ name: 'session_status_get', arguments: { sessionId: scenario.sessionId, live: false } });
-      void statusCallPromise.catch(() => undefined);
-      const artifactId = await waitForOpenApprovalArtifact({
-        baseUrl: scenario.serverBaseUrl,
-        token: scenario.authToken,
-        actionId: 'session.status.get',
-        sessionId: scenario.sessionId,
-        secret: scenario.secret,
-      });
-
-      await expectPromiseStillPending(statusCallPromise);
-
-      const decideCall = await scenario.person.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' }, {
-        surface: 'ui', authority: 'present_user', serverId: scenario.person.serverId, actionCaller: { kind: 'host' },
-      });
-      expect(decideCall.ok).toBe(true);
-      if (!decideCall.ok) throw new Error(`Person approval refused (${decideCall.errorCode})`);
-      const decidePayload = decideCall.result;
-      expect(decidePayload).toEqual(expect.objectContaining({
-        ok: true,
-        status: 'approved',
-      }));
-      expect(decidePayload).not.toEqual(expect.objectContaining({ execution: expect.anything() }));
-
-      const statusPayload = parseToolJson(await statusCallPromise);
-      expect(statusPayload).toEqual(expect.objectContaining({
-        ok: true,
-        session: expect.objectContaining({ id: scenario.sessionId }),
-      }));
-      expect(statusPayload).not.toEqual(expect.objectContaining({ kind: 'approval_request_created' }));
-      await expectApprovalExecutedOnce({
-        baseUrl: scenario.serverBaseUrl,
-        token: scenario.authToken,
-        artifactId,
-        secret: scenario.secret,
-      });
-    } catch (error) {
-      const stderrDump = stderrLines.join('');
-      throw Object.assign(
-        new Error(
-          `external mcp stdio server failed (stderr follows)\n\n${stderrDump}`,
-        ),
-        { cause: error },
-      );
-    } finally {
-      await scenario.person.close();
+    const disconnect = async () => {
       await transport.close().catch(() => {});
       await client.close().catch(() => {});
-      await scenario.cliLaunch.cleanup?.();
-    }
-  }, 240_000);
-
-  it('returns approval_rejected to the original session status caller when the blocking approval is rejected', async () => {
-    const scenario = await createScenario();
-    server = scenario.server;
-
-    const { client, transport, stderrLines } = await connectExternalMcp({
-      cliLaunch: scenario.cliLaunch,
-      sessionId: scenario.sessionId,
-      cliHome: scenario.cliHome,
-      serverBaseUrl: scenario.serverBaseUrl,
-    });
+    };
     try {
-      const statusCallPromise = client.callTool({ name: 'session_status_get', arguments: { sessionId: scenario.sessionId, live: false } });
-      void statusCallPromise.catch(() => undefined);
-      const artifactId = await waitForOpenApprovalArtifact({
-        baseUrl: scenario.serverBaseUrl,
-        token: scenario.authToken,
-        actionId: 'session.status.get',
-        sessionId: scenario.sessionId,
-        secret: scenario.secret,
-      });
-
-      await expectPromiseStillPending(statusCallPromise);
-
-      const decideCall = await scenario.person.executeConfirmed('approval.request.decide', { artifactId, decision: 'reject' }, {
-        surface: 'ui', authority: 'present_user', serverId: scenario.person.serverId, actionCaller: { kind: 'host' },
-      });
-      expect(decideCall.ok).toBe(true);
-      if (!decideCall.ok) throw new Error(`Person approval refused (${decideCall.errorCode})`);
-      const decidePayload = decideCall.result;
-      expect(decidePayload).toEqual(expect.objectContaining({
-        ok: true,
-        status: 'rejected',
-      }));
-
-      const statusPayload = parseToolJson(await statusCallPromise);
-      expect(statusPayload).toEqual(expect.objectContaining({
-        errorCode: 'approval_rejected',
-        error: 'approval_rejected',
-      }));
-      expect(statusPayload).not.toEqual(expect.objectContaining({ kind: 'approval_request_created' }));
+      await use(scenario, client, disconnect);
     } catch (error) {
-      const stderrDump = stderrLines.join('');
-      throw Object.assign(new Error(`external mcp stdio server failed (stderr follows)\n\n${stderrDump}`), { cause: error });
+      throw Object.assign(new Error(`external mcp stdio server failed (stderr follows)\n\n${stderrLines.join('')}`), { cause: error });
     } finally {
       await scenario.person.close();
-      await transport.close().catch(() => {});
-      await client.close().catch(() => {});
+      await disconnect();
       await scenario.cliLaunch.cleanup?.();
     }
+  }
+
+  it('gives the caller the saved question at once and its result after a person approves', async () => {
+    await withCaller(async (scenario, client) => {
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toContain('action_execute');
+      const artifactId = await askForStatus(scenario, client);
+      await decide(scenario, artifactId, 'approve');
+      await waitForExecutedOnce(scenario, artifactId);
+
+      expect(parseToolJson(await client.callTool({
+        name: 'action_execute', arguments: { actionId: 'approval.request.get', input: { artifactId } },
+      }))).toMatchObject({ request: { status: 'executed', execution: { ok: true, result: { session: { id: scenario.sessionId } } } } });
+    });
   }, 240_000);
 
-  it('keeps the approval artifact usable when the original blocking caller disconnects before approval', async () => {
-    const scenario = await createScenario();
-    server = scenario.server;
+  it('tells the caller about a rejection and never reads the status', async () => {
+    await withCaller(async (scenario, client) => {
+      const artifactId = await askForStatus(scenario, client);
+      await decide(scenario, artifactId, 'reject');
 
-    const firstConnection = await connectExternalMcp({
-      cliLaunch: scenario.cliLaunch,
-      sessionId: scenario.sessionId,
-      cliHome: scenario.cliHome,
-      serverBaseUrl: scenario.serverBaseUrl,
+      const request = await scenario.person.readStoredApproval(artifactId);
+      expect(request).toMatchObject({ status: 'rejected' });
+      expect(request).not.toHaveProperty('execution');
+      expect(parseToolJson(await client.callTool({
+        name: 'action_execute', arguments: { actionId: 'approval.request.get', input: { artifactId } },
+      }))).toMatchObject({ request: { status: 'rejected' } });
     });
+  }, 240_000);
 
-    try {
-      const statusCallPromise = firstConnection.client.callTool({
-        name: 'session_status_get',
-        arguments: { sessionId: scenario.sessionId, live: false },
-      });
-      void statusCallPromise.catch(() => undefined);
-
-      const artifactId = await waitForOpenApprovalArtifact({
-        baseUrl: scenario.serverBaseUrl,
-        token: scenario.authToken,
-        actionId: 'session.status.get',
-        sessionId: scenario.sessionId,
-        secret: scenario.secret,
-      });
-      await expectPromiseStillPending(statusCallPromise);
-
-      await firstConnection.transport.close().catch(() => {});
-      await firstConnection.client.close().catch(() => {});
-
-      const decideCall = await scenario.person.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' }, {
-        surface: 'ui', authority: 'present_user', serverId: scenario.person.serverId, actionCaller: { kind: 'host' },
-      });
-      expect(decideCall.ok).toBe(true);
-      if (!decideCall.ok) throw new Error(`Person approval refused (${decideCall.errorCode})`);
-      const decidePayload = decideCall.result;
-      expect(decidePayload).toEqual(expect.objectContaining({
-        ok: true,
-        status: 'executed',
-        execution: expect.objectContaining({
-          ok: true,
-          result: expect.objectContaining({ ok: true }),
-        }),
-      }));
-    } catch (error) {
-      const stderrDump = firstConnection.stderrLines.join('');
-      throw Object.assign(new Error(`external mcp stdio server failed (stderr follows)\n\n${stderrDump}`), { cause: error });
-    } finally {
-      await scenario.person.close();
-      await firstConnection.transport.close().catch(() => {});
-      await firstConnection.client.close().catch(() => {});
-      await scenario.cliLaunch.cleanup?.();
-    }
+  it('runs the approved request when its caller disconnected before the approval', async () => {
+    await withCaller(async (scenario, client, disconnect) => {
+      const artifactId = await askForStatus(scenario, client);
+      await disconnect();
+      await decide(scenario, artifactId, 'approve');
+      await waitForExecutedOnce(scenario, artifactId);
+    });
   }, 240_000);
 });
