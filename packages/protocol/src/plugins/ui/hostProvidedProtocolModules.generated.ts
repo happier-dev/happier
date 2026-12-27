@@ -1655,6 +1655,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/installables/registry': () => import('../../installables/registry.js'),
     '@happier-dev/protocol/installables/sourceKind': () => import('../../installables/sourceKind.js'),
     '@happier-dev/protocol/installablesPolicy': () => import('../../installables/policy.js'),
+    '@happier-dev/protocol/json/isOptionalJsonObjectText': () => import('../../json/isOptionalJsonObjectText.js'),
     '@happier-dev/protocol/json/sameStrictJsonValue': () => import('../../json/sameStrictJsonValue.js'),
     '@happier-dev/protocol/json/storedReadSchema': () => import('../../json/storedReadSchema.js'),
     '@happier-dev/protocol/json/strictJsonValue': () => import('../../json/strictJsonValue.js'),

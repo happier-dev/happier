@@ -13515,8 +13515,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `homeId` (text, required): Home
 - `managedId` (text, required): Managed machine id
 - `expectedIntentRevision` (integer, required): Expected intent revision
-- `retention` (json, required): Retention policy
-- `wakeOnAcceptedMessage` (boolean, required): Wake on accepted message
+- `retention` (json): Retention policy
+- `wakeOnAcceptedMessage` (boolean): Wake on accepted message
+- `creationScopeRetention` (select): When the session ends
 
 ## `machines.managed.retire`
 

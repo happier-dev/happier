@@ -821,6 +821,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       ],
       "requiredKey": "newSession.factoryCloud.workspaceRequired",
       "selection": {
+        "choiceTestIdPrefix": "new-session-factory-cloud-target",
         "choices": [
           {
             "fieldLabelKey": "newSession.factoryCloud.environmentId",
@@ -833,7 +834,6 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
             "labelKey": "newSession.factoryCloud.computer"
           }
         ],
-        "choiceTestIdPrefix": "new-session-factory-cloud-target",
         "kind": "savedId"
       }
     },

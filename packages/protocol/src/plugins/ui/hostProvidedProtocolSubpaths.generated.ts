@@ -1653,6 +1653,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/installables/registry',
     '@happier-dev/protocol/installables/sourceKind',
     '@happier-dev/protocol/installablesPolicy',
+    '@happier-dev/protocol/json/isOptionalJsonObjectText',
     '@happier-dev/protocol/json/sameStrictJsonValue',
     '@happier-dev/protocol/json/storedReadSchema',
     '@happier-dev/protocol/json/strictJsonValue',
