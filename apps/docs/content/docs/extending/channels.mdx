@@ -357,6 +357,11 @@ The redirect address goes into the app's own OAuth settings.
 | Discord | `HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID`, `HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN`, `HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET` | `/v1/plugins/webhooks/discord/callback` |
 | Slack | `HAPPIER_ALWAYS_ON_SLACK_APP_ID`, `HAPPIER_ALWAYS_ON_SLACK_CLIENT_ID`, `HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET`, `HAPPIER_ALWAYS_ON_SLACK_BOT_SCOPES`, `HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID`, `HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET` | `/v1/plugins/webhooks/slack/callback` |
 
+When you change the signing secret in the Slack app settings, update
+`HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET` and restart the Home. Existing Slack
+connections keep their webhook address. The next event signed with the new
+secret confirms the change.
+
 Everyone on the Home shares the Discord bot's sending limit with Discord.
 
 Each provider also checks provider-side permissions at setup, so a credential

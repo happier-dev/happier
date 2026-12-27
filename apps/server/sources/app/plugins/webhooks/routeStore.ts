@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 
-import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
+import { createInitialPluginWebhookCredentialTxV1, reconcilePluginWebhookCredentialTxV1 } from "./credentialStore";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
 import { isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
 import {
@@ -123,6 +123,7 @@ export async function resolveSignedSharedWebhookRouteInTxV1(tx: Tx, input: Reado
     contribution: Readonly<{ pluginId: string; localId: string }>;
     verifierKind: "github_hmac_sha256_v1" | "slack_events_hmac_v1";
     initialSecret?: string;
+    configuredSecret?: string;
 }>): Promise<Readonly<{ id: string }> | null> {
     const operator = { operatorPluginId: input.contribution.pluginId, operatorWebhookContributionId: input.contribution.localId };
     const select = {
@@ -140,9 +141,15 @@ export async function resolveSignedSharedWebhookRouteInTxV1(tx: Tx, input: Reado
     if (!route || route.opaqueRouteId !== input.opaqueRouteId || route.routingKind !== "providerInstallation"
         || route.verifierKind !== input.verifierKind || route.policyVersion !== 1 || !route.enabled || route.revokedAt !== null) return null;
     if (route.currentCredentialId === null) {
-        if (input.initialSecret === undefined) return null;
+        const secret = input.configuredSecret ?? input.initialSecret;
+        if (secret === undefined) return null;
         const { credentialVersionId } = createGeneratedPluginWebhookCredentialMaterialV1();
-        await createInitialPluginWebhookCredentialTxV1(tx, { routeId: route.id, credentialVersionId, secret: input.initialSecret });
+        await createInitialPluginWebhookCredentialTxV1(tx, { routeId: route.id, credentialVersionId, secret });
+    } else if (input.configuredSecret !== undefined) {
+        await reconcilePluginWebhookCredentialTxV1(tx, {
+            routeId: route.id, verifierKind: input.verifierKind, currentCredentialId: route.currentCredentialId,
+            secret: input.configuredSecret,
+        });
     }
     return { id: route.id };
 }

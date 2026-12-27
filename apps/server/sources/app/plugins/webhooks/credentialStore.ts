@@ -1,5 +1,6 @@
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { db, getDbProviderFromEnv } from "@/storage/db";
+import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
@@ -207,6 +208,26 @@ export async function rotatePluginWebhookCredentialTxV1(tx: Tx, _params: Readonl
             previousAcceptUntil: acceptUntil,
         };
     })();
+}
+
+export async function reconcilePluginWebhookCredentialTxV1(tx: Tx, input: Readonly<{
+    routeId: string;
+    verifierKind: "github_hmac_sha256_v1" | "slack_events_hmac_v1";
+    currentCredentialId: string;
+    secret: string;
+}>): Promise<void> {
+    const { credentialVersionId, encryptedSecret } = await tx.pluginWebhookCredential.findUniqueOrThrow({
+        where: { id: input.currentCredentialId },
+        select: { credentialVersionId: true, encryptedSecret: true },
+    });
+    const currentSecret = decryptPluginWebhookCredentialSecretV1({
+        routeId: input.routeId, verifierKind: input.verifierKind, credentialVersionId, encryptedSecret,
+    });
+    if (currentSecret === input.secret) return;
+    await rotatePluginWebhookCredentialTxV1(tx, {
+        routeId: input.routeId, secret: input.secret,
+        credentialVersionId: createGeneratedPluginWebhookCredentialMaterialV1().credentialVersionId,
+    });
 }
 
 export async function readPluginWebhookVerificationCredentialsV1(_params: Readonly<{

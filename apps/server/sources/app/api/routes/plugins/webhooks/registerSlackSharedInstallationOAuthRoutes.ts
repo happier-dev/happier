@@ -5,6 +5,7 @@ import { SLACK_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_HOME_APP_INSTALLATION_V1, Slac
 import { PluginWebhookEndpointBindingV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
+import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
 import { vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
 import { findBoundProviderInstallationV1 } from "@/app/plugins/webhooks/endpointStore";
@@ -37,17 +38,20 @@ function pendingBotTokenKey(accountId: string, pending: string): string[] {
     return ["user", accountId, "connect", "slack_shared_installation", "pending", pending];
 }
 
-async function readSlackInstallationConfig(env: NodeJS.ProcessEnv, configure = false) {
+async function readSlackInstallationConfig(env: NodeJS.ProcessEnv, mode: "read" | "initialize" | "reconcile") {
     const configuration = readHomeSlackAppConfiguration(env);
     if (!configuration) return null;
     const { publicUrl, appId, clientId, clientSecret, scope, opaqueRouteId } = configuration;
-    const signingSecret = configure ? env.HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET?.trim() : undefined;
+    const signingSecret = mode === "read" ? undefined : env.HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET?.trim();
     const resolveRoute = (tx: Parameters<typeof resolveSignedSharedWebhookRouteInTxV1>[0]) =>
         resolveSignedSharedWebhookRouteInTxV1(tx, {
             opaqueRouteId, verifierKind: slackSharedWebhook.verifierKind, contribution: slackSharedWebhook,
-            ...(signingSecret ? { initialSecret: signingSecret } : {}),
+            ...(signingSecret && mode === "initialize" ? { initialSecret: signingSecret } : {}),
+            ...(signingSecret && mode === "reconcile" ? { configuredSecret: signingSecret } : {}),
         });
-    const route = signingSecret ? await inTx(resolveRoute) : await inReadSnapshot(resolveRoute);
+    const route = signingSecret
+        ? await inTx(resolveRoute, { isolationLevel: "Serializable" })
+        : await inReadSnapshot(resolveRoute);
     return route ? { publicUrl, appId, clientId, clientSecret, scope, routeId: route.id } : null;
 }
 
@@ -56,12 +60,22 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
     request?: (url: string, init?: RequestInit) => Promise<Response>;
 }> = {}): void {
     const env = options.env ?? process.env;
+    if (env.HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET?.trim()) {
+        app.addHook("onReady", async () => {
+            try {
+                await readSlackInstallationConfig(await readHomeConfigEnv(env), "reconcile");
+            } catch (error) {
+                app.log.warn({ error: error instanceof Error ? error.name : typeof error },
+                    "Could not take over the Home Slack app's signing secret; restart the Home to try again");
+            }
+        });
+    }
     const gate = createServerFeatureGatePreHandler("plugins.webhooks", env);
     registerHomeAppInstallationRoutes(app, options, {
         provider: "slack",
         installPath: SLACK_HOME_APP_INSTALLATION_V1.installPath,
         ask: z.unknown(),
-        readConfig: readSlackInstallationConfig,
+        readConfig: (env, initialize) => readSlackInstallationConfig(env, initialize ? "initialize" : "read"),
         identity: ({ appId, clientId, routeId }) => ({ appId, clientId, routeId }),
         visit: ({ config, redirectUri, state }) => ({ url: createSlackInstallationAuthorizeUrl({ ...config, redirectUri, state }) }),
         async finish({ config, redirectUri, accountId, code, expiresAt, log }) {

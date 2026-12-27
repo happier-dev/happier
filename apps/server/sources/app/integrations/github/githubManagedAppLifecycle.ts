@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import type { HomeAdministrationEventDetailV1 } from '@happier-dev/protocol/home/governance';
 import type { GitHubAppCloneCredentialRefusalV1, GitHubChannelRepositoryCredentialRefusalV1, GitHubChannelRepositoryCredentialV1, ManagedGitHubAppTeamConsumerV1, ManagedGitHubAppCloneSourcesInputV1 } from '@happier-dev/protocol/identity/githubApps';
 import { randomUUID } from "node:crypto";
@@ -18,6 +19,9 @@ import { authorizeTeamIdentityAdministrationInTx } from "@/app/teams/identity/te
 import type { TeamIdentityErrorCodeV1 } from "@happier-dev/protocol/teams";
 import { resolveManagedIdentityNetworkPolicyInTx } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
+import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
+import { readHomeGithubAppConfiguration } from "@/app/plugins/webhooks/homeGithubApp";
+import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -626,6 +630,17 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
         const latestSecrets = updated.count === 0 ? decryptRegistrationSecrets(latest) : nextSecrets;
         if (updated.count === 1) {
             await recheckAdmission();
+            if (params.owner.kind === "home" && params.patch.secrets?.webhookSecret) {
+                const configuredApp = readHomeGithubAppConfiguration(await readHomeConfigEnvInTx(tx));
+                if (configuredApp?.registrationId === params.registrationId) {
+                    await resolveSignedSharedWebhookRouteInTxV1(tx, {
+                        opaqueRouteId: configuredApp.opaqueRouteId,
+                        contribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
+                        verifierKind: "github_hmac_sha256_v1",
+                        configuredSecret: params.patch.secrets.webhookSecret,
+                    });
+                }
+            }
             await publishGitHubAppOwnerChangedInTx(tx, params.owner, params.registrationId, {
                 actorAccountId: params.actorAccountId,
                 detail: {

@@ -31,6 +31,9 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fas
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { registerDiscordSharedInstallationOAuthRoutes } from "@/app/api/routes/plugins/webhooks/registerDiscordSharedInstallationOAuthRoutes";
 import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
+import { registerSlackSharedInstallationOAuthRoutes } from "@/app/api/routes/plugins/webhooks/registerSlackSharedInstallationOAuthRoutes";
+import { createHomeGitHubAppRegistration, updateHomeGitHubAppRegistration } from "@/app/integrations/github/githubManagedAppLifecycle";
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
 import { HOME_CHANNEL_APP_RETURN_PARAMS_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -184,6 +187,7 @@ describe("plugin webhook durable delivery admission", () => {
             () => db.managedMachine.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.savedSecretResource.deleteMany(),
+            () => db.gitHubAppRegistration.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -1196,6 +1200,112 @@ describe("plugin webhook durable delivery admission", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it.each(["github", "slack"] as const)("keeps the original %s connection delivering when the Home changes its signing secret", async (provider) => {
+        const github = provider === "github";
+        const verifierKind = github ? "github_hmac_sha256_v1" : "slack_events_hmac_v1";
+        const { account, route, endpoint } = await seedCurrentTarget(verifierKind);
+        const { pluginId, localId } = github ? GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 : SLACK_APP_WEBHOOK_CONTRIBUTION_V1;
+        const oldSecret = randomBytes(32).toString("base64url");
+        const newSecret = randomBytes(32).toString("base64url");
+        const env = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_ALWAYS_ON_SLACK_APP_ID: "A123",
+            HAPPIER_ALWAYS_ON_SLACK_CLIENT_ID: "123.456",
+            HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET: "fixture",
+            HAPPIER_ALWAYS_ON_SLACK_BOT_SCOPES: "chat:write",
+            HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID: route.opaqueRouteId,
+            HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET: oldSecret,
+        };
+        harness!.resetEnv(env);
+        await db.account.update({ where: { id: account.id }, data: { homeRole: "owner", status: "active" } });
+        await db.accountPluginIntent.updateMany({ where: { accountId: account.id }, data: { pluginId } });
+        await db.accountPluginRelease.updateMany({ where: { accountId: account.id }, data: {
+            pluginId, normalizedManifest: { ...RELEASE_FACTS.normalizedManifest, id: pluginId, contributes: {
+                ...RELEASE_FACTS.normalizedManifest.contributes,
+                webhooks: [{ id: localId, title: "Events", verifier: { kind: verifierKind, routing: "providerInstallation" },
+                    handlerAction: { localId: "handle-webhook" } }],
+            } },
+        } });
+        await db.pluginMachineMaterialization.updateMany({ where: { accountId: account.id }, data: { pluginId } });
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: {
+            routingKind: "providerInstallation", currentCredentialId: null, accountEndpointId: null,
+            operatorPluginId: pluginId, operatorWebhookContributionId: localId,
+        } });
+        await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: {
+            pluginId, webhookContributionId: localId, routingKind: "providerInstallation",
+            setupKind: github ? "githubSharedInstallationV1" : "slackSharedInstallationV1",
+            providerInstallationId: github ? "123" : slackProviderInstallationIdV1("T123", "A123"),
+            ...(github ? {} : { routingPolicy: { kind: "slackSenderAllowListV1", allowedSenderIds: ["UALLOWED"] } }),
+        } });
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "installed", secret: oldSecret });
+
+        const home = createAuthenticatedTestApp();
+        registerPluginWebhookEndpointRoutes(home, undefined, env, { authorizeSharedInstallation: authorizeSharedInstallationV1 });
+        registerPluginWebhookIngressRoute(home, {
+            env, distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        const post = (deliveryId: string, secret: string) => {
+            const payload = JSON.stringify(github ? { installation: { id: 123 }, action: "opened" } : {
+                type: "event_callback", event_id: deliveryId, team_id: "T123", api_app_id: "A123", event: { type: "message", user: "UALLOWED" },
+            });
+            const timestamp = String(Math.floor(Date.now() / 1_000));
+            const signature = createHmac("sha256", secret).update(github ? payload : `v0:${timestamp}:${payload}`).digest("hex");
+            return home.inject({ method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`, payload, headers: {
+                "content-type": "application/json",
+                ...(github ? { "x-hub-signature-256": `sha256=${signature}`, "x-github-delivery": deliveryId, "x-github-event": "issues" }
+                    : { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${signature}` }),
+            } });
+        };
+        const status = async () => {
+            const response = await home.inject({ method: "POST", url: PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1,
+                headers: { "x-test-user-id": account.id }, payload: { pageSize: 10 } });
+            expect(response.statusCode).toBe(200);
+            return response.json().endpoints.find((row: { webhookEndpointId: string }) => row.webhookEndpointId === endpoint.id);
+        };
+        const loadSlack = async (secret: string) => {
+            const loader = createAuthenticatedTestApp();
+            registerSlackSharedInstallationOAuthRoutes(loader, { env: { ...env, HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET: secret } });
+            try { await loader.ready(); } finally { await loader.close(); }
+        };
+        try {
+            expect((await post("delivery-before", oldSecret)).statusCode).toBe(202);
+            expect(await status()).toMatchObject({ readiness: "ready" });
+            if (github) {
+                const created = await createHomeGitHubAppRegistration({
+                    actorAccountId: account.id,
+                    input: { githubHost: "https://github.com", githubAppId: 123n, githubClientId: "fixture-app",
+                        // The registration can hold the new secret while the route still has the old one.
+                        secrets: { v: 1, webhookSecret: newSecret } },
+                });
+                if (created.status !== "created") throw new Error(`Registration setup failed: ${created.status}`);
+                harness!.resetEnv({ ...env, HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID: created.registration.id,
+                    HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID: route.opaqueRouteId });
+                expect(await updateHomeGitHubAppRegistration({ actorAccountId: account.id, registrationId: created.registration.id,
+                    expectedRevision: created.registration.revision, patch: { secrets: { webhookSecret: newSecret } },
+                })).toMatchObject({ status: "updated" });
+            } else {
+                await loadSlack(newSecret);
+            }
+            expect((await post("delivery-overlap", oldSecret)).statusCode).toBe(202);
+            const overlapStatus = await status();
+            expect((await post("delivery-after", newSecret)).statusCode).toBe(202);
+            expect(overlapStatus).toMatchObject({ readiness: "providerConfirmationRequired" });
+            expect(await status()).toMatchObject({ readiness: "ready" });
+            const writes: string[] = [];
+            const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {
+                if (model?.startsWith("PluginWebhook") && /^(create|update|delete|upsert)/.test(action)) writes.push(action);
+            } });
+            try {
+                if (!github) await loadSlack(newSecret);
+            } finally { stopObserving(); }
+            expect(writes).toEqual([]);
+            expect(await db.pluginWebhookDelivery.findMany({ select: { endpointId: true } })).toEqual(
+                Array.from({ length: 3 }, () => ({ endpointId: endpoint.id })),
+            );
+        } finally { await home.close(); }
     });
 
     async function seedAdditionalTarget(
