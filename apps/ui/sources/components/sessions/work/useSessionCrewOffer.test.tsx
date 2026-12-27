@@ -20,6 +20,8 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createSessionCreationActionHttpBoundary } from '@/dev/testkit/harness/sessionCreationActionHttpBoundary';
+import { CrewEditor } from '@/components/settings/crews/CrewEditor';
+import { createCrewEditorActions } from '@/components/settings/crews/crewEditorActions';
 import { readCrewDraft } from '@/components/settings/crews/useOpenCrewDraft';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -226,6 +228,63 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(panel.actions().map(action => action.title)).toEqual([t('crews.saveCopy')]);
         await panel.screen.pressByTestIdAsync('session-crew-copy-open');
         expect(openedDraft()?.members).toEqual([builder, scout]);
+    });
+
+    it.each(['update', 'save as new'] as const)('lets the editor resolve a Crew placement cycle reached from %s before writing', async entry => {
+        const { store, serverId } = await serveCrew();
+        const scope = { serverId, accountId: 'account' };
+        const partner: CrewRowV1 = { ...builder, rowId: 'partner', label: 'Release partner' };
+        const original = snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
+            source: { kind: 'crew', crewId: 'release', crewName: crew.name, revision },
+            rows: [builder, partner],
+        } });
+        const roles = editRoles(original, { ...partner, parentRowId: builder.rowId });
+        const latest = { ...crew, members: [partner, { ...builder, parentRowId: partner.rowId }] };
+        store.replaceStoredRow({
+            ...store.list()[0]!,
+            header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(latest)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(latest) }),
+            headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2,
+        });
+
+        const panel = await renderPanel(serverId, roles);
+        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')?.props.disabled).toBe(false));
+        if (entry === 'update') {
+            await panel.screen.pressByTestIdAsync('session-crew-update-open');
+            const { component: Sheet, props } = modal.show.mock.calls[0]![0];
+            const sheet = await renderScreen(<Sheet {...props} onClose={() => {}} />);
+            await vi.waitFor(() => expect(sheet.findByTestId('session-crew-update-row:partner')).not.toBeNull());
+            expect(sheet.findByTestId('session-crew-update-roster-conflict')).not.toBeNull();
+            expect(sheet.findAll(node => node.props.testID === 'session-crew-update-confirm' && node.props.disabled === true).length).toBeGreaterThan(0);
+            await sheet.pressByTestIdAsync('session-crew-update-copy');
+        } else {
+            const save = panel.actions().find(action => action.title === t('crews.saveAsNew'));
+            expect(save).toBeDefined();
+            await act(async () => { save!.onPress?.(); });
+        }
+
+        const draft = openedDraft();
+        expect(draft?.members).toEqual(expect.arrayContaining([
+            { ...builder, parentRowId: partner.rowId },
+            { ...partner, parentRowId: builder.rowId },
+        ]));
+        expect(store.list()).toHaveLength(1);
+        expect(JSON.parse(store.readPlainBody('release')!).members).toEqual(latest.members);
+
+        const onCreated = vi.fn();
+        const editor = await renderScreen(<CrewEditor initial={{ crew: draft!, saved: null }}
+            api={createCrewEditorActions(scopedHomeActionExecutor(scope))} scope={scope}
+            depthLimit={4} roleEntries={[]} rolesStatus="ready" onClose={() => {}} onCreated={onCreated} />);
+        const fix = editor.findByTestId('crew.roster.parent-conflict:builder');
+        expect(fix).not.toBeNull();
+        expect(editor.findAll(node => node.props.testID === 'crew.create' && node.props.disabled === true).length).toBeGreaterThan(0);
+        await editor.pressByTestIdAsync('crew.roster.move-to-root:builder');
+        expect(editor.findByTestId('crew.roster.parent-conflict:builder')).toBeNull();
+        await editor.pressByTestIdAsync('crew.create');
+        await vi.waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+        const [createdId] = onCreated.mock.calls[0]!;
+        expect(JSON.parse(store.readPlainBody(createdId)!).members).toEqual([builder, { ...partner, parentRowId: builder.rowId }]);
+        expect(JSON.parse(store.readPlainBody('release')!).members).toEqual(latest.members);
     });
 
     it('opens a copy with the latest Crew and the Session edits reviewed in the sheet', async () => {

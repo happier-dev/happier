@@ -40,6 +40,8 @@ export const ruCrews = {
     rowActions: "Действия со строкой",
     moveTo: "Переместить…",
     beforeRow: ({ name }) => `Перед «${name}»`,
+    placementConflict: "Эти участники команды образуют цикл подчинения",
+    moveToTopLevel: "Переместить на верхний уровень",
     underRow: ({ name }) => `Под «${name}»`,
     afterRow: ({ name }) => `После «${name}»`,
     cannotMove: "Сюда нельзя переместить эту строку",

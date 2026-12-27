@@ -40,6 +40,8 @@ export const frCrews = {
     rowActions: "Actions de la ligne",
     moveTo: "Déplacer vers…",
     beforeRow: ({ name }) => `Avant ${name}`,
+    placementConflict: "Ces membres de l’équipe forment une boucle hiérarchique",
+    moveToTopLevel: "Déplacer au niveau supérieur",
     underRow: ({ name }) => `Sous ${name}`,
     afterRow: ({ name }) => `Après ${name}`,
     cannotMove: "Cette ligne ne peut pas être déplacée ici",

@@ -40,6 +40,8 @@ export const zhHansCrews = {
     rowActions: "行操作",
     moveTo: "移动到…",
     beforeRow: ({ name }) => `在 ${name} 前面`,
+    placementConflict: "这些小队成员的汇报关系形成了循环",
+    moveToTopLevel: "移至顶层",
     underRow: ({ name }) => `归到 ${name} 下`,
     afterRow: ({ name }) => `在 ${name} 后面`,
     cannotMove: "无法将此行移到这里",

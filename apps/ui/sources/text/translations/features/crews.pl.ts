@@ -40,6 +40,8 @@ export const plCrews = {
     rowActions: "Działania wiersza",
     moveTo: "Przenieś do…",
     beforeRow: ({ name }) => `Przed: ${name}`,
+    placementConflict: "Ci członkowie załogi tworzą pętlę zależności",
+    moveToTopLevel: "Przenieś na najwyższy poziom",
     underRow: ({ name }) => `Pod: ${name}`,
     afterRow: ({ name }) => `Za: ${name}`,
     cannotMove: "Nie można tu przenieść tego wiersza",

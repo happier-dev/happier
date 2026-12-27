@@ -40,6 +40,8 @@ export const caCrews = {
     rowActions: "Accions de la fila",
     moveTo: "Mou a…",
     beforeRow: ({ name }) => `Abans de ${name}`,
+    placementConflict: "Els membres de l’equip formen un bucle de supervisió",
+    moveToTopLevel: "Mou al nivell superior",
     underRow: ({ name }) => `Sota ${name}`,
     afterRow: ({ name }) => `Després de ${name}`,
     cannotMove: "Aquesta fila no es pot moure aquí",

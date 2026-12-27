@@ -40,6 +40,8 @@ export const jaCrews = {
     rowActions: "行の操作",
     moveTo: "移動先…",
     beforeRow: ({ name }) => `${name} の前`,
+    placementConflict: "クルーメンバーの報告先が循環しています",
+    moveToTopLevel: "最上位に移動",
     underRow: ({ name }) => `${name} の配下`,
     afterRow: ({ name }) => `${name} の後`,
     cannotMove: "この行はそこに移動できません",

@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
-import type { CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { findCrewRosterIssuesV1, type CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -56,7 +56,7 @@ import { CrewSaveNotice } from './CrewSaveNotice';
 import { CrewSetupNeeds } from './CrewSetupNeeds';
 import { crewCopiesInUse } from './preparePortableCrewDraft';
 import type { CrewEditorActions } from './crewEditorActions';
-import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters } from './crewRows';
+import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters, updateCrewRow } from './crewRows';
 import type { useCrewRowEngines } from './useCrewRowEngines';
 import { useCrewEditor, type CrewEditorInitial } from './useCrewEditor';
 import type { CrewRowDragContext } from './useCrewRowDrag';
@@ -115,6 +115,9 @@ export function CrewEditor(props: CrewEditorProps) {
             : { ok: false, error: 'action_failed', errorCode: 'action_failed', presetRefusal: presetRefusal.current };
     }) === null;
     const creating = saved === null;
+    const parentIssues = React.useMemo(() => creating
+        ? findCrewRosterIssuesV1(crew.members, crew.lead?.rowId).filter(issue => issue.path[1] === 'parentRowId')
+        : [], [creating, crew.members, crew.lead?.rowId]);
     // Without the Home nothing can be saved, so the page stays readable and says so once.
     const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
     const viewOnly = !creating && !hasResourceAccessLevelV1(saved.access, 'edit');
@@ -332,7 +335,7 @@ export function CrewEditor(props: CrewEditorProps) {
 
     const contents = <>
         {defaultSubagents ? null : <CrewEditorHeader model={model} editable={editable} offline={offline}
-            changed={creating && crew !== props.initial.crew} allowLeaving={allowLeaving}
+            rosterBlocked={parentIssues.length > 0} changed={creating && crew !== props.initial.crew} allowLeaving={allowLeaving}
             meta={[...(saved ? [
                 { key: 'owner', text: ownership?.yours ? t('crews.factYours')
                     : ownership?.teamId ? teamName ? t('crews.fromTeam', { name: teamName }) : t('crews.fromYourTeam') : sharedBy ? t('secrets.catalog.provenance.sharedBy', { owner: sharedBy }) : t('crews.factShared') },
@@ -361,6 +364,19 @@ export function CrewEditor(props: CrewEditorProps) {
             <CrewSaveNotice model={model} location="identity" testID="crew.identity.failure" />
             <CrewSaveNotice model={model} location="lead" testID="crew.lead.failure" />
             <CrewSaveNotice model={model} location="roster" testID="crew.roster.failure" />
+            {parentIssues.map(({ path: [index] }) => {
+                const row = crew.members[index]!;
+                const parent = crew.members.find(member => member.rowId === row.parentRowId);
+                const name = crewRowTitle(row, roles.get(row.roleId ?? ''), props.rolesStatus);
+                const description = parent ? `${name} · ${t('crews.underRow', {
+                    name: crewRowTitle(parent, roles.get(parent.roleId ?? ''), props.rolesStatus),
+                })}` : name;
+                return <AttentionBanner key={row.rowId} testID={`crew.roster.parent-conflict:${row.rowId}`}
+                    title={t('crews.placementConflict')} description={description} tone="warning" placement="inline"
+                    action={{ label: t('crews.moveToTopLevel'), testID: `crew.roster.move-to-root:${row.rowId}`, disabled: !editable,
+                        onPress: () => { void model.commit(row.rowId, current => updateCrewRow(current, row.rowId,
+                            ({ parentRowId: _parent, ...atRoot }) => atRoot)); } }} />;
+            })}
             {moveError ? <AttentionBanner testID="crew.move.failure" title={moveError} tone="danger" placement="inline" announce="alert" /> : null}
             {move.instruction?.kind === 'blocked' && move.instruction.reason === 'max-depth-exceeded'
                 ? <Text variant="meta" accessibilityLiveRegion="polite">{t('crews.depthExceeded')}</Text> : null}
@@ -369,8 +385,10 @@ export function CrewEditor(props: CrewEditorProps) {
         {!crew.needs || defaultSubagents ? null : creating ? needsLater ? null : <CrewSetupNeeds needs={crew.needs} scope={props.scope ?? null}
             testID="crew.needs" connect agentIds={agentIds} onLater={() => setNeedsLater(true)} title={t('crews.worksBestWith')} description={t('crews.worksBestDraftHint')} />
             : props.scope ? <CrewFinishSetup crewId={saved.crewId} needs={crew.needs} scope={props.scope} agentIds={agentIds} testID="crew.needs" /> : null}
-        {defaultSubagents ? null : renderSection('session')}
-        {renderSection('subagent')}
+        {parentIssues.length > 0 ? null : <>
+            {defaultSubagents ? null : renderSection('session')}
+            {renderSection('subagent')}
+        </>}
         {creating || defaultSubagents ? null : props.usedBy}
         {copied.length > 0 ? <ItemGroup title={t('crews.alsoCopied')} description={t('crews.alsoCopiedHint')}>
             {copied.map(item => <Item key={item.id} testID={`crew.copied.${item.id}`} mode="info" showChevron={false}
@@ -390,6 +408,7 @@ function CrewEditorHeader(props: Readonly<{
     model: ReturnType<typeof useCrewEditor>;
     editable: boolean;
     offline: boolean;
+    rosterBlocked: boolean;
     meta: React.ComponentProps<typeof PageHeader>['meta'];
     leading: React.ReactNode;
     actions?: React.ReactNode;
@@ -448,7 +467,7 @@ function CrewEditorHeader(props: Readonly<{
         void model.create(props.owner);
     };
     const primaryAction = creating
-        ? { testID: 'crew.create', title: t('crews.create'), disabled: props.offline || !name.trim() || model.pending === 'identity', onPress: create }
+        ? { testID: 'crew.create', title: t('crews.create'), disabled: props.offline || props.rosterBlocked || !name.trim() || model.pending === 'identity', onPress: create }
         : props.start ? { testID: 'crew.start', title: t('crews.start'), ...props.start } : undefined;
 
     return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title" actionsPlacement="page"

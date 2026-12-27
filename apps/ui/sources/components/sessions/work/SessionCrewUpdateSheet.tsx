@@ -54,8 +54,9 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
     const chrome = React.useMemo(() => ({ kind: 'card' as const, title: t('crews.updateTitle', { name }), phonePresentation: 'sheet' as const }), [name]);
     useModalCardChrome(props.setChrome, chrome);
 
+    const rosterConflict = Boolean(reviewed?.issues.length);
     const update = async () => {
-        if (!reviewed || state === 'saving') return;
+        if (!reviewed || rosterConflict || state === 'saving') return;
         setState('saving');
         const saved = await api.update(props.source.crewId, reviewed.expectedRevision, reviewed.crew, {
             sessionId: props.sessionId, editedRowIds: reviewed.saved.map(row => row.rowId),
@@ -91,6 +92,8 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
                         detail={crewRowChangeLabel(change)} />;
                 })}
             </View>
+            {rosterConflict ? <AttentionBanner testID="session-crew-update-roster-conflict" tone="warning" placement="inline"
+                title={t('crews.placementConflict')} /> : null}
             <Text variant="meta" style={styles.secondary}>{t('crews.updateFootnote')}</Text>
             {failure ? <AttentionBanner testID="session-crew-update-failed" tone="danger" placement="inline" announce="alert"
                 title={failure.errorCode === 'version_mismatch' ? t('crews.conflict') : presentActionExecutionFailure(failure, t('crews.saveFailed')).reason} /> : null}
@@ -101,7 +104,7 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
                     {failure?.errorCode === 'version_mismatch'
                         ? <RoundButton size="small" title={t('crews.reviewAgain')} onPress={() => { retry(); setState('idle'); }} />
                         : <RoundButton testID="session-crew-update-confirm" size="small" title={t('crews.updateCrew')}
-                            disabled={state === 'saving' || !reviewed || reviewed.changes.length === 0} onPress={() => { void update(); }} />}
+                            disabled={state === 'saving' || rosterConflict || !reviewed || reviewed.changes.length === 0} onPress={() => { void update(); }} />}
                 </View>
             </View>
         </ScrollView>

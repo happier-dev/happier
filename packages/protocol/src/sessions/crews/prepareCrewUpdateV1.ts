@@ -1,7 +1,7 @@
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import type { SessionCrewRosterV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import {
-  areSameAuthoredCrewRowsV1, readAuthoredCrewRowV1,
+  areSameAuthoredCrewRowsV1, findCrewRosterIssuesV1, readAuthoredCrewRowV1,
   type CrewArtifactV1, type CrewRowV1,
 } from './crewArtifactV1.js';
 
@@ -74,6 +74,7 @@ export function prepareCrewUpdateV1({ roster, crew, revision }: Readonly<{
       && (source.revision.headerVersion !== revision.headerVersion || source.revision.bodyVersion !== revision.bodyVersion),
     changes: readCrewRowChangesV1(previous, replacement, summaryOrder),
     crew: { ...crew, members },
+    issues: findCrewRosterIssuesV1(members, crew.lead?.rowId),
     saved,
     reparentedFrom: reparentedFrom.size ? Object.fromEntries(reparentedFrom) : undefined,
   };

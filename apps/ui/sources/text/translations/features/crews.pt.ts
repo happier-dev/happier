@@ -40,6 +40,8 @@ export const ptCrews = {
     rowActions: "Ações da linha",
     moveTo: "Mover para…",
     beforeRow: ({ name }) => `Antes de ${name}`,
+    placementConflict: "Estes membros da equipe formam um ciclo de supervisão",
+    moveToTopLevel: "Mover para o nível superior",
     underRow: ({ name }) => `Abaixo de ${name}`,
     afterRow: ({ name }) => `Depois de ${name}`,
     cannotMove: "Esta linha não pode ser movida para cá",

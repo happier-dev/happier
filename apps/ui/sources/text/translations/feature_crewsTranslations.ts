@@ -59,6 +59,8 @@ export const enCrews = {
     rowActions: 'Row actions',
     moveTo: 'Move to…',
     beforeRow: ({ name }: { name: string }) => `Before ${name}`,
+    placementConflict: "These Crew members form a reporting loop",
+    moveToTopLevel: "Move to top level",
     underRow: ({ name }: { name: string }) => `Under ${name}`,
     afterRow: ({ name }: { name: string }) => `After ${name}`,
     cannotMove: 'This row cannot move there',

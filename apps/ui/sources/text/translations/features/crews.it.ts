@@ -40,6 +40,8 @@ export const itCrews = {
     rowActions: "Azioni della riga",
     moveTo: "Sposta in…",
     beforeRow: ({ name }) => `Prima di ${name}`,
+    placementConflict: "Questi membri della squadra formano un ciclo di supervisione",
+    moveToTopLevel: "Sposta al livello superiore",
     underRow: ({ name }) => `Sotto ${name}`,
     afterRow: ({ name }) => `Dopo ${name}`,
     cannotMove: "Questa riga non può essere spostata qui",

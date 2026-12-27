@@ -40,6 +40,8 @@ export const zhHantCrews = {
     rowActions: "列動作",
     moveTo: "移到…",
     beforeRow: ({ name }) => `在 ${name} 之前`,
+    placementConflict: "這些小隊成員的回報關係形成了循環",
+    moveToTopLevel: "移至頂層",
     underRow: ({ name }) => `歸到 ${name} 下`,
     afterRow: ({ name }) => `在 ${name} 之後`,
     cannotMove: "無法將此列移到這裡",

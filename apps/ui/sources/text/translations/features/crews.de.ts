@@ -40,6 +40,8 @@ export const deCrews = {
     rowActions: "Zeilenaktionen",
     moveTo: "Verschieben nach …",
     beforeRow: ({ name }) => `Vor ${name}`,
+    placementConflict: "Diese Crew-Mitglieder bilden einen Kreis in der Berichtslinie",
+    moveToTopLevel: "Auf die oberste Ebene verschieben",
     underRow: ({ name }) => `Unter ${name}`,
     afterRow: ({ name }) => `Nach ${name}`,
     cannotMove: "Diese Zeile kann nicht dorthin verschoben werden",

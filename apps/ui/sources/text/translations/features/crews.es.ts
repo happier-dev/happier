@@ -40,6 +40,8 @@ export const esCrews = {
     rowActions: "Acciones de la fila",
     moveTo: "Mover a…",
     beforeRow: ({ name }) => `Antes de ${name}`,
+    placementConflict: "Estos miembros del equipo forman un ciclo de supervisión",
+    moveToTopLevel: "Mover al nivel superior",
     underRow: ({ name }) => `Debajo de ${name}`,
     afterRow: ({ name }) => `Después de ${name}`,
     cannotMove: "No se puede mover esta fila ahí",
