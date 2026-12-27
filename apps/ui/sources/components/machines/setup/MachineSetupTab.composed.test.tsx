@@ -2203,16 +2203,24 @@ describe('Machine → Setup tab (P-M1)', () => {
     await screen.unmount();
   });
 
-  it('omits the provenance choice when no preset is attached and leaves preset items out when asked', async () => {
-    const { projectMachineSetupCapture } = await import('./machineSetupCapture');
-    const docker = MachinePresetItemV1Schema.parse({ kind: 'softwareRecipe', selection: { ref: { pluginId: 'tools.example', recipeId: 'docker', revision: '1' }, inputs: {} } });
-    const sources = [
-      { kind: 'accountPreset' as const, presetId: 'web', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: { items: [docker] } },
-      { kind: 'direct' as const, setup: {} },
-    ];
-    expect(projectMachineSetupCapture(sources, 'everything', new Set()).sources).toHaveLength(2);
-    expect(projectMachineSetupCapture(sources, 'own', new Set()).sources).toEqual([{ kind: 'direct', setup: {} }]);
-    expect(projectMachineSetupCapture(sources, 'own', new Set()).leftOut.map(entry => entry.kind)).toEqual(['accountPreset']);
+  it('shows attached and direct capture items as individual choices', async () => {
+    const { showMachineSavePreset } = await import('./MachineSavePresetModal');
+    const { Modal } = await import('@/modal');
+    const keep = MachinePresetItemV1Schema.parse({ kind: 'softwareRecipe', selection: { ref: { pluginId: 'tools.example', recipeId: 'node', revision: '1' }, inputs: {} } });
+    const scope = { serverId: 'capture-server', accountId: 'owner' };
+    showMachineSavePreset({ ...scope, scope, homeId: 'capture-home', machineId: 'devbox', machineName: 'Devbox', desiredRevision: 2,
+      presetNames: new Map(), onSaved: vi.fn(), sources: [
+        { kind: 'accountPreset', presetId: 'web', presetRevision: 2, contentEncryptionMode: 'plain', setup: { items: [keep] } },
+        { kind: 'direct', setup: { items: [keep] } },
+      ] });
+    const shown = vi.mocked(Modal.show).mock.calls.at(-1)![0] as unknown as Readonly<{
+      component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>;
+    }>;
+    const modal = await renderScreen(<shown.component {...shown.props} setChrome={vi.fn()} onClose={vi.fn()} />);
+    onTestFinished(() => modal.unmount());
+    expect(modal.getTextContent()).not.toContain('Only what no preset added');
+    expect(modal.findByTestId('machine-save-preset.item:0.0')).not.toBeNull();
+    expect(modal.findByTestId('machine-save-preset.item:1.0')).not.toBeNull();
   });
 
   it('pushes Tools inside the tab and comes back to Setup', async () => {

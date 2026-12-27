@@ -17,7 +17,6 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -26,7 +25,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
-import { projectMachineSetupCapture, type MachineSetupCaptureInclude, type MachineSetupCaptureRow } from './machineSetupCapture';
+import { projectMachineSetupCapture, type MachineSetupCaptureRow } from './machineSetupCapture';
 
 export type MachineSavePresetProps = Readonly<{
   serverId: string;
@@ -59,16 +58,14 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
   const { onClose, onSaved, scope, homeId, machineName, presetNames, sources, serverId, setChrome } = props;
   const { theme } = useUnistyles();
   const [name, setName] = React.useState(() => t('machinePresets.setup.tab.captureNameDefault', { machine: machineName }));
-  const [include, setInclude] = React.useState<MachineSetupCaptureInclude>('everything');
   const [unticked, setUnticked] = React.useState<ReadonlySet<string>>(NO_TICKS);
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<string | null>(null);
 
-  const attached = sources.filter((source): source is Exclude<MachineSetupSourceEntryV1, { kind: 'direct' }> => source.kind !== 'direct');
   const nameOf = (source: MachineSetupSourceEntryV1) => source.kind === 'direct'
     ? t('machinePresets.setup.tab.captureAddedHere')
     : presetNames.get(machineSetupSourceOriginKeyV1(source)) ?? t('machinePresets.setup.tab.attachedPreset');
-  const capture = React.useMemo(() => projectMachineSetupCapture(sources, include, unticked), [include, sources, unticked]);
+  const capture = React.useMemo(() => projectMachineSetupCapture(sources, unticked), [sources, unticked]);
   const target = React.useMemo(() => ({ scope, machine: null }), [scope]);
   const recipes = useMachineSetupRecipeOptions(target, { presented: capture.rows.some(({ item }) => isMachineSetupRecipeItemV1(item)) });
   const agents = useMachineSetupAgentOptions(target, { presented: capture.rows.some(({ item }) => item.kind === 'agent') });
@@ -112,7 +109,7 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
   );
   const footerRef = React.useRef(footer);
   footerRef.current = footer;
-  const footerKey = JSON.stringify([busy, disabledReason ?? null, approval.approvalPending, trimmed, include, [...unticked]]);
+  const footerKey = JSON.stringify([busy, disabledReason ?? null, approval.approvalPending, trimmed, [...unticked]]);
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,
     title: t('machinePresets.setup.tab.captureTitle', { machine: machineName }),
@@ -149,13 +146,6 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
         <Item title={t('machinePresets.setup.tab.captureName')} accessoryLayout="stacked" showChevron={false}
           rightElement={<FieldTextInput testID="machine-save-preset.name" value={name} onChangeText={setName}
             accessibilityLabel={t('machinePresets.setup.tab.captureName')} />} />
-        {attached.length > 0 ? <SegmentedChoiceItem testIDPrefix="machine-save-preset.include"
-          title={t('machinePresets.setup.tab.captureInclude')} accessoryLayout="stacked" value={include} onChange={setInclude}
-          options={[
-            { id: 'everything', label: t('machinePresets.setup.tab.captureIncludeAll'),
-              description: t('machinePresets.setup.tab.captureIncludeHelp', { machine: machineName, presets: attached.map(nameOf).join(', ') }) },
-            { id: 'own', label: t('machinePresets.setup.tab.captureIncludeOwn') },
-          ]} /> : null}
       </ItemGroup>
       <ItemGroup title={t('machinePresets.setup.tab.captureSaved')} testID="machine-save-preset.saved">{null}</ItemGroup>
       {Object.entries(KIND_GROUP_TITLES).map(([kind, title]) => {
@@ -171,8 +161,6 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
         );
       })}
       <ItemGroup title={t('machinePresets.setup.tab.captureNotSaved')} testID="machine-save-preset.not-saved">
-        {capture.leftOut.map((source, index) => <Item key={`left:${index}`} title={nameOf(source)}
-          subtitle={t('machinePresets.setup.tab.captureLeftOut')} subtitleLines={0} mode="info" showChevron={false} />)}
         {hasApps ? <Item title={t('machinePresets.setup.tab.captureAppData')} subtitleLines={0}
           subtitle={t('machinePresets.setup.tab.captureAppDataHelp', { machine: machineName })} mode="info" showChevron={false} /> : null}
         <Item title={t('machinePresets.setup.tab.captureEverythingElse', { machine: machineName })} subtitleLines={0}
