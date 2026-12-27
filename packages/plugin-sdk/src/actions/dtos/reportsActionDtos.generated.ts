@@ -24,6 +24,9 @@ export type ReportsActionInputById = {
             input: Record<string, unknown>;
             pricing: Record<string, unknown>;
         }[];
+        pricing?: undefined | {
+            kind: 'estimate';
+        };
     };
 };
 export type ReportsActionResultById = {
@@ -33,5 +36,18 @@ export type ReportsActionResultById = {
         deliveredChannels: number;
         notReached?: ActionDtoShape_d1bbb1815838d1be;
         unavailableWidgets?: number | undefined;
+    } | {
+        kind: 'estimate';
+        estimate: {
+            kind: 'amount';
+            amountUsd: number;
+        } | {
+            kind: 'free';
+        } | {
+            kind: 'unavailable';
+        } | {
+            kind: 'upper_bound';
+            amountUsd: number;
+        };
     };
 };
