@@ -56,6 +56,7 @@ const ConnectedMachineRow = React.memo(function ConnectedMachineRow({ row, scope
             mode="info"
             showChevron={false}
             accessoryLayout="adaptive"
+            accessoryMaxWidth="row"
             icon={<Icon name={resolveMachineKindGlyph({ isThisComputer: thisComputerId === machine.id, platform: machine.metadata?.platform })} size={20} color={theme.colors.text.primary} />}
             title={row.name}
             subtitle={row.online ? t('machineDetailPage.online')
