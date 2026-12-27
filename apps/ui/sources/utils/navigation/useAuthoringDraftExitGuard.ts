@@ -11,13 +11,14 @@ export function useAuthoringDraftExitGuard(params: Readonly<{
   onDiscard: () => void;
   onSave?: () => Promise<boolean>;
   onContinue: (action: unknown) => void;
+  message?: string;
 }>) {
   const ignoreRef = React.useRef(false);
   const requestDecision = React.useCallback(() => promptUnsavedChangesAlert(
     (title, message, buttons) => Modal.alert(title, message, buttons), {
-      title: t('common.discardChanges'), message: t('common.unsavedChangesWarning'), discardText: t('common.discard'),
+      title: t('common.discardChanges'), message: params.message ?? t('common.unsavedChangesWarning'), discardText: t('common.discard'),
       ...(params.onSave ? { saveText: t('common.save') } : {}), keepEditingText: t('common.keepEditing'),
-    }), [params.onSave]);
+    }), [params.message, params.onSave]);
   const runExit = useUnsavedChangesBeforeRemoveGuard({ ...params, ignoreRef, requestDecision, tag: 'AuthoringDraft.beforeRemove' });
   const requestExit = React.useCallback(() => runExit(), [runExit]);
   return { requestExit, ignoreRef };

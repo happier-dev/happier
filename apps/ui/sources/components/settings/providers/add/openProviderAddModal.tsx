@@ -9,7 +9,7 @@ import { CapabilityDetailHeader } from '@/components/capabilities/detail/Capabil
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import type { CustomModalInjectedProps } from '@/modal/types';
+import type { CustomModalDismissGuard, CustomModalInjectedProps } from '@/modal/types';
 import { readAccountAgentProviderDeclarations, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { projectProviderDeclarationDetail, type ProviderDeclarationDetail, type ProviderDeclarationNeed } from '@/providers/catalog/providerDeclarationDetail';
 import { Text } from '@/components/ui/text/Text';
@@ -20,13 +20,14 @@ import { useProviderConnections, type ProviderConnectionRefreshScope } from '@/p
 import { useRetireProviderStateOnAccountChange } from '@/providers/hooks/accountLifetimeRetirement';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
+import { useAuthoringDraftExitGuard } from '@/utils/navigation/useAuthoringDraftExitGuard';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ProviderAddDetailSections } from './ProviderAddDetailSections';
 import { ProviderErrorItems } from '../ProviderErrorItems';
 import { useProviderFeatureAvailability } from '../ProviderFeatureAvailability';
 import { buildProviderCollection, providerConnectionDetailRoute, type ProviderAvailableContribution, type ProviderCollectionFoundRow } from '../collection/providerCollectionModel';
-import { ProviderConnectionAuthoringScreen } from '../ProviderConnectionAuthoringScreen';
+import { useProviderConnectionEditor, type ProviderConnectionAuthoringScreenProps } from '../ProviderConnectionAuthoringScreen';
 import { providerSetupDraftRoute, useProviderFoundContinuation, type ProviderSetupDraft } from '../collection/useProviderFoundContinuation';
 
 type ProviderAddRow = Readonly<{ kind: 'contribution'; key: string; provider: ProviderAvailableContribution; detail: ProviderDeclarationDetail }>
@@ -45,38 +46,44 @@ type ProviderAddParams = Readonly<{
     /** A caller that goes on with the new connection: setup stays in the dialog, so the page behind it keeps its work. */
     | Readonly<{ onCreated: (connection: ProviderAddedConnection) => void; onAdd?: never }>
 );
-type RegisterDismissGuard = NonNullable<React.ComponentProps<typeof ProviderConnectionAuthoringScreen>['registerDismissGuard']>;
+type RegisterDismissGuard = (guard: CustomModalDismissGuard | undefined) => void;
 type ProviderAddModalProps = Readonly<{
     params: ProviderAddParams;
     registerDismissGuard: RegisterDismissGuard;
-    requestModeChange: (select: () => void) => void;
+    continueAfterClose: (continuation: () => void) => void;
     retire: () => void;
 }>;
 const TEST_ID = 'providers.add';
 
 /** Every Provider Add entry uses the capability picker; setup remains the existing authoring owner. */
 export function openProviderAddModal(params: ProviderAddParams): Readonly<{ close: () => void }> {
-    let dismissGuard: Parameters<RegisterDismissGuard>[0] = null;
+    let dismissGuard: CustomModalDismissGuard | undefined;
+    let continuation: (() => void) | undefined;
     const modal = openCapabilityAddModalHost(ProviderAddModal, {
         params,
-        registerDismissGuard: (guard: Parameters<RegisterDismissGuard>[0]) => { dismissGuard = guard; },
-        requestModeChange: (select: () => void) => {
-            if (!dismissGuard) {
-                select();
-                return;
-            }
-            const result = dismissGuard(select);
-            if (result !== true) fireAndForget(result, { tag: 'ProviderAddModal.modeChange' });
-        },
+        registerDismissGuard: (guard) => { dismissGuard = guard; },
+        continueAfterClose: (next) => { continuation = next; },
         retire: () => modal.close(),
     }, {
         title: t('settingsProvidersCollection.pickerTitle'), testID: TEST_ID,
-        onDismissRequest: () => dismissGuard?.(),
+        onDismissRequest: (reason) => {
+            const result = dismissGuard?.(reason);
+            if (result === undefined || result === true) return result;
+            return Promise.resolve(result).then(allowed => {
+                if (allowed === false) continuation = undefined;
+                return allowed;
+            });
+        },
+        onRequestClose: () => {
+            const next = continuation;
+            continuation = undefined;
+            next?.();
+        },
     });
     return modal;
 }
 
-function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeChange, retire, ...injected }: CustomModalInjectedProps & ProviderAddModalProps) {
+function ProviderAddModal({ params, onClose, registerDismissGuard, continueAfterClose, retire, ...injected }: CustomModalInjectedProps & ProviderAddModalProps) {
     const { theme } = useUnistyles();
     const { enabled } = useProviderFeatureAvailability();
     const accountLifetime = useRetireProviderStateOnAccountChange(retire);
@@ -86,19 +93,33 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
     const query = useProviderConnections({ enabled: enabled && target.accountAddressAvailable,
         machineId: target.machineId, serverId: target.accountServerId });
     const refresh = React.useCallback(async (scope?: ProviderConnectionRefreshScope) => { await query.refresh(scope); }, [query.refresh]);
+    const [mode, setMode] = React.useState<string>(params.modeKey ?? 'browse');
     const [setup, setSetup] = React.useState<Readonly<{ key: number; label: string; draft: ProviderSetupDraft }> | null>(null);
     const openDraft = (draft: ProviderSetupDraft, label: string) => {
         if (!accountLifetime?.isCurrent()) return;
-        if (params.onCreated) { setSetup(current => ({ key: (current?.key ?? 0) + 1, label, draft })); return; }
+        if (params.onCreated) {
+            setSetup(current => ({ key: (current?.key ?? 0) + 1, label, draft }));
+            setMode('setup');
+            return;
+        }
+        const { onAdd } = params;
+        continueAfterClose(() => { if (accountLifetime?.isCurrent()) onAdd(providerSetupDraftRoute(draft, initialTarget)); });
         onClose();
-        params.onAdd(providerSetupDraftRoute(draft, initialTarget));
     };
     const openConnection = (connectionId: string, label: string) => {
+        continueAfterClose(() => {
+            if (!accountLifetime?.isCurrent()) return;
+            if (params.onCreated) params.onCreated({ connectionId, label });
+            else params.onAdd(providerConnectionDetailRoute(connectionId, { machine: initialTarget }));
+        });
         onClose();
-        if (!accountLifetime?.isCurrent()) return;
-        if (params.onCreated) params.onCreated({ connectionId, label });
-        else params.onAdd(providerConnectionDetailRoute(connectionId, { machine: initialTarget }));
     };
+    const customEditor = useProviderConnectionEditor({
+        initialTarget,
+        fixedTarget: params.onCreated !== undefined,
+        onCreated: connectionId => openConnection(connectionId, t('settingsProvidersCollection.customEndpoint')),
+        onDiscard: onClose,
+    }, mode === 'custom', true);
     const foundLabel = React.useRef('');
     const foundContinuation = useProviderFoundContinuation({ target, refresh,
         openDraft: draft => openDraft(draft, foundLabel.current),
@@ -130,29 +151,19 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
     const mark = (row: ProviderAddRow, size = 20) => <ProviderIcon contributionKey={row.kind === 'contribution' ? row.provider.contributionKey
         : foundContributionKey(row.found)}
         icon={row.kind === 'contribution' ? row.provider.icon : row.found.icon} size={size} color={theme.colors.text.secondary} />;
+    function renderFrame(setupEditor?: ProviderEditor) {
     const config: CapabilityAddModalConfig<ProviderAddRow> = {
         title: t('settingsProvidersCollection.pickerTitle'), testID: TEST_ID,
         initialModeKey: setup ? 'setup' : params.modeKey ?? 'browse',
+        onModeChange: setMode,
         modes: [
             { key: 'browse', label: t('settingsProvidersCollection.menuCatalogCategory'), icon: 'magnifying-glass', kind: 'catalog' },
             // A custom endpoint is set up in the dialog by the one authoring owner; saving opens the new provider.
             { key: 'custom', label: t('settingsProvidersCollection.customEndpoint'), icon: 'plus', kind: 'input',
-                renderBody: () => <ProviderConnectionAuthoringScreen initialTarget={initialTarget}
-                    fixedTarget={params.onCreated !== undefined}
-                    onCreated={connectionId => openConnection(connectionId, t('settingsProvidersCollection.customEndpoint'))}
-                    onDiscard={onClose}
-                    registerDismissGuard={registerDismissGuard}
-                /> },
+                renderBody: customEditor.render },
             // The chosen provider's own setup, beside the catalog it came from.
-            ...(setup ? [{ key: 'setup', label: setup.label, icon: 'plug' as const, kind: 'input' as const,
-                renderBody: () => <ProviderConnectionAuthoringScreen initialTarget={initialTarget}
-                    contributionKey={setup.draft.contributionKey}
-                    candidateId={setup.draft.candidateId}
-                    displayName={setup.draft.displayName ?? undefined}
-                    onCreated={connectionId => openConnection(connectionId, setup.label)}
-                    onDiscard={onClose}
-                    registerDismissGuard={registerDismissGuard}
-                /> }] : []),
+            ...(setup && setupEditor ? [{ key: 'setup', label: setup.label, icon: 'plug' as const, kind: 'input' as const,
+                renderBody: setupEditor.render }] : []),
         ],
         catalog: { query: search, onQueryChange: setSearch, searchPlaceholder: t('settingsProviders.searchPlaceholder'),
             items: rows, itemKey: row => row.key, loading: query.loading && available.length === 0,
@@ -212,7 +223,63 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
             },
         }),
     };
-    return <CapabilityAddModalBody key={setup?.key ?? 0} {...injected} onClose={onClose} config={config} onRequestModeChange={requestModeChange} />;
+        return <ProviderAddFrame customEditor={customEditor} setupEditor={setupEditor}
+            registerDismissGuard={registerDismissGuard} onClose={onClose}>
+            <CapabilityAddModalBody key={setup?.key ?? 0} {...injected} onClose={onClose} config={config} />
+        </ProviderAddFrame>;
+    }
+
+    return setup ? <ProviderSetupEditor key={setup.key} presented={mode === 'setup'} editor={{
+        initialTarget,
+        contributionKey: setup.draft.contributionKey,
+        candidateId: setup.draft.candidateId,
+        displayName: setup.draft.displayName ?? undefined,
+        onCreated: connectionId => openConnection(connectionId, setup.label),
+        onDiscard: onClose,
+    }}>{renderFrame}</ProviderSetupEditor> : renderFrame();
+}
+
+type ProviderEditor = ReturnType<typeof useProviderConnectionEditor>;
+
+function ProviderSetupEditor(props: Readonly<{
+    presented: boolean;
+    editor: ProviderConnectionAuthoringScreenProps;
+    children: (editor: ProviderEditor) => React.ReactNode;
+}>) {
+    return props.children(useProviderConnectionEditor(props.editor, props.presented, true));
+}
+
+function ProviderAddFrame({ customEditor, setupEditor, registerDismissGuard, onClose, children }: React.PropsWithChildren<Readonly<{
+    customEditor: ProviderEditor;
+    setupEditor?: ProviderEditor;
+    registerDismissGuard: RegisterDismissGuard;
+    onClose: () => void;
+}>>) {
+    const customDirty = customEditor.dirtyRef.current;
+    const setupDirty = setupEditor?.dirtyRef.current === true;
+    const dirty = customDirty || setupDirty;
+    const dirtyRef = React.useRef(dirty);
+    dirtyRef.current = dirty;
+    const discard = () => {
+        if (customEditor.dirtyRef.current) customEditor.discard();
+        if (setupEditor?.dirtyRef.current) setupEditor.discard();
+    };
+    const { requestExit } = useAuthoringDraftExitGuard({
+        isDirty: dirty,
+        isDirtyRef: dirtyRef,
+        onDiscard: discard,
+        onSave: customDirty === setupDirty ? undefined : customDirty ? customEditor.save : setupEditor?.save,
+        onContinue: onClose,
+        message: t('settingsProviders.authoring.unsavedDescription'),
+    });
+    React.useLayoutEffect(() => {
+        registerDismissGuard(() => {
+            dirtyRef.current = customEditor.dirtyRef.current || setupEditor?.dirtyRef.current === true;
+            return requestExit();
+        });
+        return () => registerDismissGuard(undefined);
+    }, [customEditor.dirtyRef, registerDismissGuard, requestExit, setupEditor?.dirtyRef]);
+    return children;
 }
 
 /** The header's one sentence: what connecting gives you (the row's kind line moves to the header facts). */

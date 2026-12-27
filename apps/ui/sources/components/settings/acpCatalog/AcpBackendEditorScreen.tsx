@@ -149,7 +149,7 @@ function createInitialState(existing: Draft | null, authority: DraftAuthority | 
  * shows that writer's typed refusals beside their fields. Leaving with unsaved changes goes through
  * the shared unsaved-changes guard; a new draft that was never changed simply disappears.
  */
-export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen(props: Readonly<{
+type AcpBackendEditorProps = Readonly<{
     backendId: string | null;
     /**
      * Hosted in a dialog (Add an agent → From a command): the host continues to the saved agent instead of
@@ -158,7 +158,13 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
     onCreated?: (backendId: string) => void;
     /** Hosted in a dialog: leaving the draft returns to the host instead of the Agents page. */
     onDiscard?: () => void;
-}>) {
+}>;
+
+export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen(props: AcpBackendEditorProps) {
+    return useAcpBackendEditor(props).render();
+});
+
+export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = true) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const navigation = useNavigation();
@@ -166,7 +172,7 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
     const activeScope = useAccountSettingsScope();
     const [capturedScope, setCapturedScope] = React.useState(activeScope);
     React.useEffect(() => { if (!capturedScope && activeScope) setCapturedScope(activeScope); }, [activeScope, capturedScope]);
-    const { snapshot } = useAcpCatalog(capturedScope);
+    const { snapshot } = useAcpCatalog(capturedScope, { enabled: presented });
     const action = useAcpCatalogActionExecution(capturedScope);
     const isEditorCurrent = React.useCallback(() => Boolean(capturedScope && action.isCurrent()
         && areAccountSettingsScopesEqual(getStorage().getState().settingsScope, capturedScope)), [action.isCurrent, capturedScope]);
@@ -184,7 +190,7 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
     }, [activeScope, capturedScope]);
     const executeAction = React.useCallback<typeof action.execute>((actionId, input, operation) =>
         action.execute(actionId, input, { ...operation, signal: departure.current.signal }), [action.execute]);
-    const secretCatalog = useSavedSecretCatalog({ scope: capturedScope, personalSecrets: NO_PERSONAL_SECRETS });
+    const secretCatalog = useSavedSecretCatalog({ scope: presented ? capturedScope : null, personalSecrets: NO_PERSONAL_SECRETS });
     const secrets = useSavedSecretNames(secretCatalog.entries);
     const settings = React.useMemo(() => ({ v: 2 as const, backends: snapshot?.data?.definitions ?? [] }), [snapshot?.data]);
     const [state, setState] = React.useState<EditorState>(() => createInitialState(
@@ -205,6 +211,8 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
             ? baseline : null;
     }, [authority, backendId, baseline, props.backendId, settings.backends, snapshot?.catalog]);
     const dirty = comparable(draft) !== comparable(baseline);
+    const dirtyRef = React.useRef(dirty);
+    dirtyRef.current = dirty;
     // A synced change to the stored agent replaces an untouched editor; it never overwrites edits.
     React.useEffect(() => {
         if (!currentAuthority) return;
@@ -232,10 +240,11 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
 
     // The collection's draft row shows the name as it is typed.
     const { publish: publishCustomAcpDraftTitle } = useCollectionDraftTitle();
+    const publishesDraftTitle = isNew && props.onCreated === undefined;
     React.useEffect(() => {
-        if (isNew) publishCustomAcpDraftTitle(draft.title);
-    }, [draft.title, isNew, publishCustomAcpDraftTitle]);
-    React.useEffect(() => (isNew ? () => publishCustomAcpDraftTitle('') : undefined), [isNew, publishCustomAcpDraftTitle]);
+        if (publishesDraftTitle) publishCustomAcpDraftTitle(draft.title);
+    }, [draft.title, publishCustomAcpDraftTitle, publishesDraftTitle]);
+    React.useEffect(() => (publishesDraftTitle ? () => publishCustomAcpDraftTitle('') : undefined), [publishCustomAcpDraftTitle, publishesDraftTitle]);
 
     const update = React.useCallback((field: FieldKey | null, updater: (current: Draft) => Draft) => {
         setState((current) => {
@@ -307,6 +316,7 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
             return false;
         }
         if (!isEditorCurrent()) return false;
+        dirtyRef.current = false;
         setState((current) => ({ ...current, baseline: saved,
             draft: comparable(current.draft) !== comparable(draft)
                 ? { ...current.draft, id: saved.id, ...(!current.identifiersEdited ? { name: saved.name } : {}) }
@@ -327,11 +337,12 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
     // Set by delete: the page is leaving, so its agent disappearing is not "not found".
     const deletedRef = React.useRef(false);
     const discard = React.useCallback(() => {
+        dirtyRef.current = false;
         setState((current) => ({ ...current, draft: current.baseline, errors: {} }));
     }, []);
     useUnsavedDraftNavigationGuard({
         navigation,
-        isDirty: dirty,
+        isDirty: props.onCreated === undefined && dirty,
         onDiscard: discard,
         onSave: save,
         onLeave: leave,
@@ -366,6 +377,9 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
         ? [{ id: 'discard', title: t('settingsAgents.customAcp.discard'), onSelect: discardDraft }]
         : [{ id: 'delete', title: t('common.delete'), onSelect: remove }]), [discardDraft, isNew, remove]);
 
+    return { dirty, dirtyRef, discard, save, render };
+
+    function render() {
     if (!isNew && !existing) {
         if (deletedRef.current || !settingsLoaded) return null;
         return (
@@ -730,7 +744,8 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
             </ItemGroup>
         </AddDialogEditorPage>
     );
-});
+    }
+}
 
 /** Draft checks use the same Action and machine rows as saved Agents; no definition is written. */
 function AcpCommandMachinesCheck(props: Readonly<{

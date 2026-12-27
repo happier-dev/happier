@@ -170,7 +170,6 @@ export type ProviderConnectionAuthoringScreenProps = Readonly<{
     /** Collection callers settle the same acknowledged create without a Providers jump. */
     onCreated?: (connectionId: string) => void;
     onDiscard?: () => void;
-    registerDismissGuard?: (requestExit: ReturnType<typeof useUnsavedChangesBeforeRemoveGuard> | null) => void;
     /** The existing authoring owner holds this buffer; collection composition supplies its fields. */
     renderManagedDeployment?: (input: Readonly<{
         scope: AccountSettingsScope | null;
@@ -200,12 +199,20 @@ function selectVisibleMachineSentenceName(machine: Machine | null): string | nul
 }
 
 function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) {
+    return useProviderConnectionEditor(props).render();
+}
+
+export function useProviderConnectionEditor(
+    props: ProviderConnectionAuthoringScreenProps,
+    presented = true,
+    hosted = false,
+) {
     const router = useRouter();
     const navigation = useNavigation();
     const { theme } = useUnistyles();
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
     // Managed gateway drafts author slots/placement, never Saved Secret credentials.
-    const savedSecretCatalog = useSavedSecretCatalog(props.managedDeployment ? { scope: null } : undefined);
+    const savedSecretCatalog = useSavedSecretCatalog(!presented || props.managedDeployment ? { scope: null } : undefined);
     const providerTarget = useProviderSettingsTarget({
         rows: props.renderManagedDeployment ? 'choices' : undefined,
         initialTarget: props.initialTarget,
@@ -224,7 +231,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const candidateMachineId = props.managedDeployment ? null : providerTarget.selection.selectedTarget?.machineId ?? null;
     const { describeProviderConnections, probeProviderDraft, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
-    const focused = useIsFocused();
+    const focused = useIsFocused() && presented;
     // A preview the Machine refuses describes no Provider, so one only the Machine declares needs its list to show its form.
     const [machineListNeeded, setMachineListNeeded] = React.useState(false);
     // Built-in drafts already receive the Machine facts in their exact preview response.
@@ -818,7 +825,8 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         if (action) (navigation as { dispatch?: (value: unknown) => void } | null)?.dispatch?.(action);
     }, [accountStillCurrent, navigation]);
 
-    const requestExit = useUnsavedChangesBeforeRemoveGuard({
+    useUnsavedChangesBeforeRemoveGuard({
+        enabled: !hosted,
         ignoreRef: ignoreUnsavedGuardRef,
         isDirty: isDirtyRef.current,
         isDirtyRef,
@@ -829,12 +837,6 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         onContinue: continueNavigation,
         tag: 'ProviderConnectionAuthoringScreen.beforeRemove',
     });
-    const { registerDismissGuard } = props;
-    React.useEffect(() => {
-        registerDismissGuard?.(requestExit);
-        return () => registerDismissGuard?.(null);
-    }, [registerDismissGuard, requestExit]);
-
     const presets = React.useMemo<readonly DropdownMenuItem[]>(() => CUSTOM_PROTOCOLS.map((id) => ({
         id,
         title: t(`settingsProviders.authoring.protocol.${id}.title`),
@@ -862,14 +864,17 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         : draft.name;
     React.useEffect(() => {
         // Only a new provider has a draft row in the rail; an edited one keeps its saved row.
-        publishProviderDraftTitle(props.edit ? '' : draftTitle);
-    }, [draftTitle, props.edit, publishProviderDraftTitle]);
-    React.useEffect(() => () => publishProviderDraftTitle(''), [publishProviderDraftTitle]);
+        if (!hosted) publishProviderDraftTitle(props.edit ? '' : draftTitle);
+    }, [draftTitle, hosted, props.edit, publishProviderDraftTitle]);
+    React.useEffect(() => hosted ? undefined : () => publishProviderDraftTitle(''), [hosted, publishProviderDraftTitle]);
     const retryMutation = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent() || !mutation.retry) return;
         await save();
     }, [accountStillCurrent, mutation.retry, save]);
 
+    return { dirtyRef: isDirtyRef, discard: discardAuthoringDraft, save, render };
+
+    function render() {
     // A custom endpoint is tested on one computer before it is saved; its editor keeps that scope.
     const contextBar = (
         <MachineAdministrationContextBar
@@ -1077,6 +1082,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
             }}
         />
     );
+    }
 }
 
 /**

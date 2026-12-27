@@ -183,7 +183,17 @@ async function openProviderPicker(screen: Awaited<ReturnType<typeof renderScreen
     expect(Modal.show).toHaveBeenCalled();
     const opened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
     const onClose = vi.fn();
-    const modal = await renderScreen(React.createElement(opened.component, { ...opened.props, onClose }));
+    const close = () => {
+        const complete = (allowed: boolean | void) => {
+            if (allowed === false) return;
+            opened.onRequestClose?.();
+            onClose();
+        };
+        const decision = opened.onDismissRequest?.('action');
+        if (typeof decision === 'object') void decision.then(complete);
+        else complete(decision);
+    };
+    const modal = await renderScreen(React.createElement(opened.component, { ...opened.props, onClose: close }));
     const { CapabilityAddModalBody } = await import('@/components/capabilities/add/CapabilityAddModal');
     const config = () => modal.findByType(CapabilityAddModalBody).props.config;
     await waitForHomeGovernance(() => expect(config().catalog.items.length).toBeGreaterThan(0));
@@ -1405,15 +1415,18 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await expect(pending!).resolves.toBe(false);
         expect(name()?.props.value).toBe('My provider');
         await picker.modal.pressByTestIdAsync('providers.add:mode:browse');
-        expect(Modal.alert).toHaveBeenCalledTimes(2);
-        await React.act(async () => { choose('cancel'); });
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
+        await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
         expect(name()?.props.value).toBe('My provider');
+        await picker.modal.pressByTestIdAsync('providers.add:mode:browse');
         await React.act(async () => {
             pending = requestDismiss();
             await flushHookEffects();
         });
         await React.act(async () => { choose('destructive'); });
         await expect(pending!).resolves.toBe(true);
+        expect(Modal.alert).toHaveBeenCalledTimes(2);
+        await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
         expect(name()?.props.value).toBe('');
         expect(routerPush).not.toHaveBeenCalled();
         expect(catalog.writes).toBe(0);

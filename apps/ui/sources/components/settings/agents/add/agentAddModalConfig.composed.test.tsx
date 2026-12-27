@@ -98,6 +98,33 @@ async function mount(params: Parameters<typeof AgentAddModal>[0]['params']) {
 
 const callbacks = () => ({ onOpenAgent: vi.fn(), onOpenDefinition: vi.fn() });
 
+it('keeps a command draft across modes and asks once on a dirty exit from Browse', async () => {
+    const { acpWrites } = await setup('command-draft');
+    const { Modal } = await import('@/modal');
+    const { openAgentAddModal } = await import('./agentAddModalConfig');
+    vi.mocked(Modal.show).mockClear();
+    vi.mocked(Modal.alert).mockClear();
+    openAgentAddModal({ ...callbacks(), sourceId: ACP });
+    const opened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    const screen = await renderSettingsView(React.createElement(opened.component, { ...opened.props, onClose: vi.fn() }));
+    const commandId = 'settings.acpCatalog.backendEditor.command';
+    await screen.pressByTestIdAsync('agents.add:mode:command');
+    await act(async () => screen.changeTextByTestId(commandId, 'sample-agent'));
+    await screen.pressByTestIdAsync('agents.add:mode:browse');
+    expect(Modal.alert).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('agents.add:mode:command');
+    expect(screen.findAllByTestId(commandId).some(node => node.props.value === 'sample-agent')).toBe(true);
+    await screen.pressByTestIdAsync('agents.add:mode:browse');
+    let decision: Promise<unknown>;
+    await act(async () => { decision = Promise.resolve(opened.onDismissRequest?.('shared')); });
+    expect(Modal.alert).toHaveBeenCalledOnce();
+    await act(async () => {
+        vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.style === 'cancel')?.onPress?.();
+    });
+    await expect(decision!).resolves.toBe(false);
+    expect(acpWrites()).toBe(0);
+});
+
 it('keeps the exact Agent seed and Plugin review continuation in a Store listing controller', async () => {
     const { plugins } = await setup('store-controller-plugin');
     const calls = observeReads();
@@ -306,7 +333,15 @@ it('keeps a former source preview inert while the newly selected source is still
 it('From a command shows the custom-agent form in the dialog, and Save opens the new agent', async () => {
     const env = await setup('command-mode');
     const params = { ...callbacks(), sourceId: ACP };
-    const modal = await mount(params);
+    const { Modal } = await import('@/modal');
+    const { openAgentAddModal } = await import('./agentAddModalConfig');
+    openAgentAddModal(params);
+    const opened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    const onClose = vi.fn(() => {
+        expect(opened.onDismissRequest?.('action')).toBe(true);
+        opened.onRequestClose?.();
+    });
+    const modal = { screen: await renderSettingsView(React.createElement(opened.component, { ...opened.props, onClose })), onClose };
     promptRegistriesRouterPushSpy.mockClear();
     await act(async () => { await modal.screen.pressByTestIdAsync('agents.add:mode:command'); });
     const editor = 'settings.acpCatalog.backendEditor';

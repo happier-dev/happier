@@ -34,9 +34,10 @@ import { useRegistrySourcesSlotWithSources } from '@/registries/useRegistrySourc
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
+import { useAuthoringDraftExitGuard } from '@/utils/navigation/useAuthoringDraftExitGuard';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
-import { AcpBackendEditorScreen } from '@/components/settings/acpCatalog/AcpBackendEditorScreen';
+import { useAcpBackendEditor } from '@/components/settings/acpCatalog/AcpBackendEditorScreen';
 import { useAgentAdministrationCatalog } from '../collection/useAgentAdministrationCatalog';
 import { buildPluginListingRoute } from '../../plugins/model/pluginsSurfaceRoutes';
 import {
@@ -78,6 +79,7 @@ export function openAgentAddModal(
   params: OpenAgentAddModalParams,
 ): Readonly<{ close: () => void }> {
   const session: { lastAdded: string | null } = { lastAdded: null };
+  let dismissGuard: (() => true | Promise<boolean>) | undefined;
   return openCapabilityAddModalHost(
     AgentAddModal,
     {
@@ -85,11 +87,13 @@ export function openAgentAddModal(
       onAddedStay: (definitionId: string | null) => {
         session.lastAdded = definitionId;
       },
+      registerDismissGuard: (guard) => { dismissGuard = guard; },
     },
     {
       title: t('capabilities.agentAdd.title'),
       subtitle: t('capabilities.agentAdd.subtitle'),
       testID: TEST_ID,
+      onDismissRequest: () => dismissGuard?.(),
       onRequestClose: () => {
         if (session.lastAdded) params.onOpenDefinition(session.lastAdded);
       },
@@ -202,16 +206,40 @@ type AgentAddModalProps = CustomModalInjectedProps & Readonly<{
   onAddedStay: (definitionId: string | null) => void;
 }>;
 
-export function AgentAddModal(props: AgentAddModalProps): React.ReactElement {
-  return <AgentAddController {...props}>{config => <CapabilityAddModalBody {...props} config={config} />}</AgentAddController>;
+export function AgentAddModal(props: AgentAddModalProps & Readonly<{
+  registerDismissGuard?: (guard: (() => true | Promise<boolean>) | undefined) => void;
+}>): React.ReactElement {
+  const [mode, setMode] = React.useState('browse');
+  const { onAddedStay, onClose, registerDismissGuard } = props;
+  const onCreated = React.useCallback((id: string) => {
+    onAddedStay(id);
+    onClose();
+  }, [onAddedStay, onClose]);
+  const command = useAcpBackendEditor({ backendId: null, onCreated, onDiscard: onClose }, mode === 'command');
+  const { requestExit } = useAuthoringDraftExitGuard({
+    isDirty: command.dirty,
+    isDirtyRef: command.dirtyRef,
+    onDiscard: command.discard,
+    onSave: command.save,
+    onContinue: onClose,
+  });
+  React.useLayoutEffect(() => {
+    registerDismissGuard?.(requestExit);
+    return () => registerDismissGuard?.(undefined);
+  }, [registerDismissGuard, requestExit]);
+  return <AgentAddController {...props} renderCommand={command.render} onModeChange={setMode}>
+    {config => <CapabilityAddModalBody {...props} config={config} />}
+  </AgentAddController>;
 }
 
 /** Reuse the selected-read, plugin handoff and setup/receipt controller in every listing host. */
 export function AgentAddController(props: AgentAddModalProps & Readonly<{
   openRoute?: (href: Href) => void;
+  renderCommand?: () => React.ReactNode;
+  onModeChange?: (key: string) => void;
   children: (config: CapabilityAddModalConfig<AgentAddRow>, resolving: boolean) => React.ReactNode;
 }>): React.ReactNode {
-  const { params, onAddedStay, onClose, openRoute } = props;
+  const { params, onAddedStay, onClose, onModeChange, openRoute, renderCommand } = props;
   const router = useRouter();
   const openPluginReview = React.useCallback((href: ReturnType<typeof buildPluginListingRoute>) => {
     if (openRoute) return openRoute(href);
@@ -401,6 +429,7 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
       subtitle: t('capabilities.agentAdd.subtitle'),
       testID: TEST_ID,
       initialModeKey: 'browse',
+      onModeChange,
       onCatalogDemandChange: setCatalogDemanded,
       ...(seedRequested && seed ? { initialItemKey: agentAddRowKey(seed) } : {}),
       modes: [
@@ -410,23 +439,14 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
           icon: 'magnifying-glass',
           kind: 'catalog',
         },
-        {
+        ...(renderCommand ? [{
           // From a command is a tab of this dialog: the one custom-agent editor, in place. Saving opens the new agent.
           key: 'command',
           label: t('capabilities.agentAdd.modes.command'),
-          icon: 'terminal',
-          kind: 'input',
-          renderBody: () => (
-            <AcpBackendEditorScreen
-              backendId={null}
-              onCreated={(definitionId) => {
-                props.onClose();
-                params.onOpenDefinition(definitionId);
-              }}
-              onDiscard={props.onClose}
-            />
-          ),
-        },
+          icon: 'terminal' as const,
+          kind: 'input' as const,
+          renderBody: renderCommand,
+        }] : []),
       ],
       sources: slot.sources,
       catalog: {
@@ -670,6 +690,8 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
       seedRead.error,
       seedRead.refresh,
       onClose,
+      onModeChange,
+      renderCommand,
       openRoute,
       openPluginReview,
       rows,
