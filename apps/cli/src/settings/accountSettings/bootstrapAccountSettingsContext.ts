@@ -1102,8 +1102,8 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   };
   const effectiveMode = minSettingsVersion !== null || incumbentUsesDifferentKeys ? 'blocking' : mode;
 
-  const cacheBeforeFetch = effectiveMode === 'fast'
-    || (!incumbentUsesDifferentKeys && ((!shouldForceFetch && cacheFresh) || refreshBackedOff));
+  const cacheBeforeFetch = params.allowCacheFallback !== false && !incumbentUsesDifferentKeys
+    && ((!shouldForceFetch && cacheFresh) || refreshBackedOff);
 
   if (effectiveMode === 'fast' && !staleCache) {
     const basePublication = await useCache();

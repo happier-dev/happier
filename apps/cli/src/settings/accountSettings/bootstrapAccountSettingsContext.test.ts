@@ -435,7 +435,7 @@ describe('bootstrapAccountSettingsContext', () => {
       const options = { credentials: createCredentialsStub(), mode, refresh: 'force' as const,
         nowMs: 1_000_000, deps: { resolveCachePath: () => path } };
       if (mode === 'blocking') {
-        await expect(bootstrapAccountSettingsContext({ ...options, allowCacheFallback: false })).rejects.toBe(failure);
+        await expect(bootstrapAccountSettingsContext({ ...options, refresh: 'auto', allowCacheFallback: false })).rejects.toBe(failure);
         get.mockClear();
       }
       const result = await bootstrapAccountSettingsContext(options);
