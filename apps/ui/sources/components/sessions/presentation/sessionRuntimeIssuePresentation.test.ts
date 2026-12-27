@@ -823,6 +823,22 @@ describe('closed startup-failure recovery copy', () => {
         }
     });
 
+    it('uses the same credential recovery in Session history and a Run for a provider authentication refusal', async () => {
+        const refused = issue({ code: 'opencode_provider_session_error', source: 'auth_error', agentId: 'opencode',
+            sanitizedPreview: 'Authentication failed',
+            failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+                providerErrorMessage: 'Authentication failed' } });
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await useLanguage(language);
+            const nextStep = t('session.providerEndpointFailure.unauthorized');
+            const session = presentSessionRuntimeIssue(refused);
+            expect(session.technicalLines).toContainEqual(expect.objectContaining({ key: 'http-status', value: '401' }));
+            expect({
+                session: session.transcriptSummary,
+                run: presentExecutionRunFailure({ code: refused.code, runtimeIssueV1: refused })?.message,
+            }).toEqual({ session: nextStep, run: nextStep });
+        }
+    });
     it('uses the typed authentication cause for native Provider failures without inferring Agent sign-in', async () => {
         const refused = issue({ code: 'invalid_api_key', source: 'auth_error', agentId: 'pi',
             sanitizedPreview: 'Authentication failed: PRIVATE_PROVIDER_DETAIL',

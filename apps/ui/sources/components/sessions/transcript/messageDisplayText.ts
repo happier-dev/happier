@@ -98,6 +98,8 @@ export function prepareTranscriptMessageBody(
         : null;
     const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: options.sessionRestart, nowMs: options.nowMs }) : null;
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
+    const showNativeReason = message.meta?.runtimeIssueHasNativeReason
+        && !(runtimeIssue?.source === 'auth_error' && presentedIssue?.transcriptSummary);
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
     const runtimeFailure = !message.isThinking && isEmbedWindowContext() && isRuntimeIssueMessageMeta(message.meta)
         // The host's row can name the owner's Provider, account or computer; an older one has only its code.
@@ -113,7 +115,7 @@ export function prepareTranscriptMessageBody(
         ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])
         : runtimeIssue && (presentedIssue?.transcriptSummary
             || (presentedIssue?.unexplained && message.meta?.runtimeIssueHasNativeReason))
-        ? formatSessionFailureLine([message.meta?.runtimeIssueHasNativeReason ? message.text : presentedIssue.transcriptSummary])
+        ? formatSessionFailureLine([showNativeReason ? message.text : presentedIssue.transcriptSummary])
         : readAgentStartupFailureCode(runtimeIssue?.code) !== null
         ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
         // A refused model change reads as its status; the Agent's own words wait in the row's Details.

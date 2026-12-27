@@ -305,6 +305,16 @@ describe('known-cause failure rows whose Agent line carries only the code', () =
 });
 
 describe('rows about what the provider refused', () => {
+    it('says how to recover from a provider authentication refusal in a Run transcript', () => {
+        const text = 'Provider turn failed: Authentication failed';
+        const meta: AgentTextMessage['meta'] = { source: 'runtime', runtimeIssueHasNativeReason: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'opencode_provider_session_error',
+                source: 'auth_error', occurredAt: 100, agentId: 'opencode', sanitizedPreview: 'Authentication failed',
+                failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+                    providerErrorMessage: 'Authentication failed' } } };
+        expect(resolveTranscriptMessageDisplayText(agent({ meta, text })).text)
+            .toBe(t('session.providerEndpointFailure.unauthorized'));
+    });
     it('keeps the host-projected reason from a Grok hook denial', () => {
         const reason = 'QA policy: BLOCKME prompts are not allowed';
         const text = `Grok turn failed: ${reason}`;

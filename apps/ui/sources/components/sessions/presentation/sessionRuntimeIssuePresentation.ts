@@ -427,9 +427,9 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
     return redactBugReportSensitiveText(message).trim() || undefined;
 }
 
-function readExecutionRunIssueReason(presented: Parameters<typeof readUnexplainedTurnReason>[0], issue: SessionRuntimeIssueV1): string | null {
+function readExecutionRunIssueReason(presented: ReturnType<typeof presentSessionRuntimeIssue>, issue: SessionRuntimeIssueV1): string | null {
     if (readSessionRuntimeIssueNativeAuthAgentId(issue)) return null;
-    if (issue.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
+    if (!presented.transcriptSummary && issue.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
         && issue.failureCause.providerErrorMessage) {
         return redactBugReportSensitiveText(issue.failureCause.providerErrorMessage).trim() || null;
     }
@@ -756,8 +756,13 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
     const cursorBillingCause = issue?.code === 'cursor_payment_method_required'
         ? t('session.runtimeFailure.cursorPaymentMethodRequired') : null;
+    const credentialRefused = issue?.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
+        && issue.failureCause.failureReason === 'authentication_required' && issue.failureCause.httpStatus === 401
+        && !readSessionRuntimeIssueNativeAuthAgentId(issue);
     const transcriptCopy = directTranscriptCopy
-        ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined);
+        ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined)
+        ?? (credentialRefused ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY.provider_endpoint_unauthorized : undefined);
+    const credentialRecovery = credentialRefused && transcriptCopy ? t(transcriptCopy) : null;
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
     const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
         : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
@@ -786,8 +791,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const setupFailure = presentSetupProcessFailure(issue?.failureCause?.finiteCommandFailure);
     const localized = setupFailure ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
-        : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined)
-            ?? presentProviderRefusal(issue));
+        : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
+            ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? presentProviderRefusal(issue));
     // The way on names what the Session lost; why the switch was refused stands before it.
     const teamAccountNotRestored = modelTransition === 'team_account_not_restored';
     const refusedBecause = teamAccountNotRestored && !withoutRestart
