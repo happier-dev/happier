@@ -81,16 +81,18 @@ export async function readClaudeMcpConfigServers(params: Readonly<{
     for (const { source, servers: configured, shared } of candidates) {
         for (const [name, config] of Object.entries(configured)) {
             const entry = record(config);
+            // Claude writes type; retain the older transport spelling when type is absent.
+            const transport = entry.type === undefined ? entry.transport : entry.type;
             const rejected = shared && disabledShared.has(name);
             const enabled = disabled.has(name) || rejected ? false : null;
             const envKeys = Object.keys(record(entry.env));
             // Claude falls back to the user definition when a project rejects a shared definition.
             // Keep a disabled shared row visible when there is no user definition to fall back to.
             const preferUser = rejected && servers.get(name)?.source.kind === 'user';
-            if ((entry.type === undefined || entry.type === 'stdio') && typeof entry.command === 'string' && entry.command.trim()) {
+            if ((transport === undefined || transport === 'stdio') && typeof entry.command === 'string' && entry.command.trim()) {
                 if (!preferUser) servers.set(name, { provider: 'claude', name, transport: 'stdio', stdio: { command: entry.command.trim(), args: stringArray(entry.args) }, envKeys, enabled, source });
-            } else if ((entry.type === 'http' || entry.type === 'streamable-http' || entry.type === 'sse') && typeof entry.url === 'string' && entry.url.trim()) {
-                if (!preferUser) servers.set(name, { provider: 'claude', name, transport: entry.type === 'sse' ? 'sse' : 'http', remote: { url: entry.url.trim(), headers: Object.keys(record(entry.headers)) }, envKeys, enabled, source });
+            } else if ((transport === 'http' || transport === 'streamable-http' || transport === 'sse') && typeof entry.url === 'string' && entry.url.trim()) {
+                if (!preferUser) servers.set(name, { provider: 'claude', name, transport: transport === 'sse' ? 'sse' : 'http', remote: { url: entry.url.trim(), headers: Object.keys(record(entry.headers)) }, envKeys, enabled, source });
             } else {
                 warnings.push({ provider: 'claude', code: 'unsupported', path: source.path });
             }

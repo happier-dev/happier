@@ -32,6 +32,22 @@ describe('readClaudeMcpConfigServers', () => {
         } finally { await rm(home, { recursive: true, force: true }); }
     });
 
+    it('accepts the previously supported transport key without overriding the native type', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-claude-legacy-mcp-'));
+        try {
+            await writeFile(join(home, '.claude.json'), JSON.stringify({ mcpServers: {
+                legacy: { transport: 'sse', url: 'https://example.test/legacy' },
+                native: { type: 'http', transport: 'sse', url: 'https://example.test/native' },
+            } }));
+            const result = await readClaudeMcpConfigServers({ directory: null, env: { HOME: home } });
+            expect(result.warnings).toEqual([]);
+            expect(result.servers).toMatchObject([
+                { name: 'legacy', transport: 'sse', remote: { url: 'https://example.test/legacy' } },
+                { name: 'native', transport: 'http', remote: { url: 'https://example.test/native' } },
+            ]);
+        } finally { await rm(home, { recursive: true, force: true }); }
+    });
+
     it('uses the Git workspace local registration and the nearest shared config from the selected directory', async () => {
         const home = await mkdtemp(join(tmpdir(), 'happier-claude-workspace-mcp-'));
         try {
