@@ -841,8 +841,8 @@ describe('ApiSessionClient pending queue materialization', () => {
         const client = createClient(createMockSession({ pendingCount: 1, pendingVersion: 4, latestTurnStatus: 'completed' }));
         await waitForPendingInputContract(client);
         await client.close();
-        // No retry delay: the consumer schedules no further attempt for a closed client.
-        await expect(client.materializeNextPendingMessageSafely()).resolves.toEqual({ type: 'retryable_transport' });
+        // Retirement leaves the claim for the next client and ends this client's drain.
+        await expect(client.materializeNextPendingMessageSafely()).resolves.toEqual({ type: 'no_pending' });
         expect(sessionSocket.emitWithAck).not.toHaveBeenCalledWith('pending-materialize-next', expect.anything());
     });
 

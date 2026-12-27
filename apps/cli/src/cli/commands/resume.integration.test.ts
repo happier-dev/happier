@@ -279,13 +279,22 @@ describe('happier resume --background (integration)', () => {
     'says where the Session was started again and how to look at it ($says)', async ({ machineName, says }) => {
     const sessionId = 'sess_started_elsewhere';
     const home = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', ...(machineName ? { machineName } : {}),
-      metadata: { host: 'their-computer', claudeSessionId: 'vendor-session' }, actionResult: { status: 'success', sessionId },
+      metadata: { host: 'their-computer', claudeSessionId: 'vendor-session' },
+      answerPlainMachineAction: async () => ({ ok: true, result: { status: 'success', sessionId } }),
       answer: () => ({ ok: false, errorCode: 'FORBIDDEN', error: 'Forbidden' }) });
     const said: string[] = [];
     const log = vi.spyOn(console, 'log').mockImplementation((...line) => { said.push(line.join(' ')); });
     try {
       const { handleResumeCommand } = await import('./resume');
-      await handleResumeCommand([sessionId], { ...signedIn, attachDeps: { readActiveMachineIdFn: async () => 'machine-of-this-terminal' }, chdirFn: () => {} });
+      await handleResumeCommand([sessionId], {
+        readCredentialsFn: async () => ({ credentialProvenance: 'stored_session', encryption: null, token: home.token }),
+        attachDeps: { readActiveMachineIdFn: async () => 'machine-of-this-terminal' },
+        chdirFn: () => {},
+      });
+      expect(home.actionRequests).toEqual([expect.objectContaining({
+        path: '/v1/actions/session.open',
+        request: expect.objectContaining({ input: { sessionId, intent: 'resume' } }),
+      })]);
       expect(said.join('\n')).toContain(says);
       expect(said.join('\n')).toContain(`http://127.0.0.1:3000/session/${sessionId}`);
       expect(said.join('\n')).toContain(`happier session send ${sessionId}`);

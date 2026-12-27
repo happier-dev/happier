@@ -62,6 +62,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     randomBytes: (length) => new Uint8Array(length).fill(5),
   }), 'base64') : null;
   const home = {
+    token,
     /** What the Session or its Machine was asked to do, without the Machine's Agents read. */
     calls: [] as SessionRpcCall[],
     answer: options.answer,
