@@ -30,6 +30,8 @@ type VoiceSessionConversationContext = Readonly<{
 }>;
 
 type VoiceSessionState = VoiceSessionSnapshot & {
+  composerDrafts: Readonly<Record<string, string>>;
+  updateComposerDraft: (key: string, update: (current: string) => string) => void;
   setSnapshot: (snapshot: VoiceSessionSnapshot) => void;
 };
 
@@ -270,7 +272,7 @@ function normalizeVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot): VoiceSes
 }
 
 function readPublishedSnapshot(): VoiceSessionSnapshot {
-  const { setSnapshot: _ignore, ...snapshot } = useVoiceSessionStore.getState();
+  const { setSnapshot: _publish, composerDrafts: _drafts, updateComposerDraft: _edit, ...snapshot } = useVoiceSessionStore.getState();
   return snapshot;
 }
 
@@ -284,6 +286,18 @@ function finalizeCanonicalSnapshot(nextSnapshot: VoiceSessionSnapshot): VoiceSes
 
 export const useVoiceSessionStore = create<VoiceSessionState>((set) => ({
   ...DEFAULT_SNAPSHOT,
+  composerDrafts: {},
+  updateComposerDraft: (key, update) =>
+    set((state) => {
+      const { composerDrafts } = state;
+      const current = composerDrafts[key] ?? '';
+      const text = update(current);
+      if (text === current) return state;
+      const next = { ...composerDrafts };
+      if (text) next[key] = text;
+      else delete next[key];
+      return { composerDrafts: next };
+    }),
   setSnapshot: (snapshot) =>
     set((state) => {
       // All writers normalize once before admission to this publication store.
@@ -582,7 +596,9 @@ export function subscribeToVoiceSessionEndedAttempt(listener: () => void): () =>
 }
 
 export function subscribeToVoiceSessionSnapshot(listener: () => void): () => void {
-  return useVoiceSessionStore.subscribe(() => listener());
+  return useVoiceSessionStore.subscribe((snapshot, previous) => {
+    if (!isVoiceSessionSnapshotEqual(snapshot, previous)) listener();
+  });
 }
 
 export function resetVoiceSessionStoreForTests(): void {
@@ -606,6 +622,8 @@ export function resetVoiceSessionStoreForTests(): void {
   endedAttempt = null;
   useVoiceSessionStore.setState({
     ...DEFAULT_SNAPSHOT,
+    composerDrafts: {},
+    updateComposerDraft: useVoiceSessionStore.getState().updateComposerDraft,
     setSnapshot: useVoiceSessionStore.getState().setSnapshot,
   }, true);
 }

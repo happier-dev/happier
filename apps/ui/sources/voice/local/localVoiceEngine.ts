@@ -100,7 +100,7 @@ import {
   type DirectedVoiceSharedWorkControl,
 } from '@/voice/runtime/input/resolveBackchannelDecision';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
-import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl, type VoiceDirectSubmission } from './sendVoiceTextTurn';
+import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl, type VoiceDirectInput, type VoiceDirectSubmission } from './sendVoiceTextTurn';
 import {
   bindCurrentUiContextVoiceToolPortToAdmission,
   describeVoiceCurrentUi,
@@ -1687,6 +1687,7 @@ export function announceLocalVoiceAgentAssistantText(sessionId: string, text: st
 type LocalVoiceTypedTurnOptions = Readonly<{
   durableDispatch?: Readonly<{ localId: string; deliveryCommand: 'interrupt_and_send' }>;
   onAccepted?: () => Promise<void>;
+  directInput?: VoiceDirectInput;
   onDirectSubmitted?: (submission: VoiceDirectSubmission) => void;
 }>;
 
@@ -1699,7 +1700,7 @@ export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (op
   const resolvedSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const currentUiContext = readCaptureCurrentUiContext(resolvedSessionId);
   const dispatch = prepareVoiceTextTurn({ sessionId: resolvedSessionId, playbackController, voiceAgentSessions });
-  return async ({ durableDispatch, onAccepted, onDirectSubmitted }: LocalVoiceTypedTurnOptions = {}) => {
+  return async ({ durableDispatch, onAccepted, onDirectSubmitted, directInput }: LocalVoiceTypedTurnOptions = {}) => {
     if (!trimmed) return;
     await runVoiceTurnWithSendFailureHandling(resolvedSessionId, signal => dispatch({
       settings, userText: trimmed,
@@ -1707,7 +1708,7 @@ export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (op
       onAssistantFinalAvailable: noteAssistantFinalAvailable,
       onTtsStopped: noteTtsStopped,
       waitForPendingReadout: activeNativePermissionInput?.waitForPendingReadout,
-      signal, durableDispatch, onUserTranscriptAccepted: onAccepted, onDirectSubmitted,
+      signal, durableDispatch, onUserTranscriptAccepted: onAccepted, onDirectSubmitted, directInput,
       ...(currentUiContext ? { currentUiContext } : {}),
     }));
   };

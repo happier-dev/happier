@@ -1,5 +1,6 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { t } from '@/text';
 import { noteVoiceTurnTyped } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
@@ -7,11 +8,24 @@ import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 
-import { sendVoiceSessionComposerText } from './sendVoiceSessionComposerText';
+import { sendVoiceSessionComposerText, type DirectVoicePending } from './sendVoiceSessionComposerText';
 
+type VoiceComposerAccepted = Readonly<{ status: 'accepted'; pending?: Readonly<{ target: SessionAddress; localId: string; wakeFailureMessage?: string }> }>;
 export type VoiceComposerSubmission =
-    | Readonly<{ status: 'accepted'; pending?: Readonly<{ target: SessionAddress; localId: string }> }>
+    | VoiceComposerAccepted
     | Readonly<{ status: 'rejected'; errorCode?: string; message?: string }>;
+
+function presentDirectPending(sent: DirectVoicePending): VoiceComposerAccepted {
+    const receipt = sent.wakeFailureReceipt;
+    const fallback = t('session.resumeFailed');
+    const failure = receipt && resolveResumeFailurePresentation({
+        errorCode: receipt.code, errorDetail: receipt.errorDetail,
+    }, fallback);
+    return { status: 'accepted', pending: {
+        target: sent.directPendingTarget, localId: sent.localId,
+        ...(failure ? { wakeFailureMessage: 'message' in failure ? failure.message : fallback } : {}),
+    } };
+}
 
 /**
  * One typed turn to a Voice conversation, from any composer: the conversation's own page and the
@@ -23,6 +37,7 @@ export async function submitVoiceComposerText(input: Readonly<{
     sessionMetadata?: unknown;
     accountScope: ServerAccountScope;
     isCurrent: () => boolean;
+    onAcceptedLater?: (result: VoiceComposerAccepted) => void;
 }>): Promise<VoiceComposerSubmission> {
     const attemptId = getVoiceSessionAttemptId();
     if (attemptId) noteVoiceTurnTyped(attemptId);
@@ -31,6 +46,11 @@ export async function submitVoiceComposerText(input: Readonly<{
         text: input.text,
         sessionMetadata: input.sessionMetadata,
         getAdapter: (adapterId) => getVoiceAdapterRegistry().get(adapterId),
+        onDirectAcceptedLater: result => {
+            if (input.isCurrent()) input.onAcceptedLater?.(
+                'directPendingTarget' in result ? presentDirectPending(result) : { status: 'accepted' },
+            );
+        },
         visualObservation: {
             accountScope: input.accountScope,
             label: t('computerUse.approval.cropA11y', { target: t('computerUse.presentation.tabFallback') }),
@@ -53,8 +73,6 @@ export async function submitVoiceComposerText(input: Readonly<{
     if (sent.disposition === 'ambiguous') {
         return { status: 'rejected', message: sent.message ?? t('errors.voiceServiceUnavailable') };
     }
-    if ('directPendingTarget' in sent) {
-        return { status: 'accepted', pending: { target: sent.directPendingTarget, localId: sent.localId } };
-    }
+    if ('directPendingTarget' in sent) return presentDirectPending(sent);
     return { status: 'accepted' };
 }

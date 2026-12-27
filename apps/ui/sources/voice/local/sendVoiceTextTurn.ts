@@ -44,6 +44,11 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { prepareLocalVoiceSessionPicture } from './localVoiceSessionPicture';
 import { getLocalVoiceVisualSessionAddress } from '@/voice/session/voiceSessionStore';
 import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
+import { projectHomeSessionInputReceipt } from '@/sync/domains/session/input/submitSessionUserMessage';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { observeSentMessageAtHome, selectCanonicalOutboundHandoffForLocalId } from '@/components/sessions/composer/sentMessageCustody';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 type VoicePlaybackControllerLike = Readonly<{
   registerStopper: VoicePlaybackStopperRegistrar;
@@ -103,6 +108,7 @@ export async function sendVoiceTextTurn(params: {
     deliveryCommand: 'interrupt_and_send';
   }>;
   onUserTranscriptAccepted?: () => Promise<void>;
+  directInput?: VoiceDirectInput;
   onDirectSubmitted?: (result: VoiceDirectSubmission) => void;
   /** Provider-owned current UI port carried by this exact local voice attempt. */
   currentUiContext?: VoiceCurrentUiToolPort;
@@ -114,7 +120,46 @@ export async function sendVoiceTextTurn(params: {
 type VoiceTextTurnContext = Pick<Parameters<typeof sendVoiceTextTurn>[0], 'sessionId' | 'playbackController' | 'voiceAgentSessions'>;
 
 /** What typing to Voice reads from a message its Session took or refused. A message with a picture has a receipt without `persistence`. */
-export type VoiceDirectSubmission = Partial<Pick<SubmitSessionUserMessageResult, 'persistence' | 'localId' | 'errorCode'>>;
+export type VoiceDirectSubmission = Partial<Pick<SubmitSessionUserMessageResult,
+  'persistence' | 'localId' | 'errorCode' | 'wakeFailureReceipt'>>;
+
+export type VoiceDirectInput = Readonly<{
+  localId: string;
+  lifetime: ServerAccountScopeLifetime;
+  retry: boolean;
+}>;
+
+async function observeUnconfirmedDirectInput(
+  input: VoiceDirectInput,
+  sessionId: string,
+  report: (submission: VoiceDirectSubmission) => void,
+  errorCode: string | undefined,
+  signal: AbortSignal,
+): Promise<VoiceDirectSubmission | null> {
+  if (signal.aborted || !input.lifetime.isCurrent()) return null;
+  let stopObserving = () => {};
+  let abort = () => {};
+  try {
+    return await new Promise(resolve => {
+      let confirmed = false;
+      stopObserving = observeSentMessageAtHome({ ...input, sessionId }, custody => {
+        confirmed = true;
+        const submission = {
+          localId: input.localId,
+          persistence: custody === 'queued' ? 'pending' : 'transcript_committed',
+        } as const;
+        report(submission);
+        resolve(submission);
+      });
+      if (!confirmed) report({ localId: input.localId, persistence: 'none', errorCode });
+      abort = () => resolve(null);
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  } finally {
+    stopObserving();
+    signal.removeEventListener('abort', abort);
+  }
+}
 
 /** Capture existing output and attempt ownership before recognition or durable admission. */
 export function prepareVoiceTextTurn(
@@ -642,7 +687,7 @@ async function dispatchVoiceTextTurn(
   const autoSpeak = config?.tts?.autoSpeakReplies !== false;
   // The provider may reply before enqueue's HTTP acknowledgement. Demand its
   // transcript before submission so Sync retains that real reply for playback.
-  const releaseReplyConsumer = autoSpeak ? registerSessionRealtimeTranscriptConsumer(sessionId) : null;
+  const releaseReplyConsumer = autoSpeak || params.directInput ? registerSessionRealtimeTranscriptConsumer(sessionId) : null;
   let assistantEntry: Awaited<ReturnType<typeof waitForNextAssistantTextMessageEntry>>;
   if (params.playbackController.isEpochCurrent(playbackEpoch)) {
     voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
@@ -653,23 +698,48 @@ async function dispatchVoiceTextTurn(
     const directAddress = activeDirectAddress?.sessionId === sessionId
       ? activeDirectAddress
       : resolveSessionAddressFromLocalState(storage.getState(), sessionId);
-    const preparingPicture = directAddress && prepareLocalVoiceSessionPicture(directAddress, params.signal);
-    const picture = preparingPicture ? await preparingPicture : null;
-    const submit = async () => {
-      const withPicture = picture ? await picture.send(userText) : null;
+    const directInput = params.directInput;
+    const submit = async (): Promise<VoiceDirectSubmission> => {
+      if (directInput?.retry && directInput.lifetime.isCurrent()) {
+        const custody = selectCanonicalOutboundHandoffForLocalId(storage.getState(), sessionId, directInput.localId);
+        if (custody !== 'absent') return {
+          localId: directInput.localId, persistence: custody === 'queued' ? 'pending' : 'transcript_committed',
+        };
+      }
+      const preparingPicture = directAddress && prepareLocalVoiceSessionPicture(directAddress, params.signal);
+      const picture = preparingPicture ? await preparingPicture : null;
+      const withPicture = picture ? await picture.send(userText, directInput?.localId) : null;
       if (!withPicture) throwIfAborted();
       return withPicture ?? await sync.submitMessage(sessionId, userText, undefined, undefined, {
         ...(directAddress ? { serverId: directAddress.serverId } : {}),
+        ...(directInput ? { localId: directInput.localId } : {}),
         callerSurface: 'voice_turn',
         forceImmediate: true,
         hostAdmissionOrigin: 'voice',
       });
     };
-    const submission = await submit().catch((error: unknown) => {
+    let submission: VoiceDirectSubmission | null = await submit().catch((error: unknown) => {
+      const errorCode = readSafeVoiceRuntimeFailureCode(error) ?? undefined;
+      if (params.onDirectSubmitted && errorCode === 'resume_failed' && error && typeof error === 'object' && 'details' in error) {
+        const receipt = SessionMessageSendResultV1Schema.safeParse(error.details);
+        if (receipt.success && receipt.data.status === 'failed' && receipt.data.code === 'resume_failed') {
+          const submission = projectHomeSessionInputReceipt(receipt.data);
+          if (submission) return submission;
+        }
+      }
+      if (directInput && isActionOutcomeUnknownErrorCodeV1(errorCode)) return {
+        localId: directInput.localId, persistence: 'none' as const, errorCode,
+      };
       throw resolveDirectSubmissionFailure(error, directAddress);
     });
-    params.onDirectSubmitted?.(submission);
-    if (!autoSpeak) {
+    if (directInput && params.signal && params.onDirectSubmitted
+        && isActionOutcomeUnknownErrorCodeV1(submission.errorCode)) {
+      submission = await observeUnconfirmedDirectInput(directInput, sessionId, params.onDirectSubmitted,
+        submission.errorCode, params.signal);
+    } else {
+      params.onDirectSubmitted?.(submission);
+    }
+    if (!submission || !autoSpeak || submission.wakeFailureReceipt || (directInput && submission.persistence === 'none')) {
       transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
       return;
     }

@@ -48,6 +48,7 @@ describe('voiceMachineErrorCopy', () => {
         ['voice_response_incomplete', 'settingsVoice.local.machineErrors.voice_response_incomplete'],
         ['plugin_voice_provider_operation_failed', 'settingsVoice.local.machineErrors.provider_response_invalid'],
         ['SOURCE_RUNTIME_RELOAD_REQUIRED', 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED'],
+        ['RPC_OUTCOME_UNKNOWN', 'errors.scmOutcomeUnknown'],
     ] as const)('explains the retained provider failure %s through real translated recovery copy', (reason, expectedKey) => {
         const key = resolveVoiceMachineErrorTranslationKey('provider_error', reason);
         expect(key).toBe(expectedKey);

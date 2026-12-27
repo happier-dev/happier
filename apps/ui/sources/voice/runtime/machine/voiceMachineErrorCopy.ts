@@ -1,4 +1,5 @@
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -107,6 +108,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     plugin_voice_provider_operation_failed: 'settingsVoice.local.machineErrors.provider_response_invalid',
     source_runtime_reload_required: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
     observation_unavailable: 'hunkReview.imageUnreadable',
+    outcome_unknown: 'errors.scmOutcomeUnknown',
 } as const;
 
 export type VoiceMachineErrorTranslationKey =
@@ -124,6 +126,7 @@ export function resolveVoiceMachineErrorTranslationKey(
     kind: VoiceMachineErrorKind,
     reason?: string,
 ): VoiceMachineErrorTranslationKey {
+    if (isActionOutcomeUnknownErrorCodeV1(reason)) return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS.outcome_unknown;
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
     if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];

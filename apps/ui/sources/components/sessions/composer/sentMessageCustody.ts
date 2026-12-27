@@ -65,11 +65,16 @@ export function selectCanonicalOutboundHandoffForLocalId(
 }
 
 /** Home can publish custody while the sender is still waiting for its reply. */
-export function observeSentMessageAtHome({ lifetime, sessionId, localId }: SentMessageAddress, onAccepted: () => void): () => void {
+export function observeSentMessageAtHome(
+    { lifetime, sessionId, localId }: SentMessageAddress,
+    onAccepted: (custody: Exclude<ArmedAgentContinuationInputCustody, 'absent'>) => void,
+): () => void {
     const check = (state: StorageState) => {
-        if (!lifetime.isCurrent() || selectCanonicalOutboundHandoffForLocalId(state, sessionId, localId) === 'absent') return;
+        if (!lifetime.isCurrent()) return;
+        const custody = selectCanonicalOutboundHandoffForLocalId(state, sessionId, localId);
+        if (custody === 'absent') return;
         unsubscribe();
-        onAccepted();
+        onAccepted(custody);
     };
     const unsubscribe = storage.subscribe(check, { sessionMessages: [sessionId], sessionPending: [sessionId] });
     check(storage.getState());
