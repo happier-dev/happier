@@ -1644,7 +1644,7 @@ export type WorkflowsActionResultById = {
             };
             runSandboxProjectFiles?: ActionDtoShape_c80dfd955273de99;
             endFingerprint?: string | undefined;
-            observationFingerprint?: string | undefined;
+            observationFingerprint?: JsonValue | undefined;
             observationFingerprintRevision?: ActionDtoShape_fd53b42ff78cf321;
         };
         replay?: undefined | {

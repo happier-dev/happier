@@ -3958,6 +3958,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.grayscale'
     | 'plugins.design.ui.green'
     | 'plugins.design.ui.grid'
+    | 'plugins.design.ui.group'
     | 'plugins.design.ui.guest'
     | 'plugins.design.ui.guestUnverified'
     | 'plugins.design.ui.guidelines'
@@ -4152,6 +4153,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.localChangesKept'
     | 'plugins.design.ui.localInferenceIsUnavailableOn'
     | 'plugins.design.ui.localOverridesReset'
+    | 'plugins.design.ui.lock'
     | 'plugins.design.ui.looksAndRulesYourAgents'
     | 'plugins.design.ui.luminance'
     | 'plugins.design.ui.luminosity'
@@ -5048,6 +5050,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.undoAndRedo'
     | 'plugins.design.ui.undoEdit'
     | 'plugins.design.ui.undoZ'
+    | 'plugins.design.ui.ungroup'
     | 'plugins.design.ui.unit'
     | 'plugins.design.ui.unknown'
     | 'plugins.design.ui.unlock'
@@ -15696,6 +15699,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.grayscale",
   "plugins.design.ui.green",
   "plugins.design.ui.grid",
+  "plugins.design.ui.group",
   "plugins.design.ui.guest",
   "plugins.design.ui.guestUnverified",
   "plugins.design.ui.guidelines",
@@ -15890,6 +15894,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.localChangesKept",
   "plugins.design.ui.localInferenceIsUnavailableOn",
   "plugins.design.ui.localOverridesReset",
+  "plugins.design.ui.lock",
   "plugins.design.ui.looksAndRulesYourAgents",
   "plugins.design.ui.luminance",
   "plugins.design.ui.luminosity",
@@ -16786,6 +16791,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.undoAndRedo",
   "plugins.design.ui.undoEdit",
   "plugins.design.ui.undoZ",
+  "plugins.design.ui.ungroup",
   "plugins.design.ui.unit",
   "plugins.design.ui.unknown",
   "plugins.design.ui.unlock",
