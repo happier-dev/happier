@@ -22,7 +22,8 @@ function createMachineServiceAdoptionActionSpecs() {
   operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
   operationReentry: snapshot => readCommittedServiceAdoptionContinuationV1(snapshot)
     || (snapshot.state === 'running' && MachineServiceAdoptResultV1Schema.safeParse(snapshot.result).data?.kind === 'partial')
-    ? 'reinvoke' : 'replay',
+    ? 'reinvoke'
+    : snapshot.state === 'failed' && snapshot.error?.effectAttempted === false ? 'freshEquivalentInput' : 'replay',
   toolExposure: { agent: 'discoverable_only' },
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
   bindings: { rpcMethod: RPC_METHODS.MACHINES_SERVICE_ADOPT, mcpToolName: 'machines_services_adopt' },

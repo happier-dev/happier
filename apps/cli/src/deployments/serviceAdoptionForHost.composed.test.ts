@@ -154,6 +154,7 @@ else process.exit(23);
             environment.environment.projectSourceId = 'source';
             environment.environment.owner = { kind: 'account', accountId: 'owner' };
             let creates = 0;
+            let createAttempts = 0;
             let bindingAttempts = 0;
             let loseBindingResponse = bindingFailure === 'before' || bindingFailure === 'after';
             let refuseNativeLookup = false;
@@ -207,7 +208,8 @@ else process.exit(23);
                     items: creates ? [{ environment: environment.environment, targetLink: environment.targetLinks[0]!.targetLink }] : [],
                     nextCursor: null, coverage: 'complete' } };
                 if (request.method === 'POST' && path === '/v1/deployments/environments') {
-                    if (bindingFailure === 'create') return { status: 503,
+                    createAttempts++;
+                    if (bindingFailure === 'create' && createAttempts === 1) return { status: 503,
                         data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } };
                     creates++; writes.push(path);
                     const input = request.data as { contentArtifactId: string; firstTargetLink: {
@@ -349,6 +351,14 @@ else process.exit(23);
                 expect(creates).toBe(bindingFailure === 'create' ? 0 : 1);
                 expect(writes).toEqual(bindingFailure === 'create' ? [] : ['/v1/deployments/environments']);
                 expect(metadata).toEqual(originalMetadata);
+                if (bindingFailure === 'create') {
+                    expect(await executor.execute('machines.services.adopt', apply, context)).toMatchObject({ ok: true,
+                        result: { kind: 'adopted', environmentId: 'adopted-environment', revision: 2 } });
+                    expect(createAttempts).toBe(2);
+                    expect(creates).toBe(1);
+                    expect(bindingAttempts).toBe(1);
+                    expect(writes).toEqual(['/v1/deployments/environments', '/v1/deployments/environments/adopted-environment/bindings']);
+                }
                 if (bindingFailure === 'bindings' || bindingFailure === 'bindings-reopened') {
                     const scope = { accountId: 'owner', machineId: 'machine-a' };
                     const receipt = operations.store.list({ ...scope, states: ['failed'] }).items.find(row => row.actionId === 'machines.services.adopt');
