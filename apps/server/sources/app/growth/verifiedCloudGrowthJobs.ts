@@ -109,8 +109,8 @@ export async function executeCloudGrowthLearning(input: Readonly<{
             invokedAtMs, signal,
             async readPage(cursor) {
                 const page = await store.listScheduledSocialPosts({ take: 100, ...(cursor ? { afterId: cursor } : {}) });
-                return { rows: page.rows.filter(row => row.value.teamId == null
-                    && (target.siteId === null || target.siteId === row.value.siteId)), nextCursor: page.nextAfterId ?? null };
+                return { rows: page.rows.filter(row => target.siteId === null || target.siteId === row.value.siteId),
+                    nextCursor: page.nextAfterId ?? null };
             },
             readSiteVisits: rows => readPostSiteVisits(rows, { invokedAtMs, signal,
                 async readSiteAnalytics(siteId, { postKeys, ...window }) {
