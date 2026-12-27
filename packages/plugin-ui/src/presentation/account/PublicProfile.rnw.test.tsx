@@ -898,6 +898,25 @@ describe('HappierPublicProfile', () => {
     }
   });
 
+  it('paints the shared Account photo with the portable image when the host supplies no image adapter', () => {
+    const avatarUrl = 'https://photos.example.test/ada.png';
+    const view = projectPublicProfile({
+      context: { ...context, identity: { ...context.identity, avatarUrl } },
+      metadata: { avatar: { kind: 'account' } }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, snapshot,
+      policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, layout: { v: 1, items: [] },
+    });
+    const mounted = mountThroughReactNativeWeb(createElement(HappierUiEnvironmentProvider, {
+      environment: projectHappierUiEnvironment(createSurfaceContext()),
+      children: createElement(HappierPublicProfile, { view, labels }),
+    }));
+    try {
+      const photo = mounted.container.querySelector('[data-testid="public-profile-avatar"] img');
+      expect(photo?.getAttribute('src')).toBe(avatarUrl);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('gives each Totals figure its own in-place control for its owner, and none to visitors', () => {
     const view = projectPublicProfile({
       context, metadata: {}, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, snapshot,

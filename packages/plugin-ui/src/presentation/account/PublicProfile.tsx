@@ -115,6 +115,8 @@ export type PublishedPublicProfileProps = Readonly<{
   renderHero?: (geometry: HappierPublicProfileHeroGeometry) => ReactNode;
   /** The admitted avatar or the planet mark; omitted when the owner shares neither. */
   renderAvatar?: () => ReactNode;
+  /** The cold web host supplies a native HTML image before hydration. */
+  renderAvatarImage?: (url: string) => ReactNode;
   /** Paint, localization and identity marks for the shared Usage bodies. */
   usage?: HappierPublicProfileUsageHost;
   /** Creator's published Store listings for the admitted `store_published` widget. */
@@ -156,7 +158,7 @@ export type HappierPublicProfileOwner = Readonly<{
 
 export type WithdrawnPublicProfileProps = Readonly<{
   /** Withdrawal states have no fabricated snapshot, period, coverage or applied blocks. */
-  result: Readonly<{ kind: 'paused'; handle: string; identity: Readonly<{ name?: string; avatar?: Readonly<{ kind: 'planet' }> }> }>
+  result: Readonly<{ kind: 'paused'; handle: string; identity: Pick<PublicProfileDisplayView['identity'], 'name' | 'avatar' | 'avatarUrl'> }>
     | Readonly<{ kind: 'unavailable' }>;
   labels: Readonly<{
     /** "Leeroy paused this profile" / "No public profile here". */
@@ -169,8 +171,9 @@ export type WithdrawnPublicProfileProps = Readonly<{
   brand?: HappierPublicProfileBrand;
   /** The quiet horizon, painted by the host at the given geometry (lab `ppstate-X`: a small rise, or an eclipse). */
   renderHero?: (geometry: HappierPublicProfileHeroGeometry) => ReactNode;
-  /** The host's Brand planet, for a paused identity's shared planet fallback. */
+  /** The host's Brand planet, for a paused identity's shared planet. */
   renderPlanet?: UsagePlanetSlot;
+  renderAvatarImage?: (url: string) => ReactNode;
   singleColumn?: boolean;
   testID?: string;
 }>;
@@ -198,7 +201,8 @@ function WithdrawnPublicProfile(props: WithdrawnPublicProfileProps) {
   const singleColumn = props.singleColumn ?? false;
   const bandHeightPx = HAPPIER_PUBLIC_PROFILE_HERO_METRICS.quietBandHeightPx[singleColumn ? 'phone' : 'wide'];
   const paused = props.result.kind === 'paused' ? props.result : null;
-  const pausedAvatar = paused?.identity.avatar?.kind === 'planet' && props.renderPlanet !== undefined;
+  const pausedAvatar = paused ? renderIdentityAvatar({ ...paused, sizePx: HAPPIER_PUBLIC_PROFILE_HERO_METRICS.avatarPx.paused,
+    renderPlanet: props.renderPlanet, renderImage: props.renderAvatarImage, testID: `${testID}-avatar` }) : null;
   const about = props.brand?.about;
   return (
     <View testID={testID} style={styles.page}>
@@ -217,10 +221,7 @@ function WithdrawnPublicProfile(props: WithdrawnPublicProfileProps) {
         {paused ? (
           <View testID={`${testID}-identity`} style={[styles.identityChip, pausedAvatar ? styles.identityChipWithAvatar : null,
             { borderColor: theme.colors.border }]}>
-            {pausedAvatar && props.renderPlanet ? (
-              <PublicProfilePlanetAvatar handle={paused.handle} sizePx={HAPPIER_PUBLIC_PROFILE_HERO_METRICS.avatarPx.paused}
-                renderPlanet={props.renderPlanet} testID={`${testID}-avatar`} />
-            ) : null}
+            {pausedAvatar}
             <View>
               <HappierText variant="heading" tone="neutral">{paused.identity.name ?? `@${paused.handle}`}</HappierText>
               {props.labels.identityLine ? <HappierText variant="meta" tone="secondary">{props.labels.identityLine}</HappierText> : null}
@@ -241,20 +242,39 @@ function planetLongitude(handle: string): number {
   return ((hash >>> 0) / 4294967296) * Math.PI * 2 - Math.PI;
 }
 
-/**
- * The explained photo fallback (U3): no Account image has an admitted public address, so a shared photo is the
- * person's planet, drawn by the host's own Brand planet owner (the app's canvas, the server's static adapter).
- */
-function PublicProfilePlanetAvatar(props: Readonly<{ handle: string; sizePx: number; renderPlanet: UsagePlanetSlot; testID: string }>) {
+type IdentityAvatarProps = Readonly<{
+  identity: Pick<PublicProfileDisplayView['identity'], 'avatar' | 'avatarUrl'>;
+  handle: string;
+  sizePx: number;
+  renderPlanet?: UsagePlanetSlot;
+  renderImage?: (url: string) => ReactNode;
+  testID: string;
+}>;
+
+function renderIdentityAvatar(props: IdentityAvatarProps): ReactNode {
+  const { avatar, avatarUrl } = props.identity;
+  if (avatarUrl) {
+    return <PublicProfileAvatarFrame sizePx={props.sizePx} testID={props.testID}>
+      {props.renderImage ? props.renderImage(avatarUrl) : <Image source={{ uri: avatarUrl }} resizeMode="cover" style={StyleSheet.absoluteFill} />}
+    </PublicProfileAvatarFrame>;
+  }
+  if (avatar?.kind !== 'planet' || !props.renderPlanet) return null;
+  const { handle, sizePx } = props;
+  return <PublicProfileAvatarFrame sizePx={sizePx} testID={props.testID}>
+    {props.renderPlanet({ size: sizePx, radius: sizePx * 0.4, halo: 0.6, tail: 0, rise: 1, light: 1, rotate: planetLongitude(handle),
+      // Only the paused pill is mark-sized; a hero avatar keeps the whole planet so the person's side still shows.
+      style: 'rich', mark: sizePx <= HAPPIER_PUBLIC_PROFILE_HERO_METRICS.avatarPx.paused })}
+  </PublicProfileAvatarFrame>;
+}
+
+function PublicProfileAvatarFrame(props: Readonly<{ sizePx: number; testID: string; children: ReactNode }>) {
   const { sizePx } = props;
   const theme = useHappierUiTheme();
   // A paper coin, like a photo's paper ring: over the band's artwork the planet would otherwise dissolve into it.
   return (
-    <View testID={props.testID} style={[styles.planetAvatar,
+    <View testID={props.testID} style={[styles.avatar,
       { width: sizePx, height: sizePx, borderRadius: sizePx / 2, backgroundColor: theme.colors.surface }]}>
-      {props.renderPlanet({ size: sizePx, radius: sizePx * 0.4, halo: 0.6, tail: 0, rise: 1, light: 1, rotate: planetLongitude(props.handle),
-        // Only the paused pill is mark-sized; a hero avatar keeps the whole planet so the person's side still shows.
-        style: 'rich', mark: sizePx <= HAPPIER_PUBLIC_PROFILE_HERO_METRICS.avatarPx.paused })}
+      {props.children}
     </View>
   );
 }
@@ -316,16 +336,17 @@ function PublishedPublicProfile(props: PublishedPublicProfileProps) {
   };
   const avatarPx = HAPPIER_PUBLIC_PROFILE_HERO_METRICS.avatarPx[columns === 1 ? 'phone' : 'wide'];
   const supporter = view.identity.supporter ? labels.supporter : undefined;
-  const renderAvatar = props.renderAvatar ?? (view.identity.avatar?.kind === 'planet' && props.usage?.renderPlanet
-    ? () => <PublicProfilePlanetAvatar handle={view.handle} sizePx={avatarPx}
-      renderPlanet={props.usage!.renderPlanet!} testID={`${testID}-avatar`} /> : undefined);
+  const avatar = props.renderAvatar ? props.renderAvatar() : renderIdentityAvatar({ identity: view.identity,
+    handle: view.handle, sizePx: avatarPx, renderPlanet: props.usage?.renderPlanet, renderImage: props.renderAvatarImage,
+    testID: `${testID}-avatar` });
+  const hasAvatar = props.renderAvatar !== undefined || avatar !== null;
   // Beside an avatar on the band's edge, the words start where the artwork ends, never on it.
-  const wordsBelowBand = props.renderHero !== undefined && renderAvatar !== undefined && columns !== 1;
+  const wordsBelowBand = props.renderHero !== undefined && hasAvatar && columns !== 1;
   const identity = (
         <View style={[styles.identity, columns === 1 && props.renderHero ? styles.identityStacked : null,
           wordsBelowBand ? styles.identityBesideBandEdge : null]}>
-          {renderAvatar ? <View>
-            {renderAvatar()}
+          {hasAvatar ? <View>
+            {avatar}
             {supporter ? <PublicProfileSupporterRing sizePx={avatarPx} testID={`${testID}-supporter-ring`} /> : null}
           </View> : null}
           <View style={[styles.identityText,
@@ -375,7 +396,7 @@ function PublishedPublicProfile(props: PublishedPublicProfileProps) {
           singleColumn={columns === 1}
           brand={props.brand}
           credit={labels.heroCredit}
-          overlapsBand={renderAvatar !== undefined}
+          overlapsBand={hasAvatar}
           renderBand={props.renderHero}
         >
           {identity}
@@ -864,7 +885,7 @@ const styles = StyleSheet.create({
   identityBesideBandEdge: { alignItems: 'flex-start' },
   supporter: { flexDirection: 'row', flexWrap: 'wrap', columnGap: HAPPIER_SPACE_STEPS.s8 },
   supporterRing: { ...StyleSheet.absoluteFill, borderWidth: 2 },
-  planetAvatar: { overflow: 'hidden' },
+  avatar: { overflow: 'hidden' },
   identityText: {
     flexShrink: 1,
     minWidth: 0,

@@ -125,6 +125,18 @@ describe('public-profile disclosure projection', () => {
     // Existing contexts without the optional presentation result remain valid.
     expect(PublicProfileContextV1Schema.parse({ ...context, identity: { name: 'Ada' } }).identity).toEqual({ name: 'Ada' });
   });
+  it('projects the selected photo or planet in preview and withholds both when avatar sharing is off', () => {
+    const avatarUrl = 'https://photos.example.test/ada.png';
+    const context = { handle: 'ada', identity: { avatarUrl }, service: null, urls: null };
+    const preview = (kind: 'account' | 'planet', avatar = true) => projectPublicProfilePreview({
+      context, metadata: { avatar: { kind } }, snapshot, layout: { v: 1, items: [] },
+      appearance: { theme: 'auto', atmosphere: { source: 'none' } },
+      policy: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, avatar } },
+    })?.identity;
+    expect(preview('account')).toEqual({ avatarUrl });
+    expect(preview('planet')).toEqual({ avatar: { kind: 'planet' } });
+    expect(preview('account', false)).toEqual({});
+  });
   it('admits one snapshot for many placements and policy edits while retaining strict ingress and revocation', () => {
     let visits = 0;
     const input = { ...snapshot, facts: { activeDays: 3, tokens: 123, sessionDurations: Array.from({ length: 1000 }, () => ({

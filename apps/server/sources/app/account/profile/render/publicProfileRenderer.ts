@@ -44,8 +44,8 @@ const PUBLIC_PROFILE_STORE_CARD_LABELS = {
     likesLabel: (count: number) => `${formatHappierCapabilityCount(count)} ${count === 1 ? 'like' : 'likes'}`,
 } satisfies Pick<HappierPublicProfileStorePublishedHost, 'kindLabel' | 'usesLabel' | 'likesLabel'>;
 
-/** A listing cover as a plain image: the page paints it before any script runs. */
-function renderStoreCover(url: string) {
+/** A plain image that can paint before any script runs. */
+function renderProfileImage(url: string) {
     return createElement('img', { src: url, alt: '', loading: 'lazy', decoding: 'async',
         style: { display: 'block', width: '100%', height: '100%', objectFit: 'cover' } });
 }
@@ -67,16 +67,19 @@ export function renderPublicProfileBody(input: PublicProfileBodyInput): { markup
             labels: publicProfileUsageLabels(input.result.view),
             renderPlanet: (spec: UsagePlanetSpec) => renderUsagePlanet(spec, input.scheme),
         },
-        ...(input.storePublished ? { storePublished: { ...PUBLIC_PROFILE_STORE_CARD_LABELS, renderCover: renderStoreCover, ...input.storePublished } } : {}),
+        renderAvatarImage: renderProfileImage,
+        ...(input.storePublished ? { storePublished: { ...PUBLIC_PROFILE_STORE_CARD_LABELS, renderCover: renderProfileImage, ...input.storePublished } } : {}),
         ...(hero ? { renderHero: (geometry: HappierPublicProfileHeroGeometry) => {
             const images = hero.editions[input.scheme][geometry.singleColumn ? 'phone' : 'wide'];
-            return createElement('img', { src: images.one.src, srcSet: `${images.one.src} 1x, ${images.two.src} 2x`,
-                alt: '', width: images.one.width, height: images.one.height,
-                style: { display: 'block', width: '100%', height: geometry.bandHeightPx, objectFit: 'cover' } });
+            // The page's media rules hide whole editions. Only the visible band's CSS requests pixels.
+            return createElement('div', { 'aria-hidden': true,
+                style: { height: geometry.bandHeightPx, backgroundSize: 'cover', backgroundPosition: 'center',
+                    backgroundImage: `image-set(url(${JSON.stringify(images.one.src)}) 1x, url(${JSON.stringify(images.two.src)}) 2x)` } });
         } } : {}),
     }) : createElement(HappierPublicProfile, { result: input.result,
         labels: publicProfileWithdrawalLabels(input.result, input.service), brand: publicProfileBrand(input.service),
         singleColumn: input.singleColumn ?? false,
+        renderAvatarImage: renderProfileImage,
         renderPlanet: (spec: UsagePlanetSpec) => renderUsagePlanet(spec, input.scheme),
         renderHero: (geometry: HappierPublicProfileHeroGeometry) => renderQuietHorizon(geometry, input.scheme, withdrawnKind) });
     const markup = renderToStaticMarkup(createElement(HappierUiEnvironmentProvider, {

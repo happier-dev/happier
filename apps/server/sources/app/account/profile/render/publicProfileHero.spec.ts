@@ -75,10 +75,10 @@ describe('cold public-profile hero pixels', () => {
             }
         }
         const html = renderPublicProfileHtml({ kind: 'published', view }, hero);
-        expect(html).toContain('src="/prefix/@nadia/background?theme=');
-        expect(html).toContain('srcSet="/prefix/@nadia/background?theme=');
-        expect(html).not.toContain('src="https://home.example');
-        expect(html).not.toContain('srcSet="https://home.example');
+        // Hidden editions must not put any background into the HTML preload scanner.
+        expect(/<(?:img|link)\b[^>]*\/background\?theme=/i.test(html), 'the preload scanner sees no background edition').toBe(false);
+        expect(html).toContain('/prefix/@nadia/background?theme=');
+        expect(html).not.toContain('https://home.example/prefix/@nadia/background');
     });
     it('keeps a 90-day cold page proportional to its markup while painting the selected halftone picture', async () => {
         const sharp = await loadSharp();

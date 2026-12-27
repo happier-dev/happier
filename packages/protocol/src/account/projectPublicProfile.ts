@@ -94,14 +94,16 @@ export function projectPublicProfileMetadata(input: PublicProfileMetadataV1, pol
   const metadata = PublicProfileMetadataV1Schema.parse(input);
   return Object.fromEntries(Object.entries(metadata).filter(([field]) => enabled(policy, field as PublicProfileField)));
 }
-export function projectPublicProfileIdentity(input: PublicProfileIdentityV1, policy: PublicProfilePolicyV1): PublicProfileIdentityV1 {
+export function projectPublicProfileIdentity(input: PublicProfileIdentityV1, policy: PublicProfilePolicyV1,
+  selection?: PublicProfileMetadataV1['avatar']): PublicProfileIdentityV1 {
   const identity = PublicProfileIdentityV1Schema.parse(input);
-  const avatarEnabled = enabled(policy, 'avatar');
-  return { ...(enabled(policy, 'name') && identity.name !== undefined ? { name: identity.name } : {}),
+  const projected: PublicProfileIdentityV1 = { ...(enabled(policy, 'name') && identity.name !== undefined ? { name: identity.name } : {}),
     ...(enabled(policy, 'since') && identity.sinceMs !== undefined ? { sinceMs: identity.sinceMs } : {}),
-    ...(enabled(policy, 'supporter') && identity.supporter !== undefined ? { supporter: identity.supporter } : {}),
-    ...(avatarEnabled && identity.avatarUrl !== undefined ? { avatarUrl: identity.avatarUrl } : {}),
-    ...(avatarEnabled && identity.avatar !== undefined ? { avatar: identity.avatar } : {}) };
+    ...(enabled(policy, 'supporter') && identity.supporter !== undefined ? { supporter: identity.supporter } : {}) };
+  if (!enabled(policy, 'avatar')) return projected;
+  if (selection?.kind === 'planet') return { ...projected, avatar: { kind: 'planet' } };
+  if (identity.avatarUrl !== undefined) return { ...projected, avatarUrl: identity.avatarUrl };
+  return identity.avatar ? { ...projected, avatar: identity.avatar } : projected;
 }
 
 function record(value: unknown): JsonSchemaObject | undefined {
@@ -273,8 +275,9 @@ export function createPublicProfileProjector(input: PublicProfileSnapshotV1): Pu
       const context = PublicProfileContextV1Schema.parse(input.context);
       if (!context.handle) return null;
       const policy = PublicProfilePolicyV1Schema.parse(input.policy);
-      const safe = { snapshot: projectAdmittedSnapshot(snapshot, policy), metadata: projectPublicProfileMetadata(input.metadata, policy),
-        identity: projectPublicProfileIdentity(context.identity, policy), handle: context.handle };
+      const metadata = projectPublicProfileMetadata(input.metadata, policy);
+      const safe = { snapshot: projectAdmittedSnapshot(snapshot, policy), metadata,
+        identity: projectPublicProfileIdentity(context.identity, policy, metadata.avatar), handle: context.handle };
       return { view: { v: 1, ...safe, ...(input.relativePeriod === undefined ? {} : { relativePeriod: input.relativePeriod }),
         indexable: policy.indexable, state: 'published', service: context.service, urls: context.urls },
         projectLayout: input => projectAdmittedLayout(validatePublicProfileLayout(input), safe, policy) };

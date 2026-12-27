@@ -20721,10 +20721,9 @@ rewound conversation after a process restart.
 The existing `GET /v1/community-index/listings/:slug` response stays the closed
 Community Index V1 shape. A Store-detail reader may opt into the separate
 creator projection with `?creatorProfile=1`. A current Home returns that
-projection only for a creator's currently published public profile, with its
-public profile URL and, when consented, the Account avatar URL. Paused,
-withdrawn, unavailable, and avatar-hidden profiles omit the projection or
-avatar respectively.
+projection only for a creator's currently published public profile. The
+projection carries the public profile URL and, if the creator shares their
+available Account photo, the avatar URL.
 
 Readers must accept the unchanged base response when the selector is ignored
 by an earlier 0.3 development Home. Creator-profile disclosure carries no

@@ -326,15 +326,18 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   // While preparing, the period line says so; a known reason is said by the unavailable line with its Retry instead.
   const pendingLine = previewReason ? undefined : t('publicIdentity.editor.preparing');
   // Preview says about the owner only what visitors read; Edit keeps the owner's own values.
-  const visitorPolicy = mode === 'preview' ? draft?.policy : undefined;
-  const labels = React.useMemo(() => context ? publicProfilePageLabels(
-    visitorPolicy ? { ...context, identity: projectPublicProfileIdentity(context.identity, visitorPolicy) } : context,
-    previewSnapshot, credit, previewPeriod, pendingLine) : null, [context, visitorPolicy, previewSnapshot, credit, previewPeriod, pendingLine]);
+  const identityProjection = mode === 'preview' ? visitorProjection : ownerProjection;
+  const identityPolicy = mode === 'preview' ? draft?.policy : OWNER_POLICY;
+  const displayContext = React.useMemo(() => context && identityPolicy ? {
+    ...context, identity: identityProjection?.view.identity ?? projectPublicProfileIdentity(context.identity, identityPolicy, previewMetadata.avatar),
+  } : null, [context, identityPolicy, identityProjection, previewMetadata.avatar]);
+  const labels = React.useMemo(() => displayContext ? publicProfilePageLabels(
+    displayContext, previewSnapshot, credit, previewPeriod, pendingLine) : null, [displayContext, previewSnapshot, credit, previewPeriod, pendingLine]);
   // Until the page has its own preview, it is still this person's page: their name, handle and band.
-  const shellView = React.useMemo(() => context?.handle ? {
-    v: 1 as const, handle: context.handle, indexable: false, state: 'published' as const, identity: context.identity,
-    metadata: {}, snapshot: null, layout: { v: 1 as const, items: [] }, urls: context.urls,
-  } : null, [context]);
+  const shellView = React.useMemo(() => displayContext?.handle ? {
+    v: 1 as const, handle: displayContext.handle, indexable: false, state: 'published' as const, identity: displayContext.identity,
+    metadata: {}, snapshot: null, layout: { v: 1 as const, items: [] }, urls: displayContext.urls,
+  } : null, [displayContext]);
   // Read at press time, so the page's preview keeps its identity while consent state changes.
   const consentLatest = React.useRef(consent);
   consentLatest.current = consent;

@@ -7,6 +7,7 @@ import { loadSharp } from '@/storage/blob/sharpRuntime';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { changeUsernameInTx } from '@/app/social/usernameUpdate';
+import { accountAvatarObjectPrefix } from './accountAvatar';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfilePublishBodyV1Schema,
     PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -26,11 +27,70 @@ import { registerSupporterRoutes } from '@/app/billing/registerSupporterRoutes';
 
 describe('anonymous public-profile delivery', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-delivery-', env: {
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-delivery-', initFiles: true, env: {
         HAPPIER_PUBLIC_SERVER_URL: 'https://profiles.example/prefix', HAPPIER_PUBLIC_PROFILE_REPORT_URL: 'mailto:operator@example.test',
     } }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => { vi.restoreAllMocks(); harness.restoreEnv(); await db.account.deleteMany(); });
+
+    it('serves the selected Account photo or planet in JSON and cold HTML, including while paused', async () => {
+        const account = await db.account.create({ data: { publicKey: 'profile-selected-avatar', username: 'avatar_choice' } });
+        const avatarPath = `${accountAvatarObjectPrefix(account.id)}photo.png`;
+        await db.account.update({ where: { id: account.id }, data: { avatar: { path: avatarPath, width: 96, height: 96 } } });
+        const avatarUrl = `https://profiles.example/prefix/files/${avatarPath}`;
+        const policy = structuredClone(DEFAULT_PUBLIC_PROFILE_POLICY_V1);
+        const candidate = PublicProfilePublishBodyV1Schema.parse({ policy, metadata: { avatar: { kind: 'account' } }, projectSelections: [],
+            query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
+            snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+                coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: {} },
+            appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, layout: { v: 1, items: [] } });
+        await withAuthenticatedTestApp(app => { registerAccountPublicProfileRoutes(app); registerPublicProfileReadRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const publish = () => app.inject({ method: 'POST', url: '/v1/account/public-profile/publish', headers, payload: candidate });
+            expect((await publish()).json().kind).toBe('updated');
+            const read = async () => PublicProfileReadResultV1Schema.parse((await app.inject('/v1/public/profiles/avatar_choice')).json());
+            const html = () => app.inject('/@avatar_choice');
+            const published = await read();
+            expect(published).toMatchObject({ kind: 'published', view: { identity: { avatarUrl } } });
+            const assertPhoto = async () => {
+                const page = await html();
+                expect(page.statusCode).toBe(200);
+                expect(page.body.includes(`src="${avatarUrl}"`), 'the Account photo is painted in the cold page').toBe(true);
+                expect(page.headers['content-security-policy']).toContain(`img-src 'self' data: ${new URL(avatarUrl).origin};`);
+            };
+            await assertPhoto();
+            expect((await app.inject({ method: 'POST', url: '/v1/account/public-profile/pause', headers, payload: {} })).json().kind).toBe('updated');
+            expect(await read()).toMatchObject({ kind: 'paused', identity: { avatarUrl } });
+            await assertPhoto();
+
+            candidate.metadata.avatar = { kind: 'planet' };
+            expect((await publish()).json().kind).toBe('updated');
+            const assertPlanet = async () => {
+                const profile = await read();
+                const identity = profile.kind === 'published' ? profile.view.identity : profile.kind === 'paused' ? profile.identity : null;
+                expect(identity).toMatchObject({ avatar: { kind: 'planet' } });
+                expect(identity).not.toHaveProperty('avatar.reason');
+                expect(identity).not.toHaveProperty('avatarUrl');
+                const page = await html();
+                expect(page.body.includes('public-profile-avatar')).toBe(true);
+                expect(page.body.includes(avatarUrl)).toBe(false);
+                expect(page.headers['content-security-policy']).toContain("img-src 'self' data:;");
+            };
+            await assertPlanet();
+            expect((await app.inject({ method: 'POST', url: '/v1/account/public-profile/pause', headers, payload: {} })).json().kind).toBe('updated');
+            await assertPlanet();
+
+            candidate.metadata.avatar = { kind: 'account' };
+            candidate.policy.fields.avatar = false;
+            expect((await publish()).json().kind).toBe('updated');
+            const hidden = await read();
+            expect(hidden.kind).toBe('published');
+            if (hidden.kind !== 'published') throw new Error('expected published profile');
+            expect(hidden.view.identity).not.toHaveProperty('avatar');
+            expect(hidden.view.identity).not.toHaveProperty('avatarUrl');
+            expect((await html()).body.includes('public-profile-avatar')).toBe(false);
+        });
+    });
 
     it('lets a verified contributor show and hide their public ring without a paid grant', async () => {
         const account = await db.account.create({ data: { publicKey: 'public-profile-contributor-owner', username: 'contributor_owner' } });

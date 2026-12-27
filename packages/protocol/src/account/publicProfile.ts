@@ -104,7 +104,7 @@ export type PublicProfileMetadataV1 = z.infer<typeof PublicProfileMetadataV1Sche
 export const PublicProfileIdentityV1Schema = lazyZodSchema(() => z.strictObject({
   name: z.optional(z.string()), sinceMs: z.optional(count), avatarUrl: z.optional(PublicProfileHttpsUrlV1Schema),
   /** Account media has no admitted anonymous URL; the producer explains the safe Brand fallback. */
-  avatar: z.optional(z.strictObject({ kind: z.literal('planet'), reason: z.literal('account_image_unavailable') })),
+  avatar: z.optional(z.strictObject({ kind: z.literal('planet'), reason: z.optional(z.literal('account_image_unavailable')) })),
   /** Public tenure coarsens the dates to the year and the recurring start month. */
   supporter: z.optional(z.strictObject({
     contributor: z.optional(z.literal(true)),
