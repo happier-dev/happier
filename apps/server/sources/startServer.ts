@@ -667,7 +667,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             const sqliteReclaimClient = sqliteWalCheckpointClient;
             const retentionWorker = startRetentionWorker({
                 readEnv: () => readHomeConfigEnv(process.env),
-                ...(apiListenerOwner ? { forwardManagedPluginWebhook: apiListenerOwner.forwardManagedPluginWebhookToMachine } : {}),
+                forwardManagedPluginWebhook: await roleWork?.managedWebhookForwarder(apiListenerOwner ?? undefined),
                 // Free pages appear only when rows are deleted, which the sweep does.
                 ...(sqliteWalModule && sqliteReclaimClient && sqliteIncrementalVacuumPages !== null
                     ? { reclaimStorage: () => sqliteWalModule.reclaimSqliteFreePages(sqliteReclaimClient, sqliteIncrementalVacuumPages) }

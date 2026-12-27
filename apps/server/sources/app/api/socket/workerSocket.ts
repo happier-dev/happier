@@ -9,16 +9,27 @@ import {
 } from '@happier-dev/protocol/automations/event';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import {
+    ManagedPluginWebhookRequestV1Schema,
+    ManagedPluginWebhookResultV1Schema,
+    type ManagedPluginWebhookResultV1,
+} from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
+import {
     getMachineDaemonPresenceInventory,
     type ReadMachineDaemonPresence,
 } from '@/app/machines/machineDaemonPresence';
 import type { Fastify } from '@/app/api/types';
 import type { AutomationReplyHandoffDispatcher } from '@/app/automations/automationReplyHandoffWorker';
+import type { ForwardManagedPluginWebhookOperation } from './managedPluginWebhookDispatcher';
 
 const id = z.string().check(z.minLength(1));
 const operationSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('machinePresence'), accountId: id, machineIds: z.optional(z.array(id)) }),
     z.strictObject({ kind: z.literal('replyHandoff'), input: AutomationReplyHandoffDispatchRequestV1Schema }),
+    z.strictObject({
+        kind: z.literal('renewManagedWebhook'),
+        target: z.strictObject({ accountId: id, machineId: id, installationId: id }),
+        operation: z.intersection(z.looseObject({ kind: z.literal('subscribeSep3415') }), ManagedPluginWebhookRequestV1Schema),
+    }),
     z.strictObject({ kind: z.literal('voiceReady') }),
 ]);
 type WorkerSocketOperation = z.infer<typeof operationSchema>;
@@ -29,6 +40,7 @@ const presenceReplySchema = z.union([
 type WorkerSocketResults = {
     machinePresence: z.infer<typeof presenceReplySchema>;
     replyHandoff: AutomationReplyHandoffDispatchResultV1;
+    renewManagedWebhook: ManagedPluginWebhookResultV1;
     voiceReady: boolean;
 };
 type WorkerSocketHandlers = {
@@ -43,13 +55,15 @@ type SocketReply =
 export interface AutomationWorkerRuntime {
     readMachinePresence: ReadMachineDaemonPresence;
     dispatchReplyHandoff: AutomationReplyHandoffDispatcher;
+    forwardManagedPluginWebhook?: ForwardManagedPluginWebhookOperation;
 }
 
 export function automationWorkerRuntimeFromApi(api: Pick<Fastify,
-    'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>) {
+    'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine' | 'forwardManagedPluginWebhookToMachine'>) {
     return {
         readMachinePresence: ((input) => getMachineDaemonPresenceInventory({ ...input, io: api.machineDaemonPresence })) satisfies ReadMachineDaemonPresence,
         dispatchReplyHandoff: api.forwardAutomationReplyHandoffToMachine,
+        forwardManagedPluginWebhook: api.forwardManagedPluginWebhookToMachine,
     };
 }
 
@@ -66,6 +80,9 @@ export async function startWorkerSocket(path: string, handlers: Partial<WorkerSo
                 break;
             case 'replyHandoff':
                 if (handlers.replyHandoff) return reply.send(await handlers.replyHandoff(operation));
+                break;
+            case 'renewManagedWebhook':
+                if (handlers.renewManagedWebhook) return reply.send(await handlers.renewManagedWebhook(operation));
                 break;
             case 'voiceReady':
                 if (handlers.voiceReady) return reply.send(await handlers.voiceReady(operation));
@@ -144,6 +161,7 @@ export function startAutomationWorkerSocket(
         dispatchReplyHandoff: (request: unknown) => Promise<AutomationReplyHandoffDispatchResultV1>;
     },
 ) {
+    const forward = api.forwardManagedPluginWebhook;
     return startWorkerSocket(path, {
         machinePresence: async ({ accountId, machineIds }) => {
             const inventory = await api.readMachinePresence({ accountId, machineIds });
@@ -151,12 +169,21 @@ export function startAutomationWorkerSocket(
                 ? inventory : { state: inventory.state, machineIds: [...inventory.machineIds] };
         },
         replyHandoff: ({ input }) => api.dispatchReplyHandoff(input),
+        renewManagedWebhook: forward && (({ target, operation }) => forward({ target, operation })),
     });
 }
 
 export function connectAutomationWorkerRuntime(paths: readonly string[], signal?: AbortSignal): AutomationWorkerRuntime {
     const call = createWorkerSocketClient(paths);
+    const unavailable = { kind: 'unavailable', code: 'target_unavailable' } as const;
+    const forwardManagedPluginWebhook: ForwardManagedPluginWebhookOperation = async ({ target, operation }) => {
+        if (operation.kind !== 'subscribeSep3415') return unavailable;
+        const reply = await call({ kind: 'renewManagedWebhook', target, operation }, signal);
+        const parsed = ManagedPluginWebhookResultV1Schema.safeParse(reply.kind === 'reply' ? reply.value : undefined);
+        return parsed.success ? parsed.data : unavailable;
+    };
     return {
+        forwardManagedPluginWebhook: paths.length > 0 ? forwardManagedPluginWebhook : undefined,
         readMachinePresence: async ({ accountId, machineIds }) => {
             const reply = await call({ kind: 'machinePresence', accountId, machineIds: machineIds && [...machineIds] }, signal);
             const parsed = presenceReplySchema.safeParse(reply.kind === 'reply' ? reply.value : undefined);

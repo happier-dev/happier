@@ -12,8 +12,8 @@ import { shutdownSignal } from '@/utils/process/shutdown';
 import { delay } from '@/utils/runtime/delay';
 
 type Stop = () => Promise<void>;
-type ApiRuntime = Pick<Fastify, 'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>
-    & Partial<Pick<Fastify, 'forwardManagedPluginWebhookToMachine'>>;
+type ApiRuntime = Pick<Fastify,
+    'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine' | 'forwardManagedPluginWebhookToMachine'>;
 
 async function listenPrivately(start: () => Promise<Stop>, module: string): Promise<Stop | undefined> {
     try {
@@ -44,6 +44,7 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
     const automationPaths = readServerConfig(env, SERVER_CONFIG.HAPPIER_AUTOMATION_WORKER_API_SOCKETS) ?? [];
     const voicePath = readServerConfig(env, SERVER_CONFIG.HAPPIER_VOICE_WORKER_SOCKET);
     const validSocketPath = (path: string) => process.platform !== 'win32' && isAbsolute(path);
+    const workerPaths = automationPaths.filter(validSocketPath);
     const validVoicePath = voicePath && validSocketPath(voicePath) ? voicePath : null;
     let sweeper: ReturnType<typeof startHostedVoiceLeaseSweeper> | undefined;
     let callbacks: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
@@ -57,6 +58,11 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
         (role === 'worker' && (roles.has('runtime_worker') || roles.has('connection_worker'))))
         ? startSplitRoleWakes(redisChannelPrefix, role === 'worker' ? (deadlineMs) => sweeper?.wake(deadlineMs) : undefined)
         : undefined;
+
+    async function automationRuntime(api?: ApiRuntime) {
+        const { automationWorkerRuntimeFromApi, connectAutomationWorkerRuntime } = await import('@/app/api/socket/workerSocket');
+        return api ? automationWorkerRuntimeFromApi(api) : connectAutomationWorkerRuntime(workerPaths, shutdownSignal);
+    }
 
     return {
         stopWakes: wakes?.stop,
@@ -74,9 +80,10 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
         },
         /** Which computers answer: this process's own sockets, or the API's over the private socket. */
         async machinePresenceReader(api?: ApiRuntime): Promise<ReadMachineDaemonPresence> {
-            const { automationWorkerRuntimeFromApi, connectAutomationWorkerRuntime } = await import('@/app/api/socket/workerSocket');
-            return (api ? automationWorkerRuntimeFromApi(api)
-                : connectAutomationWorkerRuntime(automationPaths.filter(validSocketPath), shutdownSignal)).readMachinePresence;
+            return (await automationRuntime(api)).readMachinePresence;
+        },
+        async managedWebhookForwarder(api?: ApiRuntime) {
+            if (api || workerPaths.length > 0) return (await automationRuntime(api)).forwardManagedPluginWebhook;
         },
         async start(api?: ApiRuntime): Promise<Stop> {
             const stops: Stop[] = [];
@@ -151,10 +158,7 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
             }
             if (roles.has('connection_worker')) {
                 const automation = role === 'worker'
-                    ? (await import('@/app/api/socket/workerSocket')).connectAutomationWorkerRuntime(
-                        automationPaths.filter(validSocketPath),
-                        shutdownSignal,
-                    )
+                    ? await automationRuntime()
                     : localAutomation;
                 if (automation) {
                     const [
@@ -164,10 +168,7 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
                         import('@/app/automations/automationScheduleWorker'),
                         import('@/app/automations/automationReplyHandoffWorker'),
                     ]);
-                    const schedules = startAutomationScheduleWorker({
-                        readMachinePresence: automation.readMachinePresence,
-                        forwardManagedPluginWebhook: role === 'worker' ? undefined : api?.forwardManagedPluginWebhookToMachine,
-                    });
+                    const schedules = startAutomationScheduleWorker(automation);
                     const replies = startAutomationReplyHandoffWorker({ dispatch: automation.dispatchReplyHandoff });
                     stops.push(schedules.stop, replies.stop);
                 }

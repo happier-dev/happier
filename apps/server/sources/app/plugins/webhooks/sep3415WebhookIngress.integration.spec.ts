@@ -1,6 +1,10 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     AutomationSourceSelectorIdV1Schema,
@@ -11,6 +15,8 @@ import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/
 import { AutomationDefinitionListResponseSchema, AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1, ManagedPluginWebhookRequestV1Schema } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import {
     buildSep3415EventDedupeKeyV1,
     MCP_PROTOCOL_VERSION_2026_07_28,
@@ -22,14 +28,17 @@ import { registerAutomationV3Routes } from "@/app/api/routes/automations/registe
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
+import { connectAutomationWorkerRuntime } from "@/app/api/socket/workerSocket";
 import { startAutomationScheduleWorker } from "@/app/automations/automationScheduleWorker";
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { eventRouter } from "@/app/events/eventRouter";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { runRetentionDryRun } from "@/app/retention/runtime/runRetentionDryRun";
 import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
+import { prepareServerRoleWork } from "@/app/workers/serverRoleWork";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { startTeamCredentialActionSocketPresence } from "@/testkit/teamCredentialActionSocketPresence.testkit";
 import {
     chargePluginWebhookWorkingBytesV1,
     createPluginWebhookProcessAdmissionV1,
@@ -61,7 +70,7 @@ let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => {
     harness = await createDatabaseIntegrationHarness({
         tempDirPrefix: "happier-sep3415-webhook-",
-        initAuth: false,
+        initAuth: true,
         initEncrypt: true,
         env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID },
     });
@@ -263,6 +272,91 @@ async function withShortGrantScheduleWorker(
 }
 
 describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
+    it.skipIf(process.platform === "win32")("renews a Machine grant without reconnecting when Home roles are split", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const keys = tweetnacl.sign.keyPair();
+        const target = { accountId: fixture.account.id, machineId: fixture.machineId, installationId: "declaring-installation" };
+        await db.machine.update({ where: { id: fixture.machineId }, data: {
+            installationId: target.installationId, installationPublicKey: Uint8Array.from(keys.publicKey),
+        } });
+        const directory = await mkdtemp(join(tmpdir(), "split-renewal-"));
+        const socketPath = join(directory, "api.sock");
+        const env = { HAPPIER_AUTOMATION_WORKER_API_SOCKETS: socketPath };
+        const app = createAuthenticatedTestApp();
+        const presence = startTeamCredentialActionSocketPresence(app);
+        const apiRole = prepareServerRoleWork({ env, role: "api", roles: new Set() });
+        const workerRole = prepareServerRoleWork({ env, role: "worker", roles: new Set(["connection_worker"]) });
+        let stopApi: (() => Promise<void>) | undefined;
+        let stopWorker: (() => Promise<void>) | undefined;
+        let restoreTimer: (() => void) | undefined;
+        try {
+            const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+            stopApi = await apiRole.start(app);
+            const grant = await setupShortGrant(fixture, new Date(Date.now() + 180_000), { machine: true });
+            const daemon = await presence.connect({ baseUrl, ...target, keys });
+            const disconnected = vi.fn();
+            daemon.on("disconnect", disconnected);
+            const method = `${fixture.machineId}:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`;
+            const subscriptions: number[] = [];
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (result: unknown) => void) => {
+                const operation = ManagedPluginWebhookRequestV1Schema.safeParse(packet.params);
+                if (packet.method !== method || operation.data?.kind !== "subscribeSep3415" || operation.data.endpointId !== grant.endpointId) {
+                    acknowledge({ kind: "unavailable", code: "fixture_unavailable" });
+                    return;
+                }
+                const issuedAt = Date.now();
+                subscriptions.push(issuedAt);
+                acknowledge({ kind: "subscribedSep3415", subscription: { id: fixture.triggerId, refreshBefore: new Date(issuedAt + 300_000).toISOString() },
+                    requiresMachineOnlySecret: true });
+            });
+            daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
+            // Registration on startup proves the same authenticated socket and provider boundary can renew.
+            await vi.waitFor(async () => {
+                expect(subscriptions).toHaveLength(1);
+                expect((await readGrant(grant.endpointId))?.expiresAt).toBe(new Date(subscriptions[0]! + 300_000).toISOString());
+            });
+            const connected = await connectAutomationWorkerRuntime([socketPath]).readMachinePresence(target);
+            expect(connected).toMatchObject({ state: "known", machineIds: new Set([fixture.machineId]) });
+
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            vi.setSystemTime(subscriptions[0]!);
+            const deadline = subscriptions[0]! + 240_000;
+            const armed = vi.fn();
+            const setTimeout = globalThis.setTimeout;
+            const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+                if (Date.now() + Number(delay) === deadline) armed();
+                return setTimeout(callback, delay, ...args);
+            });
+            restoreTimer = () => timer.mockRestore();
+            stopWorker = await workerRole.start();
+            await vi.waitFor(() => expect(armed).toHaveBeenCalled());
+            await vi.advanceTimersByTimeAsync(deadline - Date.now());
+            await vi.waitFor(async () => {
+                const saved = await readGrant(grant.endpointId);
+                expect(saved?.warningCode !== undefined || (subscriptions.length === 2
+                    && saved?.expiresAt === new Date(subscriptions[1]! + 300_000).toISOString())).toBe(true);
+            });
+            await vi.advanceTimersByTimeAsync(Math.max(0, deadline + 60_000 - Date.now()));
+            expect(daemon.connected).toBe(true);
+            expect(disconnected).not.toHaveBeenCalled();
+            await withAuthenticatedTestApp(registerAutomationV3Routes, async http => {
+                expect(await readWebhookTriggerFromAutomationList(http, fixture)).not.toHaveProperty("webhookDeliveryAttention");
+            });
+            expect(subscriptions).toHaveLength(2);
+            expect(subscriptions[1]).toBeGreaterThanOrEqual(deadline);
+            expect(subscriptions[1]).toBeLessThan(deadline + 60_000);
+        } finally {
+            await stopWorker?.();
+            restoreTimer?.();
+            vi.useRealTimers();
+            await stopApi?.();
+            await presence.close();
+            await app.close();
+            await rm(directory, { recursive: true, force: true });
+            await db.automation.update({ where: { id: fixture.automation.id }, data: { enabled: false } });
+        }
+    });
+
     it("deadline worker renews two consecutive five-minute grants on Home with no computer online", async () => {
         await withShortGrantScheduleWorker(async ({ fixture, advance, now, armed }) => {
             const calls: number[] = [];

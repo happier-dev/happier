@@ -4,9 +4,9 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { createWorkerSocketClient, startWorkerSocket } from './workerSocket';
 
 it.skipIf(process.platform === 'win32')('fails over before sending and preserves an ambiguous reply after a dropped ACK', async () => {
-    const { createWorkerSocketClient, startWorkerSocket } = await import('./workerSocket');
     const directory = await mkdtemp(join(tmpdir(), 'u4-'));
     const first = join(directory, 'first.sock');
     const second = join(directory, 'second.sock');
