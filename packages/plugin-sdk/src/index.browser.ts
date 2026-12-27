@@ -392,6 +392,7 @@ export { parseJsonLine } from './sessions/fileStores/records.js';
 export { parseQualifiedPluginContributionKey } from './identity.js';
 export { parseTimestampMs } from './sessions/fileStores/records.js';
 export { projectDeploymentTargetHttpFailureV1 } from './deploymentTargets.js';
+export { projectHealthCheckFailureFactV1 } from './healthCheckKinds.js';
 export { projectPluginFailureText } from './diagnostics.js';
 export { readCanonicalPaddedBase64DecodedLength } from './identity.js';
 export { readHealthCheckTransitionV1 } from './healthCheckKinds.js';
