@@ -247,6 +247,16 @@ function storeContract(open: () => Promise<StoreFixture>) {
             ({ at, conversionFromStart: index === 100 ? 0.5 : 1 })));
     });
 
+    it('groups a week of samples on the Monday the trend groups its visits on', async () => {
+        const { store } = fixture;
+        const monday = Date.UTC(2026, 5, 1), bucketMs = 7 * 24 * 60 * 60 * 1000;
+        await store.ingest(partition, [2, 5].map((day): AnalyticsEventV1 => ({ id: `vital-${day}`, at: monday + day * 24 * 60 * 60 * 1000,
+            name: '$web_vital', path: '/shop', properties: { metric: 'LCP', value: 20, deploymentId: 'blue' } })));
+        const input = { ...window(), since: monday, until: monday + bucketMs, bucketMs };
+        expect((await store.queryWebVitals(input)).rows.map(({ at, samples }) => ({ at, samples }))).toEqual([{ at: monday, samples: 2 }]);
+        expect((await store.queryTrend({ ...input, event: '$web_vital' })).buckets.map(({ at }) => at)).toEqual([monday]);
+    });
+
     it('computes interpolated p75 over deduplicated samples within each metric, bucket, path and deployment', async () => {
         const { store } = fixture;
         const sample = (id: string, value: number, patch: Partial<AnalyticsEventV1> = {}, metric = 'LCP', deploymentId = 'blue'): AnalyticsEventV1 =>

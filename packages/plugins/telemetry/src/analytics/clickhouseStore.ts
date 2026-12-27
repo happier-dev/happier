@@ -417,7 +417,7 @@ export function createClickHouseAnalyticsStore(options: {
                 SELECT bucket AS at, metric, path, deploymentId, count() AS samples,
                     quantileExactInclusive(0.75)(value) AS p75
                 FROM (
-                    SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket, path,
+                    SELECT ${bucketExpression(millisecond, input.bucketMs)} AS bucket, path,
                         JSONExtract(properties['metric'], 'String') AS metric,
                         ${deployment} AS deploymentId,
                         toFloat64OrNull(properties['value']) AS value

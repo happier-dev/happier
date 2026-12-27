@@ -209,7 +209,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                 THEN NULLIF(json_extract(properties, '$.deploymentId'), '') END`;
             const rows = await database.query<WebVitalsRow>(`
                 WITH samples AS (
-                    SELECT CAST(at / ? AS INTEGER) * ? AS bucket, path,
+                    SELECT ${bucketExpression('at', input.bucketMs)} AS bucket, path,
                         json_extract(properties, '$.metric') AS metric,
                         ${deployment} AS deploymentId,
                         json_extract(properties, '$.value') AS value

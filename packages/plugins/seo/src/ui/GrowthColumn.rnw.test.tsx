@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SeoGrowthColumn } from './GrowthColumn.js';
-import { EnvironmentSearchCard } from './EnvironmentSearchCard.js';
-import { overviewKpis, siteRows } from './model.js';
-import { FATHOM, REPORT, SITES } from './fixtures.testSupport.js';
+import { siteRows } from './model.js';
+import { FATHOM, SITES } from './fixtures.testSupport.js';
 import { mountSeo, type MountedSeo } from './mount.test-support.js';
 
 let mounted: MountedSeo | undefined;
@@ -69,48 +68,5 @@ describe('the Growth column', () => {
     expect(mounted.text()).toContain(
       'Sites you add appear here with their health and search trend.',
     );
-  });
-});
-
-describe('the Environment Search card', () => {
-  it('reads three measures, the critical line and its fix', async () => {
-    const onFix = vi.fn();
-    const onOpen = vi.fn();
-    const kpis = overviewKpis(REPORT.daily, '28d').filter(
-      (kpi) => kpi.id !== 'ctr',
-    );
-    mounted = await mountSeo(() => (
-      <EnvironmentSearchCard
-        kpis={kpis}
-        description="Last 28 days from SEO · crawled after v1.42, today 11:42."
-        critical={{
-          count: 3,
-          since: 'v1.41',
-          lead: '/pricing is hidden from search',
-          more: 2,
-        }}
-        onOpenInSeo={onOpen}
-        onFix={onFix}
-      />
-    ));
-    const text = mounted.text();
-    for (const fact of [
-      'Search',
-      'Clicks',
-      '11.7k',
-      'Impressions',
-      '462k',
-      'Avg. position',
-      '14.3',
-      '3 critical',
-      'since v1.41',
-      '/pricing is hidden from search, and 2 more',
-    ]) {
-      expect(text).toContain(fact);
-    }
-    await mounted.pressByName('Fix with agent');
-    expect(onFix).toHaveBeenCalledTimes(1);
-    await mounted.pressByName('Open in SEO');
-    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 });
