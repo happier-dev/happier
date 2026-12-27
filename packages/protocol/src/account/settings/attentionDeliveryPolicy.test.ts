@@ -32,6 +32,22 @@ describe('attentionDeliveryPolicyV1 resolver', () => {
     expect(edited.sounds.volume).toBe(0.4);
   });
 
+  it('keeps an established UTC schedule in UTC and starts an untouched Account in the device zone', () => {
+    const nightlyZone = (quietHours: object) => {
+      const { attentionDeliveryPolicyV1: policy } = parseAccountSettings({ attentionDeliveryPolicyV1: { quietHours } });
+      return updateAccountNotificationPreference(policy, 'quietHours', 'nightly').quietHours.timezone;
+    };
+    const windows = [{ startLocalTime: '01:00', endLocalTime: '05:00' }];
+    const deviceZone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      expect(nightlyZone({ enabled: true, timezone: 'UTC', windows })).toBe('UTC');
+      expect(nightlyZone({ enabled: false, timezone: 'UTC', windows })).toBe('UTC');
+      expect(nightlyZone({})).toBe('America/New_York');
+    } finally {
+      if (deviceZone === undefined) delete process.env.TZ; else process.env.TZ = deviceZone;
+    }
+  });
   it('carries the Happier Failed sound when the selected file is device-local', () => {
     const decision = resolveAttentionDeliveryPolicyDecision({
       policy: { sounds: { eventSoundIds: { task_failed: 'local/a' } } },

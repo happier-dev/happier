@@ -106,6 +106,10 @@ const labelByCode: Readonly<Record<string, string>> = {
     Slash: '/',
     Backquote: '`',
     Backslash: '\\',
+    // Its shifted character is the separator of a binding, so the key itself is written.
+    Equal: '=',
+    NumpadAdd: 'NumpadAdd',
+    NumpadSubtract: 'NumpadSubtract',
 };
 
 export function resolveModModifier(platform: KeyboardPlatform): 'meta' | 'ctrl' {

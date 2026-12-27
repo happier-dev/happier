@@ -76,14 +76,14 @@ function AccountQuietHoursSection({
     const setDeviceCustomNightly = React.useCallback(() => {
         setDeviceQuietHoursOverride({
             mode: 'custom',
-            timezone: resolveNotificationQuietHoursTimezone(policy),
+            timezone: deviceOverride.mode === 'custom' ? deviceOverride.timezone : resolveNotificationQuietHoursTimezone(policy),
             windows: [
                 {
                     ...NIGHTLY_QUIET_HOURS_WINDOW,
                 },
             ],
         });
-    }, [policy, setDeviceQuietHoursOverride]);
+    }, [deviceOverride, policy, setDeviceQuietHoursOverride]);
 
     const accountChoice: AccountQuietHoursChoice = !accountEnabled ? 'off' : accountNightlySelected ? 'nightly' : 'custom';
     const deviceChoice: DeviceQuietHoursChoice = deviceOverride.mode === 'account'

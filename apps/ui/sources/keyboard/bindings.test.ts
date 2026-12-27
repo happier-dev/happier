@@ -157,6 +157,22 @@ describe('keyboard bindings', () => {
         expect(formatKeybindingCaptureEvent({ key: '?', code: 'Slash', shiftKey: true }, 'macos')).toBe('?');
     });
 
+    it.each([
+        ['+', 'Equal', true, 'Shift+='],
+        ['=', 'Equal', false, '='],
+        ['+', 'NumpadAdd', false, 'NumpadAdd'],
+        ['-', 'NumpadSubtract', false, 'NumpadSubtract'],
+        ['-', 'Minus', false, '-'],
+    ] as const)('captures %s on %s as a shortcut only that key triggers', (key, code, shiftKey, binding) => {
+        const captured = formatKeybindingCaptureEvent({ key, code, shiftKey, ctrlKey: true }, 'windows');
+        expect(captured).toBe(`Mod+${binding}`);
+        const rule = parseKeybindingRule(captured!);
+        const matches = (pressed: string) => matchKeybindingRule(rule, keyEvent({ key, code: pressed, shiftKey, ctrlKey: true }),
+            { platform: 'windows', context: baseContext });
+        expect(matches(code)).toBe(true);
+        for (const other of ['Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract']) if (other !== code) expect(matches(other), other).toBe(false);
+    });
+
     it('ignores modifier-only captured keyboard events', () => {
         expect(formatKeybindingCaptureEvent({ key: 'Meta', code: 'MetaLeft', metaKey: true }, 'macos')).toBeNull();
         expect(formatKeybindingCaptureEvent({ key: 'Shift', code: 'ShiftLeft', shiftKey: true }, 'windows')).toBeNull();

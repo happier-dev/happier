@@ -90,7 +90,9 @@ export function accountNotificationEventSoundStorageBinding(event: NotificationS
 
 export function resolveNotificationQuietHoursTimezone(policy: AttentionDeliveryPolicyV1): string {
     const configured = policy.quietHours.timezone.trim();
-    if (configured && configured !== 'UTC') return configured;
+    // UTC is also the default; hours somebody saved make it their choice.
+    const established = policy.quietHours.enabled || policy.quietHours.windows.length > 0;
+    if (configured && (configured !== 'UTC' || established)) return configured;
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || configured || 'UTC'; }
     catch { return configured || 'UTC'; }
 }

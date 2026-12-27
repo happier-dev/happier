@@ -1313,6 +1313,24 @@ describe('NotificationsSettingsView', () => {
         expect(modalAlertMock).not.toHaveBeenCalled();
     });
 
+    it('keeps the zone this device already chose when its schedule becomes Nightly', async () => {
+        localSettingsState.attentionDeviceOverridesV1 = {
+            ...localSettingsState.attentionDeviceOverridesV1,
+            quietHoursOverride: { mode: 'custom', timezone: 'UTC', windows: [{ startLocalTime: '12:00', endLocalTime: '13:00' }] },
+        };
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'Europe/Amsterdam', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => {
+            screen.pressRow('settings-notifications-quiet-hours-device:nightly');
+        });
+        await vi.waitFor(() => expect(storage.getState().localSettings.attentionDeviceOverridesV1.quietHoursOverride).toEqual({
+            mode: 'custom', timezone: 'UTC', windows: [{ startLocalTime: '22:00', endLocalTime: '07:00' }],
+        }));
+    });
+
     it('writes custom device quiet-hours overrides through canonical local settings', async () => {
 
         const screen = await openNotificationsScreen();
