@@ -452,19 +452,27 @@ it('turns a computer off again when what paid for its start ran out meanwhile', 
     expect(web.calls.filter(call => call.endsWith('/connect') && call.startsWith('POST')).length).toBeLessThan(5);
 }, 90_000);
 
-it('counts a started computer towards what one person may have on at once', async () => {
-    const { web, press, signedIn, power, lease, row } = await openHome([entry('first')], { who: 'everyone', machinesAtOncePerPerson: 1 });
+it.each([
+    { hoursUsedUp: false, code: 'concurrent_computer_limit_reached' },
+    { hoursUsedUp: true, code: 'insufficient_credits' },
+])('uses $code when a new start and a wake reach the person’s limits', async ({ hoursUsedUp, code }) => {
+    const { account, web, press, signedIn, power, lease, row } = await openHome([entry('first')], oneComputer);
     const { body: { machine: first } } = await press();
     await signedIn(first.id);
-    expect(await press()).toMatchObject({ status: 409, body: { code: 'concurrent_computer_limit_reached' } });
     await power(first.id, 'stop');
     await vi.waitFor(async () => { expect(await lease(first.id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
     const { body: { machine: second } } = await press();
     await signedIn(second.id);
+    if (hoursUsedUp) {
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: randomUUID(), accountId: account.id, kind: 'adjustment', bucket: 'included', credits: -5000,
+        }));
+    }
+    expect(await press()).toMatchObject({ status: 409, body: { code } });
     await power(first.id, 'start');
     await worker.settled();
     expect((await lease(first.id)).status).toBe('hibernated');
-    expect((await row(first.id)).admittedInput).toMatchObject({ refusedStart: { errorCode: 'concurrent_computer_limit_reached' } });
+    expect((await row(first.id)).admittedInput).toMatchObject({ refusedStart: { errorCode: code } });
     expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused', 'running']);
 }, 90_000);
 

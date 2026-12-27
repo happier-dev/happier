@@ -354,18 +354,15 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     env?: NodeJS.ProcessEnv;
 }>) {
     const env = input.env ?? await readHomeEffectiveEnv({ tx });
-    const plans = resolveHomeComputerPlans(env, input.now);
-    if (!input.suppliedByTeam && await personComputerCountReachedInTx(tx, { accountId: input.accountId, env }, plans)) {
-        throw new SandboxCreditError(CONCURRENT_COMPUTER_LIMIT_REACHED);
-    }
     const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (existing && (!input.allowReopenHibernated || existing.status !== 'hibernated' || existing.accountId !== input.accountId)) {
         throw new SandboxCreditError('lease_unavailable');
     }
     const resourceTier = existing ? resolveSandboxResourceTier(existing.resourceTier) : input.resourceTier;
     const teamId = existing ? existing.teamId : input.teamId ?? null;
-    const hold = input.suppliedByTeam ? await planTeamProviderHoldInTx(tx, { ...input, teamId, resourceTier })
-        : await planHoldInTx(tx, { ...input, teamId, resourceTier, env }, plans);
+    const reservation = await planHostedSandboxStartInTx(tx, { ...input, teamId, resourceTier, env });
+    if (reservation.kind !== 'ready') throw reservation.error;
+    const { hold } = reservation;
     return existing
         ? await tx.hostedSandboxLease.update({ where: { id: existing.id }, data: { ...hostedSandboxReservation(input.now, hold), startedAt: null, endedAt: null } })
         : await createHostedSandboxReservationInTx(tx, { accountId: input.accountId, teamId, managedMachineId: input.managedMachineId,

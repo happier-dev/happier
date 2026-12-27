@@ -5,6 +5,7 @@ import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { CLOUD_COMPUTER_OFFER_PATH_V1, DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -811,13 +812,13 @@ it('counts member holds across Team providers and falls back only to the same Te
         .toMatchObject({ provider: homeProvider.body.providers[0].entry.id, teamId, status: 'reserved' });
 });
 
-it('requires more Team provider hours at extension and wake', async () => {
+it('refuses renewal with exhausted Team provider hours and wakes only below the member limit', async () => {
     const home = await openHome();
     const admin = await home.signIn('member');
     const member = await home.signIn('member');
     const { id: teamId } = await db.team.create({ data: { name: 'Team hour boundaries',
         memberships: { create: [{ accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' }] } } });
-    await connectTeamProvider(admin, teamId);
+    const { entry, revision } = await connectTeamProvider(admin, teamId);
     const { managedId, isAt, worker } = await orderComputer({ ...home, owner: member }, home.web.request, teamId);
     try {
         await isAt('running');
@@ -837,9 +838,27 @@ it('requires more Team provider hours at extension and wake', async () => {
         });
         expect(await control('stop')).toMatchObject({ status: 200 });
         await isAt('hibernated');
-        await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: member.id, managedMachineId: managedId, now: new Date() })))
+        const now = new Date();
+        const usage = await inTx(tx => readTeamComputerUsageInTx(tx, teamId, now, { accountId: member.id }));
+        const used = usage.get(member.id)!.teamProvider;
+        expect(used).toBeGreaterThan(0);
+        const setLimit = async (expectedRevision: number, millicredits: number) => {
+            const result = await admin.post('/v1/teams/compute/providers/set', { teamId, expectedRevision: revision, memberLimit: {
+                expectedRevision, standardHoursPerMemberPerMonth: millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
+            } });
+            expect(result).toMatchObject({ status: 200, body: { memberLimit: { revision: expectedRevision + 1 } } });
+        };
+        await setLimit(1, used);
+        await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: member.id, managedMachineId: managedId, now })))
             .rejects.toMatchObject({ code: 'insufficient_credits' });
-        await isAt('hibernated');
+        expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+            .toMatchObject({ provider: entry.id, status: 'hibernated' });
+
+        await setLimit(2, used + 1);
+        expect(await control('start')).toMatchObject({ status: 200 });
+        await isAt('running');
+        expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+            .toMatchObject({ provider: entry.id, teamId, accountId: member.id, reservedCredits: 0 });
     } finally { await worker.stop(); }
 }, 60_000);
 
