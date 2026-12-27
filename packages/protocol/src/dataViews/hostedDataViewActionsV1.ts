@@ -120,6 +120,6 @@ export const HostedDataViewRemoveResultV1Schema = z.union([
 ]);
 
 export const HostedDataViewActionFailureV1Schema = z.union([
-  HostedDataViewRemoveFailureV1Schema,
+  HostedDataViewRemoveFailureV1Schema, HostedDataViewPrepareDeliveryFailureV1Schema,
   HostedDataViewPublishFailureV1Schema, HostedDataViewInvalidateFailureV1Schema, HostedDataViewReadResultFailureV1Schema,
 ]);

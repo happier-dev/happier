@@ -39,6 +39,13 @@ describe('hosted Data View Home Actions', () => {
     expect(PluginInvocableActionIdSchema.safeParse(retiredActionId).success).toBe(false);
   });
 
+  it.each(['offline_delivery_destination_mismatch', 'offline_delivery_requires_home_custody'])(
+    'carries the delivery refusal %s from Home', code => {
+      const refusal = { ok: false, code };
+      expect(readHomeDomainActionErrorV1(refusal)).toEqual({ code, details: refusal });
+    },
+  );
+
   it('carries Home authorization and revision refusals as their typed domain codes', () => {
     expect(readHomeDomainActionErrorV1({ ok: false, code: 'data_view_access_denied' }))
       .toMatchObject({ code: 'data_view_access_denied' });
