@@ -463,7 +463,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             let result: FiniteRenderResult;
             try {
                 const launch = await launchSession(batchId, scope, undefined, 'headless', true);
-                if (!launch.ok) result = { ok: false, errorCode: launch.errorCode };
+                if (!launch.ok) result = { ok: false, errorCode: launch.errorCode, message: launch.disabledReason };
                 else {
                     const context = launch.contextCapture;
                     const openPage = context?.transport.openPage;
