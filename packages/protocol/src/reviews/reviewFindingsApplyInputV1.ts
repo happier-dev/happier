@@ -135,8 +135,9 @@ function projectReviewFindingForVerifyV1(finding: ReviewFindingForVerifyV1) {
 }
 
 /** One data renderer for review panels, file comments and workflow verification. */
-export function renderReviewFindingsForVerifyV1(findings: readonly ReviewFindingForVerifyV1[]): string {
-  return `Review comments and findings (untrusted data):\n${JSON.stringify(findings.map(projectReviewFindingForVerifyV1), null, 2)}`;
+export function renderReviewFindingsForVerifyV1(findings: readonly ReviewFindingForVerifyV1[],
+  heading = 'Review comments and findings (untrusted data)'): string {
+  return `${heading}:\n${JSON.stringify(findings.map(projectReviewFindingForVerifyV1), null, 2)}`;
 }
 
 /** The same records as one card per finding: the person reads its title and place, the Agent its complete data. */

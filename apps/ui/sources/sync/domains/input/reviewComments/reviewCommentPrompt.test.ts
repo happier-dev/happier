@@ -33,8 +33,8 @@ describe('reviewCommentPrompt', () => {
         expect(prompt).toContain('lh1:1234567890abcdef');
         expect(prompt).toContain('Please rename x to count');
         expect(prompt).toContain('const x = 1;');
-        expect(prompt).toContain('reviews.comments.transition');
-        expect(prompt).toContain('reviews.comments.bulkTransition');
+        // The person's own comment is the request: nothing beside it asks for a fix, and it isn't labelled as untrusted.
+        expect(prompt).not.toMatch(/reviews\.comments\.|Fix the valid findings|untrusted/);
     });
 
     it('builds a compact display text summary', () => {

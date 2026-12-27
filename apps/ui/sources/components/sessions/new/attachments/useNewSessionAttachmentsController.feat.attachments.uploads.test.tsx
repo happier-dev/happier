@@ -1590,7 +1590,8 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
 
         const createOptions = handleCreateSession.mock.calls[0]?.[0];
         expect(createOptions.initialTitle).toBe('Review fix');
-        expect(createOptions.inputTextOverride).toContain('Review comments and findings');
+        expect(createOptions.inputTextOverride).toContain('Please verify this project change.');
+        expect(createOptions.inputTextOverride).not.toContain('reviews.comments.');
         expect(createOptions.inputTextOverride).toContain('Focus on correctness');
         expect(createOptions.inputTextOverride).not.toContain('TITLE:');
     });
