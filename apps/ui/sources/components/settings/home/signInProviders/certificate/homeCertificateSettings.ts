@@ -65,7 +65,7 @@ export type HomeCertificateEntries = Readonly<{
 }>;
 
 /** The certificate settings this Home reports, or `null` when it reports none (a Home without certificate sign-in). */
-export function selectHomeCertificateEntries(settings: HomeSettingsProjectionV1): HomeCertificateEntries | null {
+export function selectHomeCertificateEntries(settings: Pick<HomeSettingsProjectionV1, 'entries'>): HomeCertificateEntries | null {
   const byKey = new Map(settings.entries.map((entry) => [entry.key, entry]));
   const identitySource = byKey.get(HOME_CERTIFICATE_SETTING_KEYS.identitySource);
   const trustForwardedHeaders = byKey.get(HOME_CERTIFICATE_SETTING_KEYS.trustForwardedHeaders);

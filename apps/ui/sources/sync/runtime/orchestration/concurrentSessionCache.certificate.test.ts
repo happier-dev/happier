@@ -170,7 +170,7 @@ it.each([
     await vi.waitFor(() => expectConversation(other.serverUrl, null, requests, sockets), { timeout: 5_000 });
     if (desktop) {
         function connectedSocket(address: string) {
-            const dial = sockets.findLast(socket => socket.address === address);
+            const dial = sockets.filter(socket => socket.address === address).at(-1);
             expect(dial?.connected(), address).toBe(true);
             return dial!;
         }

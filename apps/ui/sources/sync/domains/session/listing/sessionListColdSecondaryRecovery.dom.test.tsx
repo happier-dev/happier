@@ -104,7 +104,7 @@ it('shows the returned secondary Session once and clears Retry before the socket
             viewContext: { kind: 'global' }, includeInactive: false, hasHiddenInactiveSessions: false,
         });
         return <>{rows.map(row => <span key={row.sessionId}>{row.sessionId}</span>)}
-            {line.action === 'retry' ? <button onClick={() => void query.retry()}>Retry</button> : null}
+            {'action' in line && line.action === 'retry' ? <button onClick={() => void query.retry()}>Retry</button> : null}
         </>;
     }
 
