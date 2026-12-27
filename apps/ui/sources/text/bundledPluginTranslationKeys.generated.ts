@@ -8365,6 +8365,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.text.assignThisSentryIssueQuestion'
     | 'plugins.sentry.text.changesTheAssigneeInSentryAndMay'
     | 'plugins.sentry.text.changesThisIssueToResolvedInSentry'
+    | 'plugins.sentry.text.changesThisIssueToUnresolvedInSentry'
     | 'plugins.sentry.text.copyTheTokenAndSelectTheRegion'
     | 'plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth'
     | 'plugins.sentry.text.discoverSentryOrganizations'
@@ -8379,8 +8380,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.text.readOneSentryTagDistribution'
     | 'plugins.sentry.text.readRetainedSentryOccurrences'
     | 'plugins.sentry.text.readSentryAuthenticationInstructions'
+    | 'plugins.sentry.text.reopen'
+    | 'plugins.sentry.text.reopenThisSentryIssueQuestion'
     | 'plugins.sentry.text.resolveSentryIssue'
     | 'plugins.sentry.text.resolveThisSentryIssueQuestion'
+    | 'plugins.sentry.text.resolvesOrReopensOneSentryIssue'
     | 'plugins.sentry.text.sentryIssueChanged'
     | 'plugins.sentry.text.sentryOccurrence'
     | 'plugins.sentry.text.setsThisIssueToArchivedForeverIn'
@@ -20127,6 +20131,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.text.assignThisSentryIssueQuestion",
   "plugins.sentry.text.changesTheAssigneeInSentryAndMay",
   "plugins.sentry.text.changesThisIssueToResolvedInSentry",
+  "plugins.sentry.text.changesThisIssueToUnresolvedInSentry",
   "plugins.sentry.text.copyTheTokenAndSelectTheRegion",
   "plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth",
   "plugins.sentry.text.discoverSentryOrganizations",
@@ -20141,8 +20146,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.text.readOneSentryTagDistribution",
   "plugins.sentry.text.readRetainedSentryOccurrences",
   "plugins.sentry.text.readSentryAuthenticationInstructions",
+  "plugins.sentry.text.reopen",
+  "plugins.sentry.text.reopenThisSentryIssueQuestion",
   "plugins.sentry.text.resolveSentryIssue",
   "plugins.sentry.text.resolveThisSentryIssueQuestion",
+  "plugins.sentry.text.resolvesOrReopensOneSentryIssue",
   "plugins.sentry.text.sentryIssueChanged",
   "plugins.sentry.text.sentryOccurrence",
   "plugins.sentry.text.setsThisIssueToArchivedForeverIn",

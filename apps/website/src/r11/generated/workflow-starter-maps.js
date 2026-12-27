@@ -1926,6 +1926,12 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Watch CI"
   },
   {
+   "nodeId": "watch-ci-without-deadline",
+   "kind": "action",
+   "parentNodeId": "work#then",
+   "label": "Watch CI"
+  },
+  {
    "nodeId": "#alwaysAtEnd",
    "kind": "alwaysAtEnd",
    "parentNodeId": null,
@@ -1956,7 +1962,19 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Yes"
   },
   {
+   "nodeId": "read-task-origin",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Read the Task"
+  },
+  {
    "nodeId": "finish-task",
+   "kind": "action",
+   "parentNodeId": "check-pr#then",
+   "label": "Leave the Task for review"
+  },
+  {
+   "nodeId": "finish-task-without-issue",
    "kind": "action",
    "parentNodeId": "check-pr#then",
    "label": "Leave the Task for review"
