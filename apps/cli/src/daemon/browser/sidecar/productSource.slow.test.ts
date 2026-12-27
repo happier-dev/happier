@@ -1,10 +1,15 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, type BrowserAutomationActionRequestV1 } from '@happier-dev/protocol';
+import { isRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import type { SessionsService, SessionImageReadReferenceV1 } from '@happier-dev/plugin-sdk/sessions';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { activate, manifest as designManifest, DESIGN_ACTION_IDS } from '@happier-dev/plugins-design';
 
 // Environment and Home response are the substituted boundaries. Chromium, CDP,
 // feature decisions, routing, and purge stay real.
@@ -34,6 +39,7 @@ import { createBrowserContextRoutes } from '../context/routes';
 import { createSidecarCdpBrowserContextSource } from '../context/cdp/productSource';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { createMachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
+import { decodeSessionMediaImagePixels } from '@/session/media/imageInspection';
 
 describe('managed browser live Session execution', () => {
     it('installs the real pinned browser archive and resolves its executable', async () => {
@@ -49,14 +55,17 @@ describe('managed browser live Session execution', () => {
         }
     });
 
-    it('drives a headless browser through Actions, isolates cookies, and purges after process settlement', async () => {
+    it.each([
+        { name: 'drives a headless browser through Actions, isolates cookies, and purges after process settlement', extractDesign: false },
+        { name: 'extracts Website Design tokens from a managed browser screenshot', extractDesign: true },
+    ])('$name', async ({ extractDesign }) => {
         const profileRoot = await mkdtemp(join(tmpdir(), 'happier-browser-live-'));
         // Exact-target QA may reuse a canonically installed managed source/profile attachment.
         // Profile/media fixtures are still isolated and purged through their real owners.
         environment.directory = process.env.HAPPIER_HOME_DIR ?? profileRoot;
         const server = createServer((_request, response) => {
             response.setHeader('Content-Type', 'text/html');
-            response.end('<!doctype html><title>Live browser</title><input id="name"><button id="submit" onclick="document.querySelector(\'#result\').textContent=document.querySelector(\'#name\').value">Submit</button><p id="result"></p>');
+            response.end('<!doctype html><title>Live browser</title><style>body{font-family:serif;padding:24px}</style><input id="name"><button id="submit" onclick="document.querySelector(\'#result\').textContent=document.querySelector(\'#name\').value">Submit</button><p id="result"></p>');
         });
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
         const address = server.address();
@@ -130,6 +139,30 @@ describe('managed browser live Session execution', () => {
                 }) }),
                 featureGate,
             });
+            if (extractDesign) {
+                const browserSessionId = 'live_session_design';
+                const actions = {
+                    execute(id: string, value: unknown, options?: { signal: AbortSignal }) {
+                        if (!isRuntimeActionIdV1(id)) throw new Error('Expected a Browser Action.');
+                        return execute({ actionId: id, context: { defaultSessionId: browserSessionId, signal: options?.signal }, input: value });
+                    },
+                } as ActionsService;
+                const sessions = { current: { media: { async readImagePixels(reference: SessionImageReadReferenceV1) {
+                    if (!('file' in reference) || !reference.file) throw new Error('Expected a persisted screenshot.');
+                    return decodeSessionMediaImagePixels(await readFile(join(profileRoot, reference.file.path)));
+                } } } } as SessionsService;
+                const design = await createPluginTestkit({ manifest: designManifest, module: { activate }, services: { actions, sessions } });
+                try {
+                    await expect(design.invokeAction(DESIGN_ACTION_IDS.extract, { kind: 'website', url, viewId: 'design' },
+                        { sessionId: browserSessionId })).resolves.toMatchObject({ evidence: { aspects: {
+                        typography: { modes: [{ tokens: { '--sc-font-family': 'serif' } }] },
+                        spacing: { modes: [{ tokens: { '--sc-spacing-page': '24px' } }] },
+                    } } });
+                } finally {
+                    await design.dispose();
+                }
+                return;
+            }
             for (const browserSessionId of ['live_session_a', 'live_session_b']) {
                 const openArgs = { actionId: 'browser.view.open', context: {}, input: {
                     kind: 'openView', commandId: `open_${browserSessionId}`, browserSessionId, viewId: 'view',
@@ -210,7 +243,8 @@ describe('managed browser live Session execution', () => {
                             context: { defaultSessionId: view.browserSessionId, signal: operation.signal },
                             input: { ...captureView, contextId: captureView.viewId, includeDesignStyles: true,
                                 navigationGeneration: capture.getNavigationState?.(captureView)?.navigationGeneration ?? 0 },
-                        })).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available' });
+                        })).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available',
+                            designStyles: { 'font-family': 'serif', 'spacing-page': '24px' } });
                     }
                     operation.abort();
                     await Promise.all([retired.promise, destroyed.promise]);
