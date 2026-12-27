@@ -54,7 +54,7 @@ import {
 import { reconcilePendingActivationAuthorizationForRemovedRequestInTx } from "@/app/session/pending/pendingActivationAuthorization";
 import { readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { RetainedPendingContextV1Schema, type RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
+import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { isRetainedPendingContextForPublisherInTx, readPendingFollowWakeCoalescingSource } from './retainedPendingContext';
 
 /**
@@ -615,12 +615,10 @@ async function materializePendingTargetInTx(
     if (!sessionRow) return { ok: false, error: "session-not-found" };
     if (sessionRow.accountId !== actorUserId) return { ok: false, error: "forbidden", refusalCause: "session_owner_mismatch" };
     const committedFence = sessionRow.lastActiveAt;
-    const retainedContext = params.retainedContext === undefined ? undefined
-        : RetainedPendingContextV1Schema.safeParse(params.retainedContext);
-    if (retainedContext && (!retainedContext.success || params.targetExecutionRunId !== null)) {
+    if (params.retainedContext && params.targetExecutionRunId !== null) {
         return { ok: false, error: 'invalid-params' };
     }
-    const retainedContextLocalIds = retainedContext?.success ? retainedContext.data.localIds : [];
+    const retainedContextLocalIds = params.retainedContext?.localIds ?? [];
     let retainedFollowWakeSource: string | undefined;
     if (retainedContextLocalIds.length) {
         const retainedRows = await tx.sessionPendingMessage.findMany({

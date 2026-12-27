@@ -2405,13 +2405,14 @@ export function sessionUpdateHandler(
                     const raw = data && typeof data === "object" ? data as Record<string, unknown> : {};
                     // Proof-bearing V5 uses the shared closed parent and child;
                     // incumbent no-proof revisions retain their existing ingress.
-                    const retainedContext = raw.retainedContext === undefined ? undefined
+                    const retainedRequest = raw.retainedContext === undefined ? undefined
                         : RetainedContextPendingMaterializeRequestV5Schema.safeParse(raw);
-                    if (retainedContext && (!retainedContext.success || executionRunTarget)) {
+                    if (retainedRequest && (!retainedRequest.success || executionRunTarget)) {
                         respond({ ok: false, error: 'invalid-params' });
                         return;
                     }
-                    const sid = targetRequest?.success ? targetRequest.data.sessionId : typeof raw.sid === 'string' ? raw.sid : null;
+                    const retained = retainedRequest?.success ? retainedRequest.data : undefined;
+                    const sid = retained?.sid ?? (targetRequest?.success ? targetRequest.data.sessionId : typeof raw.sid === 'string' ? raw.sid : null);
                     if (!sid) {
                         respond({ ok: false, error: 'invalid-params' });
                         return;
@@ -2422,7 +2423,7 @@ export function sessionUpdateHandler(
                         return;
                     }
 
-                    const deliveryState = executionRunTarget ? "provider" : resolvePendingMaterializeDeliveryStateOptIn(data);
+                    const deliveryState = retained?.deliveryState ?? (executionRunTarget ? "provider" : resolvePendingMaterializeDeliveryStateOptIn(data));
                     if (Object.prototype.hasOwnProperty.call(raw, "deliveryState") && !deliveryState) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
@@ -2431,20 +2432,20 @@ export function sessionUpdateHandler(
                         refuseClaim('provider_delivery_required');
                         return;
                     }
-                    const deliveryTiming = resolvePendingMaterializeDeliveryTiming(data);
+                    const deliveryTiming = retained?.deliveryTiming ?? resolvePendingMaterializeDeliveryTiming(data);
                     if (!deliveryTiming) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
-                    const foregroundState = resolvePendingMaterializeForegroundState(data);
+                    const foregroundState = retained?.foregroundState ?? resolvePendingMaterializeForegroundState(data);
                     if (!foregroundState) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
-                    const expectedRuntimeActivityRevision = readExpectedRuntimeActivityRevision(data);
+                    const expectedRuntimeActivityRevision = retained ? retained.expectedRuntimeActivityRevision : readExpectedRuntimeActivityRevision(data);
                     // The claiming host's held main-route custody: their statuses ride on this reply
                     // instead of a separate Pending list read before the claim.
-                    const claimCustody = PendingClaimCustodySchema.safeParse(executionRunTarget || retainedContext ? {} : raw);
+                    const claimCustody = PendingClaimCustodySchema.safeParse(executionRunTarget || retained ? {} : raw);
                     if (!claimCustody.success) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
@@ -2459,8 +2460,8 @@ export function sessionUpdateHandler(
                             deliveryTiming,
                             foregroundState,
                             ...claimCustody.data,
-                            ...(retainedContext?.success ? { retainedContext: retainedContext.data.retainedContext } : {}),
-                            ...(expectedRuntimeActivityRevision !== null ? { expectedRuntimeActivityRevision } : {}),
+                            ...(retained ? { retainedContext: retained.retainedContext } : {}),
+                            ...(expectedRuntimeActivityRevision != null ? { expectedRuntimeActivityRevision } : {}),
                             publisherAuthority,
                             targetExecutionRunId: targetRequest?.success ? targetRequest.data.recipient.runId : null,
                             expectedSidechainId: targetRequest?.success ? targetRequest.data.sidechainId : null,
