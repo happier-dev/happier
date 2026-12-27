@@ -15,6 +15,7 @@ import { readDeploymentConfigurationDefaultsAdmission } from '@/app/deployments/
 import { readArtifactForCallerInTx, resolveArtifactAudienceInTx } from '@/app/artifacts/artifactAccessService';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prismaErrors';
@@ -42,11 +43,13 @@ function malformedReference(row: DefaultsRow | null, content: ContentReference |
 
 /** The existing Artifact owner alone decides mode, key custody and recipient readiness. */
 async function admitContentInTx(tx: Tx, actorAccountId: string, projectSourceId: string, content: ContentReference,
-    audience: readonly string[] | null, access: 'read' | 'write',
+    audience: readonly string[] | null, access: 'read' | 'write', authentication?: Authentication,
 ) {
+    const artifactInput = { actorAccountId, artifactId: content.contentArtifactId,
+        authentication: sessionAccessAuthenticationFromTeamOperation(authentication) };
     const read = access === 'write'
-        ? await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: content.contentArtifactId })
-        : await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: content.contentArtifactId, projection: 'headers' });
+        ? await readArtifactForCallerInTx(tx, artifactInput)
+        : await readArtifactForCallerInTx(tx, { ...artifactInput, projection: 'headers' });
     if (!read.ok || read.artifact.publicAudience !== 'none' || read.artifact.kindHint !== PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1
         || (access === 'write' && !hasResourceAccessLevelV1(read.artifact.access, 'edit'))) return failure('project_defaults_content_unavailable');
     if (read.artifact.headerVersion !== content.contentHeaderVersion || read.artifact.bodyVersion !== content.contentBodyVersion) {
@@ -108,19 +111,19 @@ export async function readProjectDeploymentDefaultsInTx(tx: Tx, actorAccountId: 
         if (!source.ok) return failure('project_defaults_unavailable');
         sourceRevision = source.source.revision;
     }
-    const loaded = await readProjectDeploymentDefaultsContentInTx(tx, actorAccountId, input.projectSourceId);
+    const loaded = await readProjectDeploymentDefaultsContentInTx(tx, actorAccountId, input.projectSourceId, undefined, authentication);
     return loaded.ok ? { ...loaded, projectSourceId: input.projectSourceId, sourceRevision } : loaded;
 }
 
 /** Exact content admission after the caller has admitted the Source in this transaction. */
 export async function readProjectDeploymentDefaultsContentInTx(tx: Tx, actorAccountId: string, projectSourceId: string,
-    prospectiveOwner?: ProjectSourceOwnerV1,
+    prospectiveOwner?: ProjectSourceOwnerV1, authentication?: Authentication,
 ) {
     const row = await tx.projectDeploymentDefaults.findUnique({ where: { projectSourceId } });
     const content = reference(row);
     if (malformedReference(row, content)) return failure('project_defaults_content_unavailable');
     if (content) {
-        const admitted = await admitContentInTx(tx, actorAccountId, projectSourceId, content, null, 'read');
+        const admitted = await admitContentInTx(tx, actorAccountId, projectSourceId, content, null, 'read', authentication);
         if (!admitted.ok) return admitted;
         // A member's direct grant cannot replace the future Team's durable write grant.
         if (prospectiveOwner?.kind === 'team' && !await tx.artifactGrant.findFirst({ where: { principalKind: 'team',
@@ -186,7 +189,7 @@ export async function setProjectDeploymentDefaultsInTx(tx: Tx, actorAccountId: s
     }
     const audience = await resolveProjectSourceAudienceInTx(tx, [source.source]);
     if (input.content) {
-        const admitted = await admitContentInTx(tx, actorAccountId, input.projectSourceId, input.content, audience, 'write');
+        const admitted = await admitContentInTx(tx, actorAccountId, input.projectSourceId, input.content, audience, 'write', authentication);
         if (!admitted.ok) return admitted;
     }
     if (isDeepStrictEqual(previous, input.content)) {
