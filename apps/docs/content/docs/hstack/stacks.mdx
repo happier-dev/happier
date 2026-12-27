@@ -830,7 +830,7 @@ hstack stack daemon <stack> start --identity=account-a
 hstack stack daemon <stack> stop  --identity=account-a
 ```
 
-In 0.3 development, add `--retire` to end the named identity's hosted Sessions before shutdown. The command returns once the daemon has exited.
+In 0.3 development, add `--retire` to end the named identity's hosted Sessions before shutdown. Successful retirement returns after the daemon exits. If Session cleanup fails, the command reports the affected Sessions and stops any daemon it started for retirement. If that stop fails, the command displays the ordinary stop command to run.
 
 In 0.3 development, add `--runtime=source` to daemon start to prepare current daemon/plugin source on its observed host. It activates that source through the same Session-preserving replacement path as source restart, including when an older daemon is already running.
 

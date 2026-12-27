@@ -10,7 +10,7 @@ import { withStackDaemonLifecycleLock } from '../utils/stack/daemon_lifecycle_lo
 import { recordStackRuntimeDaemonDesiredState } from '../utils/stack/runtime_daemon_state.mjs';
 
 export async function retireDaemonIdentity({ cliHomeDir, internalServerUrl, stackName, env, identity, runtimePath,
-  startIdentity }) {
+  startIdentity, stopIdentity }) {
   const scope = { cliHomeDir, internalServerUrl, stackName };
   const failure = (error, details) => ({ ok: false, retired: false, error, ...details });
   const drain = () => withStackDaemonLifecycleLock(scope, async () => {
@@ -56,6 +56,14 @@ export async function retireDaemonIdentity({ cliHomeDir, internalServerUrl, stac
     const started = await startIdentity();
     if (started.ok === false) return { ...started, retired: false };
     outcome = await drain();
+    if (!outcome.ok && started.started === true) {
+      try {
+        await stopIdentity();
+      } catch {
+        // Preserve the drain refusal and expose the existing recovery command.
+        return { ...outcome, stopCmd: `hstack stack daemon ${stackName || 'main'} stop --identity=${identity}` };
+      }
+    }
   }
   return outcome;
 }

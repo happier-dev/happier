@@ -208,10 +208,33 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
         sourceRuntimeUnavailable,
       } = context;
 
+      const stopIdentity = async () => {
+        const { stopLocalDaemon } = await import('../daemon.mjs');
+        // Publish desire before retirement. Join the existing launch lock so a
+        // start already in flight cannot outlive a completed explicit stop.
+        await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
+        await withStackDaemonLifecycleLock({ cliHomeDir, internalServerUrl, stackName }, () => stopLocalDaemon({
+          cliBin,
+          cliEntrypoint,
+          cliNodeEntrypoint,
+          cliCommand,
+          cliCommandArgs,
+          internalServerUrl,
+          publicServerUrl,
+          cliHomeDir,
+          runtimeStatePath: runtimePath,
+          env: envForIdentity,
+          stackName,
+          cliIdentity: identity,
+          runtimeArgv: argv,
+        }));
+      };
+
       if (retire) {
         const { retireDaemonIdentity } = await import('./retire_daemon_identity.mjs');
         const outcome = await retireDaemonIdentity({
           cliHomeDir, internalServerUrl, stackName, env: envForIdentity, identity, runtimePath,
+          stopIdentity,
           startIdentity: async () => {
             try {
               const startContext = await resolveContext(['start', ...argv.filter(arg => arg !== 'stop' && arg !== '--retire')]);
@@ -219,7 +242,7 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
                 forRetirement: true });
               return started?.ok === false
                 ? { ok: false, error: 'daemon_start_failed', reason: redactFailureDiagnostic(started.reason, env) }
-                : { ok: true };
+                : { ok: true, started: started?.started === true };
             } catch (error) {
               return { ok: false, error: 'daemon_start_failed',
                 reason: error?.code ?? redactFailureDiagnostic(error?.message, env) };
@@ -295,26 +318,9 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
           ...(startResult?.started === false ? { started: false, reason: startResult.reason } : {}) };
       }
 
-      const { checkDaemonState, daemonStatusSummary, stopLocalDaemon } = await import('../daemon.mjs');
+      const { checkDaemonState, daemonStatusSummary } = await import('../daemon.mjs');
       if (action === 'stop') {
-        // Publish desire before retirement. Join the existing launch lock so a
-        // start already in flight cannot outlive a completed explicit stop.
-        await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
-        await withStackDaemonLifecycleLock({ cliHomeDir, internalServerUrl, stackName }, () => stopLocalDaemon({
-          cliBin,
-          cliEntrypoint,
-          cliNodeEntrypoint,
-          cliCommand,
-          cliCommandArgs,
-          internalServerUrl,
-          publicServerUrl,
-          cliHomeDir,
-          runtimeStatePath: runtimePath,
-          env: envForIdentity,
-          stackName,
-          cliIdentity: identity,
-          runtimeArgv: argv,
-        }));
+        await stopIdentity();
         const status = await daemonStatusSummary({
           sourceRuntimeUnavailable,
           cliBin,
@@ -381,7 +387,11 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
     `  ${sessionId}: ${result.status}${result.reason ? ` (${result.reason})` : ''}`);
   if (res?.retired === false) {
     const detail = res.reason ? `: ${res.reason}` : res.httpStatus ? ` (HTTP ${res.httpStatus})` : '';
-    console.error([`[stack] Retirement incomplete (${res.error})${detail}`, ...sessionLines].join('\n'));
+    console.error([
+      `[stack] Retirement incomplete (${res.error})${detail}`,
+      ...sessionLines,
+      ...(res.stopCmd ? [`The daemon may still be running. Run: ${res.stopCmd}`] : []),
+    ].join('\n'));
     return;
   }
 

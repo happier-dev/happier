@@ -210,6 +210,50 @@ test('session cleanup can await the daemon lifecycle without a shorter HTTP cuto
   });
 });
 
+test('failed Session drain stops only the daemon launched for identity retirement', async (t) => {
+  const { retireDaemonIdentity } = await import('../../stack/retire_daemon_identity.mjs');
+  const incomplete = {
+    status: 'session_cleanup_incomplete',
+    sessionResults: [{ sessionId: 'session-a', result: { status: 'incomplete', reason: 'runner_signal_incomplete' } }],
+  };
+  await withServer((req, res) => {
+    if (req.url === '/ping') return res.end(JSON.stringify({ ok: true }));
+    if (req.url === '/stop') return res.end(JSON.stringify(incomplete));
+    res.writeHead(404).end();
+  }, async ({ port }) => {
+    for (const caseName of ['started', 'already-running', 'stop-failed']) {
+      const fixture = await createTempFixture(t, { prefix: 'hstack-drain-failed-' });
+      const cliHomeDir = fixture.root;
+      const internalServerUrl = 'http://127.0.0.1:3009';
+      const env = {};
+      const state = { pid: process.pid, httpPort: port };
+      const publish = () => writeDaemonState({ cliHomeDir, serverUrl: internalServerUrl, env, state });
+      const { statePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir, serverUrl: internalServerUrl, env });
+      const result = await retireDaemonIdentity({
+        cliHomeDir, internalServerUrl, env,
+        identity: 'test-identity',
+        runtimePath: join(cliHomeDir, 'stack.runtime.json'),
+        startIdentity: async () => {
+          await publish();
+          return { ok: true, started: caseName !== 'already-running' };
+        },
+        stopIdentity: async () => {
+          if (caseName === 'stop-failed') throw new Error('Could not stop daemon');
+          await rm(statePath);
+        },
+      });
+      assert.equal(result.retired, false);
+      assert.equal(result.error, incomplete.status);
+      assert.deepEqual(result.sessionResults, incomplete.sessionResults);
+      const control = await pingDaemon({ cliHomeDir, internalServerUrl, env });
+      assert.equal(control.ok, caseName !== 'started');
+      if (caseName === 'stop-failed') {
+        assert.equal(result.stopCmd, 'hstack stack daemon main stop --identity=test-identity');
+      }
+    }
+  });
+});
+
 test('pingDaemon posts /ping with the daemon control token from state', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'hstack-daemon-control-client-'));
   t.after(async () => {
