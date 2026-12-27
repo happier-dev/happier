@@ -5,6 +5,7 @@ import type { BrowserAutomationActionKindV1 } from '@happier-dev/protocol/browse
 
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { createApprovalRequestArtifact } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -92,6 +93,12 @@ describe('reviewed submit on a managed page', () => {
     const run = caller === 'run' ? { runId: 'order-run', occurrenceId: 'order-occurrence', sidechainId: 'order-sidechain' } : undefined;
     const witness = { turnId: 'order-turn', inputId: 'order-input', sourceInputId: 'order-input', userMessageSeq: 1, userMessageSeqs: [1],
       agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
+    // Every Session message names itself as the cause of the turn it starts.
+    const causedBy = (messageId: string, accountId = 'requester') => materializeActionRequestAttributionV1({
+      requestRef: messageId, requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId },
+      origin: { kind: 'session', session: { serverId: 'home', sessionId }, messageId },
+    });
+    let cause = causedBy('message-1');
 
     const open = async () => {
       const service = createBrowserAutomationDaemonService({ adapter: page.adapter });
@@ -126,7 +133,7 @@ describe('reviewed submit on a managed page', () => {
         executor.execute(operation.actionId, operation.input, {
           surface: operation.surface, authority: 'account_automation', serverId: 'home', runtimeAccountId: 'requester',
           defaultSessionId: sessionId, defaultSessionMachineId: 'machine', actionCaller: witness.agentStartCaller,
-          actionRequestId: operation.requestId, signal,
+          actionRequestId: operation.requestId, signal, actionRequestAttributionV1: cause,
           sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: operation.witness.turnId,
             ...readTurnSourceInput(operation.witness), via: 'action' },
           ...(operation.executionRun ? { runtimeRunId: operation.executionRun.runId,
@@ -207,6 +214,7 @@ describe('reviewed submit on a managed page', () => {
         witness.turnId = 'retry-after-restart';
         witness.inputId = 'retry-after-restart-input';
         witness.sourceInputId = witness.inputId;
+        cause = causedBy('message-after-restart');
         connection = await open();
         expect(await ask()).toEqual(outcome);
         document.body.prepend(form);
@@ -217,6 +225,13 @@ describe('reviewed submit on a managed page', () => {
       expect(rejected).toMatchObject(pending);
       const rejectedCard = readCard(rejected);
       expect(rejectedCard).not.toBe(openCards[0]);
+      witness.turnId = 'next-message-turn';
+      witness.inputId = witness.sourceInputId = 'next-message-input';
+      cause = causedBy('next-message');
+      expect(readCard(await ask(next))).toBe(rejectedCard);
+      cause = causedBy('someone-elses-message', 'another-person');
+      expect(await ask(next)).toMatchObject({ isError: true, value: { errorCode: 'approval_requester_unavailable' } });
+      cause = causedBy('last-message');
       await expect(connection.decide(rejectedCard, 'reject')).resolves.toMatchObject({ ok: true });
       expect(await ask(next)).toMatchObject({ isError: true, value: { errorCode: 'approval_rejected' } });
 

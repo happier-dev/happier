@@ -196,7 +196,10 @@ function creationOriginSubject(request: ApprovalRequestV2, repeatedBrowserReques
   const origin = originSubject(request.executionOriginV1);
   if (repeatedBrowserRequest && origin.sessionInputSource && !origin.sessionInputSource.discussionAddressing) {
     const { sourceTurnId: _turn, sourceInputId: _input, ...sessionInputSource } = origin.sessionInputSource;
-    return { ...origin, sessionInputSource };
+    if (!origin.actionRequestAttributionV1) return { ...origin, sessionInputSource };
+    // A later message may repeat the order; the person who asked must stay the same.
+    const { requestRef: _message, origin: _messageRef, ...actionRequestAttributionV1 } = origin.actionRequestAttributionV1;
+    return { ...origin, sessionInputSource, actionRequestAttributionV1 };
   }
   const publication = readPluginPublicationApprovalSubject(request);
   if (!publication || origin.caller.kind !== 'plugin') return origin;
