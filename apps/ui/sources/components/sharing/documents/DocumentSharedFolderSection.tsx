@@ -229,7 +229,10 @@ export function useDocumentSharedFolderSections(
     }
     if (folders === null) return NO_SECTIONS;
     const destinations = folders.items.filter((folder) => folder.id !== currentFolder?.id);
-    const issue = errorMessage ?? (folders.failure ? presentSharedFolderFailure(folders.failure.code).message : null);
+    const listFailure = folders.failure?.code;
+    const issue = errorMessage ?? (listFailure === 'failed'
+      ? t('files.repositoryFolderLoadFailed')
+      : listFailure ? presentSharedFolderFailure(listFailure).message : null);
     const options: SelectionListOption[] = [
       ...(currentFolder ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, rightAccessoryOutsidePressable: true,

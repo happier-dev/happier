@@ -78,23 +78,25 @@ afterEach(async () => {
 });
 
 describe('DocumentSharedFolderSection', () => {
-  it('distinguishes an empty folder list from a Home that refused to list folders', async () => {
+  it('distinguishes empty, refused, and failed folder lists', async () => {
     served = await serveActionHomes({
       homes: [
         { key: 'empty', serverUrl: 'https://empty-folders.test', accountId, currentAccount: true },
         { key: 'refused', serverUrl: 'https://refused-folders.test', accountId: 'other-owner', currentAccount: true },
+        { key: 'failed', serverUrl: 'https://failed-folders.test', accountId: 'failed-owner', currentAccount: true },
       ],
       route: request => {
         if (request.method !== 'GET') return undefined;
         if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder: null });
         if (request.path === '/v1/artifact-folders') {
+          if (request.accountId === 'failed-owner') return Response.json({}, { status: 500 });
           return request.accountId === accountId ? Response.json({ folders: [] })
             : Response.json({ error: 'artifact_folder_access_forbidden' }, { status: 403 });
         }
         return undefined;
       },
     });
-    const mount = (key: 'empty' | 'refused', owner: string) => <DocumentSharedFolderSection
+    const mount = (key: 'empty' | 'refused' | 'failed', owner: string) => <DocumentSharedFolderSection
       key={key} scope={{ serverId: served!.homes[key]!.id, accountId: owner }} artifactId="art-1" editable />;
     const screen = await renderScreen(mount('empty', accountId));
     try {
@@ -105,6 +107,10 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
       expect(screen.getTextContent()).toContain(t('shareSheet.folders.errors.forbidden'));
       expect(screen.findByTestId('document-shared-folder.create')).not.toBeNull();
+
+      await screen.update(mount('failed', 'failed-owner'));
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('files.repositoryFolderLoadFailed'));
     } finally { await screen.unmount(); }
   });
 
