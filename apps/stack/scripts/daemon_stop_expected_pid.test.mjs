@@ -50,7 +50,7 @@ for (const publication of ['env-discovery', 'state', 'all']) {
           processes: { daemonPid, daemonPids: [daemonPid] } });
       }
       const logs = [];
-      t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+      t.mock.method(console, 'error', (...args) => logs.push(args.join(' ')));
       await stopLocalDaemon({ cliBin: join(tmp, 'missing', 'happier.mjs'), cliHomeDir,
         internalServerUrl, stackName, cliIdentity, runtimeStatePath,
         env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
@@ -519,7 +519,7 @@ for (const scenario of ['same-stack-no-fingerprint', 'other-stack-no-fingerprint
         processStartedAtMs: 1, createdAtMs: 1, processInstanceFingerprint: oldBirth,
       }) : String(foreign));
       const logs = [];
-      t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+      t.mock.method(console, 'error', (...args) => logs.push(args.join(' ')));
       await stopLocalDaemon({ cliBin: join(tmp, 'missing.mjs'), cliHomeDir, internalServerUrl,
         stackName, cliIdentity: 'identity-a', env: { ...process.env, HAPPIER_STACK_REPO_DIR: '',
           HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath } });
@@ -570,7 +570,7 @@ test('identity stop discovers a live inherited child before CLI stop changes its
       writeFileSync(${JSON.stringify(release)}, 'go');
       while (!existsSync(${JSON.stringify(changed)})) await setTimeout(10);`);
     const logs = [];
-    t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+    t.mock.method(console, 'error', (...args) => logs.push(args.join(' ')));
     await stopLocalDaemon({ cliBin: cliEntrypoint, cliEntrypoint, cliHomeDir, internalServerUrl,
       stackName, cliIdentity: 'identity-a', env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
     assert.equal(readProcessInstanceFingerprintSync(childPid), births.get(childPid), 'exec child survives with changed identity');

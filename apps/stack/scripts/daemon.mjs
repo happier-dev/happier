@@ -1728,7 +1728,7 @@ async function killDaemonPidSafely({
     processInstanceFingerprint,
   });
   if (terminated.owned === false) {
-    console.log(`[local] skipped pid ${pid} (sources=${sources.join(',')}; identity=${cliIdentity}; home=${cliHomeDir}; reason=${terminated.reason})`);
+    console.error(`[local] skipped pid ${pid} (sources=${sources.join(',')}; identity=${cliIdentity}; home=${cliHomeDir}; reason=${terminated.reason})`);
     return false;
   }
   if (!terminated.killed) {
@@ -1737,7 +1737,7 @@ async function killDaemonPidSafely({
     ), { code: 'daemon_stop_incomplete', reason: terminated.reason ?? 'process_identity_unverified' });
   }
   if (terminated.reason === 'already_exited') return false;
-  console.log(`[local] killed stuck daemon pid ${pid} (sources=${sources.join(',')}; identity=${cliIdentity}; home=${cliHomeDir})`);
+  console.error(`[local] killed stuck daemon pid ${pid} (sources=${sources.join(',')}; identity=${cliIdentity}; home=${cliHomeDir})`);
   return true;
 }
 
