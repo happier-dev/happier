@@ -84,6 +84,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         return text.flushDraft().catch(instance.client.presentDeviceStorageError);
     }
     let originalRead: ConsoleReadRequest | undefined;
+    let originalTarget: DatabaseDescriptorV1['target'] | undefined;
     let requestedOffset = 0;
     let draft: { sql: string; engine: string; layout: ReturnType<typeof readConsoleStatementLayout> } | undefined;
     function selectedStatements(mode: ConsoleExecution['mode']) {
@@ -115,11 +116,9 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 sentAsWrite = !explainMode && !page && mode === 'write';
                 if (page) {
                     const next = nextStatementPage(heldExecution.result);
-                    if (!next || !originalRead) return null;
+                    if (!next || !originalRead || !originalTarget) return null;
                     const { subscriptionId: previousId, ...read } = originalRead;
-                    const subscriptionId = previousId === undefined ? undefined : await readDemand(
-                        'target' in read ? read.target : instance.target(targetKey).target, signal,
-                    );
+                    const subscriptionId = previousId === undefined ? undefined : await readDemand(originalTarget, signal);
                     if (closed || signal.aborted || execution.get('run') !== heldExecution) return null;
                     const demand = subscriptionId === undefined ? {} : { subscriptionId };
                     execution.set('run', { mode, running: true, result: heldExecution.result,
@@ -188,6 +187,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                         return { input: projectNativeJsonValueForTransport({ ...read, pricing: { kind: 'estimate' } }) };
                     }
                     originalRead = read;
+                    originalTarget = target;
                     execution.set('run', { mode, running: true });
                     return { input: projectNativeJsonValueForTransport(read) };
                 }
