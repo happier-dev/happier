@@ -156,12 +156,14 @@ export function resolveActionFailureMessage(
     && details.recovery.kind === 'connect_client' && typeof details.recovery.instruction === 'string') {
     return details.recovery.instruction;
   }
-  if (errorCode === 'usage_limit') {
-    const cause = readSessionRuntimeFailureCause({ details });
+  if (errorCode === 'usage_limit' || errorCode === 'spawn_failed') {
+    const cause = readSessionRuntimeFailureCause(errorCode === 'usage_limit' ? { details }
+      : isRecord(details) ? details.launchError : undefined);
     if (cause?.code === 'usage_limit' && cause.phase === 'client_start') {
       const reset = new Date(cause.resetAtMs ?? NaN);
-      const time = Number.isFinite(reset.getTime()) ? reset.toISOString().slice(0, 16).replace('T', ' ') : null;
-      return time ? `The selected pool has reached its usage limits. Try again after ${time} UTC.`
+      const time = Number.isFinite(reset.getTime())
+        ? reset.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : null;
+      return time ? `The selected pool has reached its usage limits. Try again after ${time}.`
         : 'The selected pool has reached its usage limits.';
     }
   }

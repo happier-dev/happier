@@ -1,6 +1,7 @@
 import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { describe, expect, it } from 'vitest';
 
+import { formatCliActionFailureText, normalizeActionExecuteResult } from './normalizeActionExecuteResult';
 import { projectCliActionFailure, resolveActionFailureMessage } from './projectCliActionFailure';
 
 it('names the reset time when a stopped Session cannot start because its pool is spent', () => {
@@ -8,8 +9,42 @@ it('names the reset time when a stopped Session cannot start because its pool is
   expect(projectCliActionFailure({ errorCode: 'usage_limit', details: { failureCause } })).toMatchObject({
     code: 'usage_limit',
     details: { failureCause },
-    message: 'The selected pool has reached its usage limits. Try again after 2026-11-07 13:00 UTC.',
+    message: `The selected pool has reached its usage limits. Try again after ${new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium', timeStyle: 'short',
+    }).format(failureCause.resetAtMs)}.`,
   });
+});
+
+it.each([
+  { name: 'a known retry time', resetAtMs: 1_798_366_356_000 },
+  { name: 'no known retry time', resetAtMs: undefined },
+])('reports a spent pool at Session start with $name', ({ resetAtMs }) => {
+  const poolMessage = 'The selected pool has reached its usage limits.';
+  const failure = normalizeActionExecuteResult({
+    ok: false,
+    errorCode: 'spawn_failed',
+    error: poolMessage,
+    failureCause: { phase: 'session.launch.client_start', errorClass: 'Error', errorCode: 'usage_limit', httpStatus: null },
+    details: {
+      launchError: {
+        kind: 'launch_error',
+        code: 'usage_limit',
+        message: poolMessage,
+        failureCause: {
+          code: 'usage_limit',
+          phase: 'client_start',
+          failureReason: 'usage_limit',
+          ...(resetAtMs === undefined ? {} : { resetAtMs }),
+        },
+      },
+    },
+  });
+  if (failure.ok) throw new Error('Expected Session start to fail');
+  const retryTime = resetAtMs === undefined ? undefined
+    : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(resetAtMs);
+  expect(formatCliActionFailureText(undefined, failure).split('\n')[0]).toBe(
+    retryTime === undefined ? poolMessage : `${poolMessage} Try again after ${retryTime}.`,
+  );
 });
 
 const errorCode = 'session_team_credential_binding_rejected';
