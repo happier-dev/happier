@@ -136,7 +136,6 @@ export type SessionServerStartSpawnDraftV1 = {
         serverId: string;
         machineId: string;
     };
-    sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
     placementOrigin?: ActionDtoShape_7422862546408acd;
     organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
@@ -159,6 +158,7 @@ export type SessionServerStartSpawnDraftV1 = {
     machineSetupPlanInput?: ActionDtoShape_da87e382a1e1c912;
     managedTargetPlacement?: ActionDtoShape_574900dd7ab957d9;
     isolationOverride?: 'directly' | undefined;
+    sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
     agentInstallConsent?: undefined | {
         vendorRecipe: boolean;
     };
