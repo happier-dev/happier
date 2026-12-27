@@ -82,6 +82,7 @@ describe('Maritime native sandbox and preparation through public Actions', () =>
     writeFileSync(join(directory, 'id'), '#!/bin/sh\nprintf "%s\\n" "$MARITIME_TEST_UID"\n', { mode: 0o700 });
     writeFileSync(join(directory, 'sudo'), '#!/bin/sh\n[ "$1" = -n ] && [ "$2" = -- ] || exit 74\nshift 2\nexport MARITIME_TEST_UID=0\nexec "$@"\n', { mode: 0o700 });
     writeFileSync(join(directory, 'chmod'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    writeFileSync(join(directory, 'mkdir'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
     const v = vendor();
     v.data.mockImplementation(async (_url, init) => {
       const { cmd } = JSON.parse(String(init?.body)) as { cmd: string[] };
