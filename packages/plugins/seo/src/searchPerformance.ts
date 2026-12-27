@@ -1,4 +1,4 @@
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionContract, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion,
@@ -133,11 +133,14 @@ async function listNativeGscRows(service: CloudHistoryReader, siteId: string, ki
     });
 }
 
-async function readNativeGscWindow(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
+export async function readNativeGscSyncState(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
     const id = growthGscSyncStateRowId(property);
     const [state] = await service.listSiteRows(siteId, 'site', { take: 1, idPrefix: id }, { signal });
-    if (state?.id !== id) return null;
-    const window = growthGscWindowV1Schema.safeParse(state.value);
+    return state?.id === id ? state.value : undefined;
+}
+
+async function readNativeGscWindow(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
+    const window = growthGscWindowV1Schema.safeParse(await readNativeGscSyncState(service, siteId, property, signal));
     return window.success ? window.data : null;
 }
 

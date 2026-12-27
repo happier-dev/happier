@@ -19,6 +19,7 @@ export const PrivateGscScheduledRunSchema = z.strictObject({
     scheduledFor: DeploymentTimestampV1Schema, leaseExpiresAt: DeploymentTimestampV1Schema,
     latestFinalDate: z.optional(z.iso.date()),
     deployDays: z.optional(z.array(z.iso.date())),
+    coveredDeployPageStarts: z.optional(z.array(z.iso.date())),
 });
 export const PrivateGscSyncResultSchema = z.strictObject({
     ok: z.literal(true),

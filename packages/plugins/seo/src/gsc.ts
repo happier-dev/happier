@@ -1,14 +1,14 @@
 import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlHeader, readCloudCrawlPageRows, readMachineDeployCrawlHeader, transferPrefix, type CloudHistoryReader, type DeployCrawlHeader } from './crawlRepository.js';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { growthGscWindowEndingAt, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
+import { growthGscDimensionRowPrefix, growthGscWindowEndingAt, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { CRITICAL_NOTIFICATION } from './history.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
 import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LATEST_FINAL_SQL, GSC_UNOBSERVED_SQL, openSeoDatabase, readJsonPage } from './database.js';
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
-import { gscStorageProperty, readCloudSearchHistory, readNativeGscPageWindow, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
+import { gscStorageProperty, readCloudSearchHistory, readNativeGscPageWindow, readNativeGscSyncState, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
 import { noindex } from './robots.js';
 import { httpUrl, readHistoryPlacement, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
@@ -236,7 +236,7 @@ export function projectSearchDecayNotice(siteId: string, decay: SearchDecay | nu
 }
 
 async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number,
-    signal: AbortSignal, deployDays: readonly string[] = []): Promise<HostedGscSyncSnapshot> {
+    signal: AbortSignal, deployDays: readonly string[] = [], coveredDeployPageStarts: readonly string[] = []): Promise<HostedGscSyncSnapshot> {
     const endDate = californiaDate(now);
     const startDate = latest ? offset(latest, 1) : backfillStart(endDate);
     const daily = startDate <= endDate ? await search(['date'], { startDate, endDate }) : [];
@@ -244,17 +244,13 @@ async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, la
     const windowEnd = latestFinalDate || offset(endDate, -1);
     const { windowStart } = growthGscWindowEndingAt(windowEnd);
     const window = { startDate: windowStart, endDate: windowEnd };
-    const deployWindows = new Map<string, Window>();
-    for (const day of deployDays) {
-        const windows = finalizedDeployWindows(day, latestFinalDate);
-        if (!windows || (latest && windows.after.endDate <= latest)) continue;
-        for (const period of [windows.before, windows.after]) deployWindows.set(period.startDate, period);
-    }
+    const covered = new Set(coveredDeployPageStarts);
+    const windows = deployPageWindows(deployDays, latestFinalDate).filter(period => !covered.has(period.startDate));
     const [queries, pages, decay, deployPages] = await Promise.all([
         search(['query'], window),
         search(['page'], window),
         latest && latestFinalDate > latest ? readSearchDecay(search, latest, latestFinalDate, signal) : null,
-        Promise.all([...deployWindows.values()].map(async ({ startDate, endDate }) => ({
+        Promise.all(windows.map(async ({ startDate, endDate }) => ({
             windowStart: startDate, windowEnd: endDate, pages: await search(['page'], { startDate, endDate }),
         }))),
     ]);
@@ -275,18 +271,40 @@ export async function readHostedGscDeployDays(history: CloudHistoryReader, siteI
     return [...days];
 }
 
+export type HostedGscSyncBasis = Readonly<{
+    latestFinalDate: string | undefined;
+    deployDays: readonly string[];
+    coveredDeployPageStarts: readonly string[];
+}>;
+
+export async function readHostedGscSyncBasis(history: CloudHistoryReader, siteId: string, property: string, now: number,
+    signal: AbortSignal): Promise<HostedGscSyncBasis> {
+    const [state, deployDays] = await Promise.all([
+        readNativeGscSyncState(history, siteId, property, signal),
+        readHostedGscDeployDays(history, siteId, now, signal),
+    ]);
+    const latestFinalDate = state && typeof state === 'object' && 'latestFinalDate' in state
+        && typeof state.latestFinalDate === 'string' ? state.latestFinalDate : undefined;
+    const covered = await Promise.all(deployPageWindows(deployDays, californiaDate(now)).map(async period => {
+        const idPrefix = growthGscDimensionRowPrefix(property, 'page', { windowStart: period.startDate, windowEnd: period.endDate });
+        const [row] = await history.listSiteRows(siteId, 'gscDimension', { take: 1, idPrefix }, { signal });
+        return row ? period.startDate : undefined;
+    }));
+    return { latestFinalDate, deployDays, coveredDeployPageStarts: covered.filter(start => start !== undefined) };
+}
+
 export function fetchHostedGscSync(input: {
     gscProperty: string; latestFinalDate?: string; accessToken: string; deployDays?: readonly string[];
-    http: Parameters<typeof createSearchClient>[2]; signal: AbortSignal;
+    coveredDeployPageStarts?: readonly string[]; http: Parameters<typeof createSearchClient>[2]; signal: AbortSignal;
 }) {
-    const { latestFinalDate, gscProperty, accessToken, http, signal, deployDays } = input;
+    const { latestFinalDate, gscProperty, accessToken, http, signal, deployDays, coveredDeployPageStarts } = input;
     if (!gscProperty.trim() || (latestFinalDate !== undefined
         && (!/^\d{4}-\d{2}-\d{2}$/.test(latestFinalDate) || !Number.isFinite(Date.parse(latestFinalDate))
             || date(Date.parse(latestFinalDate)) !== latestFinalDate))) {
         throw new PluginError({ code: 'invalid_input' });
     }
     return fetchSearchRows(createSearchClient(gscProperty, { authorization: `Bearer ${accessToken}` }, http, signal),
-        latestFinalDate ?? null, Date.now(), signal, deployDays);
+        latestFinalDate ?? null, Date.now(), signal, deployDays, coveredDeployPageStarts);
 }
 
 export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void): Promise<JsonValue> {
@@ -343,11 +361,14 @@ function finalizedDeployWindows(day: string, latest: string | null) {
         : null;
 }
 
-function hasFinalDays(window: Window, daily: ReadonlyMap<string, unknown> | ReadonlySet<string>) {
-    for (let date = window.startDate; date <= window.endDate; date = offset(date, 1)) {
-        if (!daily.has(date)) return false;
+function deployPageWindows(deployDays: readonly string[], latest: string | null) {
+    const periods = new Map<string, Window>();
+    for (const day of deployDays) {
+        const windows = finalizedDeployWindows(day, latest);
+        if (!windows) continue;
+        for (const period of [windows.before, windows.after]) periods.set(period.startDate, period);
     }
-    return true;
+    return [...periods.values()];
 }
 
 function deployImpressions(deploy: DeployRow, daily: ReadonlyMap<string, number>, latest: string | null) {
@@ -403,6 +424,22 @@ export async function readDeploySearchEvidence(
     return deploySearchEvidence(latestFinalDate, search);
 }
 
+function readStoredDeployPages(service: CloudHistoryReader, site: Pick<Site, 'id' | 'gscProperty'>, signal: AbortSignal) {
+    const { id, gscProperty } = site;
+    return async (window: Window): Promise<SearchRow[] | undefined> => {
+        if (!gscProperty) return undefined;
+        const rows = await readNativeGscPageWindow(service, id, gscProperty, {
+            windowStart: window.startDate, windowEnd: window.endDate,
+        }, signal);
+        if (!rows.length) return undefined;
+        return rows.flatMap(row => {
+            if (row.kind !== 'gscDimension') return [];
+            const { key, clicks, impressions, ctr, position } = row.value;
+            return [{ keys: [key], clicks, impressions, ctr, position }];
+        });
+    };
+}
+
 export async function readCloudDeploySearchEvidence(
     service: Parameters<typeof readCloudSearchHistory>[0], site: Parameters<typeof readCloudSearchHistory>[1], signal: AbortSignal,
 ) {
@@ -411,7 +448,6 @@ export async function readCloudDeploySearchEvidence(
         readTransferredSearchDimensions(service, site.id, 'gsc', site.gscProperty ?? '', signal),
     ]);
     const latestFinalDate = daily.at(-1)?.date ?? null;
-    const finalDays = new Set(daily.map(row => row.date));
     const pageRowsByWindow = new Map<string, SearchRow[]>();
     for (const row of dimensions) {
         if (row.dimension !== 'page' || row.ctr === null || row.position === null) continue;
@@ -421,19 +457,9 @@ export async function readCloudDeploySearchEvidence(
         if (existing) existing.push(projected);
         else pageRowsByWindow.set(key, [projected]);
     }
-    const search = async (_groupBy: Dimension[], window: Window): Promise<SearchRow[]> => {
-        if (site.gscProperty && hasFinalDays(window, finalDays)) {
-            const native = await readNativeGscPageWindow(service, site.id, site.gscProperty, {
-                windowStart: window.startDate, windowEnd: window.endDate,
-            }, signal);
-            if (native.length) return native.flatMap(row => {
-                if (row.kind !== 'gscDimension') return [];
-                const { key, clicks, impressions, ctr, position } = row.value;
-                return [{ keys: [key], clicks, impressions, ctr, position }];
-            });
-        }
-        return pageRowsByWindow.get(`${window.startDate}\0${window.endDate}`) ?? [];
-    };
+    const readStored = readStoredDeployPages(service, site, signal);
+    const search = async (_groupBy: Dimension[], window: Window): Promise<SearchRow[]> =>
+        await readStored(window) ?? pageRowsByWindow.get(`${window.startDate}\0${window.endDate}`) ?? [];
     return deploySearchEvidence(latestFinalDate, search);
 }
 
@@ -607,8 +633,13 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
     const service = context.services.growthPlacement;
     if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
     const filters = reportFilters(input.device, input.country);
+    const readStored = readStoredDeployPages(service, site, context.signal);
     let client: ReturnType<typeof searchClient> | undefined;
     const search = async (groupBy: Dimension[], window: Window) => {
+        if (!filters.length && groupBy[0] === 'page') {
+            const stored = await readStored(window);
+            if (stored) return stored;
+        }
         client ??= searchClient(site, input.connectedAccount, context);
         return (await client)(groupBy, window, filters);
     };

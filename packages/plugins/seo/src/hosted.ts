@@ -3,7 +3,8 @@ import { crawlSite as crawlHtml } from './crawler.js';
 import { httpUrl } from './sites.js';
 
 export { auditCrawl } from './audit.js';
-export { fetchHostedGscSync, hostedGscSyncSnapshotSchema, projectSearchDecayNotice, readHostedGscDeployDays } from './gsc.js';
+export { fetchHostedGscSync, hostedGscSyncSnapshotSchema, projectSearchDecayNotice, readHostedGscDeployDays,
+    readHostedGscSyncBasis, type HostedGscSyncBasis } from './gsc.js';
 export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHostedGscCredential,
     invokeHostedGscCredential } from './gscAccount.js';
 

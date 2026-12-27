@@ -439,7 +439,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
         context: { ...pluginChild(id), mountedHostedUiEffect: true },
         reviewedParent: { actionId: 'action.invoke', input: { action: { pluginId: plugin.manifest.id, localId: id }, input } },
     }, () => host.invokeAction(id, input, { ...placement, surface: 'ui' }));
-    return { ...saved, action, mountedAction, host, services, ...state };
+    return { ...saved, action, mountedAction, host, services, hostServices: fixture, ...state };
 }
 
 it('removes a Cloud site when no history Machine is present', async () => {
@@ -2458,6 +2458,34 @@ describe('SEO backend with SQLite and HTTP', () => {
             || (read.kind === 'seoHistory' && read.idPrefix === transferPrefix('crawls'))),
         'A chosen Cloud deploy must not read unrelated native or imported crawl header pages').toEqual([]);
         expect(sqlite.statements.length).toBe(beforeCompact);
+    });
+
+    it('reopens retained Cloud deploy Search impact without a Search Console connection', async () => {
+        const property = 'https://impact.example.test';
+        const url = property + '/guide';
+        const before = { windowStart: '2026-11-13', windowEnd: '2026-11-19' };
+        const after = { windowStart: '2026-11-20', windowEnd: '2026-11-26' };
+        const observedAt = Date.parse('2026-11-20T12:00:00Z');
+        const cloudRows: GrowthRow[] = [
+            { kind: 'crawl', id: 'late-deploy', value: { header: { trigger: 'manual', deploymentId: 'late-deploy',
+                servingUrl: property, startedAt: observedAt, deploymentObservedAt: observedAt, finishedAt: observedAt + 1 },
+                summary: { state: 'succeeded', truncated: false, pagesTotal: 0 } } },
+            { kind: 'gscDay', id: `${property}:${after.windowEnd}`, value: { property, date: after.windowEnd,
+                clicks: 1, impressions: 10, ctr: 0.1, position: 5 } },
+            { kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'page', before), url),
+                value: { property, ...before, dimension: 'page', key: url, clicks: 1, impressions: 10, ctr: 0.1, position: 5 } },
+            { kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'page', after), url),
+                value: { property, ...after, dimension: 'page', key: url, clicks: 1, impressions: 5, ctr: 0.2, position: 5 } },
+        ];
+        const { host: firstClient, site, hostServices, searchRequests } = await hostFixture(property, { cloudPlacement: true, cloudRows });
+        for (const host of [firstClient, await createSeoTestHost(hostServices)]) {
+            await expect(host.invokeAction(SEO_ACTION_IDS.gscReport, {
+                siteId: site.id, compareDeployCrawlId: 'late-deploy', comparisonOnly: true,
+            }, { surface: 'ui', requesterAccount: { accountId: 'requester' } })).resolves.toMatchObject({
+                deployComparison: { status: 'comparable', changes: [{ url, impressionsDelta: -5 }] },
+            });
+            expect(searchRequests).toEqual([]);
+        }
     });
 
     it('pages Cloud crawl details and diffs from the requested cursor', async () => {

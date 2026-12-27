@@ -1,3 +1,5 @@
+import { fetchHostedGscSync, readHostedGscSyncBasis } from '@happier-dev/plugins-seo/hosted';
+import { readCloudDeploySearchEvidence } from '../../../../../packages/plugins/seo/src/gsc';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { growthGscDimensionRowPrefix, growthGscSyncStateRowId } from '@happier-dev/protocol/growth/gscRowsV1';
@@ -394,4 +396,77 @@ it.each(['queued', 'running'] as const)('keeps Cloud history in place while a ho
     await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded' } });
     expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' }))
         .toMatchObject({ ok: true, revision: 2, placement: { kind: 'moving' } });
+});
+
+
+it('backfills final page evidence when Home first sees a deploy after the daily sync', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const property = 'https://example.test/';
+    const pageUrl = property + 'guide';
+    const store = createHostedGrowthStore(owner.id);
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const signal = new AbortController().signal;
+    const now = new Date();
+    const dayAt = (days: number) => new Date(+now + days * 86_400_000);
+    const pacificDay = (at: Date) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' }).format(at);
+    const cutoff = pacificDay(dayAt(-3));
+    const metrics = (impressions: number) => ({ clicks: 1, impressions, ctr: 1 / impressions, position: 5 });
+    const first = dayAt(-16);
+    const second = dayAt(-9);
+    const firstDay = pacificDay(first);
+    const secondDay = pacificDay(second);
+    const beforeDay = pacificDay(dayAt(-23));
+    const requested: string[] = [];
+    const http = { async request(input: { body?: Uint8Array | string | null }) {
+        const { dimensions: [dimension], startDate, endDate } = JSON.parse(Buffer.from(input.body ?? '').toString());
+        const dates = Array.from({ length: 28 }, (_, index) => pacificDay(dayAt(index - 30)))
+            .filter(date => date !== pacificDay(dayAt(-18)));
+        if (dimension === 'page' && Date.parse(endDate) - Date.parse(startDate) === 6 * 86_400_000) {
+            requested.push(startDate);
+        }
+        const rows = dimension === 'date'
+            ? dates.filter(date => date >= startDate && date <= endDate).map(date => ({ keys: [date], ...metrics(100) }))
+            : dimension === 'page' && (startDate === beforeDay || startDate === firstDay)
+                ? [{ keys: [pageUrl], ...metrics(startDate === beforeDay ? 100 : 40) }] : [];
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ rows })) };
+    } };
+    const sync = async () => {
+        const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, property, +now, signal);
+        const snapshot = await fetchHostedGscSync({ gscProperty: property, accessToken: 'fixture', http, signal, ...basis });
+        const { windowStart, windowEnd, deployPages, daily } = snapshot;
+        expect(snapshot.latestFinalDate).toBe(cutoff);
+        await expect(inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, {
+            property, window: { windowStart, windowEnd }, latestFinalDate: snapshot.latestFinalDate, syncedAt: Date.now(),
+            daily: daily.map(({ keys, ...row }) => ({ date: keys[0]!, ...row })), dimensions: [],
+            deployPages: deployPages?.map(({ windowStart, windowEnd, pages }) => ({
+                window: { windowStart, windowEnd }, pages: pages.map(({ keys, ...row }) => ({ key: keys[0]!, ...row })),
+            })),
+        }))).resolves.toEqual({ ok: true });
+    };
+    await sync();
+    expect(requested).toEqual([]);
+    const crawl = (id: string, observedAt: Date) => ({
+        kind: 'crawl' as const, id, value: {
+            header: { trigger: 'manual', environmentId: null, deploymentId: id, receiptRevision: null,
+                servingUrl: property, startedAt: +now, deploymentObservedAt: +observedAt, finishedAt: +now, commitSha: null },
+            summary: { state: 'succeeded', truncated: false, pagesTotal: 0 },
+        },
+    });
+    await expect(store.writeSiteRows(siteId, 1, [
+        crawl('late', first), crawl('overlapping-empty', second), crawl('expired', dayAt(-29)), crawl('not-final', dayAt(-4)),
+    ])).resolves.toEqual({ ok: true });
+    await sync();
+    expect(requested.toSorted()).toEqual([beforeDay, firstDay, secondDay]);
+    requested.length = 0;
+    await sync();
+    expect(requested).toEqual([secondDay]);
+    for (const client of [store, createHostedGrowthStore(owner.id)]) {
+        const read = await readCloudDeploySearchEvidence({ listSiteRows: client.listSiteRows },
+            { id: siteId, gscProperty: property, bingProperty: null }, signal);
+        const evidence = await read(+first, [pageUrl]);
+        expect(evidence).toMatchObject({ status: 'comparable', pages: new Map([[pageUrl, {
+            pre: metrics(100), post: metrics(40),
+        }]]) });
+    }
 });

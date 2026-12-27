@@ -1334,7 +1334,12 @@ describe('Growth worker SQLite execution', () => {
         const requests: unknown[] = [];
         const grants: string[] = [];
         const queries: string[] = [];
-        const firstPassAt = Date.now();
+        const deployPageStarts: string[] = [];
+        const now = new Date();
+        // Exercise three occurrences under the fixture's two-sync monthly allowance.
+        const firstPassAt = scenario === 'initial sync'
+            ? Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, -1, 12)
+            : now.getTime();
         if (scenario === 'initial sync') {
             vi.useFakeTimers({ toFake: ['Date'] });
             vi.setSystemTime(firstPassAt);
@@ -1374,6 +1379,11 @@ describe('Growth worker SQLite execution', () => {
                         dimensions: [string]; startDate: string; endDate: string;
                     };
                     queries.push(dimension);
+                    if (dimension === 'page' && Date.parse(endDate) - Date.parse(startDate) === 6 * 86_400_000) {
+                        deployPageStarts.push(startDate);
+                        return Response.json({ rows: [{ keys: ['https://example.com/guide'],
+                            clicks: 1, impressions: 10, ctr: 0.1, position: 7 }] });
+                    }
                     if (dimension !== 'date') return Response.json({ rows: [] });
                     const row = (date: string, clicks: number) => ({ keys: [date], clicks, impressions: 100, ctr: clicks / 100, position: 9 });
                     if (scenario === 'finalized decline' && startDate === day(-55)) {
@@ -1381,8 +1391,8 @@ describe('Growth worker SQLite execution', () => {
                         return Response.json({ rows: [row(day(-54), 50), row(day(-27), 10),
                             row(previousFinalDate, 33), row(currentFinalDate, 2)] });
                     }
-                    latestFinalDate = scenario === 'finalized decline' ? currentFinalDate : endDate;
-                    return Response.json({ rows: [row(latestFinalDate, 2)] });
+                    latestFinalDate ??= scenario === 'finalized decline' ? currentFinalDate : endDate;
+                    return Response.json({ rows: latestFinalDate >= startDate ? [row(latestFinalDate, 2)] : [] });
                 },
             });
             closeBroker = broker.close;
@@ -1445,20 +1455,35 @@ describe('Growth worker SQLite execution', () => {
             expect(notices).toHaveLength(scenario === 'finalized decline' ? 1 : 0);
 
             if (scenario === 'initial sync') {
-                // The worker started after the first tick. Its second claim must still use the signed cadence.
-                const nextTick = due.getTime() + schedule.everyMs;
-                vi.setSystemTime(nextTick + 5_000);
-                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-                await vi.waitFor(async () => {
-                    const runs = await db.automationRun.findMany({ where: { automationId: accepted.id },
-                        orderBy: { causeScheduledFor: 'asc' }, select: { state: true, errorCode: true, causeScheduledFor: true } });
-                    expect(runs).toEqual([
-                        { state: 'succeeded', errorCode: null, causeScheduledFor: due },
-                        { state: 'succeeded', errorCode: null, causeScheduledFor: new Date(nextTick) },
-                    ]);
-                }, { timeout: 10_000 });
+                const dayMs = 86_400_000;
+                const observedAt = firstPassAt - 14 * dayMs;
+                const pacificDay = (at: number) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' }).format(at);
+                const expectedWindows = [pacificDay(observedAt - 7 * dayMs), pacificDay(observedAt)];
+                expect(deployPageStarts).toEqual([]);
+                await expect(store.writeSiteRows(siteId, 1, [{ kind: 'crawl', id: 'late-deploy', value: {
+                    header: { trigger: 'manual', deploymentId: 'late-deploy', servingUrl: 'https://example.com',
+                        startedAt: firstPassAt, deploymentObservedAt: observedAt, finishedAt: firstPassAt },
+                    summary: { state: 'succeeded', truncated: false, pagesTotal: 0 },
+                } }])).resolves.toEqual({ ok: true });
+
+                // The daily watermark stays fixed across both signed occurrences.
+                const nextTicks = [1, 2].map(n => due.getTime() + n * schedule.everyMs);
+                for (const scheduledFor of nextTicks) {
+                    vi.setSystemTime(scheduledFor + 5_000);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    await vi.waitFor(async () => {
+                        const run = await db.automationRun.findFirst({ where: { automationId: accepted.id,
+                            causeScheduledFor: new Date(scheduledFor) }, select: { state: true, errorCode: true } });
+                        expect(run).toEqual({ state: 'succeeded', errorCode: null });
+                    }, { timeout: 10_000 });
+                    expect(deployPageStarts.toSorted()).toEqual(expectedWindows);
+                }
                 expect(requests.filter(item => item && typeof item === 'object' && Reflect.get(item, 'automationId') === accepted.id))
-                    .toMatchObject([{ scheduledFor: due.getTime() }, { scheduledFor: nextTick }]);
+                    .toMatchObject([
+                        { scheduledFor: due.getTime() },
+                        { scheduledFor: nextTicks[0], latestFinalDate, deployDays: [expectedWindows[1]], coveredDeployPageStarts: [] },
+                        { scheduledFor: nextTicks[1], latestFinalDate, deployDays: [expectedWindows[1]], coveredDeployPageStarts: expectedWindows },
+                    ]);
             }
         } finally {
             if (scenario === 'initial sync') vi.useRealTimers();
