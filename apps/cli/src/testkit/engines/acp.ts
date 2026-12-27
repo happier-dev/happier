@@ -452,12 +452,15 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             if (wire.emptyReplyFails) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } });
             endTurn({ result: { stopReason: 'end_turn' } });
           },
-          requestAcpExtension(method, params) {
+          requestAcpExtension(method, params, signal) {
             const { socket, sessionId } = readLive();
             const id = `extension-${++calls}`;
             const answered = new Promise<unknown>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
+            const cancel = () => write(socket, { method: '$/cancel_request', params: { requestId: id } });
             write(socket, { id, method, params: { sessionId, ...params } });
-            return answered;
+            if (signal?.aborted) cancel();
+            else signal?.addEventListener('abort', cancel, { once: true });
+            return answered.finally(() => signal?.removeEventListener('abort', cancel));
           },
           askForTool({ name, input }) {
             // Gemini CLI 0.74.1 sends the shell command as the title (acpSession.ts and shell.ts).

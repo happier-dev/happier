@@ -3,13 +3,64 @@ import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine, withQuietAntigravityEngine } from './acp';
+import { withAntigravityEngine, withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine, withQuietAntigravityEngine } from './acp';
 import { expect, it, vi } from 'vitest';
 import { describeEngine } from './engineContract';
 import { openSession, startRun, withRuntimeObserver } from './host';
 
 describeEngine('Gemini', withGeminiEngine);
 describeEngine('Kilo', withKiloEngine);
+
+it('withdraws an ACP form and steers the same turn after the provider moves on', () => withAntigravityEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const requestedSchema = {
+      type: 'object',
+      properties: { choice: { type: 'string', title: 'Which change?', enum: ['Keep', 'Replace'] } },
+      required: ['choice'],
+    };
+    const cancellation = new AbortController();
+    const first = vendor.requestAcpExtension!('elicitation/create', {
+      mode: 'form', message: 'Choose a change', requestedSchema,
+    }, cancellation.signal);
+    void first.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    const [withdrawnId] = Object.keys(conversation.pendingAsks);
+    // Home holds the queued message until the provider's movement is visible.
+    const queuedSteer = vi.waitFor(() => {
+      const parts = conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : []);
+      expect(parts.some(part => part.type === 'text' && part.text.includes('Moving on')),
+        'the provider update appeared in the transcript').toBe(true);
+    }, { timeout: 5_000 }).then(() => conversation.sendWhileBusy('Also check this', 'steer now'));
+    void queuedSteer.catch(() => undefined);
+
+    cancellation.abort();
+    await vi.waitFor(() => expect(conversation.openAsks, 'the cancelled form is withdrawn').toBe(0));
+    await expect(first).resolves.toEqual({ action: 'cancel' });
+    expect(vendor.steers).toEqual([]);
+
+    await vendor.say('Moving on');
+    await queuedSteer;
+    await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining('Also check this')]), { timeout: 5_000 });
+
+    const next = vendor.requestAcpExtension!('elicitation/create', {
+      mode: 'form', message: 'Choose again', requestedSchema,
+    });
+    void next.catch(() => undefined);
+    await vi.waitFor(() => expect(Object.keys(conversation.pendingAsks)).toHaveLength(1));
+    expect(conversation.pendingAsks[withdrawnId!]).toBeUndefined();
+    await conversation.answerQuestions(['Keep']);
+    await expect(next).resolves.toEqual({ action: 'accept', content: { choice: 'Keep' } });
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(vendor.prompts).toHaveLength(1);
+    expect(vendor.stops).toBe(0);
+  } finally {
+    await conversation.dispose();
+  }
+}));
 
 it.each([
   { surface: 'Session', open: openSession },

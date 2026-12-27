@@ -56,7 +56,7 @@ export interface SimulatedVendor {
   /** Play what the real CLI wrote, optionally in reply to the person's Stop. */
   replay?(frames: readonly unknown[], onStop?: true): Promise<void>;
   reportUnreadEvents?(): void;
-  requestAcpExtension?(method: string, params: object): Promise<unknown>;
+  requestAcpExtension?(method: string, params: object, signal?: AbortSignal): Promise<unknown>;
   /** End the running turn because the account has reached its usage limit. */
   hitUsageLimit(): Promise<void>;
   /** End the running turn because the plan lacks the model; only for an engine whose vendor reports that as a sign-in error. */

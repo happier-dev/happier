@@ -1492,7 +1492,7 @@ export class AcpBackend implements CatalogAcpBackend {
         async () => await providerClientHandlers.requestPermission(request),
       ),
       ...(answerElicitation
-        ? { createElicitation: (request) => this.answerProviderInputRequest(async () => await answerElicitation(request)) }
+        ? { createElicitation: (request, context) => this.answerProviderInputRequest(async () => await answerElicitation(request, context)) }
         : {}),
     };
 
