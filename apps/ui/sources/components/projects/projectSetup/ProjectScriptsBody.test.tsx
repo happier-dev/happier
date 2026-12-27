@@ -47,6 +47,7 @@ import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/op
 import { readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ProjectTrustReadResponseV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -75,6 +76,7 @@ const shared = vi.hoisted(() => ({
   failures: {} as Record<string, unknown>,
   organizations: [] as ProjectOrganizationRow[],
   organizationWrites: [] as unknown[],
+  trustRead: null as ProjectTrustReadResponseV1 | null,
   trustMutations: [] as unknown[],
   /** The device class the platform adapter reports; unset keeps the real one. */
   device: null as 'phone' | null,
@@ -173,6 +175,7 @@ afterEach(async () => {
   standardCleanup();
   for (const scope of terminalScopes) paneUiState.remove(scope);
   terminalScopes.clear();
+  shared.trustRead = null;
   shared.trustMutations = [];
   shared.operationRead.mockReset();
   await connection?.dispose();
@@ -576,7 +579,7 @@ async function render(
       }
       // The approving Account's Project Trust row (D18 "Until it changes") is an HTTP boundary.
       if (path === '/v1/account/project-trust/read')
-        return Response.json({ status: 'absent' });
+        return Response.json(shared.trustRead ?? { status: 'absent' });
       if (path === '/v1/account/project-trust/mutate') {
         shared.trustMutations.push(JSON.parse(String(init?.body)));
         return Response.json({ status: 'updated', revision: 1, cursor: 1 });
@@ -2221,6 +2224,43 @@ describe('ProjectScriptsBody setup row', () => {
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.run'); });
     await vi.waitFor(() => expect(shared.calls.some((call) => call.actionId === 'projects.prepare')).toBe(true));
     expect(showModal.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(1);
+  });
+
+  it.each(['default', 'Ask'])('uses saved consent on the closed Setup row until the commands change (%s)', async (mode) => {
+    if (mode === 'Ask') shared.actionSettings = { 'projects.prepare': { approvalRequiredSurfaces: ['ui'] } };
+    const rememberedDigest = 'a'.repeat(64);
+    const changedDigest = 'b'.repeat(64);
+    const changedReview = createProjectSetupReviewFixture(['yarn install --changed'], changedDigest);
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'current', reviewedEffectDigest: rememberedDigest, completedAtMs: 1 },
+      setupReview: createProjectSetupReviewFixture(['yarn install'], rememberedDigest) };
+    const screen = await render('page', 'scripts.setup.run');
+    shared.trustRead = { status: 'present', revision: 1, content: { t: 'plain', v: {
+      project: { serverId: workspace.serverId, projectId: workspace.workspaceId },
+      reviewedEffectDigest: rememberedDigest, approvedAtMs: 1,
+    } } };
+    const confirmations = () => showModal.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
+    const prepareCalls = () => shared.calls.filter(call => call.actionId === 'projects.prepare');
+    shared.responses['projects.prepare'] = { kind: 'success', reviewedEffectDigest: rememberedDigest };
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.run'); });
+    await vi.waitFor(() => expect(prepareCalls()).toHaveLength(1));
+    expect(confirmations()).toHaveLength(0);
+    expect(prepareCalls()[0]?.input).toEqual({ workspace, phase: 'setup', expectedEffectDigest: rememberedDigest });
+
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'unprepared', reviewedEffectDigest: changedDigest }, setupReview: changedReview };
+    const { startedAt: _startedAt, domainRef: { terminalId: _terminalId, ...domainRef }, ...setup } = setupOperation('running');
+    const held = { ...setup, domainRef, state: 'accepted', setupReview: {
+      kind: 'pendingApproval', code: 'project_setup_effect_changed', ...changedReview,
+    } };
+    shared.responses['projects.prepare'] = { operation: held };
+    shared.operationRead.mockResolvedValue({ kind: 'found', operation: held });
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.run'); });
+    await vi.waitFor(() => expect(prepareCalls()).toHaveLength(2));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('yarn install --changed'));
+    expect(screen.findByTestId('scripts.setup.review.run')).toBeTruthy();
+    expect(confirmations()).toHaveLength(0);
+    expect(shared.trustMutations).toEqual([]);
   });
 
   it.each(['default', 'Ask'] as const)('opens the same setup review from a compact host and prepares from it (%s)', async (choice) => {

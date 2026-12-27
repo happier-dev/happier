@@ -32,6 +32,7 @@ import { useActionOperationStopControl } from '@/components/inbox/actionOperatio
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ActionOperationAddress, QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readRememberedProjectSetupDigest } from '@/sync/ops/actions/projectSetupTrustConsent';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { randomUUID } from '@/platform/randomUUID';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -364,14 +365,23 @@ export function useProjectScriptsController(
             ? 'project_setup_effect_changed' : remembered.code });
           return remembered;
         }
+        // Saved Trust supplies the basis for the Machine's exact setup admission.
+        const rememberedDigest = !expectedEffectDigest && !consentScope && binding
+          ? await readRememberedProjectSetupDigest(
+              { serverId: binding.serverId, accountId: binding.accountId }, workspace, lifetime.signal,
+            ).catch(() => undefined)
+          : undefined;
+        lifetime.signal.throwIfAborted();
+        const confirmed = Boolean(rememberedDigest || expectedEffectDigest && consentScope);
         return client.prepare({
+          ...(rememberedDigest ? { expectedEffectDigest: rememberedDigest } : {}),
           phase: 'setup',
           ...(skipForInvocation ? { skipForInvocation: true } : {}),
           ...(expectedEffectDigest ? { expectedEffectDigest } : {}),
           // Without This time, the native owner holds this exact review until it has Trust.
           ...(expectedEffectDigest && consentScope === 'thisTime' ? { consentScope } : {}),
         // Run in the review of exactly these commands is the person's one decision.
-        }, expectedEffectDigest && consentScope ? { confirmed: true } : undefined).catch((error: unknown) => {
+        }, confirmed ? { confirmed: true } : undefined).catch((error: unknown) => {
           approvalDeclined = isActionApprovalDeclinedErrorCode(readErrorCode(error));
           throw error;
         });

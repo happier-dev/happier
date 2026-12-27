@@ -2437,6 +2437,11 @@ config values and binding labels remain target-produced facts. An explicitly
 stale effect basis returns `project_setup_effect_changed` before creating an
 approval Artifact. This contract is development-only.
 Approving “This time” runs the reviewed setup without writing Project trust.
+From an open Scripts setup review, “Until it changes” holds the exact setup and
+records the person's decision through the existing Project Trust owner. Running
+from the closed Setup row with saved Trust submits that digest to the Machine.
+The Machine remeasures the setup and checks Trust before running it. Changed
+commands open a fresh review.
 For a held operation, Scripts, Services setup and Session reviews address
 `projects.prepare` with `heldOperationId`, the actual target checkout and
 `expectedEffectDigest`. Its retained review producer remeasures current SOURCE

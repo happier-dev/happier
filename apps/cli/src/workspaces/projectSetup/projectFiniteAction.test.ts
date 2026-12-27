@@ -2062,6 +2062,36 @@ describe('authenticated finite Project Action owner', () => {
         } finally { await h.operationRuntime.runner.retireProjectFiniteOperations(); }
     });
 
+    it('runs an explicitly repeated setup with saved Trust and holds it when the commands change', async () => {
+        const manifest = { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } };
+        const h = await harness(manifest);
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const reviewed = await inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context, workspace: h.address, context: {} });
+        const expectedEffectDigest = reviewed.setupReview?.reviewedEffectDigest;
+        if (!expectedEffectDigest) throw new Error('Expected the native setup preview');
+        const input = { workspace: h.address, phase: 'setup', expectedEffectDigest };
+        try {
+            expect(await h.rememberSetup(expectedEffectDigest)).toMatchObject({ status: 'updated' });
+            const run = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', input,
+                { ...h.context, transportRequestId: 'trusted-setup' }));
+            await expect.poll(() => h.spawned.length).toBe(1);
+            h.spawned[0]?.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, run.operation.operationId)).toMatchObject({ state: 'succeeded' });
+
+            await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...manifest,
+                workspace: { setup: [{ kind: 'command', command: 'echo changed setup' }] } }));
+            const changed = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', input,
+                { ...h.context, transportRequestId: 'changed-setup' }));
+            await expect.poll(() => h.operationRuntime.store.get(scope, changed.operation.operationId)?.setupReview?.code)
+                .toBe('project_setup_effect_changed');
+            expect(h.spawned).toHaveLength(1);
+            expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toHaveLength(1);
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
     it('honours a setup policy waiver on the authenticated finite Run without granting remembered trust', async () => {
         const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
         h.waiveSetupApproval();
