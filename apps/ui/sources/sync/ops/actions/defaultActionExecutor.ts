@@ -860,7 +860,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
 
 function registerMachineSudoPrompt(
   account: Pick<LazyActionAccountContext, 'serverId' | 'accountId'>,
-  actionId: ActionId,
+  actionId: string,
   context: ActionExecutorContext,
   requestId = context.actionRequestId,
 ): Promise<void> | undefined {
