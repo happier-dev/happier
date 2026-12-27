@@ -6,6 +6,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { buildManagedMachineAcquireInput } from '@/components/settings/machines/managed/managedMachineCreation';
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
@@ -14,7 +15,7 @@ import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/
 import { reloadSessionDraftFromLocalPersistence } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useMachinePoolSelection } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
 import { NewSessionMachineSelectionContent } from '../NewSessionMachineSelectionContent';
-import type { ManagedMachineSelectionDraft } from './managedMachineSelection';
+import type { ManagedMachineUse } from './managedMachineSelection';
 import { createAuthenticatedTestApp } from '../../../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { registerMachinePresetRoutes } from '../../../../../../../server/sources/app/api/routes/machines/managed/registerMachinePresetRoutes';
 import { registerMachinePoolRoutes } from '../../../../../../../server/sources/app/api/routes/machines/pools/registerMachinePoolRoutes';
@@ -50,7 +51,11 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await database?.close(); });
 
-it.each(['personal', 'team'] as const)('starts a funding-only %s Preset through each Pool and reloads the New Session draft', async payer => {
+it.each([
+    { payer: 'personal', otherHome: false },
+    { payer: 'team', otherHome: false },
+    { payer: 'team', otherHome: true },
+] as const)('starts a $payer Preset through each Pool and reloads the draft (other Home: $otherHome)', async ({ payer, otherHome }) => {
     const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro', planSource: 'admin' } });
     const team = payer === 'team' ? await db.team.create({ data: { name: 'Paying Team', paidSeats: 2 } }) : null;
     if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'member' } });
@@ -65,12 +70,25 @@ it.each(['personal', 'team'] as const)('starts a funding-only %s Preset through 
         headers: { 'x-test-user-id': user, 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
         ...(payload === undefined ? {} : { payload }) });
     const post = (url: string, payload: object) => inject('POST', url, accountId, payload);
+    const presetId = randomUUID();
+    const otherHomeId = `srv_${'a'.repeat(32)}`;
+    const otherAccountId = 'account-on-new-session-home';
+    const otherPreset = createPlainManagedMachinePresetFixture({ id: presetId, homeId: otherHomeId, revision: 1,
+        name: 'Same preset ID on the wrong Home', owner: { kind: 'account', accountId: otherAccountId },
+        launch: { name: 'Wrong box', provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, choices: {} } });
     const home = await serveActionHomes({
         homes: [{ key: 'pool', serverUrl, serverIdentityId: homeId, accountId, currentAccount: true,
-            settings: { managedMachineCreationEnabled: true } }],
+            settings: { managedMachineCreationEnabled: true } }, ...(otherHome ? [{ key: 'composer',
+            serverUrl: 'https://composer-pool.test', serverIdentityId: otherHomeId, accountId: otherAccountId, currentAccount: true,
+            settings: { managedMachineCreationEnabled: true } }] : [])],
         route: async request => {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
                 return Response.json({ features: { machines: { enabled: true, pools: { enabled: true } } } });
+            }
+            if (request.home === 'composer') {
+                if (request.path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: [otherPreset] });
+                if (request.path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset: otherPreset });
+                return undefined;
             }
             if (!request.accountId || (request.method !== 'GET' && request.method !== 'POST')) return undefined;
             const response = await inject(request.method, request.path, request.accountId, request.body as object | undefined);
@@ -78,9 +96,10 @@ it.each(['personal', 'team'] as const)('starts a funding-only %s Preset through 
         },
     });
     const serverId = home.homes.pool!.id;
+    const selectedServerId = otherHome ? home.homes.composer!.id : serverId;
+    const selectedHomeId = otherHome ? otherHomeId : homeId;
     const scope = { accountId, serverId };
     try {
-        const presetId = randomUUID();
         const funding = { kind: 'home', size: 'small', ...(team ? { teamId: team.id } : {}) };
         const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId },
             contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud box', funding } }, recipients: [] });
@@ -98,22 +117,24 @@ it.each(['personal', 'team'] as const)('starts a funding-only %s Preset through 
         const noop = () => {};
         const choose = async (poolId: string) => {
             const draftId = randomUUID();
-            const chosen = vi.fn<(draft: ManagedMachineSelectionDraft) => void>();
+            const chosen = vi.fn<ManagedMachineUse>();
             function Picker() {
                 const pool = useMachinePoolSelection({ requestKey: draftId, onResolved: noop });
                 return <NewSessionMachineSelectionContent groups={groups} poolGroups={poolGroups} selectedMachine={null}
-                    selectedServerId={serverId} onSelectMachine={noop} onSelectScopedMachine={noop} recentMachines={none} favoriteMachines={none}
+                    selectedServerId={selectedServerId} onSelectMachine={noop} onSelectScopedMachine={noop} recentMachines={none} favoriteMachines={none}
                     onSelectPool={pool.selectPool} poolSelectionStatus={pool.status} onDismissPoolSelection={pool.cancelPendingSelection}
                     onSelectManagedMachine={chosen} testIdPrefix="funded" maxHeight={400} showSearch={false} />;
             }
             const screen = await renderScreen(<Picker />);
             try {
                 const presetRow = () => screen.find(node => typeof node.props.testID === 'string'
-                    && node.props.testID.startsWith(`funded-managed-machine:${homeId}:preset:${presetId}:`));
+                    && node.props.testID.startsWith(`funded-managed-machine:${selectedHomeId}:preset:${presetId}:`));
                 await vi.waitFor(() => expect(presetRow()).not.toBeNull());
                 await screen.pressByTestIdAsync(`funded-pool-option:${serverId}:${poolId}`);
                 await vi.waitFor(() => expect(chosen).toHaveBeenCalledOnce());
                 const managedMachineSelection = chosen.mock.calls[0]![0];
+                expect(chosen.mock.calls[0]![2]).toBe(serverId);
+                expect(managedMachineSelection.selection).toMatchObject({ homeId, id: presetId, poolId });
                 writeNewSessionDraftToRepository({ scope, draftId, draft: {
                     input: 'Build', agentType: 'codex', selectedMachineId: null, selectedPath: null, selectedProfileId: null,
                     selectedSecretId: null, acpSessionModeId: null, permissionMode: 'default', updatedAt: 1, managedMachineSelection,

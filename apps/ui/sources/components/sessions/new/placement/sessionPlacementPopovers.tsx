@@ -351,9 +351,9 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       }
       project={renderParams.project}
       // Managed (one-off) Machines are offered only by a host that can start one (New Session).
-      onSelectManagedMachine={renderParams.onSelectManagedMachine ? (draft, options) => {
+      onSelectManagedMachine={renderParams.onSelectManagedMachine ? (draft, options, serverId) => {
         renderParams.machinePoolSelection.cancelPendingSelection();
-        renderParams.onSelectManagedMachine?.(draft, options);
+        renderParams.onSelectManagedMachine?.(draft, options, serverId);
         requestClose();
       } : undefined}
       onSelectManagedPreset={renderParams.onSelectManagedPreset}

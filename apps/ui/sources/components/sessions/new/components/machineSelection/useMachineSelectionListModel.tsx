@@ -247,6 +247,8 @@ export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplay
     temporaryComputers?: readonly TemporaryComputerSelection[];
     /** Accessible presets and one-off configuration, supplied by the managed projection owner. */
     managedMachines?: readonly ManagedMachineSelectionOffer[];
+    poolStartOffers?: readonly ManagedMachineSelectionOffer[];
+    poolStartOffersPending?: boolean;
     /** The presets read failed: Presets says so in one row with Retry (machine-pick-1204 p-error). */
     managedMachinesFailure?: Readonly<{ onRetry: () => void }>;
     selectedManagedMachine?: ManagedMachineSelectionDraft | null;
@@ -684,9 +686,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     }, []);
     // The Pool asked for a new machine: open that preset's own review once its offer is here. The review closes the picker.
     const poolStart = params.poolSelectionStatus?.kind === 'start_preset' ? params.poolSelectionStatus : null;
-    const poolStartOffer = poolStart ? params.managedMachines?.find(offer => offer.presetId === poolStart.presetId) : undefined;
+    const poolStartOffers = params.poolStartOffersPending ? params.poolStartOffers : params.poolStartOffers ?? params.managedMachines;
+    const poolStartOffer = poolStart ? poolStartOffers?.find(offer => offer.homeId === poolStart.homeId && offer.presetId === poolStart.presetId) : undefined;
     // The preset can't be used here right now: its row's own reason, else the Pool's plain failure.
-    const poolStartBlocked = poolStart && params.managedMachines && (!poolStartOffer || poolStartOffer.disabled)
+    const poolStartBlocked = poolStart && !params.poolStartOffersPending && poolStartOffers && (!poolStartOffer || poolStartOffer.disabled)
         ? poolStartOffer?.unavailableText ?? t('machinePools.resolveFailed') : null;
     const openedPoolStartRef = React.useRef<typeof poolStart>(null);
     React.useEffect(() => {

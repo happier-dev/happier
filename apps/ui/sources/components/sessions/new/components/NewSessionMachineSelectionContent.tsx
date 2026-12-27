@@ -147,16 +147,24 @@ const DEFAULT_OPTION_ID = 'machine-default';
 export function NewSessionMachineSelectionContent<TMachine extends MachineDisplayRenderable = Machine>(
     props: NewSessionMachineSelectionContentProps<TMachine>,
 ) {
+    const poolStart = props.poolSelectionStatus?.kind === 'start_preset' ? props.poolSelectionStatus : undefined;
+    const offersServerId = poolStart?.serverId ?? props.selectedServerId;
+    const expectedAccountId = poolStart?.accountId;
     const [loadedOffers, setLoadedOffers] = React.useState<Readonly<{
-        serverId: string; offers: readonly ManagedMachineSelectionOffer[];
+        serverId: string; expectedAccountId: string | undefined; offers: readonly ManagedMachineSelectionOffer[];
+        projection: ManagedMachineDestinationProjection;
     }> | null>(null);
     const projectionHandler = React.useRef(props.onManagedMachineProjection);
     projectionHandler.current = props.onManagedMachineProjection;
     const receiveOffers = React.useCallback((serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection) => {
-        setLoadedOffers(current => current?.serverId === serverId && current.offers === offers ? current : { serverId, offers });
-        projectionHandler.current?.(serverId, projection);
-    }, []);
+        setLoadedOffers(current => current?.serverId === serverId && current.expectedAccountId === expectedAccountId
+            && current.offers === offers && current.projection.state === projection.state
+            ? current : { serverId, expectedAccountId, offers, projection });
+        if (serverId === props.selectedServerId) projectionHandler.current?.(serverId, projection);
+    }, [expectedAccountId, props.selectedServerId]);
     const managedMachines = props.managedMachines ?? (loadedOffers?.serverId === props.selectedServerId ? loadedOffers.offers : undefined);
+    const matchingPoolOffers = poolStart && loadedOffers?.serverId === poolStart.serverId && loadedOffers.expectedAccountId === poolStart.accountId
+        ? loadedOffers : undefined;
     const [presetsFailure, setPresetsFailure] = React.useState<Readonly<{ onRetry: () => void }> | null>(null);
     // The session list's filter, Filter → Kind (machine-pick-1204 p-menu / p-filter): a funnel ending the search field
     // and, while a kind is on, the token line under it.
@@ -177,6 +185,9 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         temporaryComputers: props.temporaryComputers,
         destinations: props.destinations,
         managedMachines,
+        poolStartOffers: matchingPoolOffers?.offers,
+        poolStartOffersPending: !!poolStart && props.managedMachines === undefined
+            && (matchingPoolOffers === undefined || matchingPoolOffers.projection.state === 'pending'),
         managedMachinesFailure: (props.managedMachines !== undefined ? props.managedMachinesFailure : presetsFailure) ?? undefined,
         selectedManagedMachine: props.selectedManagedMachine,
         managedPlacementPreset: props.managedPlacementPreset,
@@ -233,8 +244,9 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
     const maxHeight = inline ? undefined : props.maxHeight;
     return (
         <>
-        {props.managedMachines === undefined && props.selectedServerId && (props.onSelectManagedMachine || props.onSelectManagedPreset) ?
-            <React.Suspense fallback={null}><ManagedMachineSelectionOffers key={props.selectedServerId} serverId={props.selectedServerId}
+        {props.managedMachines === undefined && offersServerId && (props.onSelectManagedMachine || props.onSelectManagedPreset) ?
+            <React.Suspense fallback={null}><ManagedMachineSelectionOffers key={offersServerId} serverId={offersServerId}
+                expectedAccountId={expectedAccountId}
                 currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
                 onOffers={receiveOffers} onFailure={setPresetsFailure} onUse={props.onSelectManagedMachine} onChoosePreset={props.onSelectManagedPreset} startsSession={props.managedMachineStartsSession}
                 allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}

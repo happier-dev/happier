@@ -3479,8 +3479,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const managedMachineStartsSession = React.useCallback(() =>
         (!cloudSelected || cloudSelection !== undefined) && promptStore.getPrompt().trim().length > 0,
     [cloudSelected, cloudSelection, promptStore]);
-    const useManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, options?: NewSessionData['managedMachineUseOptions']) => {
-        selectManagedMachine(draft, undefined, options);
+    const useManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, options?: NewSessionData['managedMachineUseOptions'], serverId?: string) => {
+        selectManagedMachine(draft, serverId, options);
     }, [selectManagedMachine]);
     // Recovery beside a failed or empty Pool row calls straight into the existing owners: the
     // canonical Pool projection refresh and the existing Machine Pool settings route.

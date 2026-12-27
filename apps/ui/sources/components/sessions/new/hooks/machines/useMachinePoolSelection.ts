@@ -27,7 +27,7 @@ export type MachinePoolSelectionStatus =
         /** Why the Pool's first setup can't start a computer. */
         code?: string }>
     /** Nothing in the Pool has room, so a computer is started from this setup through its ordinary review. */
-    | Readonly<{ kind: 'start_preset'; serverId: string; accountId: string; poolId: string; presetId: string }>
+    | Readonly<{ kind: 'start_preset'; serverId: string; accountId: string; poolId: string; presetId: string; homeId: string }>
     | Readonly<{ kind: 'error'; serverId: string; accountId: string; poolId: string }>;
 
 type WorkPoolResolveInput = Extract<MachinePoolResolveInputV1, { purpose: 'finite' | 'service-start' }>;
@@ -161,7 +161,8 @@ export function useMachinePoolSelection(params: Readonly<{
                     if (settlement.result.kind === 'start_preset') {
                         activeAttemptRef.current = null;
                         setStatus(options?.automatic ? { kind: 'idle' }
-                            : { kind: 'start_preset', serverId, accountId, poolId, presetId: settlement.result.preset.id });
+                            : { kind: 'start_preset', serverId, accountId, poolId, presetId: settlement.result.preset.id,
+                                homeId: settlement.result.preset.homeId });
                         return;
                     }
 

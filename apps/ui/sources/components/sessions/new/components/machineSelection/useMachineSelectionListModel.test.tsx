@@ -1472,7 +1472,7 @@ describe('useMachineSelectionListModel', () => {
                 availability: { state: 'known' as const, connectedCount: 0, enabledCount: 0 },
             }] }],
         };
-        const start = { kind: 'start_preset' as const, serverId: 'server-a', accountId: 'account-a', poolId, presetId: 'recipe' };
+        const start = { kind: 'start_preset' as const, serverId: 'server-a', accountId: 'account-a', poolId, presetId: 'recipe', homeId: 'home-a' };
         const rendered = await renderHook(
             (props: BuildMachineSelectionListModelParams) => useMachineSelectionListModel(props),
             { initialProps: { ...base, managedMachines: offers } },

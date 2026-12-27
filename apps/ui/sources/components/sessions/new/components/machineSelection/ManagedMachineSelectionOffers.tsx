@@ -65,6 +65,7 @@ export type PresentManagedMachineConfiguration = (request: ManagedMachineConfigu
 
 type OffersProps = Readonly<{
     serverId: string;
+    expectedAccountId?: string;
     currentUiContextForegroundOverlay?: boolean;
     initialConfiguration?: ManagedMachineConfigurationContinuation;
     onOffers: (serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection) => void;
@@ -141,7 +142,9 @@ export function useManagedMachineConfigurator(input: Readonly<{
 /** Mounted only by an open creation-capable picker; Account opt-out precedes every preset read. */
 export function ManagedMachineSelectionOffers(props: OffersProps) {
     const { binding, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
-    const { settings: creationEnabled } = useManagedMachineCreationPreference(binding, resolution);
+    const differentAccount = binding !== null && props.expectedAccountId !== undefined && binding.accountId !== props.expectedAccountId;
+    const { settings } = useManagedMachineCreationPreference(differentAccount ? null : binding, resolution);
+    const creationEnabled = differentAccount ? false : settings;
     React.useEffect(() => {
         if (creationEnabled !== true) props.onOffers(props.serverId, [], {
             state: creationEnabled === false ? 'unavailable' : 'pending', rowCount: 0 });
@@ -300,13 +303,15 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
     useCurrentUiContextLocalCommands(approval.approvalId ? [{
         key: 'approval.open', title: t('approvals.details'), invoke: openApproval,
     }] : [], { foregroundOverlay: props.currentUiContextForegroundOverlay, contextKey: scopeKey });
+    const onUse: ManagedMachineUse | undefined = props.expectedAccountId === undefined
+        ? props.onUse : (draft, options) => props.onUse?.(draft, options, props.serverId);
     const configure = useManagedMachineConfigurator({ serverId: props.serverId, binding,
-        initialConfiguration: props.initialConfiguration, onUse: props.onUse, onChoosePreset: props.onChoosePreset, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
+        initialConfiguration: props.initialConfiguration, onUse, onChoosePreset: props.onChoosePreset, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
         presentConfiguration: props.presentConfiguration });
     const allOffers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId,
         presets: presets.presetsByServerId[props.serverId], configure });
     const choosesPreset = props.onChoosePreset !== undefined;
-    const cloud = useCloudComputerSelectionOffers({ ...props, homeId, presets: presets.presetsByServerId[props.serverId],
+    const cloud = useCloudComputerSelectionOffers({ ...props, onUse, homeId, presets: presets.presetsByServerId[props.serverId],
         requestApproval: approval.requestApproval });
     const offers = React.useMemo(() => [...cloud.offers, ...(choosesPreset ? allOffers.filter(offer => offer.kind === 'preset') : allOffers)],
         [allOffers, choosesPreset, cloud.offers]);

@@ -52,7 +52,7 @@ export function managedOneOffEditContinuation(draft: ManagedMachineSelectionDraf
 export type ManagedMachineUseOptions = Readonly<{ send?: boolean; create?: boolean; prewarmAccountId?: string }>;
 /** A place that only remembers which saved preset to start: choosing it is the whole choice, and a machine for one Session is none. */
 export type ManagedPresetChoice = (preset: OpenedManagedMachinePresetV1) => void;
-export type ManagedMachineUse = (draft: ManagedMachineSelectionDraft, options?: ManagedMachineUseOptions) => void;
+export type ManagedMachineUse = (draft: ManagedMachineSelectionDraft, options?: ManagedMachineUseOptions, serverId?: string) => void;
 
 /** Preset offers are presentation, never enrolled Machines or published Runner artifacts. */
 export type ManagedMachineSelectionOffer = Readonly<{

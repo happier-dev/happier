@@ -17,6 +17,7 @@ import { CAPABILITIES_REQUEST_NEW_SESSION } from '@/capabilities/requests';
 import { useServerScopedMachineOptions } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { buildNewSessionPickerFallbackHref, pickNewSessionRouteParams, setNewSessionPickerReturnParams } from '@/components/sessions/new/navigation/setNewSessionPickerReturnParams';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useNewSessionPickerReturnHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -410,17 +411,17 @@ export function useMachinePickerScreenModel() {
         commitExactMachine(machine.id, machineServerId || selectedServerId || activeServerId);
     }, [activeServerId, commitExactMachine, poolSelection.cancelPendingSelection, selectedServerId]);
 
-    const handleSelectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, options?: NewSessionData['managedMachineUseOptions']) => {
-        if (!selectedServerId || draft.selection.homeId !== targetServerProfile?.serverIdentityId) return;
+    const handleSelectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, options?: NewSessionData['managedMachineUseOptions'], serverId = selectedServerId) => {
+        if (!serverId || draft.selection.homeId !== getServerProfileById(serverId)?.serverIdentityId) return;
         poolSelection.cancelPendingSelection();
         const returnMode = setNewSessionPickerReturnParams({ navigation, router, managedMachineSelection: draft, managedMachineUseOptions: options,
-            routeParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: selectedServerId },
+            routeParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: serverId },
             currentParams: currentRouteParams,
             returnToHost,
-            replaceParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: selectedServerId },
+            replaceParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: serverId },
         });
         if (returnMode === 'dispatch') safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref });
-    }, [returnToHost, currentRouteParams, navigation, pickerFallbackHref, poolSelection.cancelPendingSelection, router, selectedServerId, targetServerProfile]);
+    }, [returnToHost, currentRouteParams, navigation, pickerFallbackHref, poolSelection.cancelPendingSelection, router, selectedServerId]);
 
     const handleBack = React.useCallback(() => {
         poolSelection.cancelPendingSelection();

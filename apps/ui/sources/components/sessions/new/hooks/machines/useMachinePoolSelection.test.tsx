@@ -164,7 +164,7 @@ describe('useMachinePoolSelection', () => {
 
         expect(onResolved).not.toHaveBeenCalled();
         expect(hook.getCurrent().status).toEqual(kind === 'idle' ? { kind }
-            : { kind, serverId: boundary.serverId, accountId: 'account-a', poolId, presetId: 'preset-a' });
+            : { kind, serverId: boundary.serverId, accountId: 'account-a', poolId, presetId: 'preset-a', homeId: 'home-a' });
         await hook.unmount();
     });
 
