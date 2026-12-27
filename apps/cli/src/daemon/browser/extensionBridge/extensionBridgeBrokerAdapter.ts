@@ -565,14 +565,12 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           method: 'Page.navigate',
           params: { url: command.url },
         });
-        bound.navigationGeneration += 1;
       } else if (command.kind === 'reload') {
         await input.bridge.dispatchPageCommand({
           ...scope,
           ...bound.handle,
           method: 'Page.reload',
         });
-        bound.navigationGeneration += 1;
       } else if (command.kind === 'stop') {
         await input.bridge.dispatchPageCommand({
           ...scope,
