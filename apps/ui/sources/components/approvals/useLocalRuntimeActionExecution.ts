@@ -10,11 +10,12 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
  * Signed-in device controls use the active Account's ordinary Action policy.
  * Only confirmed sign-out or an actually unpersisted draft bypasses admission.
  */
-export function useLocalRuntimeActionExecution(scope?: ServerAccountScope,
+export function useLocalRuntimeActionExecution(scope?: ServerAccountScope | string | null,
     options?: Parameters<typeof useMountedActionExecution>[1]) {
-    const activeHome = useActiveServerSnapshot(!scope);
-    const mounted = useMountedActionExecution(scope ?? activeHome.serverId, options);
-    const signedOutDraft = !scope && (mounted.resolution.kind === 'signed_out'
+    const followsActiveHome = scope === undefined;
+    const activeHome = useActiveServerSnapshot(followsActiveHome);
+    const mounted = useMountedActionExecution(followsActiveHome ? activeHome.serverId : scope, options);
+    const signedOutDraft = followsActiveHome && (mounted.resolution.kind === 'signed_out'
         || (mounted.resolution.kind === 'unknown_home' && !getServerProfileById(activeHome.serverId)));
     const runSignedOutDraft = React.useCallback(async <T,>(effect: () => Promise<T>): Promise<T> => {
         if (!signedOutDraft) throw new Error('action_account_scope_changed');

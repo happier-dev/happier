@@ -98,12 +98,14 @@ export function ReconcileHomesContent(props: Readonly<{
         if (!selected || busy) return;
         setBusy(true);
         try {
-            settle();
             const switched = await setActiveServerAndSwitch({ serverId: selected.id, scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
-            onClose();
+            try {
+                if (switched !== 'blocked') await emptyChoice.commit();
+            } finally {
+                settle();
+                onClose();
+            }
             if (switched === 'blocked') return;
-            // Only once this computer has left it: the empty Personal Home, when chosen, goes.
-            await emptyChoice.commit();
             const navigation = runGuardedNavigation(() => router.push(buildMachineAddHref({ path: 'thisComputer' }) as never));
             if (navigation !== true) fireAndForget(navigation, { tag: 'ReconcileHomesSheet.setupThisComputer' });
         } finally {
@@ -170,6 +172,7 @@ export function ReconcileHomesContent(props: Readonly<{
                         size="small"
                         display="secondary"
                         title={t('homesJourneys.keepBoth')}
+                        disabled={busy}
                         onPress={keepBoth}
                     />
                     {selected && !selectedIsPersonal ? (
@@ -178,7 +181,7 @@ export function ReconcileHomesContent(props: Readonly<{
                             size="small"
                             title={t('homesJourneys.useHome', { home: resolveHomeDisplayLabel(selected, selected.id) })}
                             loading={busy}
-                            onPress={() => { void useSelected(); }}
+                            onPress={() => fireAndForget(useSelected(), { tag: 'ReconcileHomesSheet.useSelected' })}
                         />
                     ) : null}
                 </View>

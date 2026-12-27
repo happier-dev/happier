@@ -9,7 +9,7 @@ import type { IModal } from '@/modal';
 
 const spies = vi.hoisted(() => ({
     push: vi.fn(),
-    switchServer: vi.fn(async (_input: unknown) => 'switched' as const),
+    switchServer: vi.fn<typeof import('@/sync/domains/server/activeServerSwitch').setActiveServerAndSwitch>(async () => 'switched'),
     showModal: vi.fn<IModal['show']>(() => 'modal-id'),
 }));
 const viewport = vi.hoisted(() => ({ klass: 'medium' as 'compact' | 'medium' }));
@@ -147,6 +147,21 @@ describe('ReconcileHomesContent', () => {
         const screen = await renderScreen(<ReconcileHomesContent found={[studio]} personal={personal} settle={() => {}} onClose={() => {}} />);
 
         expect(screen.findByTestId('homes-journeys.remove-empty-personal-home')).toBeFalsy();
+        await screen.unmount();
+    });
+
+    it('dismisses the offer without starting setup when the Home switch is blocked', async () => {
+        spies.switchServer.mockResolvedValueOnce('blocked');
+        const settle = vi.fn();
+        const onClose = vi.fn();
+        const { ReconcileHomesContent } = await import('./ReconcileHomesSheet');
+        const screen = await renderScreen(<ReconcileHomesContent found={[studio]} personal={personal} settle={settle} onClose={onClose} />);
+
+        await screen.pressByTestIdAsync('reconcile-homes.use');
+
+        expect(settle).toHaveBeenCalledOnce();
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(spies.push).not.toHaveBeenCalled();
         await screen.unmount();
     });
 });

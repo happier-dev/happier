@@ -15,6 +15,7 @@ import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readViewportClass, useViewportClass } from '@/utils/platform/useViewportClass';
 import { useUsableHomeServerIds } from '@/sync/domains/scope/usableHomeServerIds';
 import { shouldFocusConnectedHome } from '../../add/addHomeFlowModel';
@@ -69,14 +70,17 @@ export function UseServiceAsHomeBody(props: Readonly<{
     // The flow also exits when the person goes back. Only a completed entry or
     // enrollment for this service Home may commit the chosen Personal Home removal.
     const done = React.useCallback((completion?: CompletedAccountPostAuthResult) => {
-        onClose();
         const completedServiceHome = (completion?.kind === 'home_entered' || completion?.kind === 'home_enrolled')
             && completion.homeServerIdentityId === request?.service.serverIdentityId;
         const leftPersonalHome = completedServiceHome && personal !== null && !areServerProfileIdentifiersEquivalent(
             getActiveServerSnapshot().serverId,
             resolveServerProfileScopeId(personal),
         );
-        if (leftPersonalHome) void emptyChoice.commit();
+        if (leftPersonalHome) {
+            fireAndForget(emptyChoice.commit().finally(onClose), { tag: 'UseServiceAsHomeBody.removePersonalHome' });
+        } else {
+            onClose();
+        }
     }, [emptyChoice, onClose, personal, request?.service.serverIdentityId]);
     return (
         <View style={styles.body} testID="use-service-as-home">

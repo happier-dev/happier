@@ -3,7 +3,6 @@ import * as React from 'react';
 import { removeServerProfileUiAction } from '@/components/serverProfiles/removeServerProfileUiAction';
 import { usePersonalHomeRuntimeUninstall } from '@/components/settings/server/localControl/usePersonalHomeRuntimeOperations';
 import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
-import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getHomeEmptiness } from '@/sync/ops/home/homeGovernanceOperations';
@@ -30,11 +29,10 @@ async function readEmpty(serverId: string): Promise<boolean | null> {
  */
 export function useEmptyPersonalHomeRemoval(profile: ServerProfile | null): EmptyPersonalHomeRemoval | null {
     const serverId = profile ? resolveServerProfileScopeId(profile) : null;
-    const serverIds = React.useMemo(() => (serverId ? [serverId] : []), [serverId]);
-    const resolutions = useServerCredentialAccountScopeResolutions(serverIds);
-    const bound = serverId ? resolutions.get(serverId)?.kind === 'bound' : false;
+    const execution = useLocalRuntimeActionExecution(serverId);
+    const bound = execution.resolution.kind === 'bound';
     const [empty, setEmpty] = React.useState<Readonly<{ serverId: string; isEmpty: boolean }> | null>(null);
-    const uninstallRuntime = usePersonalHomeRuntimeUninstall(useLocalRuntimeActionExecution());
+    const uninstallRuntime = usePersonalHomeRuntimeUninstall(execution);
 
     React.useEffect(() => {
         if (!serverId || !bound) return;
