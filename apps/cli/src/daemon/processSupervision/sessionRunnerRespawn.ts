@@ -544,13 +544,6 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         void params
           .spawnSession({
             ...respawnOptions,
-            // The crashed runner's spared Agent: the new runner adopts it instead of starting one.
-            ...(trackedSession.sparedHeldAgentV1 ? { adoptSessionHolder: {
-              socketPath: trackedSession.sparedHeldAgentV1.socketPath,
-              holderPid: trackedSession.sparedHeldAgentV1.holderPid,
-              agentPid: trackedSession.sparedHeldAgentV1.agentPid,
-              ...(trackedSession.sparedHeldAgentV1.turnId ? { turnId: trackedSession.sparedHeldAgentV1.turnId } : {}),
-            } } : {}),
             beforeSessionRunnerLaunch: async () => {
               // Launch preparation can outlive Stop. Keep the existing cycle's
               // custody through the physical launch, including an awaited caller hook.

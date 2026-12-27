@@ -414,8 +414,7 @@ export function createOnChildExited(params: Readonly<{
         spare.transaction = shouldReportSessionEnd && isUnexpected && tracked.startedBy === 'daemon'
           && isServerBackedSessionId(finalSessionId) ? await params.spareHeldAgent?.(tracked) ?? null : null;
         const spared = spare.transaction?.held;
-        if (spared) tracked.sparedHeldAgentV1 = { ...spared, ...(spare.transaction?.turnId ? { turnId: spare.transaction.turnId } : {}) };
-        else if (shouldReportSessionEnd) await params.endStrandedHeldAgent?.(tracked);
+        if (!spared && shouldReportSessionEnd) await params.endStrandedHeldAgent?.(tracked);
         // A target-held Agent's pids are the target's: nothing on this Machine to spare.
         const sparedLocalHolder = spared && !sessionAgentRunsInManagedTarget(tracked) ? spared.holderPid : null;
         const remainder = await params.ownerRemainder.end({ kind: 'session', sessionId: finalSessionId }, tracked.ownerRemainderCapture,

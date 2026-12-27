@@ -6212,16 +6212,17 @@ export async function startDaemonSessionControlRuntime(
     // An existing version handoff must also retain this exact predecessor.
     spawnSession: (options, predecessor) => {
       const { sessionId, previousPid, trackedSession, intended } = predecessor;
+      const withHeldAgent = { ...options, adoptSessionHolder: sparedHeldAgents.readAdoptableHeldAgent(sessionId) };
       const beforeReplacementLaunch = intended
         ? versionRuntimeRefreshAttemptHandoff.readBeforeReplacementLaunch(sessionId, previousPid, trackedSession)
         : undefined;
       return spawnSessionWithAdmission(beforeReplacementLaunch ? {
-        ...options,
+        ...withHeldAgent,
         beforeSessionRunnerLaunch: async () => {
           const admission = await options.beforeSessionRunnerLaunch?.() ?? true;
           return admission === true ? await beforeReplacementLaunch() : admission;
         },
-      } : options, {
+      } : withHeldAgent, {
         freshExplicitResume: false,
         preparedProviderRestart: intended ? versionRuntimeRefreshAttemptHandoff.readPreparedProviderRestart(
           sessionId, previousPid, trackedSession,
@@ -8772,10 +8773,8 @@ export async function startDaemonSessionControlRuntime(
   for (const tracked of params.startupTerminalRecovery?.heldAgentRespawnCandidates ?? []) {
     void (async () => {
       const spared = await sparedHeldAgents.spare(tracked);
-      if (spared) {
-        tracked.sparedHeldAgentV1 = { ...spared.held, ...(spared.turnId ? { turnId: spared.turnId } : {}) };
-        spared.handOff();
-      } else await sparedHeldAgents.endStranded(tracked);
+      if (spared) spared.handOff();
+      else await sparedHeldAgents.endStranded(tracked);
       await handleRunnerUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null });
     })().catch((error) => {
       logger.warn('[DAEMON RUN] Held Agent of an ended runner was not handed to respawn', {

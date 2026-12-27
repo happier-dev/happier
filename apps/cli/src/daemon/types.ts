@@ -238,8 +238,6 @@ export interface TrackedSession {
   vendorResumeId?: string;
   /** Agents this runner's holders keep (role-tagged; the marker persists them). */
   heldAgentsV1?: readonly SessionHeldAgentV1[];
-  /** Set when this runner crashed and its held primary Agent was spared for the respawned runner to adopt. */
-  sparedHeldAgentV1?: SessionHeldAgentV1 & Readonly<{ turnId?: string }>;
   /**
    * Expected terminal host metadata for visible daemon launches.
    * Windows Terminal uses its daemon-issued unique tab title to correlate the

@@ -6,6 +6,8 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/s
 import { createSessionRunnerRespawnManager } from './sessionRunnerRespawn';
 import { createSparedHeldAgentCustody } from './sparedHeldAgents';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { stageObservedExit } from '@/daemon/sessions/stageObservedExit';
+import type { ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import {
     attachSessionHolderChild, createSessionHolderSocketPath, requireSessionHolderExecutablePath, spawnSessionHolderChild,
     type SessionHeldAgentV1,
@@ -20,14 +22,19 @@ import {
 
 const held = Object.freeze({ role: 'primary' as const, socketPath: '/run/user/1/happier-holders-1/a.sock', holderPid: 4101, agentPid: 4102 });
 
-function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespawnManager>[0]> = {}, nativeAgent?: SessionHeldAgentV1) {
+function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespawnManager>[0]> = {},
+    nativeAgent?: SessionHeldAgentV1, enqueueExactTurnEnd?: (mutation: ExactSessionTurnEndMutationV1) => Promise<void>) {
     const ended: string[] = [];
     const endedTurns: (string | null)[] = [];
     const spawned: SpawnSessionOptions[] = [];
     const handedOverFrom: unknown[] = [];
     const custody = createSparedHeldAgentCustody({
         ownerRemainder: { end: async owner => { ended.push(owner.kind === 'session' ? owner.sessionId : 'other'); return { status: 'complete', outcomes: [] }; } },
-        endTurn: async tracked => { endedTurns.push(tracked.activeTurnId ?? null); },
+        endTurn: async tracked => {
+            await stageObservedExit({ trackedSession: tracked, hostLost: true, observedAt: Date.now(),
+                enqueueExactTurnEnd: enqueueExactTurnEnd ?? (async mutation => { endedTurns.push(mutation.turnId); }),
+                releaseMarkerEvidence: async () => undefined });
+        },
         ...(nativeAgent ? {} : { probe: async (candidate: SessionHeldAgentV1) => candidate.holderPid === held.holderPid }),
     });
     /** The respawn's new runner, as the daemon tracks it: it has not reported an Agent yet. */
@@ -36,7 +43,10 @@ function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespaw
     const manager = createSessionRunnerRespawnManager({
         enabled: true, maxRestarts: 3, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0, random: () => 0,
         isSessionAlreadyRunning: () => false,
-        spawnSession: async options => { spawned.push(options); return { type: 'success' }; },
+        spawnSession: async (options, { sessionId }) => {
+            spawned.push({ ...options, adoptSessionHolder: custody.readAdoptableHeldAgent(sessionId) });
+            return { type: 'success' };
+        },
         onRespawnSuccess: ({ sessionId }) => { handedOverFrom.push(custody.handOver(sessionId, replacement)); },
         onRespawnTerminal: async ({ sessionId }) => { await custody.end(sessionId); },
         logDebug: () => {}, logWarn: () => {},
@@ -47,7 +57,6 @@ function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespaw
     // What onChildExited does for an unexpected runner exit before asking the respawn owner.
     const crash = async (runner = tracked) => {
         const spare = await custody.spare(runner);
-        if (spare) runner.sparedHeldAgentV1 = { ...spare.held, ...(spare.turnId ? { turnId: spare.turnId } : {}) };
         spare?.handOff();
         return manager.handleUnexpectedExit(runner, { reason: 'process-exited', code: 1, signal: null });
     };
@@ -81,8 +90,8 @@ describe('spared held Agent custody through the respawn owner', () => {
     });
 
     it('keeps the Agent with the respawn when a replacement ends before it was accepted', async () => {
-        const run = scenario({ spawnSession: async options => {
-            run.spawned.push(options);
+        const run = scenario({ spawnSession: async (options, { sessionId }) => {
+            run.spawned.push({ ...options, adoptSessionHolder: run.custody.readAdoptableHeldAgent(sessionId) });
             return run.spawned.length === 1 ? { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK } : { type: 'success' };
         } });
         await run.crash();
@@ -120,6 +129,25 @@ describe('spared held Agent custody through the respawn owner', () => {
         await run.settle();
         expect(run.ended).toEqual(['cs1']);
         expect(run.spawned).toEqual([]);
+    });
+
+    it('retries the same turn after the terminal journal refuses it', async () => {
+        const refusal = Object.assign(new Error('Journal is full'), { code: 'ENOSPC' });
+        const admissions: ExactSessionTurnEndMutationV1[] = [];
+        const run = scenario({ maxRestarts: 0 }, undefined, async mutation => {
+            admissions.push(mutation);
+            if (admissions.length === 1) throw refusal;
+        });
+        expect(await run.crash()).toBe('terminal');
+        await expect(run.manager.awaitTerminalSettlement('cs1')).rejects.toBe(refusal);
+        expect(run.custody.handOver('cs1', run.replacement)).toBeNull();
+        expect(await run.crash(run.replacement)).toBe('terminal');
+        await run.manager.awaitTerminalSettlement('cs1');
+        expect(admissions.map(({ sessionId, turnId }) => ({ sessionId, turnId }))).toEqual([
+            { sessionId: 'cs1', turnId: 'turn-7' }, { sessionId: 'cs1', turnId: 'turn-7' },
+        ]);
+        expect(run.replacement.heldAgentsV1).toBeUndefined();
+        expect(run.ended).toEqual(['cs1']);
     });
 
     it('ends the spared Agent when the exit observation leaves before handing it to the respawn owner', async () => {
