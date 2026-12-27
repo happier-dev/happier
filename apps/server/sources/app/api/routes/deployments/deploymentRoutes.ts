@@ -451,6 +451,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
                 },
             })) });
         }
+        const previewSignal = input.projection === 'findPreview' && input.machineId === undefined
+            && input.previewRepository && input.findPreview ? createRequestAbortSignal(reply) : undefined;
         const result = await inReadSnapshot(async tx => {
             const page = await readPage(tx);
             const binding = request.externalActionExecutionAuthorizationBinding;
@@ -467,26 +469,18 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
                 ? [[child.contentArtifactId, child] as const, [serving.contentArtifactId, serving] as const] : []));
             return { ...page, previewArtifactReadAdmissions: [...refs.values()].map(ref => sealDeploymentPreviewArtifactRead(binding, ref)) };
         });
-        if (result.ok && input.projection === 'findPreview' && input.machineId === undefined
-            && input.previewRepository && input.findPreview) {
-            const controller = new AbortController();
-            const abort = () => controller.abort();
-            reply.raw.once('close', abort);
-            try {
-                const nativePreviews = await readHostedNativePreviewsForRepository({
-                    serverId: input.serverId,
-                    ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}),
-                    repository: input.previewRepository,
-                    findPreview: input.findPreview,
-                    requesterAccountId: request.userId,
-                    requestId: request.id,
-                    authentication: readTeamOperationAuthenticationFromRequest(request),
-                    signal: controller.signal,
-                });
-                return reply.code(200).send({ ...result, nativePreviews: [...nativePreviews] });
-            } finally {
-                reply.raw.off('close', abort);
-            }
+        if (result.ok && previewSignal && !previewSignal.aborted && input.previewRepository && input.findPreview) {
+            const nativePreviews = await readHostedNativePreviewsForRepository({
+                serverId: input.serverId,
+                ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}),
+                repository: input.previewRepository,
+                findPreview: input.findPreview,
+                requesterAccountId: request.userId,
+                requestId: request.id,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
+                signal: previewSignal,
+            });
+            return reply.code(200).send({ ...result, nativePreviews: [...nativePreviews] });
         }
         return reply.code(status(result)).send(result);
     });

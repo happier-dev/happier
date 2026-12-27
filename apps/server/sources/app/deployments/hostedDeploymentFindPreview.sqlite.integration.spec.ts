@@ -19,6 +19,7 @@ import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceSer
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
@@ -143,6 +144,54 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
 
         return { owner, ownerToken, source: source.source, environment: { id: createdEnv.environmentId }, targetLink: { id: linked.targetLinkId }, linkContent, secret };
     }
+
+    it('skips hosted lookup when the response closes during the Environment snapshot', async () => {
+        let closeResponse: (() => void) | undefined;
+        const settled = Promise.withResolvers<void>();
+        await withAuthenticatedTestApp(app => {
+            app.addHook('onRequest', async (request, reply) => {
+                if (request.headers['x-test-close-response']) closeResponse = () => { reply.raw.emit('close'); };
+            });
+            app.addHook('onSend', async request => {
+                if (request.headers['x-test-close-response']) settled.resolve();
+            });
+            registerDeploymentRoutes(app);
+            registerSavedSecretResourceRoutes(app);
+        }, async app => {
+            const { ownerToken } = await setupHostedVercelEnvironment(app);
+            const provider = vi.fn(async () => new Response(JSON.stringify({
+                deployments: [], pagination: { count: 0, next: null, prev: null },
+            })));
+            vi.stubGlobal('fetch', provider);
+            const transactions = new Set<string>();
+            const stop = observeSqliteRequests({ before: request => {
+                if (!request.transactionId || !closeResponse) return;
+                if (transactions.size === 0) closeResponse();
+                transactions.add(request.transactionId);
+            } });
+            try {
+                const spec = getActionSpec(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1);
+                if (!spec.serverTransport) throw new Error('Missing Home transport');
+                const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport, inputSchema: spec.inputSchema, input: {
+                    ...buildDeploymentPreviewEnvironmentQueryV1(serverId, previewRepository, ['42']),
+                    projection: 'findPreview',
+                    findPreview: { pullRequestNumber: 42, headBranch: 'feat/pf02', headSha },
+                } });
+                const headers = { authorization: `Bearer ${ownerToken}` };
+                expect((await app.inject({ method: 'GET', url: bound.path, headers })).json()).toMatchObject({ ok: true, nativePreviews: [expect.anything()] });
+                expect(provider).toHaveBeenCalledOnce();
+                provider.mockClear();
+
+                await expect(app.inject({ method: 'GET', url: bound.path, headers: { ...headers, 'x-test-close-response': '1' } }))
+                    .rejects.toMatchObject({ code: 'LIGHT_ECONNRESET' });
+                await settled.promise;
+                expect({ providerCalls: provider.mock.calls.length, snapshots: transactions.size }).toEqual({ providerCalls: 0, snapshots: 1 });
+            } finally {
+                stop();
+                vi.unstubAllGlobals();
+            }
+        }, { authentication: 'real' });
+    });
 
     it('reports a rotated hosted credential through both preview list consumers', async () => {
         await withAuthenticatedTestApp(app => {
