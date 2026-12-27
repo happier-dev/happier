@@ -423,6 +423,13 @@ describe('deployment role host admission', () => {
                 role, receipt: { content: { platform: { targetLinkRevision: 1 } } } });
         });
 
+        it.each(['logs.build', 'logs.runtime'] as const)('reads %s while its running deployment writes the next step', async role => {
+            const fixture = historicalLogs(role);
+            fixture.state.receipt.deployment.state = 'running';
+            fixture.state.receipt.deployment.revision++;
+            await expect(admitDeploymentTargetRoleForHost(fixture.request, fixture.host)).resolves.toMatchObject({ role });
+        });
+
         it.each([
             ['logs.build', 'environment', false], ['logs.runtime', 'link', false], ['observe', 'both', false],
             ['observe', 'environment', true], ['observe', 'link', true],

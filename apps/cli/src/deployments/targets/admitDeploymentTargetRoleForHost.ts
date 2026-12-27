@@ -414,7 +414,9 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
                     && (header.operation === 'promote' || header.operation === 'rollback') && input.operation !== header.operation) {
                 return refuse('target_mismatch');
             }
-            if (header.revision !== input.expectedDeploymentRevision) return refuse('deployment_conflict');
+            const logsRead = candidates.every(({ binding }) => binding.role.startsWith('logs.'));
+            // A running deployment writes its receipt at each step; its log stays readable meanwhile.
+            if (!logsRead && header.revision !== input.expectedDeploymentRevision) return refuse('deployment_conflict');
             const observe = candidates.every(({ binding }) => binding.role === 'observe' || binding.role.startsWith('logs.'));
             const cancel = candidates.every(({ binding }) => binding.role === 'cancel');
             if (!observe) {
@@ -436,7 +438,6 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             const platform = receipt.content.platform;
             // Logs read the receipt's recorded deployment; Link edits do not change that identity.
             // Account/target provenance is still compared against both the live Link and this receipt.
-            const logsRead = candidates.every(({ binding }) => binding.role.startsWith('logs.'));
             if (!platform || !logsRead && platform.targetLinkRevision !== input.expectedTargetLinkRevision)
                 return refuse('deployment_access_denied', 'deployment.target.admission.receipt.target_link_revision');
             assertProviderProvenance('receipt', platform, input);
