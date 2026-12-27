@@ -78,6 +78,7 @@ export const TELEMETRY_EVENTS_LIVE_ACTION_ID_V1 = 'happier.telemetry/actions/eve
 export const TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1 = 'happier.telemetry/actions/events/export' as const;
 export const TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1 = 'happier.telemetry/actions/events/delete-actor' as const;
 export const TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1 = 'happier.telemetry/actions/events/web-vitals' as const;
+export const TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 = 'happier.telemetry/actions/events/bot-traffic' as const;
 export const TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1 = 'happier.telemetry/actions/events/referral-channels' as const;
 export const TELEMETRY_FUNNEL_READ_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/read' as const;
 export const TELEMETRY_FUNNEL_SET_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/set' as const;
@@ -124,6 +125,7 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'source
         case TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1:
         case TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1:
         case TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1:
         case TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1:
         case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
         case TELEMETRY_FUNNEL_SET_ACTION_ID_V1:

@@ -217,6 +217,7 @@
   "plugins.telemetry.actions.exceptions.scan-v1": "Happier の例外一覧を表示",
   "plugins.telemetry.actions.exceptions.get-v1": "Happier の例外の詳細を表示",
   "plugins.telemetry.actions.events.web-vitals": "Web Vitals を表示",
+  "plugins.telemetry.actions.events.bot-traffic": "ボットのアクセスを表示",
   "plugins.telemetry.actions.events.referral-channels": "流入チャネルを表示",
   "plugins.telemetry.actions.events.delete-actor": "アクターの製品利用イベントを削除",
   "plugins.telemetry.actions.funnel.set": "製品利用のファネルを保存",

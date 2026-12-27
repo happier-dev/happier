@@ -217,6 +217,7 @@
   "plugins.telemetry.actions.exceptions.scan-v1": "Happier-Ausnahmen abrufen",
   "plugins.telemetry.actions.exceptions.get-v1": "Happier-Ausnahme abrufen",
   "plugins.telemetry.actions.events.web-vitals": "Web Vitals abrufen",
+  "plugins.telemetry.actions.events.bot-traffic": "Bot-Besuche abrufen",
   "plugins.telemetry.actions.events.referral-channels": "Verweisquellen abrufen",
   "plugins.telemetry.actions.events.delete-actor": "Produktereignisse eines Akteurs löschen",
   "plugins.telemetry.actions.funnel.set": "Produkt-Funnel speichern",

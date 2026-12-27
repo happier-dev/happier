@@ -1,4 +1,5 @@
 import {
+    TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1,
     TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
     TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
     TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1,
@@ -10,6 +11,7 @@ import {
     DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 as hostedAnalytics,
     DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 as getEnvironment,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { PluginActionInputById as ProtocolActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isPluginActionApprovalRequestCreated } from '../actions/approvalRequestCreated.js';
 import type { ActionsService, PluginActionInputById } from '../actions/service.js';
@@ -27,6 +29,7 @@ export function resolveProductAnalyticsPlacement(source: {
 }
 
 export const productAnalyticsCollectorActions = {
+    botTraffic: parseQualifiedPluginActionId(TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1)!,
     breakdown: parseQualifiedPluginActionId(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)!,
     overview: parseQualifiedPluginActionId(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)!,
     referralChannels: parseQualifiedPluginActionId(TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1)!,
@@ -37,7 +40,8 @@ export const productAnalyticsCollectorActions = {
 
 type DaemonHost = Pick<ActionsService, 'execute'>;
 type UiHost = Pick<PluginUiHostApi, 'executeAction'>;
-type Query = Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'referralChannels' | 'webVitals' | 'trend' }>;
+type AccountQuery = Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'referralChannels' | 'webVitals' | 'trend' }>;
+type Query = AccountQuery | Extract<ProtocolActionInputById[typeof hostedAnalytics], { operation: 'botTraffic' }>;
 type EnvironmentAddress = Pick<PluginActionInputById[typeof getEnvironment], 'serverId' | 'environmentId'>;
 type CollectorRouting = Readonly<{
     localMachineId?: string;
@@ -45,6 +49,12 @@ type CollectorRouting = Readonly<{
 }>;
 
 /** Resolve once per read, and send each query through the same requester's ordinary Action port. */
+export function deploymentProductAnalyticsReader(
+    host: DaemonHost, address: EnvironmentAddress, signal: AbortSignal, collectorRouting: CollectorRouting,
+): (query: AccountQuery) => Promise<unknown>;
+export function deploymentProductAnalyticsReader(
+    host: DaemonHost | UiHost, address: EnvironmentAddress, signal: AbortSignal,
+): (query: Query) => Promise<unknown>;
 export function deploymentProductAnalyticsReader(
     host: DaemonHost | UiHost, address: EnvironmentAddress, signal: AbortSignal, collectorRouting?: CollectorRouting,
 ) {
@@ -62,9 +72,11 @@ export function deploymentProductAnalyticsReader(
         const source = await (placement ??= resolvePlacement());
         if (source.kind === 'disabled') throw new PluginError({ code: 'events_disabled' });
         if (source.kind === 'hosted') {
+            // The canonical Action already admits botTraffic while its generated SDK DTO is refreshed.
+            const input = query as PluginActionInputById[typeof hostedAnalytics];
             const result = 'execute' in host
-                ? await host.execute(hostedAnalytics, query, { signal })
-                : await host.executeAction(hostedAnalytics, query, { signal });
+                ? await host.execute(hostedAnalytics, input, { signal })
+                : await host.executeAction(hostedAnalytics, input, { signal });
             if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
             return result.result;
         }

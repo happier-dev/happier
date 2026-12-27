@@ -25,7 +25,7 @@ const browserTokens = [
     ['Safari', /Version\/([0-9]+(?:\.[0-9]+)*).*Safari\//iu],
 ] as const;
 
-function classifyBot(ua: string) {
+export function classifyBot(ua: string) {
     const token = botTokenPattern.exec(ua)?.[1]?.toLowerCase();
     const identity = token && botIdentities.get(token);
     if (identity) return { clientType: 'bot' as const, botFamily: identity[0], botPurpose: identity[1] };
@@ -47,7 +47,6 @@ export function classifyHttpUserAgent(ua: string): HttpClientClassification {
 }
 
 type AnalyticsUserAgent = {
-    isBot: boolean;
     device?: string;
     browser?: string;
     browserVersion?: string;
@@ -55,15 +54,14 @@ type AnalyticsUserAgent = {
 };
 
 export function parseAnalyticsUserAgent(ua: string): AnalyticsUserAgent {
-    if (classifyBot(ua)) return { isBot: true as const };
     const identity = browserIdentity(ua);
-    if (!identity) return { isBot: false as const };
+    if (!identity) return {};
     const tablet = /iPad|Tablet/iu.test(ua) || (/Android/iu.test(ua) && !/Mobile/iu.test(ua));
     const device = tablet ? 'tablet' : /Mobile|iPhone|iPod/iu.test(ua) ? 'mobile' : 'desktop';
     const os = /iPhone|iPad|iPod/iu.test(ua) ? 'iOS' : /Android/iu.test(ua) ? 'Android'
         : /Windows/iu.test(ua) ? 'Windows' : /Mac OS/iu.test(ua) ? 'macOS'
             : /Linux/iu.test(ua) ? 'Linux' : 'Unknown';
-    return { isBot: false as const, ...identity, device, os };
+    return { ...identity, device, os };
 }
 
 function readDimension(value: string | number | boolean | undefined): string | undefined {

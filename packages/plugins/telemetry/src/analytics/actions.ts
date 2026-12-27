@@ -2,12 +2,15 @@ import { PluginError, type JsonValue, type PluginInvocationContext } from '@happ
 import { databaseActionMetadata, type PluginActionDefinition, type PluginActionInputById, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
+import { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { localCaptureBackground } from '../background.js';
+import { readCapturedBotTraffic } from '../store/botTraffic.js';
 import type { CaptureSourceAdmission } from '../actions.js';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import { readAnalyticsOverview } from './overview.js';
 import { readAnalyticsFunnel, resolveFunnelPatch, selectFunnel } from './funnels.js';
-import { analyticsReadActionIds, type AnalyticsReadActionId } from './actionIds.js';
+import { analyticsReadActionIds, type AnalyticsCaptureReadActionId, type AnalyticsReadActionId } from './actionIds.js';
 
 const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
 type Address = { serverId: string; environmentId: string };
@@ -22,7 +25,7 @@ export function requireProductEvents(capabilities: { events?: boolean } | undefi
 }
 
 export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Record<string, PluginActionDefinition> {
-    type ReadId = database.DatabaseActionIdV1 | AnalyticsReadActionId;
+    type ReadId = database.DatabaseActionIdV1 | AnalyticsCaptureReadActionId;
     function admit({ serverId, environmentId }: Address, context: PluginInvocationContext, id: ReadId) {
         return admitSource({ source: { kind: 'environment', serverId, environmentId } }, context, id);
     }
@@ -107,6 +110,19 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
             windowRead(analyticsReadActionIds.webVitals, { key: 'plugins.telemetry.actions.events.web-vitals', fallback: 'Read Web Vitals' }, schemas.webVitals,
                 [...windowFields, bucketWidth, { path: 'metric', title: { key: 'plugins.telemetry.text.metric', fallback: 'Metric' }, widget: 'text' }, ...pageFields],
                 (input, { store, partition }) => store.queryWebVitals({ ...input, partition })),
+        [parseQualifiedPluginActionId(TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1)!.localId]:
+            action({ title: { key: 'plugins.telemetry.actions.events.bot-traffic', fallback: 'Read Bot Traffic' },
+                dangerLevel: 'safe', readOnly: true, returnsContent: 'none' },
+            { input: schemas.botTraffic.hostedInput, result: schemas.botTraffic.result }, [...windowFields, ...pageFields],
+            async (input, context) => {
+                const { partition } = await admit(input, context, TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1);
+                const lease = await localCaptureBackground.acquireRuntime(context);
+                try {
+                    return await readCapturedBotTraffic(await lease.openStorage(), { ...input, partition, signal: context.signal });
+                } finally {
+                    await lease.release();
+                }
+            }),
         [analyticsReadActionIds.referralChannels]:
             windowRead(analyticsReadActionIds.referralChannels, { key: 'plugins.telemetry.actions.events.referral-channels', fallback: 'Read Referral Channels' }, schemas.referralChannels, windowFields,
                 (input, { store, partition }) => store.queryReferralChannels({ ...input, partition })),

@@ -217,6 +217,7 @@
   "plugins.telemetry.actions.exceptions.scan-v1": "Прочитать исключения Happier",
   "plugins.telemetry.actions.exceptions.get-v1": "Прочитать исключение Happier",
   "plugins.telemetry.actions.events.web-vitals": "Прочитать показатели Web Vitals",
+  "plugins.telemetry.actions.events.bot-traffic": "Прочитать посещения ботов",
   "plugins.telemetry.actions.events.referral-channels": "Прочитать каналы переходов",
   "plugins.telemetry.actions.events.delete-actor": "Удалить события продукта для указанного участника",
   "plugins.telemetry.actions.funnel.set": "Сохранить воронку продукта",

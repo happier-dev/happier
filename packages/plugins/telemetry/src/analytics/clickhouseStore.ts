@@ -6,6 +6,7 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent 
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
+import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
@@ -81,16 +82,18 @@ function storedProperty(key: string) {
     return `properties[{${key}:String}]`;
 }
 
-function selection(input: AnalyticsWindow & { event?: string }) {
+function selection(input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product') {
     const params: Bindings = { partition: input.partition, since: input.since, until: input.until };
     const clauses = ['partition = {partition:String}', 'at >= fromUnixTimestamp64Milli({since:Int64})',
         'at < fromUnixTimestamp64Milli({until:Int64})'];
+    if (audience === 'product') clauses.push(productEventPredicate);
+    const event = audience === 'bot' ? botVisitEvent : input.event;
     if (input.serviceName !== undefined) {
         params.service = input.serviceName;
         clauses.push('service_name = {service:String}');
     }
-    if (input.event !== undefined) {
-        params.event = input.event;
+    if (event !== undefined) {
+        params.event = event;
         clauses.push('name = {event:String}');
     }
     for (const [index, filter] of (input.filters ?? []).entries()) {
@@ -330,10 +333,11 @@ export function createClickHouseAnalyticsStore(options: {
         return { propertyKeys: rows.slice(0, input.limit).map(row => row.key), hasMore: rows.length > input.limit };
     }
 
-    async function lastSampleAt(partition: string) {
+    async function lastSampleAt(partition: string, includeBots = false) {
         const [row] = await query<{ at: number }>(`
             SELECT toUnixTimestamp64Milli(analytics_events.at) AS at FROM analytics_events FINAL
-            WHERE partition = {partition:String} ORDER BY analytics_events.at DESC LIMIT 1`, { partition });
+            WHERE partition = {partition:String} ${includeBots ? '' : `AND ${productEventPredicate}`}
+            ORDER BY analytics_events.at DESC LIMIT 1`, { partition });
         return row?.at ?? null;
     }
 
@@ -408,6 +412,22 @@ export function createClickHouseAnalyticsStore(options: {
             return pending.size === 0;
         },
         queryTrend: trend,
+        async queryBotTraffic(input) {
+            const { where, params } = selection(input, 'bot');
+            const limit = input.limit ?? botTrafficPageSize;
+            const rows = await query<BotTrafficRow>(`
+                SELECT bucket AS at, family, purpose, count() AS count
+                FROM (
+                    SELECT ${bucketExpression(millisecond, botTrafficDayMs)} AS bucket,
+                        JSONExtract(properties['family'], 'String') AS family,
+                        JSONExtract(properties['purpose'], 'String') AS purpose
+                    FROM analytics_events FINAL WHERE ${where}
+                )
+                GROUP BY bucket, family, purpose
+                ORDER BY bucket, family, purpose LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+            { ...params, bucketMs: botTrafficDayMs, limit: limit + 1, offset: input.offset ?? 0 }, input.signal);
+            return projectBotTrafficPage(rows, limit);
+        },
         async queryWebVitals(input) {
             const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
@@ -662,7 +682,7 @@ export function createClickHouseAnalyticsStore(options: {
             const { since } = liveWindow(until);
             return query<{ partition: string; events: number; pageviews: number }>(`
                 SELECT partition, count() AS events, countIf(name = '${pageview}') AS pageviews
-                FROM analytics_events FINAL WHERE partition IN {partitions:Array(String)}
+                FROM analytics_events FINAL WHERE partition IN {partitions:Array(String)} AND ${productEventPredicate}
                     AND at >= fromUnixTimestamp64Milli({since:Int64}) AND at < fromUnixTimestamp64Milli({until:Int64})
                 GROUP BY partition`, { partitions, since, until }, signal, requestTimeoutMs);
         },
@@ -721,7 +741,7 @@ export function createClickHouseAnalyticsStore(options: {
         },
         async clear(partition) {
             return serializeClear(async () => {
-                if (await lastSampleAt(partition) === null) return;
+                if (await lastSampleAt(partition, true) === null) return;
                 await request('ALTER TABLE analytics_events DELETE WHERE partition = {partition:String} SETTINGS mutations_sync = 1',
                     { partition });
                 options.publish?.(partition);

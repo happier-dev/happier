@@ -217,6 +217,7 @@
   "plugins.telemetry.actions.exceptions.scan-v1": "Odczytaj wyjątki Happier",
   "plugins.telemetry.actions.exceptions.get-v1": "Odczytaj wyjątek Happier",
   "plugins.telemetry.actions.events.web-vitals": "Odczytaj wskaźniki Web Vitals",
+  "plugins.telemetry.actions.events.bot-traffic": "Odczytaj ruch botów",
   "plugins.telemetry.actions.events.referral-channels": "Odczytaj kanały poleceń",
   "plugins.telemetry.actions.events.delete-actor": "Usuń zdarzenia produktowe wskazanego podmiotu",
   "plugins.telemetry.actions.funnel.set": "Zapisz lejek produktowy",

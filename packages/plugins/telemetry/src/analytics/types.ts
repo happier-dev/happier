@@ -1,6 +1,7 @@
 import type { AnalyticsBreakdownDimensionV1, AnalyticsEventV1, AnalyticsFilterV1, AnalyticsFunnelStepV1,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import type { AnalyticsVisitMetrics } from './visits.js';
+import type { BotTrafficQuery, BotTrafficRow } from './botTraffic.js';
 import type { WebVitalsQuery, WebVitalsRow } from './webVitals.js';
 
 export type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsFunnelStepV1 };
@@ -53,6 +54,7 @@ export interface AnalyticsStore {
         current: AnalyticsVisitMetrics;
         previous: AnalyticsVisitMetrics;
     }>;
+    queryBotTraffic(input: BotTrafficQuery): Promise<{ rows: BotTrafficRow[]; hasMore: boolean }>;
     queryWebVitals(input: WebVitalsQuery): Promise<{ rows: WebVitalsRow[]; hasMore: boolean }>;
     queryReferralChannels(input: ReferralQuery): Promise<Result<'referralChannels'>>;
     queryBreakdown(input: AnalyticsWindow & Page & { dimension: AnalyticsBreakdownDimensionV1 }): Promise<Result<'breakdown'>>;

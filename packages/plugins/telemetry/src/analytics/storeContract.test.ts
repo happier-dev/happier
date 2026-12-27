@@ -54,6 +54,38 @@ function storeContract(open: () => Promise<StoreFixture>) {
         }
     });
 
+    it('reports daily bot visits without adding them to product analytics or setup status', async () => {
+        const { store } = fixture;
+        const midnight = Date.UTC(2026, 11, 2);
+        const input = { partition, since: midnight - minute, until: midnight + minute, limit: 10 };
+        const bot = (id: string, at: number, family = 'googlebot', purpose = 'traditional_search') =>
+            ({ id, at, name: '$bot_visit', properties: { family, purpose } });
+        const first = bot('one', midnight);
+        await store.ingest(partition, [bot('prior', midnight - 1), first, bot('two', midnight + 1),
+            bot('three', midnight + 2, 'gptbot', 'training'), bot('excluded', input.until)]);
+        await store.ingest(partition, [first]);
+        await store.ingest(other, [bot('other-site', midnight)]);
+
+        const expected = [
+            { at: midnight - dayMs, family: 'googlebot', purpose: 'traditional_search', count: 1 },
+            { at: midnight, family: 'googlebot', purpose: 'traditional_search', count: 2 },
+            { at: midnight, family: 'gptbot', purpose: 'training', count: 1 },
+        ];
+        expect(await store.queryBotTraffic({ ...input, limit: 2 })).toEqual({ rows: expected.slice(0, 2), hasMore: true });
+        expect(await store.queryBotTraffic({ ...input, limit: 2, offset: 2 })).toEqual({ rows: expected.slice(2), hasMore: false });
+        expect(await store.lastSampleAt(partition)).toBeNull();
+
+        await store.ingest(partition, [{ id: 'human', at: midnight, name: '$pageview', path: '/shop', actorId: 'visitor' }]);
+        expect(await store.queryTrend({ ...input, bucketMs: minute })).toMatchObject({ totalEvents: 1, uniqueActors: 1 });
+        expect(await store.queryTrend({ ...input, bucketMs: minute, event: '$bot_visit' })).toMatchObject({ totalEvents: 0 });
+        expect(await store.listCatalog({ ...input, kind: 'names' })).toEqual({ events: [{ name: '$pageview', count: 1 }], hasMore: false });
+        expect(await store.exportEvents(input)).toMatchObject({ events: [{ id: 'human' }], hasMore: false });
+        expect((await store.queryLive({ partition, until: input.until })).recentEvents).toMatchObject([{ id: 'human' }]);
+
+        await store.clear(other);
+        expect(await store.queryBotTraffic({ ...input, partition: other })).toEqual({ rows: [], hasMore: false });
+    });
+
     it('ingests once per event ID, reports the accepted count and publishes only changes', async () => {
         const { store, published, statelessDuplicateIngest } = fixture;
         const [first, second] = events.slice(1, 3) as [AnalyticsEventV1, AnalyticsEventV1];

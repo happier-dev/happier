@@ -194,7 +194,7 @@ export type AdmittedCaptureScope = Omit<AdmittedCaptureSource, 'runtime' | 'anal
 export type CaptureSourceInput = Pick<database.DatabaseCaptureQueriesListInputV1, 'source' | 'databaseTarget'>
     & Pick<database.DatabaseCaptureTraceGetInputV1, 'evidence'> & Pick<database.DatabaseCaptureQueryGetInputV1, 'kind'>;
 export type CaptureSourceAdmission = (input: CaptureSourceInput, context: PluginInvocationContext,
-    actionId: database.DatabaseActionIdV1 | import('./analytics/actionIds.js').AnalyticsReadActionId) => Promise<AdmittedCaptureScope>;
+    actionId: database.DatabaseActionIdV1 | import('./analytics/actionIds.js').AnalyticsCaptureReadActionId) => Promise<AdmittedCaptureScope>;
 
 /** Actions and a demanded Resource share the exact same selected-source DTO projection. */
 export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSource) {

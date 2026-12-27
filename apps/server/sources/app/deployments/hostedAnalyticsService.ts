@@ -228,7 +228,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         url, retentionDays, ingestTimeoutMs: hostedInsertTimeoutMs,
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
-    const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret });
+    const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret, recordBotVisits: true });
 
     function publishCommittedChange(environmentId: string): void {
         try { publishChange?.(environmentId); }
@@ -616,6 +616,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 case 'overview': return await run(HostedAnalyticsOverviewInputV1Schema, window =>
                     readAnalyticsOverview(clickhouse, { ...window, signal }));
                 case 'trend': return await run(schemas.trend.input, reads.trend);
+                case 'botTraffic': return await run(schemas.botTraffic.hostedInput, async input => ({
+                    source: 'script', ...await clickhouse.queryBotTraffic({ ...input, signal }),
+                }));
                 case 'webVitals': return await run(schemas.webVitals.hostedInput, input => clickhouse.queryWebVitals({ ...input, signal }));
                 case 'referralChannels': return await run(schemas.referralChannels.hostedInput, input => clickhouse.queryReferralChannels({ ...input, signal }));
                 case 'breakdown': return await run(schemas.breakdown.input, reads.breakdown);

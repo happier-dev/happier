@@ -295,6 +295,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(sql).toContain('FINAL');
                 return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: selected.length, actors: 0 }));
             }
+            if (sql.includes('GROUP BY bucket, family, purpose')) {
+                expect(input.searchParams.get('param_event')).toBe('$bot_visit');
+                return new Response(JSON.stringify({ at: 0, family: 'gptbot', purpose: 'training', count: 2 }));
+            }
             if (sql.includes('quantileExactInclusive')) {
                 expect(input.searchParams.get('param_filter0')).toBe('/pricing');
                 const deploymentId = sql.includes('CAST(NULL AS Nullable(String)) AS deploymentId') ? null : 'blue';
@@ -367,6 +371,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 p75: device === 'mobile' ? 3800 : 400, samples: 1 }], hasMore: false },
         })),
         {
+            operation: 'botTraffic',
+            selection: { limit: 1 },
+            result: { source: 'script', rows: [{ at: 0, family: 'gptbot', purpose: 'training', count: 2 }], hasMore: false },
+        },
+        {
             operation: 'referralChannels',
             selection: {},
             result: { rows: [{ channel: 'social_referrals', entries: 2 }] },
@@ -389,6 +398,43 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await read(outsider, 86_400_000)).statusCode).toBe(404);
         expect((await read(owner, 0)).json()).toMatchObject({ ok: false, code: 'invalid_analytics_query' });
         expect(await usage(owner)).toBeNull();
+    });
+
+    it('records only private-free hosted bot pageviews and charges the existing quota', async () => {
+        await start();
+        const owner = await fixture();
+        const headers = { origin, 'user-agent': 'GPTBot/1.0 sample-agent' };
+        const direct = await ingest(owner, headers, [{ id: 'direct', name: '$bot_visit', actorId }]);
+        expect(direct.statusCode).toBe(400);
+        expect(await usage(owner)).toBeNull();
+
+        const visit = { id: 'bot-event', name: '$pageview', actorId, path: '/pricing?private=1',
+            referrer: 'https://other.example.test/private', properties: { family: 'injected', count: 99 } };
+        const result = await ingest(owner, headers, [visit, { id: 'click', name: 'click', actorId },
+            { id: 'vital', name: '$web_vital', actorId, properties: { metric: 'LCP', value: 100 } }]);
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json()).toMatchObject({ accepted: 1 });
+        expect(await usage(owner)).toMatchObject({ settled: 1, reserved: 0 });
+        expect(writes.flat()).toMatchObject([{ name: '$bot_visit', path: null, referrer: null, actor_id: '',
+            properties: { family: '"gptbot"', purpose: '"training"' } }]);
+        expect(Object.keys((writes[0]![0]! as Row & { properties: object }).properties)).toEqual(['family', 'purpose']);
+        expect(JSON.stringify(writes)).not.toContain(actorId);
+        expect(JSON.stringify(writes)).not.toContain('sample-agent');
+
+        expect((await ingest(owner, headers, [visit])).json()).toMatchObject({ accepted: 0 });
+        const overflow = await ingest(owner, headers, ['two', 'three', 'four'].map(id => ({ ...visit, id })));
+        expect(overflow.statusCode).toBe(429);
+        expect(overflow.json()).toMatchObject({ code: 'hosted_analytics_events_limit' });
+        expect(await usage(owner)).toMatchObject({ settled: 1, reserved: 0 });
+    });
+
+    it('keeps server events from HTTP clients with bot user agents', async () => {
+        await start();
+        const owner = await fixture();
+        const result = await ingest(owner, { 'user-agent': 'example-bot/1.0' });
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json()).toMatchObject({ accepted: 1 });
+        expect(writes.flat()).toMatchObject([{ name: 'purchase', actor_id: actorId }]);
     });
 
     it('serves the Product overview trends and initial breakdowns in one admitted HTTP request', async () => {
@@ -1763,6 +1809,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         delete process.env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL;
         await start();
         const f = await fixture();
+        const botTraffic = await app.inject({
+            method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${f.token}` },
+            payload: { operation: 'botTraffic', input: { serverId, environmentId: f.environmentId, since: 0, until: 1 } },
+        });
+        expect(botTraffic.statusCode).toBe(503);
+        expect(botTraffic.json()).toEqual({ ok: false, code: 'hosted_analytics_not_configured' });
         const result = await query(f);
         expect(result.statusCode).toBe(503);
         expect(result.json()).toEqual({ ok: false, code: 'hosted_analytics_not_configured' });

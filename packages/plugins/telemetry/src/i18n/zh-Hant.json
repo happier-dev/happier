@@ -217,6 +217,7 @@
   "plugins.telemetry.actions.exceptions.scan-v1": "查看 Happier 例外清單",
   "plugins.telemetry.actions.exceptions.get-v1": "查看單個 Happier 例外",
   "plugins.telemetry.actions.events.web-vitals": "查看 Web Vitals",
+  "plugins.telemetry.actions.events.bot-traffic": "查看機器人流量",
   "plugins.telemetry.actions.events.referral-channels": "查看流量來源管道",
   "plugins.telemetry.actions.events.delete-actor": "刪除指定主體的產品事件",
   "plugins.telemetry.actions.funnel.set": "儲存產品轉換漏斗",

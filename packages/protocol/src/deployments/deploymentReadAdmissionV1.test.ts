@@ -8,7 +8,8 @@ import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_
     DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1,
-    TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1';
+    TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1, TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1,
+    TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId';
 
 it('carries Environment database and link reads, excluding readiness and collector telemetry', () => {
@@ -120,6 +121,7 @@ describe('deployment current-health read admission', () => {
 
     it.each([
         [TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, { serverId: 'home', environmentId: 'environment', since: 0, until: 1000, bucketMs: 100 }],
+        [TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1, { serverId: 'home', environmentId: 'environment', since: 0, until: 1000 }],
         [TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1, { serverId: 'home', environmentId: 'environment', since: 0, until: 1000 }],
     ] as const)('projects collector telemetry read admission for %s', (actionId, operands) => {
         expect(telemetryCollectorActionSourceV1(actionId)).toBe('environment');

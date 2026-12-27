@@ -9,6 +9,7 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent,
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
+import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
@@ -52,11 +53,13 @@ function dimensionValue(dimension: AnalyticsBreakdownDimensionV1) {
     return { sql: column, params: [] };
 }
 
-function selection(input: AnalyticsWindow & { event?: string }) {
+function selection(input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product') {
     const params: DaemonDatabaseValue[] = [input.partition, input.since, input.until];
     const clauses = ['partition = ?', 'at >= ?', 'at < ?'];
+    if (audience === 'product') clauses.push(productEventPredicate);
+    const event = audience === 'bot' ? botVisitEvent : input.event;
     if (input.serviceName !== undefined) { clauses.push('serviceName = ?'); params.push(input.serviceName); }
-    if (input.event !== undefined) { clauses.push('name = ?'); params.push(input.event); }
+    if (event !== undefined) { clauses.push('name = ?'); params.push(event); }
     for (const filter of input.filters ?? []) {
         const value = dimensionValue(filter);
         if (filter.kind === 'property') {
@@ -201,6 +204,19 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                 readTrendBuckets(input, selected),
             ]);
             return { totalEvents: total!.events, uniqueActors: distinctActors(total!.actors), buckets };
+        },
+        async queryBotTraffic(input) {
+            const { where, params } = selection(input, 'bot');
+            const limit = input.limit ?? botTrafficPageSize;
+            const rows = await database.query<Omit<BotTrafficRow, 'at'> & { day: number }>(`
+                SELECT ${bucketExpression('at', botTrafficDayMs)} AS day,
+                    json_extract(properties, '$.family') AS family,
+                    json_extract(properties, '$.purpose') AS purpose, COUNT(*) AS count
+                FROM analyticsEvents WHERE ${where}
+                GROUP BY day, family, purpose
+                ORDER BY day, family, purpose LIMIT ? OFFSET ?`,
+            [botTrafficDayMs, botTrafficDayMs, ...params, limit + 1, input.offset ?? 0]);
+            return projectBotTrafficPage(rows.map(({ day, ...row }) => ({ ...row, at: day })), limit);
         },
         async queryWebVitals(input) {
             const { where, params } = selection(selectWebVitalSamples(input));
@@ -374,7 +390,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                     filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
                 database.query<{ id: string; at: number; name: string; path: string | null }>(`
                     SELECT id, at, name, path FROM analyticsEvents WHERE partition = ? AND at >= ? AND at < ?
-                        AND name != '${webVitalEvent}'
+                        AND ${productEventPredicate} AND name != '${webVitalEvent}'
                     ORDER BY at DESC, rowid DESC LIMIT 6`, [partition, since, until]),
             ]);
             const byTime = new Map(buckets.map(bucket => [bucket.at, bucket]));
@@ -385,7 +401,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
         },
         listCatalog,
         async lastSampleAt(partition) {
-            const [row] = await database.query<{ at: number }>('SELECT at FROM analyticsEvents WHERE partition = ? ORDER BY at DESC LIMIT 1', [partition]);
+            const [row] = await database.query<{ at: number }>(`SELECT at FROM analyticsEvents WHERE partition = ? AND ${productEventPredicate} ORDER BY at DESC LIMIT 1`, [partition]);
             return row?.at ?? null;
         },
         async exportEvents(input) {
@@ -395,7 +411,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             for (;;) {
                 try {
                     const rows = await database.query<Row>(`SELECT ${fields.join(', ')}, properties FROM analyticsEvents
-                        WHERE partition = ? AND at >= ? AND at < ? ORDER BY at, id LIMIT ? OFFSET ?`,
+                        WHERE partition = ? AND at >= ? AND at < ? AND ${productEventPredicate} ORDER BY at, id LIMIT ? OFFSET ?`,
                     [partition, since, until, size, offset]);
                     const events = rows.slice(0, input.limit).map(({ properties, ...row }) => ({
                         ...row, ...(properties === null ? {} : { properties: JSON.parse(properties) as AnalyticsExportEvent['properties'] }),

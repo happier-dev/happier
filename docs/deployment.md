@@ -128,6 +128,15 @@ stay in the owner's hands after a lapse. Both still need access to the Environme
 and erasure needs `manage`, as clearing or erasing on a collector does
 (`hostedAnalyticsReadAdmission.ts`, `deploymentReadAuthorization.ts`).
 
+In 0.3 development, Growth reads daily bot traffic by Environment, UTC day,
+bot family and purpose. Machine telemetry counts classified server entry spans
+with retained details. Request traces follow the computer's log retention
+setting, which defaults to 30 days. Hosted Analytics counts one visit per
+accepted page view from a recognized bot that runs the page script. These
+visits use the existing event quota and follow hosted retention and Environment
+erasure. Product metrics, live activity and product event exports exclude them.
+Each Environment uses its configured recorder for the read.
+
 For Hosted Product Analytics, retirement closes ingest admission before clearing
 the partition of each retiring Environment. A partition is identified by its Project
 Source and Environment, so it doesn't follow the Source's creator. Deleting an

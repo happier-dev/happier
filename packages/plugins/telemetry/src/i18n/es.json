@@ -217,6 +217,7 @@
   "plugins.telemetry.actions.exceptions.scan-v1": "Consultar excepciones de Happier",
   "plugins.telemetry.actions.exceptions.get-v1": "Consultar una excepción de Happier",
   "plugins.telemetry.actions.events.web-vitals": "Consultar Web Vitals",
+  "plugins.telemetry.actions.events.bot-traffic": "Consultar tráfico de bots",
   "plugins.telemetry.actions.events.referral-channels": "Consultar canales de referencia",
   "plugins.telemetry.actions.events.delete-actor": "Eliminar eventos del producto de un actor",
   "plugins.telemetry.actions.funnel.set": "Guardar el embudo de producto",

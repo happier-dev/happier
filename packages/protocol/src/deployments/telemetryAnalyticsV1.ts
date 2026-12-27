@@ -214,6 +214,17 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
             hasMore: z.boolean(),
         })),
     },
+    botTraffic: {
+        maximumPageSize,
+        hostedInput: projectZodProtocolSchema(z.strictObject({
+            ...address, ...time, limit: z.optional(page.limit), offset: page.offset,
+        }).check(range())),
+        result: projectZodProtocolSchema(z.strictObject({
+            source: z.enum(['traces', 'script']),
+            rows: z.array(z.strictObject({ at: integer, family: text, purpose: text, count: positive })),
+            hasMore: z.boolean(),
+        })),
+    },
     referralChannels: {
         channels: referralChannels,
         conversionGoalEvent: projectZodProtocolSchema(conversionGoalEvent),
