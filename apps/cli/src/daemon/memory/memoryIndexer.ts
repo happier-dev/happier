@@ -33,7 +33,7 @@ import {
 import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { syncMemoryHintsForSessionsOnce } from './syncMemoryHintsForSessionsOnce';
 import { logServerEndpointFailure } from '@/api/client/serverEndpointFailureLog';
-import { syncDeepIndexForSessionsOnce, type DeepTranscriptPage } from './deepIndex/syncDeepIndexForSessionsOnce';
+import { backfillDeepChunkEmbeddings, syncDeepIndexForSessionsOnce, type DeepTranscriptPage } from './deepIndex/syncDeepIndexForSessionsOnce';
 import { resolveEmbeddingsProvider } from './deepIndex/embeddings/resolveEmbeddingsProvider';
 import { ensurePrivateInferenceDirectory, resolveInferenceCacheDir } from '@/daemon/inference/inferencePaths';
 import {
@@ -901,6 +901,16 @@ export async function createMemoryIndexer(params: Readonly<{
       });
     }
     const selected = new Set(settings.indexMode === 'deep' ? [...unchanged, ...edited] : admittedSessionIds);
+    if (deep && settings.indexMode === 'deep' && settings.embeddings.mode !== 'disabled') {
+      const retained = admittedSessionIds.filter(sessionId => !selected.has(sessionId));
+      if (retained.length > 0) {
+        const embeddings = (await refreshEmbeddingsDiagnostics(input.signal))?.provider;
+        for (const sessionId of retained) {
+          if (embeddings) await backfillDeepChunkEmbeddings({ sessionId, deep, embeddings, nowMs, signal: input.signal });
+          input.indexingSessionIds.delete(sessionId);
+        }
+      }
+    }
     // Admission alone is not transcript work. Remove checked snapshots before
     // yielding, and retire each completed Session before reading the next one.
     // A slow sibling must not reopen already established coverage.

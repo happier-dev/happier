@@ -414,6 +414,61 @@ describe('memoryWorker', () => {
       } finally { db.close(); }
     } finally { await worker.stop(); }
   });
+  it.each(['explicit refresh', 'scheduled work'] as const)('backfills retained Deep vectors through %s without reading transcript bodies', async (entry) => {
+    const session = { id: 'snapshot-vectors', machineId: 'machine_1', seq: 1, createdAt: 2000, updatedAt: 3000,
+      active: false, activeAt: 0, archivedAt: null, encryptionMode: 'plain' };
+    vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
+      fetchSessionsPage: async ({ archivedOnly }: { archivedOnly?: boolean }) => ({ sessions: archivedOnly ? [] : [session], nextCursor: null, hasNext: false }),
+      fetchSessionById: async () => session,
+    }));
+    const fetchTranscript = vi.fn(async () => ({
+      messages: [{ id: 'message', seq: 1, createdAt: 2000, messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'quartz snapshot' } } } }],
+      hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    }));
+    vi.doMock('@/session/replay/fetchEncryptedTranscriptMessages', () => ({ fetchEncryptedTranscriptMessagesPage: fetchTranscript }));
+    const fetchEmbeddings = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const request = JSON.parse(String(init?.body)) as { model: string; input: string[] };
+      return Response.json({ data: request.input.map(() => ({ embedding: [request.model === 'first-model' ? 1 : 2] })) });
+    });
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { configuration } = await import('@/configuration');
+    const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'full' }, deep: { minChunkMessages: 1 }, embeddings: { mode: 'disabled' } });
+    const previousDaemon = configuration.isDaemonProcess;
+    setDaemonProcess(configuration, entry === 'scheduled work');
+    const worker = await startMemoryWorker({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1' });
+    try {
+      await worker.ensureUpToDate(session.id);
+      const dbPath = worker.getDeepDbPath()!;
+      const providers = ['first-model', 'second-model'];
+      const vectorsFor = (modelId: string) => {
+        const db = openDeepIndexReader({ dbPath });
+        try {
+          return [...db.loadEmbeddings({ provider: 'openai_compatible', modelId,
+            keys: [{ sessionId: session.id, seqFrom: 1, seqTo: 1 }] }).values()].map(vector => Array.from(vector));
+        } finally { db.close(); }
+      };
+      expect(fetchTranscript).toHaveBeenCalled();
+      expect(fetchEmbeddings).not.toHaveBeenCalled();
+      expect(vectorsFor(providers[0]!)).toEqual([]);
+      fetchTranscript.mockClear();
+      for (const [index, model] of providers.entries()) {
+        await writeMemorySettingsToDisk({ ...worker.getSettings(), embeddings: { mode: 'custom',
+          custom: { kind: 'openai_compatible', baseUrl: 'https://embeddings.example.test/v1', model,
+            apiKey: { _isSecretValue: true, value: 'sk-test' } } } });
+        await worker.reloadSettings();
+        if (entry === 'explicit refresh') await worker.ensureUpToDate(session.id);
+        else await vi.waitFor(() => expect(vectorsFor(model)).toEqual([[index + 1]]), { timeout: 2_000 });
+        expect(vectorsFor(model)).toEqual([[index + 1]]);
+      }
+      expect(vectorsFor(providers[0]!)).toEqual([[1]]);
+      expect(fetchTranscript).not.toHaveBeenCalled();
+    } finally { await worker.stop(); setDaemonProcess(configuration, previousDaemon); }
+  });
+
   it('finishes retained snapshot revisions without restarting the scheduling cursor on a later Session observation', async () => {
     let inventoryReads = 0;
     const transcriptReads = new Map<string, { selected: number; legacy: number }>();

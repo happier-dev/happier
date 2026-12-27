@@ -55,6 +55,49 @@ function shouldSkipAssistantAcpPayload(
   return data?.type === 'message' || data?.type === 'reasoning';
 }
 
+function resolveTranscriptPageLimit(): number {
+  return Math.max(1, Math.min(500, Math.trunc(configuration.memoryMaxTranscriptWindowMessages)));
+}
+
+export async function backfillDeepChunkEmbeddings(params: Readonly<{
+  sessionId: string;
+  deep: DeepIndexDbHandle;
+  embeddings: MemoryDocumentEmbeddingsProvider;
+  nowMs: number;
+  signal?: AbortSignal;
+  newChunkCount?: number;
+}>): Promise<void> {
+  const { sessionId, deep, nowMs, signal } = params;
+  const { providerKind: provider, modelId, embedDocuments } = params.embeddings;
+  const limit = Math.max(params.newChunkCount ?? 0, resolveTranscriptPageLimit());
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const chunks = deep.listChunksWithoutEmbeddings({ sessionId, provider, modelId, limit });
+      if (chunks.length === 0) return;
+      const vectors = await embedDocuments(chunks.map(chunk => chunk.text), signal);
+      signal?.throwIfAborted();
+      if (!Array.isArray(vectors) || vectors.length !== chunks.length) return;
+      let complete = true;
+      for (const [index, chunk] of chunks.entries()) {
+        const embedding = vectors[index];
+        if (!(embedding instanceof Float32Array) || embedding.length === 0) {
+          complete = false;
+          continue;
+        }
+        deep.upsertEmbedding({ ...chunk, provider, modelId, embedding, updatedAtMs: nowMs });
+      }
+      // A retained snapshot can have several pages of missing vectors for a new model.
+      if (!complete || chunks.length < limit || params.newChunkCount !== undefined) return;
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    logger.debug('[memoryWorker] Missing chunk embeddings backfill failed (best-effort)', {
+      sessionId, provider, modelId, message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   sessionIds: readonly string[];
   tier1: SummaryShardIndexDbHandle;
@@ -73,7 +116,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   const nowMs = Math.max(0, Math.trunc(params.now()));
   const memoryPolicy = resolveMemoryIndexPolicy(params.settings);
   const policyKey = memoryIndexPolicyKey(memoryPolicy);
-  const pageLimit = Math.max(1, Math.min(500, Math.trunc(configuration.memoryMaxTranscriptWindowMessages)));
+  const pageLimit = resolveTranscriptPageLimit();
   const run = {
     sessionsConsidered: 0,
     sessionsProcessed: 0,
@@ -119,6 +162,9 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
     const afterSeq = needsBoundedSnapshot ? lastDeepIndexedSeq : Math.max(lastDeepIndexedSeq, cursors.lastObservedSeq);
     if (!needsBoundedSnapshot && afterSeq > 0 && observedSeq !== undefined && observedSeq <= afterSeq
       && cursors.consecutiveDeepFailures === 0) {
+      if (params.embeddings) {
+        await backfillDeepChunkEmbeddings({ sessionId, deep: params.deep, embeddings: params.embeddings, nowMs, signal: params.signal });
+      }
       completedSessionIds.add(sessionId);
       continue;
     }
@@ -226,44 +272,8 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       run.deepChunksCreated += chunks.length;
 
       if (params.embeddings) {
-        const { providerKind: provider, modelId, embedDocuments } = params.embeddings;
-        const chunksToEmbed = params.deep.listChunksWithoutEmbeddings({
-          sessionId,
-          provider,
-          modelId,
-          limit: Math.max(1, Math.max(chunks.length, pageLimit)),
-        });
-        if (chunksToEmbed.length > 0) {
-          try {
-            const vectors = await embedDocuments(chunksToEmbed.map((chunk) => chunk.text), params.signal);
-            params.signal?.throwIfAborted();
-            if (Array.isArray(vectors) && vectors.length === chunksToEmbed.length) {
-              for (let i = 0; i < chunksToEmbed.length; i += 1) {
-                const chunk = chunksToEmbed[i]!;
-                const vec = vectors[i]!;
-                if (!(vec instanceof Float32Array) || vec.length === 0) continue;
-                params.deep.upsertEmbedding({
-                  sessionId: chunk.sessionId,
-                  seqFrom: chunk.seqFrom,
-                  seqTo: chunk.seqTo,
-                  provider,
-                  modelId,
-                  embedding: vec,
-                  updatedAtMs: nowMs,
-                });
-              }
-            }
-          } catch (error) {
-            params.signal?.throwIfAborted();
-            logger.debug('[memoryWorker] Missing chunk embeddings backfill failed (best-effort)', {
-              sessionId,
-              provider,
-              modelId,
-              chunkCount: chunksToEmbed.length,
-              message: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
+        await backfillDeepChunkEmbeddings({ sessionId, deep: params.deep, embeddings: params.embeddings,
+          nowMs, signal: params.signal, newChunkCount: chunks.length });
       }
 
       // Empty is a successful source read too: it must retire the previous
