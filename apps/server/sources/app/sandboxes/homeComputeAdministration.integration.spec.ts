@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { CLOUD_COMPUTER_OFFER_PATH_V1, DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -18,13 +20,15 @@ import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
+import { registerTeamRoutes } from '@/app/teams/registerTeamRoutes';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { recordHomeProviderRefusalInTx } from './homeComputeProviders';
-import { resolveSandboxResourceTier } from './sandboxLedger';
+import { extendHostedSandboxLeaseInTx, readTeamComputerUsageInTx, resolveSandboxResourceTier } from './sandboxLedger';
 import { registerHomeComputeRoutes } from './registerHomeComputeRoutes';
 
 const homeId = `srv_${'h'.repeat(32)}`;
@@ -34,7 +38,7 @@ let harness: LightSqliteHarness | undefined;
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'home-compute-admin-', initAuth: true, initEncrypt: true,
         env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
-            HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+            HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
 afterEach(async () => { vi.unstubAllGlobals(); try { await harness?.close(); } finally { restoreEnv(initialEnv); } });
 
@@ -49,20 +53,21 @@ async function openHome() {
     const signIn = async (homeRole: 'owner' | 'admin' | 'member') => {
         const { id } = await db.account.create({ data: { encryptionMode: 'plain', homeRole } });
         const token = await auth.createToken(id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
-        const post = async (url: string, payload: object) => {
+        const inject = async (method: 'GET' | 'POST', url: string, payload?: object) => {
             let answer: { status: number; body: any; text: string } | undefined;
             await withAuthenticatedTestApp(app => {
                 machinesRoutes(app);
+                registerTeamRoutes(app);
                 registerHomeComputeRoutes(app);
                 registerHomeSettingsRoutes(app, { authEmailDelivery: { deliver: async () => { throw new Error('No mail here'); } } as never });
             }, async app => {
-                const response = await app.inject({ method: 'POST', url, payload,
+                const response = await app.inject({ method, url, payload,
                     headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' } });
                 answer = { status: response.statusCode, body: response.json(), text: response.body };
             }, { authentication: 'real' });
             return answer!;
         };
-        return { id, post };
+        return { id, post: (url: string, payload: object) => inject('POST', url, payload), get: (url: string) => inject('GET', url) };
     };
     const owner = await signIn('owner');
     const read = async () => {
@@ -75,27 +80,31 @@ async function openHome() {
     return { web, owner, signIn, read, connect };
 }
 
-async function requestComputer({ owner }: Awaited<ReturnType<typeof openHome>>): Promise<string> {
+async function pressComputer({ owner }: Pick<Awaited<ReturnType<typeof openHome>>, 'owner'>, teamId?: string) {
     const presetId = randomUUID();
     const saved = await owner.post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: owner.id },
         contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
-        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small' } } }, recipients: [] });
+        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small', ...(teamId ? { teamId } : {}) } } }, recipients: [] });
     expect(saved.status, saved.text).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
     const requestId = randomUUID();
     const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
     const originalActionEnvelope = { v: 1 as const, requestId, input };
-    const pressed = await owner.post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
+    return await owner.post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
+}
+
+async function requestComputer(home: Parameters<typeof pressComputer>[0], teamId?: string): Promise<string> {
+    const pressed = await pressComputer(home, teamId);
     expect(pressed.status, pressed.text).toBe(200);
     return pressed.body.machine.id;
 }
 
-async function orderComputer(home: Awaited<ReturnType<typeof openHome>>, fetch: typeof globalThis.fetch = home.web.request) {
+async function orderComputer(home: Awaited<ReturnType<typeof openHome>>, fetch: typeof globalThis.fetch = home.web.request, teamId?: string) {
     const onError = vi.fn();
     const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch, onError });
     onTestFinished(() => worker.stop());
-    const managedId = await requestComputer(home);
+    const managedId = await requestComputer(home, teamId);
     const isAt = async (status: string) => { await vi.waitFor(async () => {
         expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).status,
             onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n')).toBe(status);
@@ -610,3 +619,282 @@ it('wakes pending deletion when the operator replaces a refused key', async () =
     await isAt('settled');
     expect(home.web.sandboxes.size).toBe(0);
 }, 60_000);
+
+it('uses a seated member Team provider through start, stop, wake and delete without consuming Team hours', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const admin = await home.signIn('member');
+    const member = await home.signIn('member');
+    const guest = await home.signIn('member');
+    const outsider = await home.signIn('member');
+    const unseated = await home.signIn('member');
+    const unseatedTeam = await db.team.create({ data: { name: 'Team without a seat', memberships: { create: [{ accountId: unseated.id, role: 'owner' }] } } });
+    const team = await db.team.create({ data: { name: 'Team compute', paidSeats: 2, memberships: { create: [
+        { accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' }, { accountId: guest.id, role: 'guest' },
+    ] } } });
+    const teamKey = 'e2b_team_provider_key';
+    home.web.state.acceptedKey = teamKey;
+    const call = (path: string, input: object = {}, actor = admin) =>
+        actor.post('/v1/teams/compute/' + path, { teamId: team.id, ...input });
+    expect(await call('get', {}, home.owner)).toMatchObject({ status: 403 });
+    expect(await call('get', {}, member)).toMatchObject({ status: 403 });
+    const initial = await call('get');
+    expect(initial.status).toBe(200);
+    const connected = await call('providers/connect', { expectedRevision: initial.body.revision, provider: e2b, key: teamKey });
+    expect(connected.status).toBe(200);
+    for (const response of [initial, connected]) {
+        expect(Object.keys(response.body)).not.toContain('access');
+        expect(Object.keys(response.body)).not.toContain('plansDecide');
+    }
+    const providerId = connected.body.providers[0].entry.id;
+    for (const response of [connected, await call('get')]) expect(response.text.includes(teamKey)).toBe(false);
+
+    for (const [actor, teamId] of [[guest, team.id], [outsider, team.id], [unseated, unseatedTeam.id]] as const) {
+        expect(await pressComputer({ owner: actor }, teamId)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+    }
+    const offer = (path: string) => member.get(path);
+    expect(await offer(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1)).toMatchObject({ status: 200, body: { sources: expect.arrayContaining([
+        expect.objectContaining({ team: expect.objectContaining({ id: team.id }), directTeamProviderSizes: expect.arrayContaining(['small']) }),
+    ]) } });
+    const brokerOffer = await offer(CLOUD_COMPUTER_OFFER_PATH_V1);
+    expect(brokerOffer.status).toBe(200);
+    expect(brokerOffer.body.sources.find((source: { team?: { id: string } }) => source.team?.id === team.id)).toMatchObject({ team: { id: team.id } });
+    expect(brokerOffer.text).not.toContain('directTeamProviderSizes');
+
+    const events: Array<{ path: string; usesTeamKey: boolean }> = [];
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+        const { origin, pathname } = new URL(String(url));
+        if (origin === 'https://api.e2b.app') events.push({ path: pathname,
+            usesTeamKey: new Headers(init?.headers).get('x-api-key') === teamKey });
+        return await home.web.request(url, init);
+    };
+    const { managedId, isAt } = await orderComputer({ ...home, owner: member }, fetch, team.id);
+    await isAt('running');
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+        .toMatchObject({ accountId: member.id, teamId: team.id, provider: providerId, reservedCredits: 0 });
+    const control = async (intent: 'start' | 'stop' | 'delete') => {
+        const { intentRevision } = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+        const response = await member.post('/v1/machines/managed/controller/admit-control', {
+            action: intent === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId, intent, when: 'now', expectedRevision: intentRevision,
+                ...(intent === 'delete' ? { reviewedDependencies: true } : {}) },
+        });
+        expect(response.text.includes(teamKey)).toBe(false);
+        expect(response.status).toBe(200);
+    };
+    const remove = async () => call('providers/remove', { expectedRevision: (await call('get')).body.revision, providerId });
+    expect(await remove()).toMatchObject({ status: 409, body: { error: 'home_compute_provider_has_machines' } });
+    expect(await admin.post('/v1/teams/archive', { v: 1, teamId: team.id })).toMatchObject({
+        status: 409, body: { error: 'team_compute_provider_has_machines' },
+    });
+    expect(await home.owner.post('/v1/home/compute/machines/stop', { managedId })).toMatchObject({ status: 409 });
+    home.web.state.seesNothing = true;
+    const rejectedKey = 'different_team_provider_account';
+    home.web.state.acceptedKey = rejectedKey;
+    const replacement = await call('providers/key/replace', { expectedRevision: connected.body.revision, providerId, key: rejectedKey });
+    expect(replacement).toMatchObject({ status: 409, body: { error: 'home_compute_key_other_account' } });
+    expect(replacement.text).not.toContain(rejectedKey);
+    Object.assign(home.web.state, { seesNothing: false, acceptedKey: teamKey });
+    await control('stop');
+    await isAt('hibernated');
+    await control('start');
+    await isAt('running');
+    await db.hostedSandboxLease.update({ where: { managedMachineId: managedId }, data: { startedAt: new Date(Date.now() - 60_000) } });
+    await control('delete');
+    await isAt('settled');
+    expect(await remove()).toMatchObject({ status: 200, body: { providers: [] } });
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+        .toMatchObject({ teamId: team.id, provider: providerId });
+    const usage = await inTx(tx => readTeamComputerUsageInTx(tx, team.id, new Date()));
+    expect(usage.get(member.id)).toBeGreaterThan(0);
+    expect((await home.read()).providers.map(({ entry }) => entry.id)).not.toContain(providerId);
+    expect(await db.sandboxCreditEntry.count({ where: { accountId: member.id, teamId: team.id, kind: 'adjustment' } })).toBe(0);
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.every(event => event.usesTeamKey)).toBe(true);
+}, 90_000);
+
+async function connectTeamProvider(admin: Parameters<typeof pressComputer>[0]['owner'], teamId: string) {
+    const connected = await admin.post('/v1/teams/compute/providers/connect', { teamId, expectedRevision: 0, provider: e2b, key });
+    expect(connected.status, connected.text).toBe(200);
+    return { entry: connected.body.providers[0].entry, revision: connected.body.revision };
+}
+
+it('refuses to extend a running Team provider lease after its member is removed', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const home = await openHome();
+    const admin = await home.signIn('member');
+    const member = await home.signIn('member');
+    const team = await db.team.create({ data: { name: 'Team with a running computer', paidSeats: 2, memberships: { create: [
+        { accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' },
+    ] } }, include: { memberships: { where: { accountId: member.id } } } });
+    const { entry } = await connectTeamProvider(admin, team.id);
+    let now = new Date();
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch: home.web.request, now: () => now, onError });
+    onTestFinished(() => worker.stop());
+    const managedId = await requestComputer({ owner: member }, team.id);
+    await vi.waitFor(async () => {
+        expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } })).toMatchObject({ status: 'running' });
+    }, { timeout: 20_000 });
+    await worker.settled();
+    const running = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    await db.machine.update({ where: { id: running.enrolledMachineId! },
+        data: { active: true, lastActiveAt: now, managedActivityKind: 'busy', managedActivityIdleSince: null } });
+    const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+    expect(lease).toMatchObject({ provider: entry.id, teamId: team.id });
+
+    expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
+        actorAccountId: admin.id, teamId: team.id, membershipId: team.memberships[0]!.id,
+    }))).toMatchObject({ ok: true });
+    await expect(inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: managedId, now: lease.expiresAt })))
+        .rejects.toMatchObject({ code: 'insufficient_credits' });
+    now = lease.expiresAt;
+    worker.wake();
+    await worker.settled();
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).toMatchObject({
+        status: 'hibernated', expiresAt: lease.expiresAt, providerResourceId: lease.providerResourceId,
+    });
+    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).toMatchObject({
+        observation: { availability: 'present', power: 'stopped', storage: 'retained' },
+    });
+    expect(home.web.sandboxes.get(lease.providerResourceId!)).toMatchObject({ state: 'paused' });
+}, 60_000);
+
+it('returns the Team spend limit when there is no Home provider for fallback', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const home = await openHome();
+    const owner = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Team at its monthly limit', paidSeats: 1,
+        memberships: { create: { accountId: owner.id, role: 'owner' } } } });
+    const { entry, revision } = await connectTeamProvider(owner, teamId);
+    const saved = await owner.post('/v1/teams/compute/providers/set', { teamId, expectedRevision: revision,
+        providers: [{ ...entry, monthlySpendUsd: 0, standardHourUsd: 1 }] });
+    expect(saved.status, saved.text).toBe(200);
+    expect(await pressComputer({ owner }, teamId)).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+}, 60_000);
+
+it('offers and starts a Team provider for seated roles on a Home without plans', async () => {
+    delete process.env.HAPPIER_PLANS__CONFIG;
+    const home = await openHome();
+    const owner = await home.signIn('member');
+    const member = await home.signIn('member');
+    const guest = await home.signIn('member');
+    const outsider = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Team without a plan', paidSeats: 0, memberships: { create: [
+        { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' }, { accountId: guest.id, role: 'guest' },
+    ] } } });
+    await db.team.create({ data: { name: 'Another Team', memberships: { create: { accountId: outsider.id, role: 'owner' } } } });
+    const { entry } = await connectTeamProvider(owner, teamId);
+    for (const actor of [guest, outsider]) {
+        expect(await pressComputer({ owner: actor }, teamId)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+    }
+    expect(await member.get(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1)).toMatchObject({ status: 200, body: { sources: expect.arrayContaining([
+        expect.objectContaining({ team: expect.objectContaining({ id: teamId }), directTeamProviderSizes: expect.arrayContaining(['small']),
+            includedMillicredits: 0, availableMillicredits: 0 }),
+    ]) } });
+    const { managedId, isAt, worker } = await orderComputer({ ...home, owner: member }, home.web.request, teamId);
+    try {
+        await isAt('running');
+        expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+            .toMatchObject({ teamId, provider: entry.id, reservedCredits: 0 });
+    } finally {
+        await worker.stop();
+    }
+}, 60_000);
+
+it('counts only Home-funded computers against the Home limit per person', async () => {
+    delete process.env.HAPPIER_PLANS__CONFIG;
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    process.env.HAPPIER_COMPUTE_ACCESS = JSON.stringify({ who: 'everyone', machinesAtOncePerPerson: 1 });
+    const member = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Team with its own provider', paidSeats: 1,
+        memberships: { create: { accountId: member.id, role: 'owner' } } } });
+    const { entry } = await connectTeamProvider(member, teamId);
+    const teamComputer = await requestComputer({ owner: member }, teamId);
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: teamComputer } }))
+        .toMatchObject({ provider: entry.id });
+
+    const homeComputer = await requestComputer({ owner: member });
+    const [homeProvider] = (await home.read()).providers;
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: homeComputer } }))
+        .toMatchObject({ provider: homeProvider!.entry.id });
+    expect(await pressComputer({ owner: member })).toMatchObject({
+        status: 409, body: { code: CONCURRENT_COMPUTER_LIMIT_REACHED },
+    });
+}, 60_000);
+
+it('skips unavailable Team entries, follows definite refusals in order, and keeps an unknown create on its original entry', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const [homeEntry] = (await home.read()).providers;
+    const owner = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Ordered Team', paidSeats: 1,
+        memberships: { create: { accountId: owner.id, role: 'owner' } } } });
+    const post = (path: string, input: object = {}) => owner.post('/v1/teams/compute/' + path, { teamId, ...input });
+    type Entry = NonNullable<Awaited<ReturnType<typeof home.read>>['providers'][number]>['entry'];
+    const entries: Entry[] = [];
+    const read = () => post('get');
+    for (const teamKey of ['malformed', 'paused', 'draining', 'limited', 'first', 'second']) {
+        home.web.state.acceptedKey = teamKey;
+        const connected = await post('providers/connect', { expectedRevision: (await read()).body.revision, provider: e2b, key: teamKey });
+        expect(connected.status, connected.text).toBe(200);
+        entries.push(connected.body.providers.at(-1).entry);
+        expect(connected.text).not.toContain('"key":"' + teamKey + '"');
+    }
+    const [malformed, paused, draining, limited, first, second] = entries;
+    const updated = await post('providers/set', { expectedRevision: (await read()).body.revision, providers: [
+        malformed, { ...paused, state: 'paused' }, { ...draining, state: 'draining' },
+        { ...limited, monthlySpendUsd: 0, standardHourUsd: 1 }, first, second,
+    ] });
+    expect(updated.status, updated.text).toBe(200);
+    await db.teamComputeProvider.update({ where: { id: malformed!.id }, data: { entry: { state: ['wrong shape'] } } });
+    expect(await read()).toMatchObject({ status: 200, body: {
+        invalidProviders: [{ id: malformed!.id, code: 'invalid_compute_provider_entry' }],
+    } });
+
+    home.web.state.acceptedKey = undefined;
+    const refusedKeys = new Set(['first']);
+    const attemptedKeys: string[] = [];
+    let loseFirstCreate = false;
+    const emulate = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const { origin, pathname } = new URL(String(url));
+        if (origin === 'https://api.e2b.app') {
+            const credential = new Headers(init?.headers).get('x-api-key')!;
+            if (pathname === '/v2/sandboxes' && init?.method === 'POST') {
+                attemptedKeys.push(credential);
+                if (refusedKeys.has(credential)) return new Response(null, { status: 401 });
+            }
+            if (loseFirstCreate && credential === 'first' && home.web.state.created > 2) return new Response(null, { status: 500 });
+        }
+        return await home.web.request(url, init);
+    };
+    const { isAt, managedId, worker } = await orderComputer({ ...home, owner }, emulate, teamId);
+    await isAt('running');
+    expect(attemptedKeys).toEqual(['first', 'second']);
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+        .toMatchObject({ provider: second!.id, teamId, reservedCredits: 0 });
+
+    refusedKeys.add('second');
+    const idUsingHours = await requestComputer({ owner }, teamId);
+    await vi.waitFor(async () => expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: idUsingHours } }))
+        .toMatchObject({ provider: homeEntry!.entry.id, teamId, status: 'running' }), { timeout: 20_000 });
+    expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: idUsingHours } })).reservedCredits).toBeGreaterThan(0);
+    expect(attemptedKeys).toEqual(['first', 'second', 'first', 'second', key]);
+
+    refusedKeys.clear();
+    loseFirstCreate = true;
+    home.web.state.losesCreate = true;
+    const uncertainId = await requestComputer({ owner }, teamId);
+    await vi.waitFor(async () => {
+        expect(attemptedKeys.at(-1)).toBe('first');
+        expect(home.web.state.losesCreate).toBe(false);
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: uncertainId } })).toMatchObject({ allocation: 'may-exist' });
+    }, { timeout: 20_000 });
+    await worker.stop();
+    expect(attemptedKeys.slice(5)).toEqual(['first']);
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: uncertainId } }))
+        .toMatchObject({ provider: first!.id, teamId, reservedCredits: 0, status: 'reserved' });
+}, 90_000);

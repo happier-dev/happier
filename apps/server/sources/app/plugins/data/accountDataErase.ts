@@ -1,3 +1,4 @@
+import { teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
 import { deleteProjectSourcesOfEndedTeamInTx, eraseProjectSourceAccountReferencesInTx, readProjectSourceErasurePublicationAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
@@ -1257,8 +1258,10 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             // Recovery of an ownerless Team promotes one of its members, so without any membership nobody can open it
             // again. A Team stays while it holds files, sign-in connections, directories, GitHub Apps, Machine pools or
-            // cloud computer presets: cleaning up a running cloud computer needs its preset and the Team's credential.
+            // cloud computer presets. A standing computer supplied by a Team provider keeps that Team and its
+            // provider credential available for cleanup, even when the Team has lost its last member and preset.
             for (const id of teamIds) {
+                if (await teamHasStandingProviderComputersInTx(publicationTx, [id])) continue;
                 const ended = await publicationTx.team.deleteMany({ where: { id,
                     memberships: { none: {} }, ownedArtifacts: { none: {} }, machinePools: { none: {} }, managedMachinePresets: { none: {} }, githubAppRegistrations: { none: {} },
                     identityProviderInstances: { none: {} }, identityConnections: { none: {} }, directorySources: { none: {} } } });

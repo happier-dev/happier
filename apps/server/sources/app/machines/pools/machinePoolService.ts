@@ -806,7 +806,7 @@ export async function resolveMachinePool(params: Readonly<{
         : new Set(locality);
     const busyMachineIds = params.input.busyMachineIds === undefined ? undefined : new Set(params.input.busyMachineIds);
     const env = presets.length > 0 && !params.existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
-    const home = env ? await loadHomeCompute(env).catch((error: unknown) => {
+    const home = env ? await loadHomeCompute(env, true).catch((error: unknown) => {
         // Invalid provider settings leave the funded start decision to admission. Own computers remain usable.
         if (error instanceof core.$ZodError) return undefined;
         throw error;

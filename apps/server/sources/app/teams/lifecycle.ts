@@ -1,3 +1,4 @@
+import { teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { readScopedTeamProjectSourcePresenceInTx } from '@/app/projects/sources/projectSourceQuery';
 import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx } from "./memberships/sessionAccessEffects";
 import { createHash } from "node:crypto";
@@ -65,6 +66,7 @@ export type TeamLifecycleError =
     | "team_not_found"
     | "teams_unavailable"
     | "team_archived"
+    | "team_compute_provider_has_machines"
     | "team_authentication_required"
     | "team_authentication_unavailable"
     | "team_authentication_policy_unavailable"
@@ -389,6 +391,8 @@ export async function archiveTeamInTx(tx: Tx, input: ArchiveTeamInput): Promise<
         });
         if (!qualification.ok) return denied(qualification.error);
     }
+
+    if (await teamHasStandingProviderComputersInTx(tx, [input.teamId])) return denied("team_compute_provider_has_machines");
 
     const now = await readTransactionDatabaseTime(tx);
     return withTeamSessionAccessEffectsInTx(tx, { teamId: input.teamId }, async () => {

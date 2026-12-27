@@ -20,6 +20,7 @@ export const TeamErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'team_not_found',
   'teams_unavailable',
   'team_archived',
+  'team_compute_provider_has_machines',
   'team_conflict',
   'team_authentication_policy_conflict',
   'team_authentication_policy_unavailable',
@@ -209,6 +210,7 @@ export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 
     case 'account_not_found':
       return 404;
     case 'team_archived':
+    case 'team_compute_provider_has_machines':
     case 'team_conflict':
     case 'team_authentication_policy_conflict':
     case 'team_authentication_policy_unavailable':

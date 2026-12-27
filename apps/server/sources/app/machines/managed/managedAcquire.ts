@@ -260,9 +260,9 @@ Promise<ManagedAcquireAdmissionResult> {
         // Serialize capacity and cursor publication without excluding ordinary
         // KEY SHARE content admission (including provider-usage record work).
         // Account authority changes still take the conflicting exclusive intent.
-        const homeCompute = params.hostedPreset || params.homeCreation ? await loadHomeCompute() : undefined;
+        const homeCompute = !privateAllocationId && (params.hostedPreset || params.homeCreation) ? await loadHomeCompute(undefined, true) : undefined;
         // The preset's funding is resolved inside admission. Share reservation isolation whenever this transaction can place a Home hold.
-        const reservesHomeCompute = !privateAllocationId && (homeCompute?.providers.length ?? 0) > 0;
+        const reservesHomeCompute = homeCompute !== undefined;
         const execute = () => inTx(async (tx) => {
             const declarationInput = isPresetAcquire(request.input) ? undefined
                 : { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller,

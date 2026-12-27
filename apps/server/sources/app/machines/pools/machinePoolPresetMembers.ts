@@ -87,7 +87,7 @@ export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePo
                 if (content?.t === 'plain' && content.v.funding?.kind === 'home') {
                     const { home, env } = member.homeCompute;
                     const plan = await planHomeComputerStartInTx(tx, home, {
-                        ...content.v.funding, accountId: actor.accountId, env, now: new Date(),
+                        ...content.v.funding, accountId: actor.accountId, env, now: new Date(), mode: 'placement',
                     });
                     // Admission reports refusals other than a computer count.
                     if (plan.kind === 'count_reached') return plan.error.code;

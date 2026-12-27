@@ -4,6 +4,7 @@ import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDe
 import { ACTION_IDS, type ActionId } from '../actionIds.js';
 import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
+import { TEAM_COMPUTE_ACTION_IDS_V1 } from '../../teams/actionIdsV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { ApprovalRequestV2Schema } from '../../approvals/approvalRequestV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
@@ -167,6 +168,15 @@ describe('What a guest\'s work may read', () => {
     }
     expect(named).toBeGreaterThan(800);
     expect([...undecided]).toEqual([]);
+  });
+
+  it('refuses Team provider changes requested by someone else in a shared Session', () => {
+    const { set, connect, replaceKey, remove } = TEAM_COMPUTE_ACTION_IDS_V1;
+    for (const actionId of [set, connect, replaceKey, remove]) {
+      expect(readActionAccountChangeRefusalV1(actionId, { teamId: 'team' }, turnOf('guest')), actionId)
+        .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      expect(readActionAccountChangeRefusalV1(actionId, { teamId: 'team' }, turnOf('owner')), actionId).toBeNull();
+    }
   });
 
   it('reads the Discussion a request came from and no other', () => {

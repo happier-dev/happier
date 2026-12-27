@@ -45,6 +45,8 @@ export const HomeComputeAccessV1Schema = lazyDefinition(() => z.strictObject({
 export type HomeComputeAccessV1 = Readonly<z.infer<typeof HomeComputeAccessV1Schema>>;
 
 export const CLOUD_COMPUTER_OFFER_PATH_V1 = '/v1/machines/managed/cloud-computers';
+/** Request only for a direct start. Broker consumers use the Home-provider offer. */
+export const DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1 = `${CLOUD_COMPUTER_OFFER_PATH_V1}?funding=direct`;
 const millicredits = () => z.nullable(z.int().check(z.nonnegative()));
 /** The cloud computers this Home provides, and what a person has to pay for one; no sources when there are none. The start decides, also whether their Account can have one. */
 export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
@@ -53,6 +55,8 @@ export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
   sources: z.array(z.strictObject({
     /** Without a Team, the person's own hours. */
     team: z.optional(z.strictObject({ id: z.string(), name: z.string() })),
+    /** Sizes the Team's own providers can start directly, before falling back to its hours at a Home provider. */
+    directTeamProviderSizes: z.optional(z.array(HomeComputeSizeV1Schema)),
     /** This month's standard hours in thousandths; null where they are not counted. */
     includedMillicredits: millicredits(),
     availableMillicredits: millicredits(),

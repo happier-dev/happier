@@ -1,3 +1,4 @@
+import { registerTeamComputeRoutes } from '@/app/sandboxes/registerHomeComputeRoutes';
 import { TEAM_LOGO_REQUEST_MAX_BODY_BYTES_V1, TeamLogoSetInputV1Schema } from '@happier-dev/protocol/teams/logo';
 import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamPolicySetInputV1Schema, TeamRefInputV1Schema, TeamUpdateInputV1Schema, teamErrorHttpStatusV1, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
 import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -99,6 +100,7 @@ export function registerTeamRoutes(
 ) {
     const teamsApp = createTeamRouteApp(app, { env });
     registerTeamIdentityRoutes(teamsApp, dependencies);
+    registerTeamComputeRoutes(teamsApp);
     // Credential resources publish their own strict error vocabulary and own
     // feature gate. Register them on the base app so the Team-domain denial
     // projection cannot overwrite that distinct transport contract.

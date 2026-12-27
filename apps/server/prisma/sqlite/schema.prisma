@@ -394,6 +394,7 @@ model Team {
     planVoiceBillingBlocked     Boolean                   @default(false)
     planCancellationScheduled   Boolean                   @default(false)
     seatRequests TeamSeatRequest[]
+    computeProviders TeamComputeProvider[]
     machinePools MachinePool[]
     managedMachinePresets ManagedMachinePreset[]
     machineGrants MachineGrant[]
@@ -434,6 +435,19 @@ model Team {
     usageGrants UsageGrant[]
 
     @@index([name, id])
+}
+
+/// A Team's connected compute provider in its start order. Its key is sealed by the Home.
+model TeamComputeProvider {
+    id               String @id
+    teamId           String
+    position         Int
+    entry            Json
+    encryptedSecrets Bytes
+    revision         Int
+    team             Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+    @@index([teamId, position])
 }
 
 enum IdentityProviderKind {

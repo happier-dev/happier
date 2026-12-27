@@ -1,3 +1,6 @@
+import { TEAM_COMPUTE_ACTION_IDS_V1 } from '../../teams/actionIdsV1.js';
+import { TeamComputeGetInputV1Schema, TeamComputeProvidersSetInputV1Schema, TeamComputeProviderConnectInputV1Schema,
+  TeamComputeProviderKeyReplaceInputV1Schema, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema } from '../../home/governance/compute.js';
 import { countTeamManagedDefaultsEditsV1 } from '../../teams/team.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
@@ -498,6 +501,11 @@ export type TeamActionSpecs = readonly [
   ActionSpec<'teams.members.history.preparation.get', typeof TeamMembershipHistoryInputV1Schema, typeof TeamMembershipHistoryReadinessV1Schema, 'client'>,
   ActionSpec<'teams.members.history.prepare', typeof TeamMembershipHistoryInputV1Schema, typeof TeamMembershipHistoryPreparationResultV1Schema, 'client', 'present_user'>,
   ...ReturnType<typeof teamCredentialActionRow>[],
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.get, typeof TeamComputeGetInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.set, typeof TeamComputeProvidersSetInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.connect, typeof TeamComputeProviderConnectInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.replaceKey, typeof TeamComputeProviderKeyReplaceInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.remove, typeof TeamComputeProviderRemoveInputV1Schema, typeof TeamComputeReadV1Schema>,
   ActionSpec<'teams.list', typeof TeamsListInputV1Schema, typeof TeamsPageV1Schema>,
   ActionSpec<'teams.get', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<typeof TEAM_SEATS_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamSeatsV1Schema>,
@@ -844,6 +852,71 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ),
     path: TEAM_CREDENTIAL_ACTION_PATHS_V1[id],
   })),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.get, approval: { result: 'required' },
+    title: 'Get Team compute providers', description: 'See connected providers and their usage for the Team.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['teams', 'compute', 'get'], path: '/v1/teams/compute/get',
+    inputSchema: TeamComputeGetInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.set, approval: { result: 'required' },
+    title: 'Save Team compute providers', description: 'Save the start order, state and limits for the Team.',
+    safety: 'danger', changesAccount: true, sideEffectClass: 'write',
+    cliPath: ['teams', 'compute', 'providers', 'set'], path: '/v1/teams/compute/providers/set',
+    inputSchema: TeamComputeProvidersSetInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providers', 'Providers', { widget: 'json', required: true }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.connect, approval: { result: 'required' },
+    title: 'Connect a Team compute provider', description: 'Check the key at the provider and add the provider to the Team.',
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    safety: 'danger', changesAccount: true, sideEffectClass: 'danger',
+    cliPath: ['teams', 'compute', 'providers', 'connect'], path: '/v1/teams/compute/providers/connect',
+    inputSchema: TeamComputeProviderConnectInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('provider.pluginId', 'Provider plugin', { required: true }),
+      approvalField('provider.localId', 'Provider', { required: true }),
+      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      approvalField('configuration', 'Provider settings', { widget: 'json' }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.replaceKey, approval: { result: 'required' },
+    title: 'Replace a Team compute provider key', description: 'Check the key at the provider and keep access to computers already there.',
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    safety: 'danger', changesAccount: true, sideEffectClass: 'danger',
+    cliPath: ['teams', 'compute', 'providers', 'key', 'replace'], path: '/v1/teams/compute/providers/key/replace',
+    inputSchema: TeamComputeProviderKeyReplaceInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providerId', 'Provider ID', { required: true }),
+      approvalField('key', 'Key', { widget: 'secret', required: true }),
+      approvalField('configuration', 'Provider settings', { widget: 'json' }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.remove, approval: { result: 'required' },
+    title: 'Remove a Team compute provider', description: 'Remove a Team provider after all its computers are gone.',
+    safety: 'danger', changesAccount: true, sideEffectClass: 'write',
+    cliPath: ['teams', 'compute', 'providers', 'remove'], path: '/v1/teams/compute/providers/remove',
+    inputSchema: TeamComputeProviderRemoveInputV1Schema, outputSchema: TeamComputeReadV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('providerId', 'Provider ID', { required: true }),
+    ] },
+  }),
   homeDomainActionRow({
     id: 'teams.list', approval: {result: 'required'},
     mcp: true,

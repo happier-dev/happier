@@ -430,6 +430,7 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "tasks.internal.grants",
     "tasks.internal.list",
     "tasks.internal.read",
+    "teams.compute.get",
     "teams.credentials.activity.list",
     "teams.credentials.entitled.list",
     "teams.credentials.externalKeys.list",

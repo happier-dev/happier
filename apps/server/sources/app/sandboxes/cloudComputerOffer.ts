@@ -5,33 +5,57 @@ import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readHostedMachineProvisionerSizes } from '@/app/workers/hostedMachineProvisionerTargets';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
-import { readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
-import { readHomeComputerSourcesInTx, readSandboxWalletInTx } from './sandboxLedger';
+import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
+import { readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx } from './homeComputeProviderStorage';
+import { resolveHomeComputerPlans } from './homeComputeSettings';
+import { withinComputeProviderLimits } from './homeComputeProviders';
+import { readHomeComputerSourcesInTx, readHomeProviderUsageInTx, readSandboxWalletInTx } from './sandboxLedger';
 
-/** What a person can choose from before they start a computer the Home pays for. The start itself decides again. */
-export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date): Promise<CloudComputerOfferV1> {
+function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
+    allowed: (id: string, entry: NonNullable<(typeof providers)[number]['entry']>) => boolean) {
+    const choices = providers.flatMap(({ id, entry, hasKey }) => entry?.state === 'active' && hasKey && allowed(id, entry)
+        ? [readHostedMachineProvisionerSizes(entry.provider.pluginId, entry.provider.localId)] : []);
+    return HomeComputeSizeV1Schema.options.filter(size => choices.some(offered => offered && Object.hasOwn(offered, size)));
+}
+
+/** The offer is advisory. Direct and private Broker starts each choose in their own admitted transaction. */
+export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct'): Promise<CloudComputerOfferV1> {
     const env = await readHomeEffectiveEnv({ tx });
-    const keys = readHomeComputeProviderKeys(env);
-    const offered = readHomeComputeProviders(env).filter(({ id, state }) => state === 'active' && Object.hasOwn(keys, id))
-        .map(({ provider }) => readHostedMachineProvisionerSizes(provider.pluginId, provider.localId) ?? {});
-    const sizes = HomeComputeSizeV1Schema.options.filter(size => offered.some(choices => Object.hasOwn(choices, size)));
-    if (sizes.length === 0) return { sizes, sources: [] };
+    const sizes = offeredSizes(await readComputeProviderSlotsInTx(tx, { kind: 'home', env }), () => true);
+    if (sizes.length === 0 && !funding) return { sizes, sources: [] };
+    const plans = resolveHomeComputerPlans(env, now);
+    const seated = funding === 'direct' ? await readSeatedComputeTeamsInTx(tx, accountId, now, plans.plansDecide) : undefined;
+    const entries = await readTeamComputeProviderSlotsInTx(tx, seated?.map(({ team }) => team.id) ?? []);
+    const ids = [...entries.values()].flatMap(slots => slots.filter(({ entry }) => entry?.state === 'active').map(({ id }) => id));
+    const usage = ids.length ? await readHomeProviderUsageInTx(tx, ids, now, { includeUnusedHolds: true, suppliedByTeam: true }) : new Map();
+    const directSizes = new Map([...entries].map(([id, slots]) => [id, offeredSizes(slots, (entryId, entry) =>
+        withinComputeProviderLimits(entry, usage.get(entryId)!))]));
+
     const sources: CloudComputerOfferV1['sources'] = [];
-    for (const { team, allowance } of await readHomeComputerSourcesInTx(tx, accountId, env, now)) {
+    for (const { team, allowance } of sizes.length ? await readHomeComputerSourcesInTx(tx, accountId, env, now, plans, seated) : []) {
         const wallet = await readSandboxWalletInTx(tx, { accountId, teamId: team?.id ?? null }, allowance, now);
         const purchased = Math.max(0, wallet.availablePurchased);
         const available = Math.max(0, wallet.availableIncluded) + purchased;
-        if (allowance.kind === 'disabled' && available === 0) continue;
+        const teamSizes = team && directSizes.get(team.id);
+        if (allowance.kind === 'disabled' && available === 0 && !teamSizes?.length) continue;
         sources.push({ ...(team ? { team } : {}),
             includedMillicredits: allowance.kind === 'unlimited' ? null
                 : allowance.kind === 'limited' ? allowance.value * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR : 0,
             availableMillicredits: Number.isFinite(available) ? available : null,
-            ...(purchased > 0 ? { purchasedMillicredits: purchased } : {}) });
+            ...(purchased > 0 ? { purchasedMillicredits: purchased } : {}),
+            ...(teamSizes?.length ? { directTeamProviderSizes: teamSizes } : {}) });
+        if (team) directSizes.delete(team.id);
+    }
+    for (const { team: { id, name } } of seated ?? []) {
+        const teamSizes = directSizes.get(id);
+        if (teamSizes?.length) sources.push({ team: { id, name }, includedMillicredits: 0, availableMillicredits: 0,
+            directTeamProviderSizes: teamSizes });
     }
     return { sizes, sources };
 }
 
 export function registerCloudComputerOfferRoute(app: Fastify): void {
     app.get(CLOUD_COMPUTER_OFFER_PATH_V1, { preHandler: app.authenticate, schema: { response: { 200: CloudComputerOfferV1Schema } } },
-        async request => inReadSnapshot(tx => readCloudComputerOfferInTx(tx, request.userId, new Date())));
+        async request => inReadSnapshot(tx => readCloudComputerOfferInTx(tx, request.userId, new Date(),
+            (request.query as { funding?: unknown })?.funding === 'direct' ? 'direct' : undefined)));
 }

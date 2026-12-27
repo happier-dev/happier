@@ -12,9 +12,10 @@ import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
-import { readAccountPlanLapseStateInTx, readCloudComputerSourcesInTx, type CloudComputerSource } from '@/app/plans/accountPlanEntitlement';
+import { readAccountPlanLapseStateInTx, readCloudComputerSourcesInTx, readSeatedComputeTeamsInTx, type CloudComputerSource } from '@/app/plans/accountPlanEntitlement';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import { readHomeComputeAccess, readHomeComputeDailySpendUsd, readHomeComputeProviders, resolveHomeComputerPlans } from './homeComputeSettings';
+import { readHomeComputeAccess, readHomeComputeDailySpendUsd, resolveHomeComputerPlans } from './homeComputeSettings';
+import { countActiveHomeProviderLeasesInTx, readComputeLeaseEntryInTx } from './homeComputeProviderStorage';
 import type { ResolvedAllowance } from '@/app/plans/accountLimits';
 
 // Keep the stored names of the first two tiers readable.
@@ -219,13 +220,14 @@ const HOLD_SECONDS = 3600;
 /** The part of an hour the person can still have, out of what the month includes first. */
 async function planHoldInTx(tx: Tx, input: Readonly<{
     accountId: string; teamId: string | null; resourceTier: SandboxResourceTier; now: Date; env: NodeJS.ProcessEnv; maxSeconds?: number;
+    seatedTeams?: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>>;
 }>, plans = resolveHomeComputerPlans(input.env, input.now)) {
     const limit = Math.min(HOLD_SECONDS, input.maxSeconds ?? HOLD_SECONDS);
     if (input.teamId === null && (await readAccountPlanLapseStateInTx(tx, input.accountId, input.env, input.now)).lapsed) {
         throw new SandboxCreditError('plan_lapsed');
     }
     // A Team the person left pays for nothing more; their other hours don't take over.
-    const source = (await readHomeComputerSourcesInTx(tx, input.accountId, input.env, input.now, plans)).find(({ team }) => (team?.id ?? null) === input.teamId);
+    const source = (await readHomeComputerSourcesInTx(tx, input.accountId, input.env, input.now, plans, input.seatedTeams)).find(({ team }) => (team?.id ?? null) === input.teamId);
     if (!source) throw new SandboxCreditError('insufficient_credits');
     const wallet = await readSandboxWalletInTx(tx, input, source.allowance, input.now);
     const available = Math.max(wallet.availableIncluded, 0) + Math.max(wallet.availablePurchased, 0);
@@ -244,23 +246,29 @@ async function planHoldInTx(tx: Tx, input: Readonly<{
 
 /** Where an Account's hours come from each month: its plan and its Teams, or on a Home without plans what the operator set. The person's own is always first. */
 export async function readHomeComputerSourcesInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now: Date,
-    { table, plansDecide } = resolveHomeComputerPlans(env, now)): Promise<CloudComputerSource[]> {
+    { table, plansDecide } = resolveHomeComputerPlans(env, now),
+    seatedTeams?: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>>): Promise<CloudComputerSource[]> {
     if (!table.ok) return [{ team: null, allowance: { kind: 'disabled' } }];
-    if (plansDecide) return await readCloudComputerSourcesInTx(tx, accountId, table, now);
+    if (plansDecide) return await readCloudComputerSourcesInTx(tx, accountId, table, now, seatedTeams);
     const access = readHomeComputeAccess(env);
     return [{ team: null, allowance: access.who === 'nobody' ? { kind: 'disabled' }
         : access.standardHoursPerPersonPerMonth === undefined ? { kind: 'unlimited' }
         : { kind: 'limited', value: access.standardHoursPerPersonPerMonth } }];
 }
 
-type HostedSandboxHoldInput = Parameters<typeof planHoldInTx>[1];
+function teamProviderHold(maxSeconds: number = HOLD_SECONDS) {
+    return { seconds: Math.min(HOLD_SECONDS, maxSeconds), reservedCredits: 0, includedReservedCredits: 0, purchasedHolds: [] };
+}
+
+type HostedSandboxHoldInput = Parameters<typeof planHoldInTx>[1] & Readonly<{
+    suppliedByTeam?: boolean;
+    alreadyReserved?: boolean;
+}>;
 
 async function personComputerCountReachedInTx(tx: Tx, input: Pick<HostedSandboxHoldInput, 'accountId' | 'env'>,
     plans: ReturnType<typeof resolveHomeComputerPlans>): Promise<boolean> {
     const capacity = plans.plansDecide ? undefined : readHomeComputeAccess(input.env).machinesAtOncePerPerson;
-    return capacity !== undefined && await tx.hostedSandboxLease.count({
-        where: { accountId: input.accountId, status: { in: ['reserved', 'running'] } },
-    }) >= capacity;
+    return capacity !== undefined && await countActiveHomeProviderLeasesInTx(tx, input.accountId) >= capacity;
 }
 
 type HostedSandboxHold = Awaited<ReturnType<typeof planHoldInTx>>;
@@ -270,10 +278,11 @@ export async function planHostedSandboxStartInTx(tx: Tx, input: HostedSandboxHol
     | { kind: 'ready'; hold: HostedSandboxHold }
     | { kind: 'refused' | 'count_reached'; error: SandboxCreditError }
 > {
+    if (input.suppliedByTeam) return { kind: 'ready', hold: teamProviderHold(input.maxSeconds) };
     const plans = resolveHomeComputerPlans(input.env, input.now);
     try {
         const hold = await planHoldInTx(tx, input, plans);
-        if (await personComputerCountReachedInTx(tx, input, plans)) {
+        if (!input.alreadyReserved && await personComputerCountReachedInTx(tx, input, plans)) {
             return { kind: 'count_reached', error: new SandboxCreditError(CONCURRENT_COMPUTER_LIMIT_REACHED) };
         }
         return { kind: 'ready', hold };
@@ -283,9 +292,17 @@ export async function planHostedSandboxStartInTx(tx: Tx, input: HostedSandboxHol
     }
 }
 
-function hostedSandboxReservation(now: Date, { seconds, ...hold }: HostedSandboxHold) {
-    return { ...hold, fenceToken: randomUUID(), status: 'reserved', createdAt: now,
-        expiresAt: new Date(now.getTime() + seconds * 1000) };
+function hostedSandboxReservationTime(now: Date, { seconds, ...hold }: HostedSandboxHold) {
+    return { ...hold, expiresAt: new Date(now.getTime() + seconds * 1000) };
+}
+
+function hostedSandboxReservation(now: Date, hold: HostedSandboxHold) {
+    return { ...hostedSandboxReservationTime(now, hold), fenceToken: randomUUID(), status: 'reserved', createdAt: now };
+}
+
+/** A Team provider definitely made nothing. Move the admitted lease onto the newly planned Home hours. */
+export async function moveHostedSandboxReservationInTx(tx: Tx, leaseId: string, provider: string, now: Date, hold: HostedSandboxHold) {
+    await tx.hostedSandboxLease.update({ where: { id: leaseId }, data: { provider, ...hostedSandboxReservationTime(now, hold) } });
 }
 
 export async function createHostedSandboxReservationInTx(tx: Tx, input: Readonly<{
@@ -306,12 +323,13 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     resourceTier: SandboxResourceTier;
     now: Date;
     allowReopenHibernated?: boolean;
+    suppliedByTeam?: boolean;
     maxSeconds?: number;
     env?: NodeJS.ProcessEnv;
 }>) {
     const env = input.env ?? await readHomeEffectiveEnv({ tx });
     const plans = resolveHomeComputerPlans(env, input.now);
-    if (await personComputerCountReachedInTx(tx, { accountId: input.accountId, env }, plans)) {
+    if (!input.suppliedByTeam && await personComputerCountReachedInTx(tx, { accountId: input.accountId, env }, plans)) {
         throw new SandboxCreditError(CONCURRENT_COMPUTER_LIMIT_REACHED);
     }
     const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
@@ -320,7 +338,8 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     }
     const resourceTier = existing ? resolveSandboxResourceTier(existing.resourceTier) : input.resourceTier;
     const teamId = existing ? existing.teamId : input.teamId ?? null;
-    const hold = await planHoldInTx(tx, { ...input, teamId, resourceTier, env }, plans);
+    const hold = input.suppliedByTeam ? teamProviderHold(input.maxSeconds)
+        : await planHoldInTx(tx, { ...input, teamId, resourceTier, env }, plans);
     return existing
         ? await tx.hostedSandboxLease.update({ where: { id: existing.id }, data: { ...hostedSandboxReservation(input.now, hold), startedAt: null, endedAt: null } })
         : await createHostedSandboxReservationInTx(tx, { accountId: input.accountId, teamId, managedMachineId: input.managedMachineId,
@@ -338,19 +357,32 @@ export function withinHomeProviderMonthlySpend(entry: HomeComputeProviderV1, mil
         || millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * entry.standardHourUsd < entry.monthlySpendUsd;
 }
 
+export async function requireSeatedTeamComputeMemberInTx(tx: Tx, input: Readonly<{
+    accountId: string; teamId: string | null; now: Date; env: NodeJS.ProcessEnv;
+}>): Promise<void> {
+    const { plansDecide } = resolveHomeComputerPlans(input.env, input.now);
+    const seated = await readSeatedComputeTeamsInTx(tx, input.accountId, input.now, plansDecide);
+    if (!seated.some(({ team }) => team.id === input.teamId)) throw new SandboxCreditError('insufficient_credits');
+}
+
 /** Holds the next part for a computer that is still on. Refuses as a start would: then it stops when this hold ends. */
 export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ managedMachineId: string; now: Date; env?: NodeJS.ProcessEnv }>) {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (!lease || lease.status !== 'running') throw new SandboxCreditError('lease_unavailable');
     const env = input.env ?? await readHomeEffectiveEnv({ tx });
-    const { seconds, ...hold } = await planHoldInTx(tx, { accountId: lease.accountId, teamId: lease.teamId,
-        resourceTier: resolveSandboxResourceTier(lease.resourceTier), now: input.now, env });
-    const entries = readHomeComputeProviders(env);
-    const entry = entries.find(provider => provider.id === lease.provider);
-    const dailySpendUsd = readHomeComputeDailySpendUsd(env);
+    const holder = await readComputeLeaseEntryInTx(tx, lease, env);
+    const { kind, entry } = holder;
+    const dailySpendUsd = kind === 'home' ? readHomeComputeDailySpendUsd(env) : undefined;
+    if (kind === 'team') {
+        if (!entry) throw new SandboxCreditError('lease_unavailable');
+        await requireSeatedTeamComputeMemberInTx(tx, { accountId: lease.accountId, teamId: lease.teamId, now: input.now, env });
+    }
+    const { seconds, ...hold } = kind === 'team' ? teamProviderHold()
+        : await planHoldInTx(tx, { accountId: lease.accountId, teamId: lease.teamId,
+            resourceTier: resolveSandboxResourceTier(lease.resourceTier), now: input.now, env });
     // The computer already has its place. Only the operator's spend can refuse more time.
     if (entry && (entry.monthlySpendUsd !== undefined || dailySpendUsd !== undefined)) {
-        const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, { entries, dailySpendUsd });
+        const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, { entries: holder.kind === 'home' ? holder.entries : [], dailySpendUsd });
         if (!withinDailySpend || !withinHomeProviderMonthlySpend(entry, usage.get(entry.id)!.millicredits)) {
             throw new SandboxCreditError('spend_limit_reached');
         }
@@ -369,9 +401,11 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ man
 export async function areHostedSandboxHoursUsedUpInTx(tx: Tx, input: Readonly<{ managedMachineId: string; now: Date }>): Promise<boolean> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (!lease || lease.status !== 'running') return false;
+    const env = await readHomeEffectiveEnv({ tx });
+    if ((await readComputeLeaseEntryInTx(tx, lease, env)).kind === 'team') return false;
     try {
         await planHoldInTx(tx, { accountId: lease.accountId, teamId: lease.teamId, resourceTier: resolveSandboxResourceTier(lease.resourceTier),
-            now: input.now, env: await readHomeEffectiveEnv({ tx }) });
+            now: input.now, env });
         return false;
     } catch (error) {
         if (error instanceof SandboxCreditError) return error.code === 'insufficient_credits';
@@ -380,7 +414,7 @@ export async function areHostedSandboxHoursUsedUpInTx(tx: Tx, input: Readonly<{ 
 }
 
 type ProviderUsage = { on: number; millicredits: number; unusedHoldMillicredits: number; dailyMillicredits?: number };
-type UsageOptions = { includeUnusedHolds?: boolean; includeDailySpend?: boolean };
+type UsageOptions = { includeUnusedHolds?: boolean; includeDailySpend?: boolean; suppliedByTeam?: boolean };
 const erasedProviderSpendSchema = z.object({
     month: z.string().regex(/^\d{4}-\d{2}$/),
     millicredits: z.number().int().nonnegative(),
@@ -421,6 +455,7 @@ function runningUsage(lease: Readonly<{ startedAt: Date | null; resourceTier: st
 
 /** What each person's computers on a Team's hours used this UTC month, in millicredits, those that are on included. */
 export async function readTeamComputerUsageInTx(tx: Tx, teamId: string, now: Date): Promise<Map<string, number>> {
+    // Recorded payer ownership survives provider retirement.
     const measured = await tx.sandboxCreditEntry.groupBy({ by: ['accountId'], where: { teamId, ...measuredThisMonth(now) }, _sum: { credits: true } });
     const active = await tx.hostedSandboxLease.findMany({ where: { teamId, status: { in: [...activeStatuses] } },
         select: { accountId: true, resourceTier: true, startedAt: true } });
@@ -441,7 +476,8 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
         _sum: { credits: true } });
     const includeUnusedHolds = scope.includeUnusedHolds === true;
     const active = await tx.hostedSandboxLease.findMany({ where: { ...account, provider: providerIds, status: { in: [...activeStatuses] } },
-        select: { provider: true, resourceTier: true, startedAt: true, reservedCredits: includeUnusedHolds } });
+        select: { provider: true, resourceTier: true, startedAt: true, reservedCredits: includeUnusedHolds,
+            expiresAt: includeUnusedHolds && scope.suppliedByTeam === true } });
     const usage = new Map<string, ProviderUsage>();
     for (const entry of measured) {
         const own = usage.get(entry.bucket) ?? emptyProviderUsage(scope.includeDailySpend);
@@ -457,7 +493,11 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
         own.on += 1;
         own.millicredits += runningUsage(lease, utcMonthStart(now), now);
         if (dayStart) own.dailyMillicredits = (own.dailyMillicredits ?? 0) + runningUsage(lease, dayStart, now);
-        if (includeUnusedHolds) own.unusedHoldMillicredits += lease.reservedCredits - usedOfHold(lease, now);
+        if (includeUnusedHolds) {
+            own.unusedHoldMillicredits += scope.suppliedByTeam
+                ? sandboxCreditsForAwakeSeconds(Math.max(0, Math.floor((lease.expiresAt.getTime() - now.getTime()) / 1000)), lease.resourceTier)
+                : lease.reservedCredits - usedOfHold(lease, now);
+        }
         usage.set(lease.provider, own);
     }
     return usage;
@@ -487,7 +527,7 @@ export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly stri
 
 /** Reads provider limits and the Home-wide daily limit from one usage snapshot. */
 export async function readHomeComputeSpendInTx(tx: Tx, providers: readonly string[], now: Date, options: {
-    entries: readonly HomeComputeProviderV1[]; dailySpendUsd?: number; includeUnusedHolds?: boolean;
+    entries: readonly HomeComputeProviderV1[]; dailySpendUsd?: number; includeUnusedHolds?: boolean; suppliedByTeam?: boolean;
 }) {
     if (options.dailySpendUsd === undefined) {
         return { usage: await readHomeProviderUsageInTx(tx, providers, now, options), withinDailySpend: true };

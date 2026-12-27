@@ -690,21 +690,27 @@ export async function readHostedAccountLimitsInTx(
 
 export type CloudComputerSource = Readonly<{ team: Readonly<{ id: string; name: string }> | null; allowance: ResolvedAllowance }>;
 
+/** Teams in which this Account has a compute seat under this Home's plan policy. */
+export async function readSeatedComputeTeamsInTx(tx: Tx, accountId: string, now: Date, plansDecide: boolean) {
+    return await tx.teamMembership.findMany({
+        where: { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE,
+            team: plansDecide ? { ...paidTeamWhere(now), planVoiceBillingBlocked: false } : { archivedAt: null } },
+        select: { team: { select: { id: true, name: true, planEndsAt: true } } }, orderBy: { teamId: 'asc' },
+    });
+}
+
 /**
  * Where a person's hours of cloud computers come from, on a Home with plans: their own plan, and each Team they have a paid seat in.
  * Nobody wins here as for other limits, so the hours of one never stand in for another's.
  */
-export async function readCloudComputerSourcesInTx(tx: Tx, accountId: string, table: ResolvedLimitTable, now: Date): Promise<CloudComputerSource[]> {
+export async function readCloudComputerSourcesInTx(tx: Tx, accountId: string, table: ResolvedLimitTable, now: Date, seatedTeams?: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>>): Promise<CloudComputerSource[]> {
     const account = await tx.account.findUnique({ where: { id: accountId }, select: { plan: true, planSource: true, planEndsAt: true, planVoiceBillingBlocked: true } });
     if (!account) return [];
     const hours = (limits: AccountLimitsV1) => resolveAccountAllowances(limits, { selfHosted: false }).cloudComputerHoursPerMonth;
     // A failed payment ends the hours at once, not only with the month that was paid.
     const own = account.planVoiceBillingBlocked || account.plan !== null && !table.plans.has(account.plan) ? { kind: 'disabled' as const }
         : hours(resolveAccountPlan({ account, table, now }).limits);
-    const seats = await tx.teamMembership.findMany({
-        where: { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE, team: { ...paidTeamWhere(now), planVoiceBillingBlocked: false } },
-        select: { team: { select: { id: true, name: true, planEndsAt: true } } }, orderBy: { teamId: 'asc' },
-    });
+    const seats = seatedTeams ?? await readSeatedComputeTeamsInTx(tx, accountId, now, true);
     return [{ team: null, allowance: own }, ...seats.flatMap(({ team: { planEndsAt, ...team } }) => {
         const resolved = resolveTeamPlanLimits(table, planEndsAt, now);
         const allowance = resolved && hours(resolved.limits);

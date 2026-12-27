@@ -2079,7 +2079,7 @@ export function startHostedPresetWorker(options: Readonly<{
             await makeHostedComputerOnce(input);
         } catch (error) {
             if (!(error instanceof ManagedMachineNativeRefusal) || input.signal.aborted) throw error;
-            const home = await loadHomeCompute();
+            const home = await loadHomeCompute(undefined, true);
             const next = await inTx(async tx => {
                 await input.assertCurrentInTx(tx);
                 return await moveToNextHomeProviderInTx(tx, home, { managedMachineId: input.managed.id, refusal: error.code, now: clockNow() });
@@ -2333,7 +2333,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     const home = await loadHomeCompute();
                     lease = await inTx(async tx => {
                         const start = await requireHomeComputerStartInTx(tx, home, {
-                            accountId: job.requesterAccountId, size, teamId, maxSeconds, now: clockNow(),
+                            accountId: job.requesterAccountId, size, teamId, maxSeconds, now: clockNow(), mode: 'privateBroker',
                         });
                         return await reserveHomeComputerInTx(tx, managedMachineId, start);
                     }, sandboxReserveTx);
