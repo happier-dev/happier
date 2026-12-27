@@ -1195,6 +1195,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
     it.each([
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
         { name: 'takes up a running Cursor turn after a new Home publisher starts', branch: 'take_up' },
+        { name: 'stores both rows of a failed Cursor take-up and the next answer', branch: 'take_up_failed' },
         { name: 'refuses a withdrawn Cursor credential on Home take-up and explicit reopen', branch: 'take_up_withdrawn' },
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
         { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
@@ -1216,7 +1217,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'files a Cursor Home Start into the chosen Section and answers its replay with that Session', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
-        const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn';
+        const takeUpFails = branch === 'take_up_failed';
+        const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
+        const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
             ?? (branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' ? await createRotatedE2eeAccount() : null);
@@ -1249,6 +1252,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const vendorSubmissions: Array<{ path: string; input: unknown }> = [];
         const submissionsWithRotatedKey: boolean[] = [];
         let firstRunFinished = false;
+        let holdTakeUpRead = false;
+        const releaseTakeUpRead = Promise.withResolvers<void>();
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
@@ -1280,8 +1285,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             const stream = new RegExp(`^${agentPath}/runs/(run-[123])/stream$`).exec(url.pathname);
             if (takesUp && url.pathname === agentPath + '/runs/run-1') {
+                if (holdTakeUpRead) await releaseTakeUpRead.promise;
                 return Response.json({ id: 'run-1', agentId: vendorAgentId,
-                    ...(firstRunFinished ? { status: 'FINISHED', result: 'reply from run-1' } : { status: 'RUNNING' }) });
+                    ...(firstRunFinished ? {
+                        status: takeUpFails ? 'ERROR' : 'FINISHED', result: 'reply from run-1',
+                        ...(takeUpFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}),
+                    } : { status: 'RUNNING' }) });
             }
             if (url.pathname === agentPath + '/runs/run-2') {
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
@@ -1571,28 +1580,53 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }
 
                 const beforeTakeUp = vendorRequests.length;
+                holdTakeUpRead = takeUpFails;
                 await homeCloud.takeUpRunningTurns([sessionId]);
                 await vi.waitFor(() => expect(vendorRequests.slice(beforeTakeUp)).toContain(runPath), { timeout: 30_000 });
                 await expect(readSession()).resolves.toMatchObject({ active: true });
                 await expect(readTurns()).resolves.toEqual([running]);
                 expect(vendorSubmissions).toHaveLength(1);
-                firstRunFinished = true;
+                if (takeUpFails) {
+                    // The vendor read is waiting while the real SQLite writer is held.
+                    const beforeTerminal = diagnosticCodes.length;
+                    const writerReady = Promise.withResolvers<void>();
+                    const releaseWriter = Promise.withResolvers<void>();
+                    const heldWrite = inTx(async tx => {
+                        await tx.session.update({ where: { id: sessionId }, data: { active: true } });
+                        writerReady.resolve();
+                        await releaseWriter.promise;
+                    });
+                    try {
+                        await Promise.race([writerReady.promise, heldWrite]);
+                        firstRunFinished = true;
+                        releaseTakeUpRead.resolve();
+                        await vi.waitFor(() => expect(diagnosticCodes.slice(beforeTerminal)).toContain('cursor_cloud_run_failed'), { timeout: 10_000 });
+                    } finally {
+                        releaseTakeUpRead.resolve();
+                        releaseWriter.resolve();
+                        await heldWrite;
+                    }
+                } else {
+                    firstRunFinished = true;
+                }
+                const firstStatus = takeUpFails ? 'failed' : 'completed';
                 await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
-                    { agentTurnId: 'run-1', status: 'completed' },
+                    { agentTurnId: 'run-1', status: firstStatus },
                 ]), { timeout: 30_000 });
-                expect(JSON.stringify(await readReplies())).toContain('"reply from run-1"');
-                expect(await readReplies()).toHaveLength(1);
+                if (!takeUpFails) {
+                    expect(JSON.stringify(await readReplies())).toContain('"reply from run-1"');
+                    expect(await readReplies()).toHaveLength(1);
+                }
                 expect(vendorSubmissions).toHaveLength(1);
 
                 const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, reopenHeaders);
                 expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
                 await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
-                    { agentTurnId: 'run-1', status: 'completed' }, { agentTurnId: 'run-2', status: 'completed' },
+                    { agentTurnId: 'run-1', status: firstStatus }, { agentTurnId: 'run-2', status: 'completed' },
                 ]), { timeout: 30_000 });
-                const answers = await readReplies();
-                expect(answers).toHaveLength(2);
-                expect(JSON.stringify(answers[0])).toContain('"reply from run-1"');
-                expect(JSON.stringify(answers[1])).toContain('"reply from run-2"');
+                const expectedReplies = ['"reply from run-1"', ...(takeUpFails ? [pullRequestUrl] : []), '"reply from run-2"'];
+                await vi.waitFor(async () => expect((await readReplies()).map(reply => JSON.stringify(reply)))
+                    .toEqual(expectedReplies.map(reply => expect.stringContaining(reply))), { timeout: 5_000 });
                 expect(vendorSubmissions).toEqual([
                     { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' } }) },
                     { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'follow-up prompt' } }) },
@@ -2145,6 +2179,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 for (const agent of [requesterAgent, ownerAgent]) sourceMachineBySession.delete(agent.sessionId);
             }
         } finally {
+            releaseTakeUpRead.resolve();
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
         }

@@ -120,7 +120,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   const turn = createCloudTurnRuntime(request, context.signal, 'supported', { inputFiles });
   const { emit, stamp } = turn;
   const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
-  let running = false;
+  let running: { stream: AbortController; lastReadTextLength: number } | undefined;
   /** The newest run of this process. It stays open until Cursor itself says that it ended. */
   let latestRun: Run | undefined;
   const initialModel = readExplicitModel(request.configuration);
@@ -167,6 +167,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   async function finishRun(run: Run, end: TerminalRun) {
     if (run.ended) return;
     run.ended = true;
+    if (run === latestRun) running?.stream.abort();
     const { turnId } = run;
     const scope = { turnId, agentTurnId: run.id };
     const result = end.text ?? run.text;
@@ -265,7 +266,13 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       const signal = turn.signalFor(demand);
       const run = latestRun;
       if (run) {
-        if (running || run.ended) return nothingNew;
+        if (run.ended) return nothingNew;
+        const sending = running;
+        if (sending && sending.lastReadTextLength !== run.text.length) {
+          // A stream still delivering text does not need a separate status request.
+          sending.lastReadTextLength = run.text.length;
+          return nothingNew;
+        }
         try {
           const end = await readRunEnd(run, signal);
           turn.readingAnswered();
@@ -279,6 +286,8 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           }
           return turn.readingFailed(error, failure.code === 'provider_endpoint_auth_required'
             ? { ...failure, code: 'credential_unavailable' } : failure, run.ended ? undefined : run.turnId, signal);
+        } finally {
+          if (run.ended) sending?.stream.abort();
         }
       }
       if (!retainedTurn || !providerId) return nothingNew;
@@ -303,7 +312,8 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         problem('provider_request_rejected', 'Cursor Cloud requires an ordinary text message.'));
       if (refusal) return reject(refusal);
 
-      running = true;
+      const stream = new AbortController();
+      running = { stream, lastReadTextLength: 0 };
       const selection = modelSelection;
       const runMode = mode;
       let submitted = false;
@@ -375,7 +385,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
               url: CURSOR_CLOUD_ORIGIN + observed.path + '/stream', method: 'GET', redirect: 'error',
               headers: { Accept: 'text/event-stream', ...(before ? { 'Last-Event-ID': before } : {}) },
               credentialBinding: cursorCloudRequestBinding('GET'),
-            }, { signal });
+            }, { signal: AbortSignal.any([signal, stream.signal]) });
             if (response.status !== 200 || !response.headers['content-type']?.toLowerCase().startsWith('text/event-stream')) break;
             for await (const frame of readCursorCloudFrames(response.chunks)) {
               if (observed.ended) break;
@@ -422,7 +432,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         else publishAgentSessionInputCustody(input, { kind: 'unknown',
           diagnostic: describeCloudInputCustodyUnknown(failure, providerId !== null, 'the Cursor Cloud Agent') }, emit);
       } finally {
-        running = false;
+        running = undefined;
       }
       return { status: 'admitted' };
     },

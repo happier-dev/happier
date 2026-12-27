@@ -125,7 +125,12 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     await runAdmittedEffect(params.requester, signal, async () => {
                         const ended = openedRuntime.waitForTurnCompletion();
                         takeUp(turn);
-                        await ended;
+                        try {
+                            await ended;
+                        } catch (error) {
+                            await openedPublication.drain().catch(params.reportCleanupFailure);
+                            throw error;
+                        }
                         await openedPublication.drain();
                     });
                 },
