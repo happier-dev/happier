@@ -1183,9 +1183,10 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(page.getTextContent().split('settingsProvidersCollection.gateway.managedFromConnectedServices')).toHaveLength(2);
     });
 
-    it('does not leave a dirty editor when another connection is selected until its guard permits navigation', async () => {
+    it('does not replace a dirty editor when another connection is selected until its guard permits navigation', async () => {
         const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
-        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        navigationState.pathname = '/settings/providers/pc_b';
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen variant="rail" />);
         await waitForHomeGovernance(() => expect(findConnectionRow(screen, 'pc_a')).not.toBeNull());
         const decision = vi.fn<() => Promise<'keepEditing' | 'discard'>>(async () => 'keepEditing');
         setActiveUnsavedChangesGuard({
@@ -1195,10 +1196,10 @@ describe('ProviderConnectionsSettingsScreen', () => {
         });
         await screen.pressByTestIdAsync('settings-provider-connection:pc_a');
         expect(decision).toHaveBeenCalledOnce();
-        expect(routerPush).not.toHaveBeenCalled();
+        expect(routerReplace).not.toHaveBeenCalled();
         decision.mockResolvedValueOnce('discard');
         await screen.pressByTestIdAsync('settings-provider-connection:pc_a');
-        expect(routerPush).toHaveBeenCalledWith('/(app)/settings/providers/pc_a');
+        expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers/pc_a');
     });
 
     it('pauses the collection RPC while a narrow detail hides it and reloads when the collection becomes visible', async () => {

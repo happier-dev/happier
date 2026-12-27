@@ -190,10 +190,11 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     // Beside a detail, opening another item replaces the shown detail instead of stacking history.
     const besideDetail = rail && pathname.startsWith(`${PROVIDERS_COLLECTION_ROUTE}/`);
     const navigate = React.useCallback((href: string) => {
-        const result = runGuardedNavigation(() => captureNavigationFocusReturn(() => {
-            if (besideDetail) router.replace(href as never);
-            else router.push(href as never);
-        }));
+        if (!besideDetail) {
+            captureNavigationFocusReturn(() => router.push(href as never));
+            return;
+        }
+        const result = runGuardedNavigation(() => captureNavigationFocusReturn(() => router.replace(href as never)));
         if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionsSettingsScreen.navigate' });
     }, [besideDetail, captureNavigationFocusReturn, router]);
     const refreshConnections = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
@@ -253,10 +254,9 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
 
     const openTeamResource = React.useCallback((resource: Readonly<{ teamId: string; id: string }>) => {
         if (!serverId) return;
-        const result = runGuardedNavigation(() => captureNavigationFocusReturn(() => {
+        captureNavigationFocusReturn(() => {
             router.push(teamCredentialDetailPath({ serverId, teamId: resource.teamId }, resource.id) as never);
-        }));
-        if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionsSettingsScreen.openTeamResource' });
+        });
     }, [captureNavigationFocusReturn, router, serverId]);
 
     const openConnection = useEventCallback(navigate);
