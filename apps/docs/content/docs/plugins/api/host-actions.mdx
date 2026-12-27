@@ -13342,7 +13342,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `managedId` (text, required): Managed machine id
 - `operation` (select): Binding operation
 - `sessionId` (text, required): Session id
-- `executionRunId` (text): Attached Run id
+- `executionRunId` (text): Execution Run id — Omit this field. Attached Runs use the credential binding of their owning Session.
 - `bindingKey` (text, required): Accepted binding
 - `expectedResourceRevision` (number, required): Credential revision
 - `expectedSourceRevision` (text, required): Source revision
