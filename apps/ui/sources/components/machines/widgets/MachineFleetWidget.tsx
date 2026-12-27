@@ -89,8 +89,8 @@ import { useMachinesCapabilitySnapshots } from '@/updates/machineCapabilitySnaps
 import { useMachineUpdateRun } from '@/updates/machineUpdateRuns';
 import { buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, readGuestCliFacts, remoteCliUpdateItemId } from '@/updates/remoteCliUpdateItems';
 import { useHomeGuestCliFacts } from '@/updates/useHomeGuestCliFacts';
-import { useThisComputerCliUpdate } from '@/updates/useThisComputerCliUpdate';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeMachineRuntimePresence, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachineFleetPresence, partitionMachineFleetPresence, type MachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
@@ -222,7 +222,7 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
   const refresh = React.useCallback(() => {
     fireAndForget(sync.refreshMachines({ serverId }), { tag: 'MachineFleet.refresh' });
   }, [serverId]);
-  const thisComputerMachineId = useThisComputerMachineId();
+  const thisComputerMachineId = useThisComputerMachineId(undefined, presented);
   const rows = React.useMemo<readonly FleetMachine[]>(() => {
     const names = resolveMachineDisplayNames(enrolled);
     return orderFleetMachines(enrolled.map(machine => ({ key: JSON.stringify([serverId, machine.id]), serverId, machine,
@@ -274,7 +274,8 @@ function FleetBody(props: MachineWidgetBodyProps) {
 }
 
 export type MachineFleetWidgetModel = Pick<ReturnType<typeof useMachineFleetModel>,
-  'serverId' | 'status' | 'settled' | 'refresh' | 'fleet' | 'presence' | 'ranked' | 'needsByKey' | 'reportingCount'>;
+  'serverId' | 'status' | 'settled' | 'refresh' | 'fleet' | 'presence' | 'ranked' | 'needsByKey' | 'reportingCount'
+  | 'thisComputerMachineId'>;
 
 /** Shared Fleet body, with roster, navigation and visible-row demand supplied by its mount. */
 type FleetViewProps = Pick<MachineWidgetBodyProps, 'input' | 'testID'> & Readonly<{
@@ -394,9 +395,8 @@ function FleetContent(props: FleetViewProps) {
   }, [allowance, foldedHeight, freshnessHeight, summaryHeight, offlineRows, quietLineHeight, ranked.length, rows, size, theme.space, width]);
   // Leading a first run it answers for every computer; elsewhere several offline machines keep their rows.
   const leadsFirstRun = React.useContext(WidgetMachineAddRecoveryContext);
-  const thisComputerMachineId = useThisComputerMachineId();
   const startStep = fleet.length > 0 && (leadsFirstRun || !hasFleetRows) && offline.length === fleet.length
-    ? resolveMachineStartStep(fleet.map(readFleetMachine), thisComputerMachineId) : null;
+    ? resolveMachineStartStep(fleet.map(readFleetMachine), props.model.thisComputerMachineId) : null;
   const overflow = React.useCallback((count: number) => count > 0 ? <SectionActionButton testID={`${props.testID}.more`}
     title={t('homeWidgets.yourHomeMore', { count })} destination onPress={openIndex} /> : null,
   [language, openIndex, props.testID]);
@@ -830,7 +830,6 @@ const FleetCards = React.memo(function FleetCards(
     const next = event.nativeEvent.layout.width;
     if (next > 0) setWidth(next);
   }, []);
-  const thisComputer = useThisComputerCliUpdate();
   const identity = useServerCredentialAccountScopeBinding(props.serverId);
   const accountScope = identity.resolution.kind === 'bound' ? identity.resolution.scope : null;
   const { testID, metrics, style, openMachine } = props;
@@ -840,7 +839,6 @@ const FleetCards = React.memo(function FleetCards(
     return { width, headerHeight: 0, defaultRowHeight: height, rowHeight: () => height, rowGapPx: CARD_GRID.gapPx,
       directory: { columns: width === null ? 1 : resolveCardGridColumns(width, { textScale }), columnGapPx: CARD_GRID.gapPx, flatItems: true } };
   }, [hasMetrics, textScale, width]);
-  const thisComputerId = thisComputer.machineId;
   const columns = geometry.directory?.columns ?? 1;
   const cards = React.useMemo(() => {
     if (props.allowance === undefined) return props.fleet;
@@ -851,8 +849,8 @@ const FleetCards = React.memo(function FleetCards(
   }, [columns, geometry.defaultRowHeight, props.allowance, props.fleet]);
   const renderRow = React.useCallback((entry: FleetMachine) => (
     <FleetMachineCard entry={entry} style={style} metrics={metrics} openMachine={openMachine}
-      accountScope={accountScope} thisComputerId={thisComputerId} testID={`${testID}.card.${entry.machine.id}`} />
-  ), [style, metrics, openMachine, accountScope, thisComputerId, testID]);
+      accountScope={accountScope} testID={`${testID}.card.${entry.machine.id}`} />
+  ), [style, metrics, openMachine, accountScope, testID]);
   return (
     <View testID={testID}>
       <View testID={`${testID}.cards`} onLayout={onLayout}>
@@ -875,7 +873,6 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
     style: MachineSummaryStyle;
     metrics: readonly MachineSummaryMetric[];
     accountScope: ServerAccountScope | null;
-    thisComputerId: string | null;
     openMachine: (target: Readonly<{ serverId: string; machineId: string }>) => void;
     testID: string;
   }>,
@@ -887,7 +884,7 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
   const target = React.useMemo(() => ({ serverId: entry.serverId, machineId: entry.machine.id }), [entry.serverId, entry.machine.id]);
   const onOpen = React.useCallback(() => props.openMachine(target), [props.openMachine, target]);
   const machineIds = React.useMemo(() => [target.machineId], [target]);
-  const remote = target.machineId !== props.thisComputerId;
+  const remote = !entry.thisComputer || !isDesktopHost();
   const [happyCliVersion, cliUpdate] = useMachineFields(target.machineId, FLEET_CLI_FIELDS,
     { serverId: target.serverId, enabled: remote });
   const snapshots = useMachinesCapabilitySnapshots(target.serverId, machineIds, props.accountScope?.accountId);

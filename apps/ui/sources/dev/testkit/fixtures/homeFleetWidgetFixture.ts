@@ -27,6 +27,7 @@ export function createHomeFleetWidgetFixture(now: number): MachineFleetWidgetMod
         settled: true,
         refresh() {},
         fleet,
+        thisComputerMachineId: null,
         presence: partitionMachineFleetPresence(fleet, row => row.fleetPresence),
         ranked: [],
         needsByKey: new Map(),

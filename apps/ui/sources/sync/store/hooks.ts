@@ -3278,18 +3278,19 @@ export function useAuthoringMemoryField<K extends keyof AuthoringMemory>(name: K
   return useStorage((state) => state.authoringMemory[name], { authoringMemory: [name] });
 }
 
-export function useAllMachines<T>(select: (machines: Machine[]) => T): T;
+export function useAllMachines<T>(select: (machines: Machine[]) => T, presented?: boolean): T;
 export function useAllMachines(): Machine[];
-export function useAllMachines(select?: (machines: Machine[]) => unknown) {
+export function useAllMachines(select?: (machines: Machine[]) => unknown, presented = true) {
   const store = getStorage();
-  const selectSnapshot = useShallow((state: StorageState) => {
+  const selector = React.useMemo(() => createPresentedMachineInventorySelector((state: StorageState) => {
     const machines = resolveVisibleMachinesForActiveServerFromState(state);
     return select ? select(machines) : machines;
-  });
+  }, presented), [presented, select]);
+  const selectSnapshot = useShallow(selector);
   const getSnapshot = () => selectSnapshot(store.getState());
   const subscribe = React.useCallback(
-    (listener: () => void) => store.subscribe(listener, MACHINE_INVENTORY_SCOPE),
-    [store],
+    (listener: () => void) => store.subscribe(listener, presented ? MACHINE_INVENTORY_SCOPE : HIDDEN_MACHINE_INVENTORY_SCOPE),
+    [presented, store],
   );
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

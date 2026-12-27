@@ -32,6 +32,7 @@ import {
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useAllMachines } from '@/sync/domains/state/storage';
+import { useUsageReadsShown } from '../useUsageWidgetResource';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { usageCostBucketLabel, usagePageCostCaption } from '../usageCostPresentation';
 import { UsageCrewBody } from './UsageChartStyleBodies';
@@ -96,6 +97,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   const machineEntries = props.slice.accounting?.breakdowns?.machine;
   // Rankings consume display names, never daemon runtime/presence. The store's
   // selector retains equal names before those publications reach React.
+  const readsShown = useUsageReadsShown();
   const selectedMachineNames = useAllMachines(React.useCallback(machines => {
     if (!dimensions.includes('machine')) return {};
     const listed = new Set(machines.map(machine => machine.id));
@@ -103,7 +105,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
     return Object.fromEntries([...resolveMachineDisplayNames([...machines,
       ...(machineEntries ?? []).filter(entry => !listed.has(entry.key)).map(entry => ({ id: entry.key, absence: 'unlisted' as const }))])]
       .filter(([id]) => referenced.has(id)));
-  }, [dimensions, machineEntries]));
+  }, [dimensions, machineEntries]), readsShown);
   const machineNames = React.useMemo(() => new Map(Object.entries(selectedMachineNames)), [selectedMachineNames]);
   // One ranked dimension is the card's own title (`readUsageBreakdownsInstanceTitle`); a heading would say it twice.
   const namedByCard = supplied !== undefined || props.query.breakdown.length === 1;

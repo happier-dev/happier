@@ -1334,29 +1334,57 @@ describe('Machines widget presentation', () => {
     } finally { demand.mockRestore(); await screen.unmount(); }
   });
 
-  it.each(['medium', 'large'] as const)('keeps local and remote Linux machine glyphs in the %s fleet', async size => {
+  it.each(['medium', 'large'] as const)('parks the local Machine ID while hidden in the %s fleet', async size => {
     const serverId = getActiveServerSnapshot().serverId;
     const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
-    const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+    const daemon = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
     const { Icon } = await import('@/components/ui/icons/Icon');
-    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-    const machine = createMachineFixture({ id: 'linux-box', active: true, activeAt: Date.now(),
-      metadata: { ...createMachineFixture().metadata!, platform: 'linux' } });
-    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine,
-      createMachineFixture({ id: 'peer', active: true, activeAt: Date.now() })]);
-    storage.getState().markMachineListSettled(serverId);
-    const draw = () => <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
-      <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="fleet" />
-    </WidgetPresentationProvider>;
+    const machines = ['linux-box', 'peer'].map(id => createMachineFixture({
+      id, active: true, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, platform: 'linux' },
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
+    let listeners = 0;
+    let commits = 0;
+    const subscribe = daemon.subscribeLocalDaemonSharedState;
+    const subscription = vi.spyOn(daemon, 'subscribeLocalDaemonSharedState').mockImplementation((...args) => {
+      const release = subscribe(...args);
+      listeners += 1;
+      return () => { listeners -= 1; release(); };
+    });
     const runner = getSystemTasksRunner();
-    publishLocalDaemonStatus(runner, { machineId: null });
-    const screen = await renderScreen(draw());
-    await vi.waitFor(() => expect(screen.findByTestId(size === 'large' ? 'fleet.card.linux-box' : 'fleet.machine.linux-box')).not.toBeNull());
-    expect(screen.findAll(node => node.type === Icon && node.props.name === 'hard-drives')).not.toHaveLength(0);
-    await act(async () => publishLocalDaemonStatus(runner, { machineId: machine.id }));
-    expect(screen.findAll(node => node.type === Icon && node.props.name === 'laptop')).not.toHaveLength(0);
-    await act(async () => publishLocalDaemonStatus(runner, { machineId: null }));
-    await screen.unmount();
+    const previous = daemon.readLocalDaemonSharedState(runner).status;
+    daemon.publishLocalDaemonStatus(runner, { machineId: machines[0]!.id });
+    const widget = <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+      <React.Profiler id="retained-fleet" onRender={() => { commits += 1; }}>
+        <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="fleet" />
+      </React.Profiler>
+    </WidgetPresentationProvider>;
+    const draw = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>{widget}</PluginSurfaceFocusEligibilityProvider>;
+    const screen = await renderScreen(draw(true));
+    try {
+      const expectGlyph = (machineId: string, name: string) => {
+        const row = screen.findByTestId(`fleet.${size === 'large' ? 'card' : 'machine'}.${machineId}`);
+        expect(row?.findAll(node => node.type === Icon && node.props.name === name).length).toBeGreaterThan(0);
+      };
+      await vi.waitFor(() => {
+        expectGlyph(machines[0]!.id, 'laptop');
+        expectGlyph(machines[1]!.id, 'hard-drives');
+      });
+      expect(listeners).toBeGreaterThan(0);
+      await screen.update(draw(false));
+      const hiddenCommits = commits;
+      await act(async () => daemon.publishLocalDaemonStatus(runner, { machineId: machines[1]!.id }));
+      expect({ listeners, commits: commits - hiddenCommits }).toEqual({ listeners: 0, commits: 0 });
+      expectGlyph(machines[0]!.id, 'laptop');
+      await screen.update(draw(true));
+      expectGlyph(machines[0]!.id, 'hard-drives');
+      expectGlyph(machines[1]!.id, 'laptop');
+    } finally {
+      await screen.unmount();
+      subscription.mockRestore();
+      daemon.publishLocalDaemonStatus(runner, previous);
+    }
   });
 
   it('with no machine yet, its empty state is the ways to add one, each opening the one Add chooser at that way (58d AF1)', async () => {

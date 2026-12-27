@@ -54,6 +54,7 @@ import { UsageDayStyleBody } from './UsageChartStyleBodies';
 import { usageChartDateLabels } from './usageChartHost';
 import { projectUsageMachineTimelineDay } from './usageChartModels';
 import { UsagePlanSectionHead } from './plans/UsagePlanParts';
+import { useUsageReadsShown } from '../useUsageWidgetResource';
 
 const MINUTE_MS = 60_000;
 /** Axis marks every three hours of the day; the timeline drops any that would crowd a neighbour. */
@@ -100,7 +101,8 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   const isSessionVisible = useSessionRecordingVisibility();
   // Lanes consume display names, never daemon runtime/presence: select the names so
   // live resource publications cannot re-render the chart.
-  const selectedMachineNames = useAllMachines(selectMachineDisplayNames);
+  const readsShown = useUsageReadsShown();
+  const selectedMachineNames = useAllMachines(selectMachineDisplayNames, readsShown);
   const machineNames = React.useMemo(() => new Map(Object.entries(selectedMachineNames)), [selectedMachineNames]);
   const howYouWork = props.slice.howYouWork ?? null;
   const { day, historicalDate } = React.useMemo(() => projectUsageMachineTimelineDay(props.slice), [props.slice]);

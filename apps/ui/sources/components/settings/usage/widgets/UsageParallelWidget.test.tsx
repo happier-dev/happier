@@ -96,6 +96,86 @@ it('renders only the chosen local day of Machine timeline work and returns to to
   } finally { await screen.unmount(); }
 });
 
+it('parks Machine name reads on retained Usage cards and catches up on reveal', async () => {
+  const { UsageParallelWidget } = await import('./UsageParallelWidget');
+  const { UsageBreakdownsWidget } = await import('./UsageBreakdownsWidget');
+  const { RankedRows } = await import('@happier-dev/plugin-ui/presentation');
+  const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+  const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const storagePaths = await import('@/sync/domains/state/storageSubscriptions');
+  const { MachinePublishedResourceSummaryV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourceSummaryV1');
+
+  const scope = await account.restore({ serverIdentityId: 'srv_retained_usage_machines', machines: [] });
+  const accounting = usageQaAccountingFixture();
+  const timelineQuery = normalizeUsageQuery({ period: { startMs: Date.UTC(2026, 11, 10), endMs: Date.UTC(2026, 11, 11) }, timeZoneOffsetMinutes: 0 });
+  const breakdownQuery = normalizeUsageQuery({ breakdown: ['machine'], metric: 'tokens' });
+  const period = resolveUsageQueryPeriod(timelineQuery, Date.UTC(2026, 11, 12));
+  const result = resolveUsagePageAggregation({ queries: [timelineQuery, breakdownQuery],
+    accounting: [{ query: breakdownQuery, status: 'available', value: accounting }] }, bundledUsageModelPriceCatalog);
+  const breakdown = result.results[1]!;
+  const machineId = breakdown.accounting!.breakdowns!.machine![0]!.key;
+  const howYouWork = resolveUsageHowYouWork({
+    period: { startMs: period.startMs!, endMs: period.endMs! },
+    timeZoneOffsetMinutes: 0, nowMs: Date.UTC(2026, 11, 12), detail: { status: 'available', facts: [{
+      workId: JSON.stringify(['retained-run', 'turn']), evidenceId: 'retained-run', agentId: 'claude',
+      machineId, kind: 'busy', startMs: period.startMs! + 60_000, endMs: period.startMs! + 6 * 60_000,
+    }] },
+  });
+  const timeline = { ...result.results[0]!, howYouWork };
+  const machines = Array.from({ length: 20 }, (_, index) => createMachineFixture({
+    id: index === 0 ? machineId : `retained-machine-${index}`, metadata: createMachineMetadataFixture({
+      displayName: index === 0 ? 'Original name' : `Machine ${index}`, host: `retained-host-${index}`,
+    }),
+  }));
+  const [machine, ...peers] = machines;
+  await publishMachineInventoryForTest(scope, machines);
+
+  let inventorySubscriptions = 0;
+  let commits = 0;
+  const subscribe = storagePaths.subscribeStoragePaths;
+  vi.spyOn(storagePaths, 'subscribeStoragePaths').mockImplementation((paths, listener) => {
+    const release = subscribe(paths, listener);
+    if (!paths.some(path => path[0] === 'state' && ['machines', 'machineListByServerId'].includes(String(path[1])))) return release;
+    inventorySubscriptions += 1;
+    return () => { inventorySubscriptions -= 1; release(); };
+  });
+  const model = { refresh: async () => {} };
+  const bodies = <React.Profiler id="usage-machine-names" onRender={() => { commits += 1; }}>
+    <UsageParallelWidget id="usage_parallel" serverId={scope.serverId} testID="retained-timeline"
+      presentation={{ style: 'timeline' }} query={timelineQuery} slice={timeline} model={model} />
+    <UsageBreakdownsWidget id="usage_breakdowns" serverId={scope.serverId} testID="retained-breakdowns"
+      query={breakdownQuery} slice={breakdown} model={model} />
+  </React.Profiler>;
+  const page = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>{bodies}</PluginSurfaceFocusEligibilityProvider>;
+  const screen = await renderMountedCurrentUiContext(page(true));
+  try {
+    const expectName = (name: string) => {
+      expect(screen.findByType(IntervalTimeline).props.intervals[0]?.lane).toBe(name);
+      expect(screen.findByType(RankedRows).props.rows.find((row: { id: string }) => row.id === machineId)?.label).toBe(name);
+    };
+    expectName('Original name');
+    expect(inventorySubscriptions).toBeGreaterThan(0);
+    const resourceUpdate = { ...machine!, daemonStateVersion: 2, daemonState: { resources: MachinePublishedResourceSummaryV1Schema.parse({
+      v: 1, vitals: { state: 'unavailable', since: 1, reason: 'reader_failed' }, attention: { level: 'calm', reasons: [] },
+    }) } };
+    const visibleCommits = commits;
+    await act(async () => publishMachineInventoryForTest(scope, [resourceUpdate, ...peers]));
+    expect(commits).toBe(visibleCommits);
+
+    await screen.update(page(false));
+    const hiddenCommits = commits;
+    await act(async () => publishMachineInventoryForTest(scope, [{
+      ...resourceUpdate, metadataVersion: 2, metadata: { ...machine!.metadata!, displayName: 'Renamed machine' },
+    }, ...peers]));
+    expect({ inventorySubscriptions, commits: commits - hiddenCommits }).toEqual({ inventorySubscriptions: 0, commits: 0 });
+    expectName('Original name');
+
+    await screen.update(page(true));
+    expectName('Renamed machine');
+  } finally { await screen.unmount(); }
+});
+
 it('names cold saved-Day runs through one scoped display read for only the drawn Sessions', async () => {
   const { UsageParallelWidget } = await import('./UsageParallelWidget');
   const { resolveUsageWidgetQuery } = await import('./usageWidgetBatch');
