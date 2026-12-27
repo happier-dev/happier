@@ -1591,6 +1591,7 @@ export const fr: TranslationStructure = {
             rewardUnavailable: "Aucune récompense de parrainage Apple n’est disponible pour cette offre.",
             shareDescription: "Gagnez jusqu’à un mois de votre forfait après le deuxième mois payé par votre filleul. Cela compte jusqu’à 12 fois par an.",
             applied: "Code appliqué.",
+            friendDiscountAtCheckout: "Votre remise de parrainage s’applique au paiement.",
             claimed: "Cette personne est déjà associée à un parrainage ou à une affiliation.",
             unavailable: "Ce lien de parrainage est indisponible.",
             failed: "Une erreur est survenue. Réessayez.",

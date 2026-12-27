@@ -54,7 +54,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
-import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountPlanCheckoutPrice, fetchAccountPlanSwitchEstimate, fetchAccountSupporter } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
@@ -62,7 +62,7 @@ import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/syn
 import { hasSupporterPack, hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
-import { canApplySupporterCode, canManageAccountPlanHere, canPurchasePlanHere, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { canApplySupporterCode, canManageAccountPlanHere, canPurchasePlanHere, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, resolvePlanReturnUrl, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -143,13 +143,14 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const supporterRingVisible = useAccountSupporterRingVisible(props.supporter);
     return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} focused={focused} isOfficialCloud={isOfficialCloud}
         supporterRingVisible={supporterRingVisible}
-        loadSwitchEstimate={fetchAccountPlanSwitchEstimate} />;
+        loadSwitchEstimate={fetchAccountPlanSwitchEstimate} loadCheckoutPrice={fetchAccountPlanCheckoutPrice} />;
 });
 
 export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     entry: AccountPlanEntry;
     supporterRingVisible: boolean;
     loadSwitchEstimate?: typeof fetchAccountPlanSwitchEstimate;
+    loadCheckoutPrice?: typeof fetchAccountPlanCheckoutPrice;
     /** The Home offers paid plans or Team seats. */
     paidPlans: boolean;
     focused?: boolean;
@@ -545,13 +546,15 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     // The store sheet quotes the selected plan even if the Home offers no comparison column.
     const choosePlan = (chosenId: string, chosenPeriod: PlanInterval) => {
         const target = ladder.find((column) => column.id === chosenId);
-        if (!target || (!currentColumn && hostedCheckout)) {
+        const loadCheckoutPrice = hostedCheckout && accountBilling && !changeSubscription && data.customerReferralsAvailable
+            ? props.loadCheckoutPrice : undefined;
+        if (!target || (!currentColumn && hostedCheckout && !loadCheckoutPrice)) {
             void startCheckout(chosenId, target ? planColumnInterval(target, chosenPeriod) : 'month').then(reportCheckout);
             return;
         }
         const loadEstimate = props.loadSwitchEstimate;
         const checkoutScope = captureActiveServerAccountScopeLifetime();
-        const estimateScope = loadEstimate && changeSubscription ? checkoutScope : null;
+        const estimateScope = checkoutScope?.scope.accountId === accountId ? checkoutScope : null;
         upgradeSheet.current = showPlanUpgradeSheet({
             current: currentColumn,
             target,
@@ -560,9 +563,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             ending: data.plan?.renews === false,
             billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store')
                 : hostedCheckout ? HOSTED_CHECKOUT_SELLER : null,
-            ...(estimateScope && estimateScope.scope.accountId === accountId && loadEstimate ? {
+            ...(estimateScope && loadEstimate && changeSubscription ? {
                 estimateScope,
                 loadSwitchEstimate: (period: PlanInterval, signal: AbortSignal) => loadEstimate(chosenId, period, signal),
+            } : {}),
+            ...(estimateScope && loadCheckoutPrice ? {
+                estimateScope,
+                loadCheckoutPrice: (period: PlanInterval, signal: AbortSignal) => loadCheckoutPrice(chosenId, period, resolvePlanReturnUrl(), signal),
             } : {}),
             ...(storeCheckout && !hostedCheckout && checkoutScope ? {
                 loadStorePrice: (period: PlanInterval, signal: AbortSignal) => readNativePlanPrice(chosenId, period, checkoutScope, signal),

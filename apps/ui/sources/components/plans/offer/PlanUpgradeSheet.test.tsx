@@ -291,6 +291,35 @@ describe('PlanUpgradeSheet billing period', () => {
         await screen.unmount();
     });
 
+    it('uses the Home’s first charge in review and pending and keeps the recurring price separate', async () => {
+        const loadCheckoutPrice = vi.fn(async () => ({ amountMinor: 350, currency: 'usd' }));
+        const { screen } = await openWith(null, 'plus', { loadCheckoutPrice, onConfirm: async () => 'opened' });
+
+        expect(primary(screen).title).toBe('Upgrade to Plus · $3.50');
+        expect(screen.getTextContent()).toContain('$3.50');
+        expect(screen.getTextContent()).toContain('$6.99');
+        await screen.pressByTestIdAsync('plan-upgrade-interval:year');
+        expect(primary(screen).title).toBe('Upgrade · $69/yr');
+        expect(screen.getTextContent()).not.toContain('$3.50');
+        await screen.pressByTestIdAsync('plan-upgrade-interval:month');
+        await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-confirm'); });
+        expect(screen.getTextContent()).toContain('$3.50');
+        expect(screen.getTextContent()).toContain('$6.99');
+        await screen.unmount();
+    });
+
+    it('keeps the normal price and explains a claimed friend discount when the Home cannot quote it', async () => {
+        const { screen } = await openWith(null, 'plus', {
+            loadCheckoutPrice: async () => ({ friendDiscountAtCheckout: true }),
+            onConfirm: async () => 'opened',
+        });
+        expect(primary(screen).title).toBe('Upgrade · $6.99/mo');
+        expect(screen.getTextContent()).toContain('Your friend discount is applied at checkout.');
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(screen.getTextContent()).toContain('Your friend discount is applied at checkout.');
+        await screen.unmount();
+    });
+
     it('asks for no period where the plan has one price', async () => {
         const { screen, onConfirm } = await openWith(null, 'pro', { interval: 'year' });
         expect(screen.findAllByTestId('plan-upgrade-interval:year')).toHaveLength(0);

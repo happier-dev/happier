@@ -40,8 +40,8 @@ import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
 import { readAccountReferral } from './accountReferralAttribution';
-import { preparePolarCustomerReferralCredit } from './customerReferralRewards';
-import { preparePolarCustomerFirstMonthDiscount } from './customerReferralEligibility';
+import { preparePolarCustomerReferralCredit, readPolarCustomerReferralCredit } from './customerReferralRewards';
+import { materializePolarCustomerFirstMonthDiscount, readPolarCustomerFirstMonthDiscount } from './customerReferralEligibility';
 import { isPolarAccountPlanInterval } from "./billingFacts";
 
 import { isNewAccountSubscriberIntake, readSubscriberIntakeInTx } from "./subscriberIntake";
@@ -73,6 +73,41 @@ function resolvePolarPlanPrice(config: PlansConfigV1, product: string) {
         ? config.plans.find(({ id }) => id === match[1]) : undefined;
     const price = plan?.prices.find(({ interval }) => interval === match?.[2]);
     return { productId: price?.polarProductId, isPlan: Boolean(plan), price, plan };
+}
+
+async function readPlanCheckoutDiscount(
+    polar: ReturnType<typeof createPolarClient>, config: PlansConfigV1, accountId: string,
+    price: PlanPriceV1, productId: string, destination: URL | null,
+) {
+    const affonsoReferral = destination && isWebPlanReturnUrl(destination) ? await readAccountReferral(accountId) : null;
+    if (affonsoReferral) return { kind: 'affiliate', affonsoReferral } as const;
+    if (price.interval !== 'month') return null;
+    if (destination) {
+        const friend = await readPolarCustomerFirstMonthDiscount(polar, config, {
+            accountId, productId, amountMinor: price.amountMinor, currency: price.currency,
+        });
+        if (friend) return { kind: 'friend', friend } as const;
+    }
+    const credit = await readPolarCustomerReferralCredit(accountId, productId, config);
+    return credit ? { kind: 'credit', credit } as const : null;
+}
+
+async function readPlanCheckoutPrice(
+    polar: ReturnType<typeof createPolarClient>, config: PlansConfigV1, accountId: string,
+    price: PlanPriceV1, productId: string, destination: URL,
+) {
+    const discount = await readPlanCheckoutDiscount(polar, config, accountId, price, productId, destination);
+    if (!discount || discount.kind === 'affiliate') return null;
+    const firstCharge = (discountMinor: number) => ({
+        amountMinor: Math.max(0, price.amountMinor - discountMinor), currency: price.currency.toLowerCase(),
+    });
+    if (discount.kind === 'friend') {
+        return discount.friend.kind === 'eligible' ? firstCharge(discount.friend.key.amountMinor)
+            : { friendDiscountAtCheckout: true } as const;
+    }
+    const amount = discount.credit.kind === 'available' ? discount.credit.amountMinor
+        : await polar.getReferralDiscountAmount(discount.credit.discountId, productId);
+    return amount === null ? null : firstCharge(amount);
 }
 
 async function readActiveStorePlan(accountId: string, now: Date) {
@@ -187,7 +222,7 @@ export function registerPolarSessions(
     app.get(ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, {
         preHandler: app.authenticate,
         schema: {
-            querystring: z.object({ product: checkoutRequest.shape.product }),
+            querystring: z.object({ product: checkoutRequest.shape.product, checkoutReturnUrl: checkoutRequest.shape.returnUrl }),
             response: {
                 200: AccountPlanSwitchEstimateV1Schema,
                 409: z.object({ error: z.literal("polar_subscription_active") }),
@@ -200,16 +235,25 @@ export function registerPolarSessions(
         const requestEnv = env ?? await readRequestHomeEnv(request);
         const config = readPlansConfig(requestEnv);
         if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });
-        if (!config.config) return reply.send({ estimate: null });
-        const { price } = resolvePolarPlanPrice(config.config, request.query.product);
+        const { checkoutReturnUrl, product } = request.query;
+        const empty = checkoutReturnUrl === undefined ? { estimate: null } : { estimate: null, checkout: null };
+        if (!config.config) return reply.send(empty);
+        const { price } = resolvePolarPlanPrice(config.config, product);
         const now = new Date();
-        if (!price?.polarProductId || await readActiveStorePlan(request.userId, now)) return reply.send({ estimate: null });
+        if (!price?.polarProductId || await readActiveStorePlan(request.userId, now)) return reply.send(empty);
         try {
+            if (checkoutReturnUrl !== undefined) {
+                const destination = parsePlanReturnUrl(checkoutReturnUrl);
+                if (!destination || price.interval !== 'month' || !isServerFeatureEnabledForRequest('plans', requestEnv)) return reply.send(empty);
+                const checkout = await readPlanCheckoutPrice(polar, config.config, request.userId, price, price.polarProductId, destination);
+                return reply.send({ estimate: null, checkout });
+            }
             const result = await estimatePolarAccountPlanSwitch(polar, request.userId, config.config, price, now, requestEnv);
             return "error" in result ? reply.code(409).send(result) : reply.send(result);
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
-            log({ module: "billing", level: "warn" }, "Polar plan switch estimate unavailable");
+            log({ module: "billing", level: "warn" }, checkoutReturnUrl === undefined
+                ? "Polar plan switch estimate unavailable" : "Polar plan checkout estimate unavailable");
             return reply.code(503).send({ error: "provider_unavailable" });
         }
     });
@@ -431,16 +475,17 @@ export function registerPolarSessions(
                 if (plan && !await makeAccountSubscriberAdmission(env, plan.id, productId)(undefined)) {
                     return reply.code(409).send({ error: "plan_capacity_reached" });
                 }
-                if (returnUrl && isServerFeatureEnabledForRequest('plans', requestEnv)) {
-                    if (isWebDestination) affonsoReferral = await readAccountReferral(request.userId);
-                    if (!affonsoReferral && price?.interval === 'month') discountId = await preparePolarCustomerFirstMonthDiscount(polar, plansConfig, {
-                        accountId: request.userId, productId, amountMinor: price.amountMinor, currency: price.currency,
-                    });
+                if (price && isServerFeatureEnabledForRequest('plans', requestEnv)) {
+                    const discount = await readPlanCheckoutDiscount(polar, plansConfig, request.userId, price, productId, returnUrl ? destination : null);
+                    if (discount?.kind === 'affiliate') affonsoReferral = discount.affonsoReferral;
+                    if (discount?.kind === 'friend') {
+                        if (discount.friend.kind === 'unavailable') throw discount.friend.error;
+                        discountId = await materializePolarCustomerFirstMonthDiscount(polar, discount.friend.key);
+                    }
+                    if (discount?.kind === 'credit') {
+                        discountId = await preparePolarCustomerReferralCredit(polar, request.userId, discount.credit) ?? undefined;
+                    }
                 }
-            }
-            if (isPlan && plansConfig && price && !discountId && !affonsoReferral
-                && isServerFeatureEnabledForRequest('plans', requestEnv)) {
-                discountId = await preparePolarCustomerReferralCredit(polar, request.userId, productId, plansConfig) ?? undefined;
             }
             if (vaultOffer) {
                 const existing = await readBackupVaultSubscription(polar, request.userId, vaultOffer.config);

@@ -423,46 +423,48 @@ async function runBoundedReferralCreditWorkers<T>(
     if (rejected) throw rejected.reason;
 }
 
-async function preparePolarCustomerReferralCreditWithReward(
-    polar: Pick<PolarReferralDiscountClient, 'createReferralDiscount'>,
-    accountId: string,
+async function readPolarCustomerReferralCreditWithReward(
     productId: string,
     config: PlansConfigV1,
     loadReward: () => Promise<AvailablePolarReferralReward | null>,
-): Promise<string | null> {
+) {
     const prices = config.plans.flatMap(({ prices }) => prices).flatMap(price =>
         price.interval === 'month' && price.currency.toLowerCase() === 'usd' && price.amountMinor > 0 && price.polarProductId
             ? [{ productId: price.polarProductId, amountMinor: price.amountMinor }] : []);
     if (!prices.some(price => price.productId === productId)) return null;
     const reward = await loadReward();
     if (!reward) return null;
-    if (reward.polarDiscountId) return reward.polarDiscountId;
+    if (reward.polarDiscountId) return { kind: 'issued', discountId: reward.polarDiscountId } as const;
     // Polar bounds a fixed discount by the invoice subtotal, including on a cheaper plan.
-    const amount = customerReferralRewardValue(Math.max(...prices.map(price => price.amountMinor)), reward.friendAmountMinor);
-    if (amount <= 0) return null;
-    const products = [...new Set(prices.map(price => price.productId))];
-    const created = await polar.createReferralDiscount(products, amount, 'reward');
+    const amountMinor = customerReferralRewardValue(Math.max(...prices.map(price => price.amountMinor)), reward.friendAmountMinor);
+    if (amountMinor <= 0) return null;
+    return { kind: 'available', firstOrderId: reward.firstOrderId, amountMinor, products: [...new Set(prices.map(price => price.productId))] } as const;
+}
+
+export async function preparePolarCustomerReferralCredit(
+    polar: Pick<PolarReferralDiscountClient, 'createReferralDiscount'>,
+    accountId: string,
+    credit: NonNullable<Awaited<ReturnType<typeof readPolarCustomerReferralCreditWithReward>>>,
+): Promise<string | null> {
+    if (credit.kind === 'issued') return credit.discountId;
+    const { firstOrderId, products, amountMinor } = credit;
+    const created = await polar.createReferralDiscount(products, amountMinor, 'reward');
     const availableCredit = { ...availablePolarCredit, referrerId: accountId };
     const { count } = await db.customerReferralReward.updateMany({
-        where: { ...availableCredit, firstOrderId: reward.firstOrderId, polarDiscountId: null },
+        where: { ...availableCredit, firstOrderId, polarDiscountId: null },
         data: { polarDiscountId: created },
     });
     if (count === 1) return created;
     const winner = await db.customerReferralReward.findFirst({
-        where: { ...availableCredit, firstOrderId: reward.firstOrderId },
+        where: { ...availableCredit, firstOrderId },
         select: { polarDiscountId: true },
     });
     return winner?.polarDiscountId ?? null;
 }
 
 /** One earned credit can cover one invoice across the eligible monthly products. */
-export async function preparePolarCustomerReferralCredit(
-    polar: Pick<PolarReferralDiscountClient, 'createReferralDiscount'>,
-    accountId: string,
-    productId: string,
-    config: PlansConfigV1,
-): Promise<string | null> {
-    return preparePolarCustomerReferralCreditWithReward(polar, accountId, productId, config, () =>
+export async function readPolarCustomerReferralCredit(accountId: string, productId: string, config: PlansConfigV1) {
+    return readPolarCustomerReferralCreditWithReward(productId, config, () =>
         db.customerReferralReward.findFirst({
             where: { ...availablePolarCredit, referrerId: accountId },
             orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
@@ -485,13 +487,9 @@ async function preparePolarReferralCreditForRenewal(
     const productId = subscription.product_id;
     if (!isMonthlySubscription(subscription) || subscription.status !== 'active' || subscription.cancel_at_period_end !== false
         || subscription.discount_id !== null || !productId || subscription.currency?.toLowerCase() !== 'usd') return;
-    const discountId = await preparePolarCustomerReferralCreditWithReward(
-        polar,
-        accountId,
-        productId,
-        config,
-        async () => preloadedReward,
-    );
+    const credit = await readPolarCustomerReferralCreditWithReward(productId, config, async () => preloadedReward);
+    if (!credit) return;
+    const discountId = await preparePolarCustomerReferralCredit(polar, accountId, credit);
     if (discountId) await polar.setReferralDiscount(subscription.id, discountId);
 }
 

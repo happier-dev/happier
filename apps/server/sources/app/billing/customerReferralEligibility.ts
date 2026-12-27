@@ -52,30 +52,56 @@ export type PolarCustomerFirstMonthClient = Pick<PolarClient, 'listOrdersForRef'
     & Pick<PolarReferralDiscountClient, 'createReferralDiscount'>
     & Pick<PolarTeamClient, 'listOrdersForTeam'>;
 
-export async function preparePolarCustomerFirstMonthDiscount(
+type FirstMonthInput = Readonly<{ accountId: string; productId: string; amountMinor: number; currency: string; teamId?: string }>;
+
+export async function readPolarCustomerFirstMonthDiscount(
     polar: PolarCustomerFirstMonthClient,
     config: PlansConfigV1,
-    input: Readonly<{ accountId: string; productId: string; amountMinor: number; currency: string; teamId?: string }>,
-): Promise<string | undefined> {
+    input: FirstMonthInput,
+) {
     if (input.currency.toLowerCase() !== 'usd' || input.amountMinor <= 1) return;
     const referral = await readCustomerReferral(input.accountId);
     if (!referral) return;
-    if (await readNewPayingCustomerStatus(polar, input.accountId, config) !== 'new') return;
-    if (input.teamId) {
-        if (!polar.listOrdersForTeam) throw new PolarRequestError('Cannot verify Team payment history', null);
-        const orders = await polar.listOrdersForTeam(input.teamId);
-        if (orders.some(isPriorPaidOrder)) return;
+    try {
+        if (await readNewPayingCustomerStatus(polar, input.accountId, config) !== 'new') return;
+        if (input.teamId) {
+            if (!polar.listOrdersForTeam) throw new PolarRequestError('Cannot verify Team payment history', null);
+            const orders = await polar.listOrdersForTeam(input.teamId);
+            if (orders.some(isPriorPaidOrder)) return;
+        }
+    } catch (error) {
+        if (!(error instanceof PolarRequestError)) throw error;
+        return { kind: 'unavailable', error } as const;
     }
 
-    const amountMinor = Math.min(1_000, Math.floor(input.amountMinor / 2));
-    const key = { accountId: input.accountId, productId: input.productId, amountMinor,
-        scope: input.teamId ? `team:${input.teamId}` : 'personal' };
+    return { kind: 'eligible', key: {
+        accountId: input.accountId, productId: input.productId,
+        amountMinor: Math.min(1_000, Math.floor(input.amountMinor / 2)),
+        scope: input.teamId ? `team:${input.teamId}` : 'personal',
+    } } as const;
+}
+
+export async function preparePolarCustomerFirstMonthDiscount(
+    polar: PolarCustomerFirstMonthClient,
+    config: PlansConfigV1,
+    input: FirstMonthInput,
+): Promise<string | undefined> {
+    const discount = await readPolarCustomerFirstMonthDiscount(polar, config, input);
+    if (!discount) return;
+    if (discount.kind === 'unavailable') throw discount.error;
+    return materializePolarCustomerFirstMonthDiscount(polar, discount.key);
+}
+
+export async function materializePolarCustomerFirstMonthDiscount(
+    polar: Pick<PolarReferralDiscountClient, 'createReferralDiscount'>,
+    key: Extract<Awaited<ReturnType<typeof readPolarCustomerFirstMonthDiscount>>, { kind: 'eligible' }>['key'],
+): Promise<string> {
     const find = () => db.polarCustomerReferralDiscount.findUnique({
         where: { accountId_productId_amountMinor_scope: key }, select: { discountId: true },
     });
     const existing = await find();
     if (existing) return existing.discountId;
-    const discountId = await polar.createReferralDiscount([input.productId], amountMinor, 'first_month');
+    const discountId = await polar.createReferralDiscount([key.productId], key.amountMinor, 'first_month');
     try {
         await db.polarCustomerReferralDiscount.create({ data: { discountId, ...key } });
         return discountId;

@@ -1643,6 +1643,7 @@ export const it: TranslationStructure = {
             rewardUnavailable: "Per questo piano non sono disponibili premi Apple per gli inviti.",
             shareDescription: "Ottieni fino a un mese del tuo piano quando il tuo amico paga il secondo mese. Vale fino a 12 volte all’anno.",
             applied: "Codice applicato.",
+            friendDiscountAtCheckout: "Lo sconto per l’invito viene applicato al pagamento.",
             claimed: "Questo account ha già un invito o un’affiliazione.",
             unavailable: "Questo link di invito non è disponibile.",
             failed: "Qualcosa è andato storto. Riprova.",

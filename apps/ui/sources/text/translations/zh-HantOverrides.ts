@@ -1638,6 +1638,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             rewardUnavailable: "此方案沒有可用的 Apple 推薦獎勵。",
             shareDescription: "好友支付第二個月的費用後，你可獲得最多一個月的目前方案。每年最多計 12 次。",
             applied: "代碼已套用。",
+            friendDiscountAtCheckout: "好友推薦折扣會在結帳時扣除。",
             claimed: "此帳戶已有推薦或推廣歸屬。",
             unavailable: "此推薦連結無法使用。",
             failed: "發生錯誤，請再試一次。",

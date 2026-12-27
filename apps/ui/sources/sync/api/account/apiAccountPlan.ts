@@ -83,14 +83,23 @@ export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetc
     return { kind: 'ok', plan: AccountPlanResponseV1Schema.parse(await response.json()) };
 }
 
-export async function fetchAccountPlanSwitchEstimate(planId: string, interval: PlanIntervalV1, signal: AbortSignal) {
+async function fetchPlanEstimate(planId: string, interval: PlanIntervalV1, signal: AbortSignal, checkoutReturnUrl?: string) {
     const path = ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH;
     const query = new URLSearchParams({ product: `plan:${planId}:${interval}` });
+    if (checkoutReturnUrl !== undefined) query.set('checkoutReturnUrl', checkoutReturnUrl);
     return serverFetch(`${path}?${query}`, { method: 'GET', signal }, undefined, async (response) => {
         if (response.status === 404 || response.status === 503) return null;
         if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
-        return AccountPlanSwitchEstimateV1Schema.parse(await response.json()).estimate;
+        return AccountPlanSwitchEstimateV1Schema.parse(await response.json());
     });
+}
+
+export async function fetchAccountPlanSwitchEstimate(planId: string, interval: PlanIntervalV1, signal: AbortSignal) {
+    return (await fetchPlanEstimate(planId, interval, signal))?.estimate ?? null;
+}
+
+export async function fetchAccountPlanCheckoutPrice(planId: string, interval: PlanIntervalV1, checkoutReturnUrl: string, signal: AbortSignal) {
+    return (await fetchPlanEstimate(planId, interval, signal, checkoutReturnUrl))?.checkout ?? null;
 }
 
 export async function postBillingPlanChange(input: BillingPlanChangeInputV1, request: ServerFetch, signal?: AbortSignal) {

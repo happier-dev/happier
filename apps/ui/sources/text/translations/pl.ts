@@ -1657,6 +1657,7 @@ export const pl: TranslationStructure = {
             rewardUnavailable: "Nie ma nagrody Apple za polecenie dostępnej dla tego planu.",
             shareDescription: "Zyskaj do jednego miesiąca swojego planu, gdy znajomy zapłaci za drugi miesiąc. Liczy się to do 12 razy w roku.",
             applied: "Kod zastosowany.",
+            friendDiscountAtCheckout: "Zniżka za polecenie zostanie naliczona przy płatności.",
             claimed: "To konto jest już przypisane do polecenia lub partnera.",
             unavailable: "Ten link polecający jest niedostępny.",
             failed: "Coś poszło nie tak. Spróbuj ponownie.",

@@ -268,6 +268,7 @@ export function teamCustomerId(teamId: string): string {
 
 export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch):
     PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient & PolarReferralDiscountClient & Readonly<{
+        getReferralDiscountAmount(discountId: string, productId: string): Promise<number | null>;
         listSubscriptionOwnersForProducts(
             productIds: readonly string[], ownerKey: "reference_id" | "team_id",
             statuses: ReadonlySet<string>, shouldStop: () => boolean,
@@ -423,6 +424,15 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             }));
             if (!parsed.success) throw new PolarRequestError('Invalid Polar referral discount response', null);
             return parsed.data.id;
+        },
+        async getReferralDiscountAmount(discountId, productId) {
+            const parsed = z.object({
+                type: z.literal('fixed'), duration: z.literal('once'),
+                amounts: z.object({ usd: z.int().check(z.positive()) }),
+                products: z.array(z.object({ id: z.string() })),
+            }).safeParse(await request(`/v1/discounts/${encodeURIComponent(discountId)}`, { version: POLAR_API_VERSION }));
+            if (!parsed.success) throw new PolarRequestError('Invalid Polar referral discount response', null);
+            return parsed.data.products.some(product => product.id === productId) ? parsed.data.amounts.usd : null;
         },
         async setReferralDiscount(subscriptionId, discountId) {
             await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {

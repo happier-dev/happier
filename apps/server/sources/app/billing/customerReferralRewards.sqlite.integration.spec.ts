@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PlansConfigV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, PlansConfigV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
@@ -124,6 +124,10 @@ describe('settled customer referral rewards', () => {
             if (url.pathname === '/v1/discounts/') {
                 discounts.push(JSON.parse(String(init?.body)));
                 return Response.json({ id: discounts.length === 1 ? discountId : creditId });
+            }
+            if (url.pathname === `/v1/discounts/${creditId}` && !init?.method) {
+                return Response.json({ type: 'fixed', duration: 'once', amounts: { usd: 1_900 },
+                    products: [{ id: productId }, { id: plusProductId }] });
             }
             if (url.pathname.startsWith('/v1/discounts/') && init?.method === 'PATCH') {
                 return new Response(null, { status: 409 });
@@ -266,9 +270,21 @@ describe('settled customer referral rewards', () => {
                 await refreshReferrer();
                 expect(scheduledCredits).toEqual([{ discount_id: creditId }]);
             } else {
+                const quote = (product: string) => app.inject({
+                    method: 'GET', url: ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH,
+                    query: { product, checkoutReturnUrl: 'https://app.happier.dev/settings/plan' },
+                    headers: { 'x-test-user-id': referrer.id },
+                });
+                const before = await quote('plan:max:month');
+                expect(before.statusCode, before.body).toBe(200);
+                expect(before.json()).toMatchObject({ checkout: { amountMinor: 3_000, currency: 'usd' } });
+                expect(discounts).toHaveLength(1);
                 const firstCheckout = await post(referrer.id, '/v1/billing/checkout', { product: 'plan:max:month', returnUrl: 'https://app.happier.dev/settings/plan' });
                 expect(firstCheckout.statusCode, firstCheckout.body).toBe(200);
                 expect(newCheckouts.at(-1)).toMatchObject({ discount_id: creditId, products: [productId] });
+                const issued = await quote('plan:plus:month');
+                expect(issued.statusCode, issued.body).toBe(200);
+                expect(issued.json()).toMatchObject({ checkout: { amountMinor: 0, currency: 'usd' } });
                 const alternate = await post(referrer.id, '/v1/billing/checkout', {
                     product: 'plan:plus:month', returnUrl: 'https://app.happier.dev/settings/plan',
                 });

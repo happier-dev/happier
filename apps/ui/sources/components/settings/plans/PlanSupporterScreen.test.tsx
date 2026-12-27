@@ -1474,7 +1474,7 @@ describe('PlanSupporterScreen', () => {
         checkoutId: string;
         refresh: (input: unknown) => object;
         status?: () => number;
-    }, checkoutRequests: unknown[] = [], options: { ringRequests?: unknown[]; onPlanRead?: () => void } = {}) {
+    }, checkoutRequests: unknown[] = [], options: { ringRequests?: unknown[]; onPlanRead?: () => void; checkoutPrice?: (url: URL) => object } = {}) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -1500,6 +1500,11 @@ describe('PlanSupporterScreen', () => {
             options.ringRequests?.push(input);
             return { body: { visible: true, hasPublishedPublicProfile: true } };
         } });
+        if (options.checkoutPrice) {
+            homes.answer(serverId, 'GET /v1/billing/plan-switch/estimate', {
+                select: (_input, request) => ({ body: options.checkoutPrice?.(new URL(request.url)) }),
+            });
+        }
         homes.answer(serverId, 'POST /v1/billing/plan-switch', { select: input => {
             changeRequests.push(input);
             return { body: { status: 'changed' } };
@@ -1603,6 +1608,36 @@ describe('PlanSupporterScreen', () => {
         } finally {
             await screen.unmount();
             if (os === 'desktop') vi.unstubAllGlobals();
+        }
+    });
+
+    it('asks the active Home for the first charge when opening a hosted referral offer', async () => {
+        const estimates: URLSearchParams[] = [];
+        const cleanup = await bindPlanCheckout(() => ({ ...freeOnCloud([yearlyPlus]), customerReferralsAvailable: true }),
+            [], undefined, [], { checkoutPrice: (url) => {
+                estimates.push(url.searchParams);
+                return { estimate: null, checkout: { amountMinor: 350, currency: 'usd' } };
+            } });
+        const previousProfile = storage.getState().profile;
+        const scope = storage.getState().profileScope;
+        if (!scope) throw new Error('Expected a signed-in test Account');
+        storage.setState({ profile: { ...previousProfile, id: scope.accountId } });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy());
+            expect(estimates).toHaveLength(0);
+            const before = modal.show!.mock.calls.length;
+            await screen.pressByTestIdAsync('plan-ladder-cta-plus');
+            const load = sheetSince(before).loadCheckoutPrice as (interval: string, signal: AbortSignal) => Promise<unknown>;
+            await act(async () => {
+                await expect(load('month', new AbortController().signal)).resolves.toEqual({ amountMinor: 350, currency: 'usd' });
+            });
+            expect(estimates[0]?.get('product')).toBe('plan:plus:month');
+            expect(estimates[0]?.get('checkoutReturnUrl')).toBeTruthy();
+            await screen.unmount();
+        } finally {
+            storage.setState({ profile: previousProfile });
+            await cleanup();
         }
     });
 

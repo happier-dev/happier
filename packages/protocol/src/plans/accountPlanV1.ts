@@ -33,6 +33,13 @@ export const AccountPlanSwitchEstimateV1Schema = lazyZodSchema(() => z.object({
     creditMinor: z.optional(z.int().check(z.positive())),
     startsAt: z.optional(z.iso.datetime()),
   })),
+  checkout: z.optional(z.nullable(z.union([
+    z.object({
+      amountMinor: z.int().check(z.minimum(0)),
+      currency: z.string().check(z.regex(/^[a-z]{3}$/)),
+    }),
+    z.object({ friendDiscountAtCheckout: z.literal(true) }),
+  ]))),
 }));
 export type AccountPlanSwitchEstimateV1 = z.infer<typeof AccountPlanSwitchEstimateV1Schema>;
 

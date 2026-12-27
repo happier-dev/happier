@@ -1644,6 +1644,7 @@ export const zhHans: TranslationStructure = {
             rewardUnavailable: "此套餐没有可用的 Apple 推荐奖励。",
             shareDescription: "好友支付第二个月的费用后，你可获得最多一个月的当前方案。每年最多计 12 次。",
             applied: "代码已应用。",
+            friendDiscountAtCheckout: "好友推荐折扣将在结账时扣除。",
             claimed: "此账户已有推荐或推广归属。",
             unavailable: "此推荐链接不可用。",
             failed: "出了点问题，请重试。",

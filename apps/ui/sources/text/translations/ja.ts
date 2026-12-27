@@ -1628,6 +1628,7 @@ export const ja: TranslationStructure = {
             rewardUnavailable: "このプランで利用できる Apple の紹介特典はありません。",
             shareDescription: "友達が2か月目の料金を支払うと、現在のプランが最大1か月無料になります。対象は年に12回までです。",
             applied: "コードを適用しました。",
+            friendDiscountAtCheckout: "友達紹介の割引はお支払い時に適用されます。",
             claimed: "このアカウントにはすでに紹介または提携先が登録されています。",
             unavailable: "この紹介リンクは利用できません。",
             failed: "エラーが発生しました。もう一度お試しください。",

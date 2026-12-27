@@ -1610,6 +1610,7 @@ export const ca: TranslationStructure = {
             rewardUnavailable: "No hi ha cap recompensa de referència a Apple disponible per a aquest pla.",
             shareDescription: "Guanya fins a un mes del teu pla quan el teu amic pagui el segon mes. Compta fins a 12 vegades l’any.",
             applied: "Codi aplicat.",
+            friendDiscountAtCheckout: "El descompte per invitació s’aplica en el moment de pagar.",
             claimed: "Aquest compte ja està vinculat a una invitació o afiliació.",
             unavailable: "Aquest enllaç d’invitació no està disponible.",
             failed: "Hi ha hagut un error. Torna-ho a provar.",

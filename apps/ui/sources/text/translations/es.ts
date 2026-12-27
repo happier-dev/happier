@@ -1644,6 +1644,7 @@ export const es: TranslationStructure = {
             rewardUnavailable: "No hay recompensas de Apple por recomendación disponibles para este plan.",
             shareDescription: "Gana hasta un mes de tu plan cuando tu amigo pague su segundo mes. Cuenta hasta 12 veces al año.",
             applied: "Código aplicado.",
+            friendDiscountAtCheckout: "Tu descuento por invitación se aplica al pagar.",
             claimed: "Esta cuenta ya tiene una invitación o afiliación.",
             unavailable: "Este enlace de invitación no está disponible.",
             failed: "Algo salió mal. Inténtalo de nuevo.",
