@@ -272,7 +272,7 @@ export function buildConfiguredPluginEventAutomationTriggerInput(params: Pick<Pl
     enabled: boolean;
     observationTransport: AutomationPluginEventObservationTransportInput;
 }>): (AutomationPluginEventDefinitionTrigger & Readonly<{ enabled: boolean }>) | null {
-    let sourceConfig = params.source.sourceConfig;
+    let sourceConfig: unknown = params.source.sourceConfig;
     if (params.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
         const parsed = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(sourceConfig);
         if (parsed.success && parsed.data.delivery !== undefined) {
