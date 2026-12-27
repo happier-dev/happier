@@ -67,7 +67,8 @@ function visitWorkflowTriggerEventReferencesV1(
   const keep = <T>(value: T): T => value;
   const visit = (block: WorkflowBlock): WorkflowBlock => {
     const jsonOperands = block.kind === 'action' ? new Set(Object.values(block.input).flatMap(binding =>
-      binding.kind === 'text' ? [] : listWorkflowActionFieldReferencesV1(binding))) : undefined;
+      binding.kind === 'text' ? [] : listWorkflowActionFieldReferencesV1(binding)))
+      : block.kind === 'code' ? new Set(block.input) : undefined;
     return rewriteWorkflowBlockReferences(block, {
       producer: keep, inputName: keep, child: visit,
       reference: reference => {
@@ -77,7 +78,7 @@ function visitWorkflowTriggerEventReferencesV1(
     });
   };
   for (const block of workflowDefinitionInvocationBlocksV1(definition)) visit(block);
-  if (definition.observationFingerprint?.kind === 'trigger_event') consume(definition.observationFingerprint, false);
+  if (definition.observationFingerprint?.kind === 'trigger_event') consume(definition.observationFingerprint, true);
 }
 
 /** Uses the definition owner's reference map, including nested control-flow operands. */
@@ -87,7 +88,7 @@ export function collectWorkflowTriggerEventReferencesV1(definition: WorkflowDefi
   return references;
 }
 
-/** Copies demanded scalars and selected Action JSON subtrees into the private accepted snapshot. */
+/** Copies demanded scalars and selected JSON operands into the private accepted snapshot. */
 export function sealWorkflowTriggerEventValuesV1(
   definitions: Iterable<WorkflowDefinitionV1>, occurrence: WorkflowTriggerEventOccurrenceV1 | undefined,
 ): readonly WorkflowTriggerEventValueV1[] {

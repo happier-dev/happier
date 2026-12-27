@@ -91,6 +91,20 @@ describe('trigger Event value references', () => {
     expect(validateWorkflowDefinition(definition(['unreferenced']), { triggerEvents: [{ event, payloadSchema }] }).issues)
       .toContainEqual(expect.objectContaining({ code: 'invalid_input' }));
   });
+  it('seals structured Code inputs and the observation fingerprint without sealing sibling values', () => {
+    const reference = (key: string) => ({ kind: 'trigger_event', event, path: [key] });
+    const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+      { kind: 'code', id: 'check', code: 'return input[0]', input: [reference('labels')] },
+    ], observationFingerprint: reference('repository') });
+    expect(validateWorkflowDefinition(authored, { triggerEvents: [{ event, payloadSchema }] }).issues
+      .filter(issue => issue.code === 'invalid_input' || issue.code === 'missing_reference')).toEqual([]);
+    expect(sealWorkflowTriggerEventValuesV1([authored], { event, payload: {
+      labels: ['review'], repository: { name: 'acme/widgets' }, number: 42, unselected: 'excluded',
+    } })).toEqual([
+      { event, path: ['labels'], value: ['review'] },
+      { event, path: ['repository'], value: { name: 'acme/widgets' } },
+    ]);
+  });
   it('accepts a declared scalar leaf of a workflow trigger', () => {
     const checked = validateWorkflowDefinition(definition(['repository', 'name']), { triggerEvents: [{ event, payloadSchema }] });
     expect(checked.issues.filter(issue => issue.code === 'missing_reference' || issue.code === 'invalid_input')).toEqual([]);
