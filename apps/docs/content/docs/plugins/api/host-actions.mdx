@@ -16231,8 +16231,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
 - Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
@@ -29212,6 +29212,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `teamId` (text, required): Team ID
 - `membershipId` (text, required): Membership ID
+- `approveSeat` (text): Approve the seat’s charge
 - `v` (number): V
 
 ## `teams.members.remove`
@@ -29245,6 +29246,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team ID
 - `membershipId` (text, required): Membership ID
 - `role` (text, required): Team role
+- `approveSeat` (text): Approve the seat’s charge
 - `v` (number): V
 
 ## `teams.members.suspend`
