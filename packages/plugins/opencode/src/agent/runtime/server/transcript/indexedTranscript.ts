@@ -102,6 +102,10 @@ export function measureOpenCodeTranscriptItemBytes(item: unknown): number {
 export function mapOpenCodeMessageToTranscriptItem(
   message: unknown,
   providerSessionId: string,
+  attachments?: Readonly<{
+    media: NonNullable<AgentExternalSessionTranscriptItem['raw']['media']>;
+    omissions: readonly string[];
+  }>,
 ): AgentExternalSessionTranscriptItem | null {
   if (!message || typeof message !== 'object' || Array.isArray(message)) {
     return null;
@@ -113,11 +117,15 @@ export function mapOpenCodeMessageToTranscriptItem(
   if (!projection.messageId) return null;
 
   const contentText = typeof record.content === 'string' ? record.content.trim() : '';
-  const text = contentText || extractOpenCodeProjectedText(
+  const projectedText = contentText || extractOpenCodeProjectedText(
     Array.isArray(record.parts) ? record.parts : [],
     { context: 'direct_transcript' },
   );
-  if (!text) return null;
+  const text = attachments?.omissions.length
+    ? [projectedText, ...attachments.omissions].filter(Boolean).join('\n\n')
+    : projectedText;
+  const media = attachments?.media.length ? { media: attachments.media } : {};
+  if (!text && !media.media) return null;
 
   const stableId = buildOpenCodeRuntimeTranscriptLocalId(providerSessionId, projection.messageId);
   if (projection.kind === 'user_transcript') {
@@ -128,6 +136,7 @@ export function mapOpenCodeMessageToTranscriptItem(
       raw: {
         role: 'user',
         content: { type: 'text', text },
+        ...media,
       },
     };
   }
@@ -143,6 +152,7 @@ export function mapOpenCodeMessageToTranscriptItem(
         agentId: 'opencode',
         data: { type: 'message', message: text },
       },
+      ...media,
     },
   };
 }

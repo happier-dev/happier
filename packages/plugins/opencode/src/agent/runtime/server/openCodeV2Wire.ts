@@ -452,9 +452,19 @@ export function normalizeOpenCodeV2Message(params: Readonly<{
 
   if (type === 'user') {
     const text = readSemanticText(record.text);
+    const files = Array.isArray(record.files) ? record.files.flatMap(rawFile => {
+      const file = asRecord(rawFile);
+      if (!file) return [];
+      return [{
+        type: 'file',
+        mime: file.mime,
+        filename: file.name,
+        data: asRecord(file.source)?.type === 'inline' ? file.data : undefined,
+      }];
+    }) : [];
     return {
       info: { ...base, role: 'user', sessionID: params.sessionId },
-      parts: text === null ? [] : [{ type: 'text', text }],
+      parts: [...(text === null ? [] : [{ type: 'text', text }]), ...files],
     };
   }
 

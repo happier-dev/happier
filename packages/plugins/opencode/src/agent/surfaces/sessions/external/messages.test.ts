@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { normalizeOpenCodeV2Message } from '../../../runtime/server/openCodeV2Wire.js';
 import { createOpenCodeTranscriptProjectionMapper } from '../../../runtime/server/transcript/indexedTranscript.js';
 import {
   mapOpenCodeMessageToExternalSessionItems,
@@ -57,6 +58,70 @@ describe('OpenCode external-session transcript messages', () => {
         role: 'agent',
         content: { type: 'acp', agentId: 'opencode', data: { type: 'message', message: 'hello from assistant' } },
       },
+    });
+  });
+
+  it('imports the picture in a native OpenCode v2 export and names files it cannot import', () => {
+    const nativeUserMessage = {
+      "id": "msg_2b6820eca001RslwIC32hHJNzE",
+      "type": "user",
+      "time": {
+        "created": 1798358307009
+      },
+      "text": "BR-P5-PICTURE-PROMPT",
+      "files": [
+        {
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAABT0lEQVR4nO3asQkDQQxEUfXixO26Axfm2HU4P/ZutJz5aGBA8eOjeOr7emzd8/3ZOne/rOsBf+NBA+sBv/ugmfWA33rQ2HrA1w+aXA/44kHD6wH/6kHz6wH/9EEW9YC/fpBLPeAvHmRUD/jHB3nVA35Z1wN+WdcDflnXA35Z1wN+WdcD/t6DptUD/saDBtYDfvdBM+sBv/WgsfWArx80uR7wxYOG1wP+1YPm1wP+6YMs6gF//SCXesBfPMioHvCPD/KqB/yyrgf8sq4H/LKuB/yyrgf8vfnLtHrAzz5I+NkHCT/7IOFnHyT87IOEn32Q8LMPEn72QcLPPkj42QdlH3TPzz6o/SDHesDPPqjxIN96wM8+6K8PmlYP+NkHCT/7IOFnHyT87IOEn32Q8LMPEn72QcLPPkj42QdlH3TPzz6o/SDHesDPPqjxIN96wP8BW3DqOyjfM4EAAAAASUVORK5CYII=",
+          "mime": "image/png",
+          "source": {
+            "type": "inline"
+          },
+          "name": "BR-P5-PROBE.png"
+        }
+      ]
+    };
+    const providerSessionId = 'ses_d497df150ffe7YwoI7QkST9I9O';
+    const message = normalizeOpenCodeV2Message({
+      raw: {
+        ...nativeUserMessage,
+        files: [
+          ...nativeUserMessage.files,
+          { mime: 'application/pdf', name: 'notes.pdf', data: 'JVBERi0=', source: { type: 'inline' } },
+        ],
+      },
+      sessionId: providerSessionId,
+      precedingUserMessageId: null,
+    });
+
+    const text = 'BR-P5-PICTURE-PROMPT\n\nFile not imported: notes.pdf';
+    const id = `opencode:${providerSessionId}:${nativeUserMessage.id}`;
+    expect(projectOpenCodeExternalSessionMessage(message, providerSessionId)).toMatchObject({
+      disposition: 'mapped',
+      items: [{
+        id,
+        raw: {
+          role: 'user',
+          content: { type: 'text', text },
+          media: [{ type: 'image', mimeType: 'image/png', data: nativeUserMessage.files[0]!.data }],
+        },
+      }],
+    });
+    expect(projectOpenCodeExternalSessionMessageForContentSearch(message, providerSessionId)).toEqual({
+      disposition: 'mapped',
+      items: [{ id, text }],
+    });
+
+    const pictureOnly = normalizeOpenCodeV2Message({
+      raw: { ...nativeUserMessage, text: '' },
+      sessionId: providerSessionId,
+      precedingUserMessageId: null,
+    });
+    expect(projectOpenCodeExternalSessionMessage(pictureOnly, providerSessionId)).toMatchObject({
+      disposition: 'mapped',
+      items: [{
+        id,
+        raw: { media: [{ type: 'image', mimeType: 'image/png', data: nativeUserMessage.files[0]!.data }] },
+      }],
     });
   });
 
@@ -201,19 +266,19 @@ describe('OpenCode external-session transcript messages', () => {
   });
 
   it.each([
-    { name: 'the step markers around an answer', extra: [{ type: 'step-start' }, { type: 'step-finish', reason: 'stop', cost: 0 }], disposition: 'mapped' },
-    { name: 'an attached file', extra: [{ type: 'file', mime: 'image/png', url: 'file:///tmp/picture.png' }], disposition: 'unsupported' },
-    { name: 'a part of a later OpenCode', extra: [{ type: 'part-of-a-later-version' }], disposition: 'unsupported' },
-  ])('keeps the text of a message with $name', ({ extra, disposition }) => {
+    { name: 'the step markers around an answer', extra: [{ type: 'step-start' }, { type: 'step-finish', reason: 'stop', cost: 0 }], disposition: 'mapped', text: 'the answer' },
+    { name: 'an inaccessible picture', extra: [{ type: 'file', mime: 'image/png', filename: 'picture.png', url: 'file:///tmp/picture.png' }], disposition: 'mapped', text: 'the answer\n\nPicture not imported: picture.png' },
+    { name: 'a part of a later OpenCode', extra: [{ type: 'part-of-a-later-version' }], disposition: 'unsupported', text: 'the answer' },
+  ])('keeps the text of a message with $name', ({ extra, disposition, text }) => {
     const message = {
       info: { id: 'msg-text', role: 'assistant', time: { created: 20 } },
       parts: [...extra, { type: 'text', text: 'the answer' }],
     };
     expect(projectOpenCodeExternalSessionMessage(message, 'sess-1')).toMatchObject({
-      disposition, items: [{ raw: { content: { data: { message: 'the answer' } } } }],
+      disposition, items: [{ raw: { content: { data: { message: text } } } }],
     });
     expect(projectOpenCodeExternalSessionMessageForContentSearch(message, 'sess-1')).toMatchObject({
-      disposition, items: [{ text: 'the answer' }],
+      disposition, items: [{ text }],
     });
   });
 

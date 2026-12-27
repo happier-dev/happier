@@ -1,3 +1,4 @@
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk';
 import {
   AgentExternalSessionTranscriptRawRecordSchema,
   type AgentExternalSessionTranscriptItem,
@@ -48,6 +49,35 @@ function isNonTranscriptPart(part: unknown): boolean {
   const record = asRecord(part);
   return NON_TRANSCRIPT_PART_TYPES.has(readPartType(part))
     || record?.synthetic === true || record?.ignored === true || record?.internal === true;
+}
+
+function projectOpenCodeExternalMessageBody(
+  message: unknown,
+  providerSessionId: string,
+  parts: readonly unknown[],
+): AgentExternalSessionTranscriptItem | null {
+  const media: NonNullable<AgentExternalSessionTranscriptItem['raw']['media']>[number][] = [];
+  const omissions: string[] = [];
+  for (const rawPart of parts) {
+    if (readPartType(rawPart) !== 'file' || isNonTranscriptPart(rawPart)) continue;
+    const part = asRecord(rawPart);
+    if (!part) continue;
+    const mimeType = typeof part.mime === 'string' ? part.mime.toLowerCase() : '';
+    const isImage = mimeType.startsWith('image/');
+    const inlineUrlPrefix = `data:${mimeType};base64,`;
+    const data = typeof part.data === 'string' ? part.data
+      : typeof part.url === 'string' && part.url.startsWith(inlineUrlPrefix)
+        ? part.url.slice(inlineUrlPrefix.length)
+        : '';
+    if (isImage && data && readCanonicalPaddedBase64DecodedLength(data) !== null) {
+      media.push({ type: 'image', mimeType, data });
+    } else {
+      const name = typeof part.filename === 'string' ? part.filename.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() : '';
+      const label = isImage ? 'Picture' : 'File';
+      omissions.push(`${label} not imported: ${name || (isImage ? 'unnamed picture' : 'unnamed file')}`);
+    }
+  }
+  return mapOpenCodeMessageToTranscriptItem(message, providerSessionId, { media, omissions });
 }
 
 /** What a reader says about records it could not show in full. */
@@ -167,7 +197,8 @@ export function projectOpenCodeExternalSessionMessage(
   }
 
   const items: AgentExternalSessionTranscriptItem[] = [];
-  const textItem = mapOpenCodeMessageToTranscriptItem(message, providerSessionId);
+  const parts: readonly unknown[] = Array.isArray(record?.parts) ? record.parts : [];
+  const textItem = projectOpenCodeExternalMessageBody(message, providerSessionId, parts);
   if (textItem) {
     items.push({
       ...textItem,
@@ -177,7 +208,6 @@ export function projectOpenCodeExternalSessionMessage(
 
   // A part this reader can't show leaves a gap; the rest of the message stays.
   let unsupported = false;
-  const parts = Array.isArray(record?.parts) ? record.parts : [];
   for (const part of parts) {
     if (readPartType(part) === 'tool') {
       if (messageProjection.kind !== 'assistant_transcript' || !messageProjection.messageId) {
@@ -194,6 +224,7 @@ export function projectOpenCodeExternalSessionMessage(
       else unsupported = true;
       continue;
     }
+    if (readPartType(part) === 'file' && messageProjection.messageId) continue;
     if (!isNonTranscriptPart(part)) unsupported = true;
   }
   if (unsupported) return { disposition: 'unsupported', items };
@@ -243,7 +274,8 @@ export function projectOpenCodeExternalSessionMessageForContentSearch(
   }
 
   const items: OpenCodeExternalSessionContentSearchItem[] = [];
-  const textItem = mapOpenCodeMessageToTranscriptItem(message, providerSessionId);
+  const parts: readonly unknown[] = Array.isArray(record?.parts) ? record.parts : [];
+  const textItem = projectOpenCodeExternalMessageBody(message, providerSessionId, parts);
   if (textItem) {
     const content = asRecord(textItem.raw.content);
     const data = content?.type === 'acp' ? asRecord(content.data) : null;
@@ -257,7 +289,6 @@ export function projectOpenCodeExternalSessionMessageForContentSearch(
 
   // A part this reader can't show leaves a gap; the rest of the message stays.
   let unsupported = false;
-  const parts = Array.isArray(record?.parts) ? record.parts : [];
   for (const part of parts) {
     if (readPartType(part) === 'tool') {
       if (messageProjection.kind !== 'assistant_transcript' || !messageProjection.messageId) {
@@ -291,6 +322,7 @@ export function projectOpenCodeExternalSessionMessageForContentSearch(
       }
       continue;
     }
+    if (readPartType(part) === 'file' && messageProjection.messageId) continue;
     if (!isNonTranscriptPart(part)) unsupported = true;
   }
   if (unsupported) return { disposition: 'unsupported', items };
