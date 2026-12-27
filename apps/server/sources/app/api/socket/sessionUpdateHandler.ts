@@ -1003,13 +1003,13 @@ export function sessionUpdateHandler(
                     runtimeComposition: composeSessionActivityRuntimeComposition(publisherAuthority),
                 });
                 if (written.ok && observation.v === 2 && observation.approvalRequestArtifactId) {
-                    const bound = await bindSessionTranscriptApprovalVisualPublication({
+                    // A missing visual link cannot invalidate the committed observation.
+                    await bindSessionTranscriptApprovalVisualPublication({
                         accountId: userId, artifactId: observation.approvalRequestArtifactId,
                         sessionId: observation.sessionId, localId: observation.localId,
                         messageId: written.message.id, content: typeof observation.content === 'string'
                             ? { t: 'encrypted', c: observation.content } : observation.content,
                     });
-                    if (!bound) return { ok: false, error: 'invalid-params' } as const;
                 }
                 if (!written.ok || !observation.followFacts || observation.sidechainId) return { ...written, followRoutes: null };
                 // The terminal original's follow facts for this publisher's own Account, under the same
