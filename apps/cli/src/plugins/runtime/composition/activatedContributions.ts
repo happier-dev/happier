@@ -238,7 +238,7 @@ export function projectActivatedAgentContributions(
                             : {}),
                     })
                     : {}),
-                ...(runtime.cliSessionCommand
+                ...(runtime.cliSessionCommand && agent.catalogEntry.getCliCommandHandler
                     ? projectAgentCliSessionCommandCatalogEntry({
                         agentId: agent.id,
                         cliSubcommand: agent.catalogEntry.cliSubcommand,

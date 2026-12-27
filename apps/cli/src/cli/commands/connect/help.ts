@@ -142,7 +142,7 @@ export async function printConnectHelp(happyHomeDir: string): Promise<void> {
   ]);
   const declarations = await resolveReadOnlyHelpDeclarations(happyHomeDir);
   const descriptors: Array<{ pluginId: string; definition: PluginConnectedAccountDescriptorContributionV2 }> = [];
-  for (const locator of BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter((candidate) => declarations.pluginIds.includes(candidate.pluginId))) {
+  for (const locator of BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter((candidate) => declarations.bundledPluginIds.includes(candidate.pluginId))) {
     const manifest = withIndexedBundledDeclaration(
       resolveCliRuntimeAssetPath(locator.manifestRelativePath),
       (summary) => summary.manifest as import('@/plugins/manifest/types').CanonicalPluginManifest,

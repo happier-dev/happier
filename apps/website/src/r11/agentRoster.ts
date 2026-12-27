@@ -277,7 +277,7 @@ export const REVIEW_ENGINES: ReadonlyArray<
     hint: 'Automated code review',
     card: {
       vendor: 'CodeRabbit',
-      command: 'happier coderabbit',
+      command: 'happier session review start',
       standfirst:
         'Automated code review: run CodeRabbit reviews directly inside your Happier workspace.',
       tags: [],
@@ -291,7 +291,7 @@ export const REVIEW_ENGINES: ReadonlyArray<
     hint: 'Security review',
     card: {
       vendor: 'DeepSec',
-      command: 'happier deepsec',
+      command: 'happier session review start',
       standfirst:
         'Security review: run DeepSec checks on your repository alongside your coding sessions.',
       tags: [],
@@ -305,7 +305,7 @@ export const REVIEW_ENGINES: ReadonlyArray<
     hint: 'Review panels',
     card: {
       vendor: 'roborev',
-      command: 'happier roborev',
+      command: 'happier session review start',
       standfirst:
         'Multi-agent review panels: run roborev reviews across diffs and pull requests.',
       tags: [],
@@ -319,7 +319,7 @@ export const REVIEW_ENGINES: ReadonlyArray<
     hint: 'Whole-repository review',
     card: {
       vendor: 'clawpatch',
-      command: 'happier clawpatch',
+      command: 'happier session review start',
       standfirst:
         'Whole-repository review: scan an entire codebase for issues and candidate patches inside Happier.',
       tags: [],

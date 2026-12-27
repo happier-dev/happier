@@ -2,9 +2,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { projectPluginCommandDeclarations } from './pluginCommandDeclarations';
+import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 
 import { BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -268,5 +269,104 @@ actions: [{ scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon'
       expect.objectContaining({ source: { kind: 'path' }, richDefinition: expect.objectContaining({ definition: expect.objectContaining({ title: 'Development Codex' }) }) }),
     ]);
     expect(merged.activationTargets.filter(target => target.pluginId === pluginId)).toHaveLength(1);
+    const installedCommand = `${pluginId}/codex`;
+    expect(findCommandDispatchDescriptor(installedCommand)?.handler).toBeTypeOf('function');
+    expect(findCommandDispatchDescriptor('codex')).toBeNull();
+    const rows = (await resolveCliAgentHelpRows(happyHomeDir)).filter(row => row.pluginId === pluginId);
+    expect(rows).toEqual([expect.objectContaining({ id: installedCommand, title: 'Development Codex' })]);
+
+    const { runInstallCliCommand } = await import('./commands/install');
+    const { invokeAgentCliInstall } = await import('@/packagedRuntime/managedTools/invokeAgentCliInstall');
+    const { reloadConfiguration } = await import('@/configuration');
+    vi.stubEnv('HAPPIER_HOME_DIR', happyHomeDir);
+    try {
+      reloadConfiguration();
+      const { tryPrintFamilyHelp } = await import('./familyHelp');
+      const { captureConsoleText } = await import('@/testkit/logger/captureOutput');
+      for (const invoked of ['agents', 'install', 'connect']) {
+        const output = captureConsoleText();
+        try {
+          expect(await tryPrintFamilyHelp([invoked, '--help'])).toBe(true);
+          const rendered = stripVTControlCharacters(output.text());
+          if (invoked === 'connect') {
+            expect(rendered.match(/happier connect openai-codex +ChatGPT/g)).toHaveLength(1);
+          } else {
+            expect(rendered).toContain(installedCommand);
+            expect(rendered).not.toMatch(/\bCodex \(codex\)|happier install provider codex\b/);
+          }
+        } finally {
+          output.restore();
+        }
+      }
+      const log = vi.fn();
+      const error = vi.fn();
+      const exit = vi.fn();
+      const args = ['install', 'provider', installedCommand, '--dry-run'];
+      await runInstallCliCommand({ args, rawArgv: ['happier', ...args], terminalRuntime: null }, {
+        log, error, exit, runDoctorCommand: vi.fn(), invokeAgentCliInstall,
+      });
+      expect(error).not.toHaveBeenCalled();
+      expect(exit).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('Dry run: would install'));
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+    }
+
+    const store = createPluginRegistryStateStore({
+      happyHomeDir,
+      // Commit the Machine preference without an attached daemon.
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => {}, adopt: async () => ({}) }) },
+    });
+    await store.initialize();
+    expect((await store.setEnabledWithResult(pluginId, false))?.transaction.status).toBe('committed');
+    await ensureMergedAgentCommandRegistryLoaded({ happyHomeDir });
+    expect(findCommandDispatchDescriptor(installedCommand)).toBeNull();
+    expect(findCommandDispatchDescriptor('codex')).toBeNull();
+    const help = await resolveRootHelpEntries(happyHomeDir);
+    expect(help.some(entry => ['codex', installedCommand].includes(entry.command))).toBe(false);
+    const completion = await resolveReadOnlyCommandCompletionDeclarations(happyHomeDir, ['']);
+    expect(completion.paths.some(path => ['codex', installedCommand].includes(path[0] ?? ''))).toBe(false);
   });
+
+  it('listens to committed Machine enablement when publishing help and completion', async () => {
+    const happyHomeDir = await temporaryDirectory();
+    const store = createPluginRegistryStateStore({
+      happyHomeDir,
+      // Commit the Machine preference without an attached daemon.
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => {}, adopt: async () => ({}) }) },
+    });
+    await store.initialize();
+    const pluginId = 'happier.agent.pi';
+    const commandVisible = async () => (await resolveRootHelpEntries(happyHomeDir)).some(entry => entry.command === 'pi');
+    const commandCompletes = async () => (await resolveReadOnlyCommandCompletionDeclarations(happyHomeDir, ['p'])).paths
+      .some(path => path.length === 1 && path[0] === 'pi');
+    expect(await commandVisible()).toBe(true);
+    expect(await commandCompletes()).toBe(true);
+    expect((await store.setEnabledWithResult(pluginId, false))?.transaction.status).toBe('committed');
+    expect(await commandVisible()).toBe(false);
+    expect(await commandCompletes()).toBe(false);
+    await ensureMergedAgentCommandRegistryLoaded({ happyHomeDir });
+    expect(findCommandDispatchDescriptor('pi')).toBeNull();
+    expect((await store.setEnabledWithResult(pluginId, true))?.transaction.status).toBe('committed');
+    expect(await commandVisible()).toBe(true);
+    expect(await commandCompletes()).toBe(true);
+    await ensureMergedAgentCommandRegistryLoaded({ happyHomeDir });
+    expect(findCommandDispatchDescriptor('pi')?.handler).toBeTypeOf('function');
+  });
+
+  it('publishes Session commands for Session Agents while retaining bundled execution reviewers', async () => {
+    const happyHomeDir = await temporaryDirectory();
+    const reviewers = ['coderabbit', 'deepsec', 'roborev', 'clawpatch'];
+    const entries = await resolveRootHelpEntries(happyHomeDir);
+    expect(entries.some(entry => entry.command === 'codex')).toBe(true);
+    const { agents } = await (await import('@/plugins/projection/registry/admittedAgents')).resolveAdmittedAgentListingContributions(happyHomeDir);
+    await ensureMergedAgentCommandRegistryLoaded({ happyHomeDir });
+    for (const reviewer of reviewers) {
+      expect(entries.some(entry => entry.command === reviewer)).toBe(false);
+      expect(findCommandDispatchDescriptor(reviewer)).toBeNull();
+      expect(agents.find(agent => agent.identity?.pluginId === `happier.review.${reviewer}`)).toBeDefined();
+    }
+  });
+
 });
