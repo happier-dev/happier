@@ -22606,6 +22606,7 @@ const pt: VoiceSettingsPagesCopy = {
       localModeSubtitle: "Sua máquina e seus modelos · Ouvir, Pensar, Falar",
       externalModeTitle: "Voz externa em tempo real",
       externalModeSubtitle: "Sua conta do provedor",
+      externalModeNoServices: "Nenhum serviço externo em tempo real está disponível nesta máquina.",
       balanceDepleted: "Esgotou os seus minutos de Happier Voice.",
       serviceTitle: "Conversas",
       serviceDescription: 'Quem ouve você, pensa e fala. Você pode trocar quando quiser; cada um mantém sua configuração.',

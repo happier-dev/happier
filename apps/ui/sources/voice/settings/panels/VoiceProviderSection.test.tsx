@@ -435,6 +435,23 @@ await import('./VoiceProviderSection');
 await import('./BundledConversationSettingsSection');
 
 describe('VoiceProviderSection', () => {
+    it('says a Voice machine is needed when External Realtime has no selectable service', async () => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
+            await import('@/voice/registry/externalVoiceProviderRegistrations');
+        const token = {};
+        replaceExternalVoiceProviderProjectionAuthority(null, token, new Map());
+        onTestFinished(() => removeExternalVoiceProviderRegistration(token));
+        accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId: null,
+            executionMachine: { mode: 'fixed', machineId: null } });
+        const screen = await renderScreen(<VoiceProviderSection voice={accountFixture.settings.voice}
+            setVoice={vi.fn()} happierVoiceSupported={false} platformOs="web" />);
+
+        const row = findModeRow(screen.tree, 'external');
+        expect(isChoiceDisabled(row)).toBe(true);
+        expect(providerChoiceDetail(row)).toContain(t('voice.readiness.execution_machine_missing'));
+    });
+
     it.each([
         { online: true, retire: false },
         { online: false, retire: false },

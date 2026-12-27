@@ -1275,6 +1275,61 @@ function pluginUiProjectionWithClientAction(input: Readonly<{
 }
 
 describe('AppShellPluginUiProjectionProvider', () => {
+    it('publishes the Voice services requested by Settings before any provider is selected', async () => {
+        const machineId = 'machine-voice';
+        storageState.machines = [createLiveMachine(machineId)];
+        storageState.voiceExecutionMachine = { mode: 'fixed', machineId };
+        persistentStorage.setState(state => ({ settings: { ...state.settings,
+            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: null },
+        } }));
+
+        const pluginId = 'test.voice';
+        const providerId = 'test.voice/conversation';
+        const occurrenceId = 'test.voice:97';
+        const declaration = PluginContributesV2Schema.parse({ voiceProviders: [{
+            id: 'conversation', title: 'Linked Voice service', kind: 'conversation',
+            roles: ['realtime_conversation'], platforms: ['web'],
+            capabilities: { turn: { cancelResponse: true, bargeIn: false } },
+            client: { artifactId: 'voice-runtime-web', exportName: 'activate' },
+        }] }).voiceProviders[0]!;
+        const raw = projection({});
+        const snapshot = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: PluginProjectionV2Schema.parse({
+                ...raw,
+                installedPackagesById: {
+                    [pluginId]: { id: pluginId, displayName: 'Linked Voice service', version: '1.0.0', enabled: true,
+                        source: { kind: 'localPath', locator: pluginId }, occurrenceId },
+                },
+                familiesById: { ...raw.familiesById, voiceProviders: { family: 'voiceProviders', entriesById: {
+                    [providerId]: { id: providerId, pluginId, occurrenceId, generation: raw.generation,
+                        contributionKey: providerId, definition: declaration },
+                } } },
+            }),
+        });
+        deferredProjectionDescribe.mockImplementation(params => {
+            expect(params.machineId).toBe(machineId);
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+            if (!('sectionRead' in request) || !request.sectionRead) return snapshot.manifest;
+            const { digest, offset, includeDigests } = request.sectionRead;
+            return snapshot.read(digest, offset, includeDigests);
+        });
+
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { useVoiceProviderDeclarationDemand } = await import('@/voice/registry/useVoiceProviderDeclarationDemand');
+        const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+        const { readObservedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        function SettingsProviderChoices() {
+            useVoiceProviderDeclarationDemand();
+            return null;
+        }
+        await renderScreen(<AppShellPluginUiProjectionProvider><SettingsProviderChoices /></AppShellPluginUiProjectionProvider>);
+        await vi.waitFor(() => expect(readObservedDaemonMergedProjectionCacheEntry({
+            machineId, serverId: storageState.activeServer.serverId, sections: ['familiesById.voiceProviders'],
+        })?.kind).toBe('ready'));
+        const registry = createDefaultVoiceProviderRegistry();
+        await vi.waitFor(() => expect(registry.get(providerId)?.providerId).toBe(providerId));
+    });
+
     it('reads only the Voice catalog at boot when a contributed provider is selected', async () => {
         const machineId = 'machine-voice';
         storageState.machines = [createLiveMachine(machineId)];

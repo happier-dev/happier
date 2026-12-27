@@ -698,9 +698,12 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     const {
         interactionEnabled: voiceInteractionEnabled,
         machineId: voiceMachineId,
-        pluginUiProjection: voicePluginUiProjection,
+        pluginUiProjection: voicePresentation,
+        partialVoiceProviderProjection,
         serverId: voiceServerId,
     } = voiceProjectionCurrentness;
+    // A Settings read settles Voice declarations without loading the rest of the Machine's UI.
+    const voicePluginUiProjection = partialVoiceProviderProjection ?? voicePresentation;
     const connectedAccountScopeKey = activeServer.serverId?.trim() || 'default';
     const voiceRuntimeGenerationRevision = React.useSyncExternalStore(
         subscribeBundledConversationRuntimeGeneration,

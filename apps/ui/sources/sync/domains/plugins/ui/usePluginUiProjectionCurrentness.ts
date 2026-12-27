@@ -61,7 +61,7 @@ const CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR = Object.freeze({
     kind: 'error' as const,
     reason: 'transport' as const,
 });
-import { APP_SHELL_PRESENTATION_SECTIONS, type AppShellPresentationSection, CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, PLUGIN_UI_SECTIONS, PRESENTED_PLUGIN_SLICE_SECTIONS, REGISTRY_SOURCE_PROJECTION_SECTIONS, SKILL_PROJECTION_SECTIONS, THEME_PROJECTION_SECTIONS } from './projectionSections';
+import { APP_SHELL_PRESENTATION_SECTIONS, type AppShellPresentationSection, CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, PLUGIN_UI_SECTIONS, PRESENTED_PLUGIN_SLICE_SECTIONS, REGISTRY_SOURCE_PROJECTION_SECTIONS, SKILL_PROJECTION_SECTIONS, THEME_PROJECTION_SECTIONS, VOICE_PROVIDER_PROJECTION_SECTIONS } from './projectionSections';
 import { selectPresentedPluginUiProjection } from './presentedPluginUiProjection';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 export { PLUGIN_UI_SECTIONS, PLUGIN_SEARCH_SECTIONS } from './projectionSections';
@@ -124,6 +124,7 @@ type LoadedProjectionState = Readonly<{
         currentPresentationSections?: readonly AppShellPresentationSection[];
         /** This answer read the registry source section: `projection`'s registry sources are current. */
         registrySourcesRead?: boolean;
+        voiceProvidersRead?: boolean;
         skillsRead?: boolean;
         /** The addressed theme family can publish independently of the rest of presentation. */
         themesRead?: boolean;
@@ -166,6 +167,8 @@ export type PluginUiProjectionCurrentness = Readonly<{
      * read, so they publish without waiting on this Machine's other presentation sections.
      */
     registrySourcesCurrent?: boolean;
+    /** Independently answered Voice declarations while the rest of this projection is still establishing. */
+    partialVoiceProviderProjection?: PluginUiProjectionModel;
     /** The Skill family in `installedPackagesProjection` has a current answer. */
     skillsCurrent?: boolean;
     /** The theme family in `installedPackagesProjection` has a current answer. */
@@ -711,6 +714,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             const presentationReady = daemonProjectionHasSections(entry, sections);
             const connectedAccountsReady = daemonProjectionHasSections(entry, CONNECTED_ACCOUNT_PROJECTION_SECTIONS);
             const registrySourcesRead = daemonProjectionHasSections(entry, REGISTRY_SOURCE_PROJECTION_SECTIONS);
+            const voiceProvidersRead = daemonProjectionHasSections(entry, VOICE_PROVIDER_PROJECTION_SECTIONS);
             const skillsRead = daemonProjectionHasSections(entry, SKILL_PROJECTION_SECTIONS);
             const themesRead = daemonProjectionHasSections(entry, THEME_PROJECTION_SECTIONS);
             const listExtensionsRead = daemonProjectionHasSections(entry, LIST_EXTENSION_PROJECTION_SECTIONS);
@@ -745,11 +749,12 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                         && held.mountedPresentationPluginIds === mountedPresentationPluginIds
                         && held.currentPresentationSections === currentPresentationSections
                         && (held.registrySourcesRead ?? false) === registrySourcesRead
+                        && (held.voiceProvidersRead ?? false) === voiceProvidersRead
                         && (held.skillsRead ?? false) === skillsRead
                         && (held.themesRead ?? false) === themesRead
                         && (held.listExtensionsRead ?? false) === listExtensionsRead
                         ? held : { authorityKey, projection: entry.inputs.pluginUiProjection, presentedPluginIds, mountedPresentationPluginIds,
-                            currentPresentationSections, registrySourcesRead, skillsRead, themesRead, listExtensionsRead };
+                            currentPresentationSections, registrySourcesRead, voiceProvidersRead, skillsRead, themesRead, listExtensionsRead };
                     return previous.connectedAccountProjection === connectedAccountProjection
                         && previous.installedPackages === installedPackages
                         ? previous : { ...previous, connectedAccountProjection, installedPackages };
@@ -855,6 +860,8 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     const mountedPresentationPluginIds = installedPackagesProjection ? loadedProjection.installedPackages?.mountedPresentationPluginIds ?? null : null;
     const currentPresentationSections = installedPackagesProjection ? loadedProjection.installedPackages?.currentPresentationSections : undefined;
     const registrySourcesCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.registrySourcesRead === true;
+    const partialVoiceProviderProjection = loadedProjection.installedPackages?.voiceProvidersRead
+        ? installedPackagesProjection ?? undefined : undefined;
     const skillsCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.skillsRead === true;
     const themesCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.themesRead === true;
     const listExtensionsCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.listExtensionsRead === true;
@@ -907,11 +914,13 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         mountedPresentationPluginIds,
         currentPresentationSections,
         registrySourcesCurrent,
+        partialVoiceProviderProjection,
         skillsCurrent,
         themesCurrent,
         listExtensionsCurrent,
     }), [
         installedPackagesProjection,
+        partialVoiceProviderProjection,
         presentedPluginIds,
         mountedPresentationPluginIds,
         currentPresentationSections,

@@ -22649,6 +22649,7 @@ const pl: VoiceSettingsPagesCopy = {
       localModeSubtitle: "Twoja maszyna i modele · Słuchaj, Myśl, Mów",
       externalModeTitle: "Zewnętrzny głos w czasie rzeczywistym",
       externalModeSubtitle: "Twoje konto dostawcy",
+      externalModeNoServices: "Na tym komputerze nie ma dostępnych zewnętrznych usług czasu rzeczywistego.",
       balanceDepleted: "Minuty Happier Voice zostały wykorzystane.",
       serviceTitle: "Rozmowy",
       serviceDescription: 'Kto cię słucha, myśli i mówi. Możesz zmienić w każdej chwili; każda zachowuje swoją konfigurację.',

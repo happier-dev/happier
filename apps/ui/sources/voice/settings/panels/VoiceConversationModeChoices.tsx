@@ -75,6 +75,7 @@ export function VoiceConversationModeChoices(
     readiness?: React.ReactNode;
     /** The External Realtime services this account can choose, by name, for the row's one-line description. */
     externalServiceTitles: readonly string[];
+    externalUnavailableReason?: string;
     /**
      * Whether a mode can be chosen now, from the readiness model's own row selectability (never re-decided here),
      * and why not: an unavailable mode stays visible, refuses the press and says the reason in its description.
@@ -107,6 +108,7 @@ export function VoiceConversationModeChoices(
   const externalSubtitle = t(
     'settingsVoice.pages.conversations.externalModeSubtitle',
   );
+  const externalChoosable = choosable('external');
   const options = [
     {
       id: 'hosted' as const,
@@ -134,11 +136,12 @@ export function VoiceConversationModeChoices(
       id: 'external' as const,
       title: voiceConversationModeLabel('external'),
       description:
-        props.externalServiceTitles.length > 0
+        (!externalChoosable ? props.externalUnavailableReason : undefined) ??
+        (props.externalServiceTitles.length > 0
           ? `${externalSubtitle} · ${props.externalServiceTitles.join(', ')}`
-          : externalSubtitle,
+          : externalSubtitle),
       leading: glyph('waveform'),
-      disabled: !choosable('external'),
+      disabled: !externalChoosable,
       detail: withReadiness('external', <>{props.externalDetail}{processing}</>),
       testID: 'settings.voice.mode.external',
     },

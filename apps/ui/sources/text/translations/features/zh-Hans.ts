@@ -22497,6 +22497,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       localModeSubtitle: "你的机器和模型 · 听、想、说",
       externalModeTitle: "外部实时语音",
       externalModeSubtitle: "你的提供方账户",
+      externalModeNoServices: "这台机器上没有可用的外部实时服务。",
       balanceDepleted: "你的 Happier Voice 分钟数已用完。",
       serviceTitle: "对话",
       serviceDescription: '谁来听、思考和说话。你可以随时切换，每个服务都保留自己的设置。',

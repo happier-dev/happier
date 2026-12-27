@@ -9,7 +9,8 @@ import { useLastUsedBackendSelectionForScope } from '@/sync/domains/state/newSes
 import * as React from 'react';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { type VoiceExecutionMachineSelection } from '@/voice/settings/executionMachine';
+import { projectVoiceExecutionMachineReadiness, type VoiceExecutionMachineSelection } from '@/voice/settings/executionMachine';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { Platform } from 'react-native';
 
 
@@ -1147,7 +1148,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
    */
   localStack?: React.ReactNode;
 }>) {
-  useVoiceProviderDeclarationDemand();
+  const providerCatalog = useVoiceProviderDeclarationDemand();
   const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
   const declarations = useVoiceContributedSettingsDeclarations('voiceConversations');
   const {
@@ -1162,6 +1163,17 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
     selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting, selectedUnavailableProvider,
   } = useVoiceConversationsReadinessModel({ ...props, autoCheckReadiness: 'provider' });
   const executionMachine = useVoiceExecutionMachinePresentation();
+  const machineReadiness = projectVoiceExecutionMachineReadiness(executionMachine.selectionKind, executionMachine.selectedMachineId);
+  let externalUnavailableReason: string;
+  if (machineReadiness !== 'ready') {
+    externalUnavailableReason = t(`voice.readiness.execution_machine_${machineReadiness}`);
+  } else if (providerCatalog.phase === 'establishing') {
+    externalUnavailableReason = t('settingsProviders.availabilityChecking');
+  } else if (providerCatalog.phase === 'current') {
+    externalUnavailableReason = t('settingsVoice.pages.conversations.externalModeNoServices');
+  } else {
+    externalUnavailableReason = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: providerCatalog.unavailableReasonCode }).body;
+  }
   const selectedServiceTitle = serviceTiles.find((tile) => tile.selected)?.title ?? null;
   const conversationsPipeline = React.useMemo(() => buildVoiceConversationsPipeline({
     credentialResolving: selectedProviderCredentialResolving,
@@ -1312,6 +1324,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
           localDetail={currentMode === 'local' ? props.localStack : null}
           externalDetail={externalDetail}
           externalServiceTitles={externalProviders.filter((provider) => provider.row).map((provider) => provider.title)}
+          externalUnavailableReason={externalUnavailableReason}
           availability={modeAvailability}
           readiness={readiness}
         />
