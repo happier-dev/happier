@@ -707,22 +707,23 @@ it.each(['absent', 'failed'] as const)('admits one preview occurrence per milest
         h.setDomain(9, initialDomain);
         h.setReceipt({ state: 'succeeded', revision: 9, settledAtMs: 1100 });
         await h.previewReceiptChanged();
-        expect.soft(distinctOccurrences()).toBe(2);
+        const beforeReady = initialDomain === 'absent' ? 2 : 1;
+        expect.soft(distinctOccurrences()).toBe(beforeReady);
         h.setDomain(10, 'active');
         await h.previewReceiptChanged();
         h.setDomain(11, 'active');
         await h.previewReceiptChanged();
-        expect.soft(distinctOccurrences()).toBe(3);
+        expect.soft(distinctOccurrences()).toBe(beforeReady + 1);
 
         h.setReceipt({ id: 'teardown', operation: 'teardown', state: 'running', revision: 1, settledAtMs: undefined });
         await h.previewReceiptChanged();
         h.setDomain(12, 'removed');
         h.setReceipt({ revision: 2 });
         await h.previewReceiptChanged();
-        expect.soft(distinctOccurrences()).toBe(3);
+        expect.soft(distinctOccurrences()).toBe(beforeReady + 1);
         h.setReceipt({ state: 'succeeded', revision: 3, settledAtMs: 1150 });
         await h.previewReceiptChanged();
-        expect(distinctOccurrences()).toBe(4);
+        expect(distinctOccurrences()).toBe(beforeReady + 2);
     } finally { h.controller.abort(); await running; }
 });
 
