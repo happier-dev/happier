@@ -18,7 +18,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { checkMachineSetupEffectPlan, nativeCaddyImage, observeNativeCaddyContainer, type MachineSetupNativeCommandResult,
     type NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { createLightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { createDbTransactionMock, posePortableDbProvider } from '../../../../../server/sources/app/api/testkit/dbMocks';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { registerExternalActionRoutes } from '../../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
@@ -76,6 +76,17 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+// The HTTP scenario uses an empty Home. Substitute only persistence so it
+// doesn't have to deploy every server migration to read the two absent rows.
+vi.mock('../../../../../server/sources/storage/db', async importOriginal => {
+    const actual = await importOriginal<typeof import('../../../../../server/sources/storage/db')>();
+    const tables = {
+        homeSettings: { findUnique: async () => null },
+        homeGovernancePolicy: { findUnique: async () => null },
+    };
+    return { ...actual, db: createDbTransactionMock(() => tables).wrapDb(tables) };
+});
 
 it.each([
     ['cloudflareQuick', 'public', true],
@@ -1396,8 +1407,8 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         const result = scenario === 'direct installed Caddy admin unavailable' ? await (async () => {
             // HTTP and Socket.IO are genuine network boundaries. All Domain
             // decisions, including the failing guest observation, remain real.
-            const database = await createLightSqliteHarness({ tempDirPrefix: 'domain-admin-result-',
-                env: { HAPPIER_FEATURE_DEPLOYMENTS__ENABLED: '1' } });
+            posePortableDbProvider();
+            vi.stubEnv('HAPPIER_FEATURE_DEPLOYMENTS__ENABLED', '1');
             const app = createAuthenticatedTestApp();
             try {
                 registerExternalActionRoutes(app, { dispatch: async (request: Parameters<ExternalActionDaemonDispatcher>[0]) => ({ kind: 'response',
@@ -1410,7 +1421,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                 expect(response.statusCode).toBe(200);
                 return response.json().execution;
             } finally {
-                try { await app.close(); } finally { await database.close(); }
+                await app.close();
             }
         })() : await execute();
         if (scenario === 'administrator elevation denied') {
