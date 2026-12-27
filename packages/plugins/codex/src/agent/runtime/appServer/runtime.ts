@@ -1,4 +1,5 @@
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
+import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
 import { createCodexManagedHooks } from './managedHooks.js';
 import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -3930,7 +3931,7 @@ export function createCodexAppServerRuntime(
       && identity.credentialFingerprint
       ? {
           generationApplication: {
-            serviceId: identity.serviceId,
+            serviceId: CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY,
             groupId: identity.groupId,
             profileId: identity.profileId,
             generation: identity.generation,

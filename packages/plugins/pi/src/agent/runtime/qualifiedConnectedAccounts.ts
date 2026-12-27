@@ -297,6 +297,7 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
 
     const claudeTask = claudeSubscription
       ? (async (): Promise<Readonly<{ kind: 'setupToken'; setupToken: string }> | Readonly<{ kind: 'requestAuth' }>> => {
+        if (claudeSubscription.target.kind === 'group') return { kind: 'requestAuth' };
         try {
           const materialized = await connectedAccounts.materialize(
             PI_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID,

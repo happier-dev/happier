@@ -760,10 +760,37 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
   },
   async materialize(request, context, options) {
     const authenticationModeId = modeId(context);
-    if (
-      authenticationModeId
-      === CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId
-    ) {
+    const usesSetupToken = authenticationModeId
+      === CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId;
+    if (request.kind === 'httpHeaders') {
+      if (
+        (!usesSetupToken && !usesClaudeOAuthCredentials(authenticationModeId))
+        || request.origin !== ANTHROPIC_API_ORIGIN
+        || request.headerNames.length !== 1
+        || request.headerNames[0]?.toLowerCase() !== 'authorization'
+      ) {
+        throw new Error('Claude Subscription accounts cannot materialize credentials for this HTTP-header request');
+      }
+      if (usesSetupToken) {
+        const setupToken = await readCredential(context.credentials, SETUP_TOKEN_KEY, options);
+        if (!setupToken) throw unavailableCredentials('setup-token');
+        return { kind: 'httpHeaders', headers: { authorization: `Bearer ${setupToken}` } };
+      }
+      const [accessToken, subscriptionType, expiresAtValue] = await Promise.all([
+        readCredential(context.credentials, ACCESS_TOKEN_KEY, options),
+        readCredential(context.credentials, SUBSCRIPTION_TYPE_KEY, options),
+        readCredential(context.credentials, EXPIRES_AT_MS_KEY, options),
+      ]);
+      if (!accessToken) throw unavailableCredentials('OAuth');
+      const expiresAt = Number(expiresAtValue);
+      return {
+        kind: 'httpHeaders',
+        usageAccountScope: classifyUsageAccountScope(subscriptionType),
+        headers: { authorization: `Bearer ${accessToken}` },
+        ...(Number.isFinite(expiresAt) && expiresAt > 0 ? { expiresAt } : {}),
+      };
+    }
+    if (usesSetupToken) {
       if (request.kind === 'environment') {
         const environmentKey = request.keys[0];
         if (request.keys.length !== 1 || (
@@ -781,7 +808,7 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
         return { kind: 'environment', env: { [environmentKey]: setupToken } };
       }
       if (request.kind !== 'files') {
-        throw new Error('Claude setup-token accounts do not support HTTP-header materialization');
+        throw new Error('Claude setup-token accounts do not support this materialization');
       }
       const setupToken = await readCredential(context.credentials, SETUP_TOKEN_KEY, options);
       if (!setupToken) throw unavailableCredentials('setup-token');
@@ -818,28 +845,6 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
           .unsupportedEnvironmentRequestErrorCode,
         message: 'Claude OAuth Connected Accounts do not support this environment request.',
       });
-    }
-    if (request.kind === 'httpHeaders') {
-      if (
-        request.origin !== ANTHROPIC_API_ORIGIN
-        || request.headerNames.length !== 1
-        || request.headerNames[0]?.toLowerCase() !== 'authorization'
-      ) {
-        throw new Error('Claude OAuth connected accounts cannot materialize credentials for this HTTP-header request');
-      }
-      const [accessToken, subscriptionType, expiresAtValue] = await Promise.all([
-        readCredential(context.credentials, ACCESS_TOKEN_KEY, options),
-        readCredential(context.credentials, SUBSCRIPTION_TYPE_KEY, options),
-        readCredential(context.credentials, EXPIRES_AT_MS_KEY, options),
-      ]);
-      if (!accessToken) throw unavailableCredentials('OAuth');
-      const expiresAt = Number(expiresAtValue);
-      return {
-        kind: 'httpHeaders',
-        usageAccountScope: classifyUsageAccountScope(subscriptionType),
-        headers: { authorization: `Bearer ${accessToken}` },
-        ...(Number.isFinite(expiresAt) && expiresAt > 0 ? { expiresAt } : {}),
-      };
     }
     if (request.kind !== 'files') {
       throw new Error('Claude OAuth accounts do not support HTTP-header materialization');

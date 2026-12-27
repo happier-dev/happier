@@ -716,7 +716,10 @@ describe('Claude Subscription Connected Account', () => {
         headerNames: ['authorization'],
       },
       readContext('setup-token', new Map([['setupToken', 'setup-token']])),
-    )).rejects.toThrow(/do not support HTTP-header/u);
+    )).resolves.toEqual({
+      kind: 'httpHeaders',
+      headers: { authorization: 'Bearer setup-token' },
+    });
   });
 
   it.each(['oauth', 'native-import'] as const)('materializes %s access-only environment without reading the host refresh token', async (mode) => {

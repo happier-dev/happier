@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
 import { buildAgentAccountUsageRecordId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAccountUsageSnapshot,
@@ -4277,7 +4278,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
           proofStrength: 'exact',
           source: 'applied_credential',
           generationApplication: {
-            serviceId: 'openai-codex',
+            serviceId: CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY,
             groupId: 'team',
             profileId: 'target',
             generation: 12,
