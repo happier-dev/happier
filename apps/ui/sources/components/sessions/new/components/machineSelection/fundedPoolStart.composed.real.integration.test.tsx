@@ -7,10 +7,12 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/pr
 
 import { renderScreen } from '@/dev/testkit';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { buildManagedMachineAcquireInput } from '@/components/settings/machines/managed/managedMachineCreation';
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
-import { refreshMachinePools } from '@/sync/ops/machinePools';
+import { refreshMachinePools, resolveMachinePool } from '@/sync/ops/machinePools';
+import { storage } from '@/sync/domains/state/storage';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { reloadSessionDraftFromLocalPersistence } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useMachinePoolSelection } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
@@ -50,6 +52,62 @@ beforeAll(async () => {
     });
 }, 120_000);
 afterAll(async () => { await database?.close(); });
+
+it.each([true, false])('uses held Guard state only when the target Home supports the hint (%s)', async supportsHint => {
+    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const busy = (await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } })).id;
+    const calm = (await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } })).id;
+    const unrelated = randomUUID();
+    const poolId = randomUUID();
+    const app = createAuthenticatedTestApp();
+    registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [busy, calm].map(machineId =>
+        ({ data: { clientType: 'machine-scoped', userId: accountId, machineId } })) }) } });
+    await app.ready();
+    const inject = (url: string, payload: object) => app.inject({ method: 'POST', url, payload, headers: {
+        'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
+    } });
+    const home = await serveActionHomes({
+        homes: [{ key: 'pool', serverUrl: `https://${supportsHint ? 'new' : 'old'}-pressure-pool.test`, accountId, currentAccount: true }],
+        route: async request => {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json({
+                features: { machines: { enabled: true, pools: { enabled: true } } },
+                ...(supportsHint ? { capabilities: { machines: { poolSessionPlacement: { protocolVersions: [1] } } } } : {}),
+            });
+            if (request.method !== 'POST' || !request.path.startsWith('/v1/machines/pools/')) return undefined;
+            if (!supportsHint && request.path.endsWith('/resolve') && Object.hasOwn(request.body as object, 'busyMachineIds')) {
+                return Response.json({ code: 'invalid_request' }, { status: 400 });
+            }
+            const response = await inject(request.path, request.body as object);
+            return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
+        },
+    });
+    try {
+        const created = await inject('/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Builders'), members: [
+            { machineId: busy, priorityTier: 0, enabled: true }, { machineId: calm, priorityTier: 1, enabled: true },
+        ] });
+        expect(created.statusCode, created.body).toBe(200);
+        const serverId = home.homes.pool!.id;
+        const resources = (state: 'sustaining' | 'verifying') => ({ v: 1, vitals: { state: 'unavailable', reason: 'reader_failed', since: 1 },
+            attention: { level: 'calm', reasons: [] }, guard: { v: 1, keepAwakeHolding: false, episode: { state, since: 1 }, capabilities: {
+                memoryPressure: { status: 'available' }, ceiling: { status: 'unavailable', reason: 'not_linux' }, keepAwake: { modes: [] },
+            } } } as const);
+        storage.getState().applyMachines([
+            createMachineFixture({ id: busy, daemonState: { resources: resources('sustaining') } }),
+            createMachineFixture({ id: calm, daemonState: { resources: resources('verifying') } }),
+            createMachineFixture({ id: unrelated, daemonState: { resources: resources('sustaining') } }),
+        ], false, { sourceServerId: serverId, sourceAccountId: accountId });
+        await refreshMachinePools(serverId);
+        const start = home.requests.length;
+        expect(await resolveMachinePool(serverId, { poolId, requestKey: 'one' })).toMatchObject({
+            kind: 'resolved', machineId: supportsHint ? calm : busy,
+        });
+        const requests = home.requests.slice(start).filter(request => request.path.startsWith('/v1/machines/'));
+        expect(requests.map(request => request.path)).toEqual(['/v1/machines/pools/resolve']);
+        expect(requests[0]!.body).toEqual({ poolId, requestKey: 'one', ...(supportsHint ? { busyMachineIds: [busy] } : {}) });
+    } finally {
+        try { await home.dispose(); } finally { await app.close(); }
+    }
+}, 60_000);
 
 it.each([
     { payer: 'personal', otherHome: false },

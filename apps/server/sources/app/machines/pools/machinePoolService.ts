@@ -804,10 +804,11 @@ export async function resolveMachinePool(params: Readonly<{
     }
     const localRepositoryMachineIds = locality === undefined ? undefined
         : new Set(locality);
+    const busyMachineIds = params.input.busyMachineIds === undefined ? undefined : new Set(params.input.busyMachineIds);
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
         accountId: params.accountId, authentication: params.authentication,
         poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
-        computers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds,
+        computers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
         existingOnly: params.existingOnly,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };

@@ -46,6 +46,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
     availableMachineIds: ReadonlySet<string>;
     presets: readonly PoolPreset[];
     repositoryPresentMachineIds?: ReadonlySet<string>;
+    busyMachineIds?: ReadonlySet<string>;
     /** Nobody can sign a new computer in for this work, so only those that exist count. */
     existingOnly?: boolean;
 }>): Promise<MachinePoolResolveResultV1> {
@@ -61,21 +62,32 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
     const running = params.computers.filter(member => params.availableMachineIds.has(member.machineId));
     const stoppedIds = params.computers.filter(member => member.presetId !== undefined && !params.availableMachineIds.has(member.machineId))
         .map(member => member.machineId);
-    const tiers = machinePoolMembersByTier([...params.computers, ...presets.map(preset => ({ ...preset, machineId: '', enabled: true }))]);
+    const tiers = [...new Set(machinePoolMembersByTier([...params.computers, ...presets.map(preset => ({ ...preset, machineId: '', enabled: true }))])
+        .map(([first]) => first!.priorityTier))];
     let wakeable: ReadonlySet<string> | undefined;
+    const selectExisting = async (tier: number, avoid?: ReadonlySet<string>) => {
+        const eligible = (member: MachinePoolSelectableMemberV1) => member.priorityTier === tier && hasRoom(member) && !avoid?.has(member.machineId);
+        const ready = select(running.filter(eligible));
+        if (ready || !presets.some(preset => preset.priorityTier === tier)) return ready;
+        wakeable ??= await readWakeableMachineIdsInTx(tx, stoppedIds);
+        return select(params.computers.filter(member => eligible(member) && wakeable!.has(member.machineId)));
+    };
     let maximumReached = false;
     let refusal: ManagedMachineError['code'] | undefined;
-    for (const priorityTier of new Set(tiers.map(([first]) => first!.priorityTier))) {
-        const inTier = (member: Readonly<{ priorityTier: number }>) => member.priorityTier === priorityTier;
-        const ready = select(running.filter(member => inTier(member) && hasRoom(member)));
-        if (ready) return { kind: 'resolved', poolId, ...ready };
-        const tierPresets = presets.filter(inTier);
-        if (tierPresets.length === 0) continue;
-        wakeable ??= await readWakeableMachineIdsInTx(tx, stoppedIds);
-        const stopped = select(params.computers.filter(member => inTier(member) && wakeable!.has(member.machineId) && hasRoom(member)));
-        if (stopped) return { kind: 'resolved', poolId, ...stopped };
+    for (const priorityTier of tiers) {
+        const existing = await selectExisting(priorityTier);
+        if (existing) {
+            if (params.busyMachineIds?.has(existing.machineId)) {
+                for (const tier of tiers) {
+                    if (tier < priorityTier) continue;
+                    const alternative = await selectExisting(tier, params.busyMachineIds);
+                    if (alternative) return { kind: 'resolved', poolId, ...alternative };
+                }
+            }
+            return { kind: 'resolved', poolId, ...existing };
+        }
         if (params.existingOnly) continue;
-        for (const { presetId, maximumMachines } of tierPresets) {
+        for (const { presetId, maximumMachines } of presets.filter(preset => preset.priorityTier === priorityTier)) {
             const start = await resolveMachinePoolPresetStartInTx(tx, params, { poolId, presetId, maximumMachines });
             if (start === 'maximum_reached') maximumReached = true;
             else if (typeof start === 'string') refusal ??= start;

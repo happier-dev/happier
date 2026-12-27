@@ -22,6 +22,7 @@ import {
   MachinePoolPrivateViewV1Schema,
   type MachinePoolPrivateViewV1,
   type MachinePoolViewV1,
+  MachinePoolResolveActionInputV1Schema,
   MachinePoolResolveInputV1Schema,
   MachinePoolResolveResultV1Schema,
   MachinePoolUpdateActionInputV1Schema,
@@ -41,7 +42,7 @@ export const MachinePoolActionInputSchemasV1 = {
   'machines.pools.create': MachinePoolCreateActionInputV1Schema,
   'machines.pools.update': MachinePoolUpdateActionInputV1Schema,
   'machines.pools.delete': MachinePoolDeleteInputV1Schema,
-  'machines.pools.resolve': MachinePoolResolveInputV1Schema,
+  'machines.pools.resolve': MachinePoolResolveActionInputV1Schema,
 } as const satisfies Record<MachinePoolActionIdV1, z.ZodMiniType>;
 
 /** Strict Home HTTP bodies: no Pool label plaintext crosses this boundary. */
@@ -50,6 +51,7 @@ export const MachinePoolWireInputSchemasV1 = {
   'machines.pools.create': MachinePoolCreateInputV1Schema,
   'machines.pools.update': MachinePoolUpdateInputV1Schema,
   'machines.pools.delete': MachinePoolDeleteWireInputV1Schema,
+  'machines.pools.resolve': MachinePoolResolveInputV1Schema,
 } as const satisfies Record<MachinePoolActionIdV1, z.ZodMiniType>;
 
 export type MachinePoolWireInputV1<TActionId extends MachinePoolActionIdV1 = MachinePoolActionIdV1> =

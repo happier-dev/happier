@@ -408,6 +408,8 @@ import { executeSessionMessagePinsAction } from './sessionMessagePinsAction';
 import { invokeNextPendingRequest } from '@/activity/source/pendingNavigationRuntime';
 import { executeApiTokenAction, type ApiTokenActionTransport } from './apiTokenActionTransport';
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
+import { MACHINE_POOL_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
+import { readMachinePoolBusyMachineIds } from '@/sync/domains/machines/resources/readMachinePoolBusyMachineIds';
 import { createMachinePresetActionClient, MachinePresetActionError } from '@/sync/api/machines/managedMachinePresets';
 import { MANAGED_GET_ACTION_ID_V1, MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createManagedMachineActionClient, ManagedMachineActionError, type ManagedMachineGetBatchMember } from '@/sync/api/machines/managedMachineActions';
@@ -5465,7 +5467,14 @@ function deferActionPort<T>(create: () => T): () => T {
         return { ok: false, errorCode: 'machine_pools_unavailable', error: 'machine_pools_unavailable' };
       }
       try {
-        const wire = await createMachinePoolActionClient({ request: accountContext.request }).execute(args.actionId, args.input, {
+        let input = args.input;
+        if (args.actionId === MACHINE_POOL_RESOLVE_ACTION_ID_V1 && 'requestKey' in input
+            && (input.purpose === undefined || input.purpose === 'session')
+            && snapshot.status === 'ready' && snapshot.features.capabilities.machines.poolSessionPlacement?.protocolVersions.includes(1)) {
+          const busyMachineIds = readMachinePoolBusyMachineIds(accountContext.serverId, accountContext.accountId, input.poolId);
+          if (busyMachineIds.length > 0) input = { ...input, busyMachineIds };
+        }
+        const wire = await createMachinePoolActionClient({ request: accountContext.request }).execute(args.actionId, input, {
           serverId: accountContext.serverId, ...(args.signal ? { signal: args.signal } : {}),
         });
         const labels = createMachinePoolPrivateLabelClientForAccount(accountContext);

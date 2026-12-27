@@ -155,6 +155,32 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
             .toEqual([{ id: managedId, desired: 'start' }]);
     });
 
+    it('gives a busy own computer way to an existing lower-tier member with room', async () => {
+        const presetId = await savePreset();
+        const { poolId } = await savePool([{ machineId: ownMachineId, priorityTier: 0, enabled: true },
+            presetMember(presetId, { priorityTier: 1, sessionsPerMachine: 1, maximumMachines: 2 })]);
+        const first = await resolve(poolId);
+        if (first.kind !== 'start_preset') throw new Error('Expected the first computer');
+        const managedId = (await start(poolId, first.preset)).body.machine.id;
+        const computer = await enroll(managedId);
+        online.add(ownMachineId);
+        const hint = { busyMachineIds: [ownMachineId] };
+
+        expect(await resolve(poolId)).toMatchObject({ kind: 'resolved', machineId: ownMachineId });
+        expect(await resolve(poolId, hint)).toMatchObject({ kind: 'resolved', machineId: computer.id, priorityTier: 1 });
+        expect(await resolve(poolId, { busyMachineIds: [ownMachineId, computer.id] })).toMatchObject({ kind: 'resolved', machineId: ownMachineId });
+
+        online.delete(computer.id);
+        await db.managedMachine.update({ where: { id: managedId }, data: { desired: 'stop',
+            observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
+            bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'provider-key' } } });
+        expect(await resolve(poolId, hint)).toMatchObject({ kind: 'resolved', machineId: computer.id, priorityTier: 1 });
+
+        await runSession(computer);
+        expect(await resolve(poolId, hint)).toMatchObject({ kind: 'resolved', machineId: ownMachineId });
+        expect(await db.managedMachine.count({ where: { machinePoolId: poolId } })).toBe(1);
+    });
+
     it('passes over a setup nothing can start now and takes the next one', async () => {
         const manager = async (accountId: string) => await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}', active: true,
             installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });

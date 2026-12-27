@@ -455,33 +455,42 @@ export const MachinePoolDeleteWireOutputV1Schema = lazyZodSchema(() => z.union([
   MachinePoolDeleteOutputV1Schema, MachinePoolDeleteReviewV1Schema,
 ]));
 
-/**
- * `requestKey` is required: the caller's existing selection identity spreads independent requests
- * across equal-tier Machines and makes transport retry of one selection deterministic. It is never
- * persisted, and reopening an already resolved draft keeps its exact target instead of re-resolving.
- */
-export const MachinePoolResolveInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({
+const MachinePoolManagedPresetResolveInputV1Schema = lazyZodSchema(() => z.strictObject({
     poolId: MachinePoolIdV1Schema,
     requestKey: z.string().check(z.minLength(1)),
     purpose: z.literal('managed-preset'),
     preset: z.strictObject({ homeId: z.string().check(z.minLength(1)), id: z.string().check(z.minLength(1)),
       revision: z.number().check(z.int(), z.nonnegative()) }),
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
-  }),
-  z.strictObject({
+}));
+
+const machinePoolSessionResolveFields = () => ({
     poolId: MachinePoolIdV1Schema,
     requestKey: z.string().check(z.minLength(1)),
     purpose: z.optional(z.literal('session')),
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
     localRepositoryMachineIds: z.optional(z.array(z.string())),
-  }),
-  z.strictObject({
+});
+
+const MachinePoolWorkerResolveInputV1Schema = lazyZodSchema(() => z.strictObject({
     poolId: MachinePoolIdV1Schema,
     requestKey: z.string().check(z.minLength(1)),
     purpose: z.enum(['finite', 'service-start']),
     workspace: WorkspaceExecutionConfigAddressV1Schema,
     memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
-  }),
+}));
+
+/** `requestKey` keeps transport retries deterministic across equally ranked Machines. It is never persisted. */
+export const MachinePoolResolveActionInputV1Schema = lazyZodSchema(() => z.union([
+  MachinePoolManagedPresetResolveInputV1Schema,
+  z.strictObject(machinePoolSessionResolveFields()),
+  MachinePoolWorkerResolveInputV1Schema,
+]));
+
+/** An Account host can attach pressure observations it already holds to Session placement. */
+export const MachinePoolResolveInputV1Schema = lazyZodSchema(() => z.union([
+  MachinePoolManagedPresetResolveInputV1Schema,
+  z.strictObject({ ...machinePoolSessionResolveFields(), busyMachineIds: z.optional(z.array(z.string())) }),
+  MachinePoolWorkerResolveInputV1Schema,
 ]));
 export type MachinePoolResolveInputV1 = z.infer<typeof MachinePoolResolveInputV1Schema>;
