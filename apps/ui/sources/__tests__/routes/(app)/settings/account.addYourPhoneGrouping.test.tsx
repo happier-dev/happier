@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The Account page is one virtualized page list (Devices can hold hundreds of sign-ins). This renderer has no
 // viewport to window against, so the list renders every row, header and footer (as voice-history's route test does).
 vi.mock('@/components/ui/lists/virtualized', async (importOriginal) => {
@@ -7,6 +7,7 @@ vi.mock('@/components/ui/lists/virtualized', async (importOriginal) => {
   return { ...await importOriginal<Record<string, unknown>>(),
     VirtualizedList: createCapturingLegendListMock({ renderItems: true }).module.LegendList };
 });
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { storage } from '@/sync/domains/state/storageStore';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -130,6 +131,8 @@ vi.mock('@/components/settings/account/SettingsHistorySection', () => ({
 const { default: AccountScreen } = await import('@/app/(app)/settings/account');
 
 describe('Settings → Account (grouping)', () => {
+    beforeEach(() => { installReactDomPortalBoundaryForTests(); });
+
     afterEach(() => {
         runningOnMac = false;
         vi.restoreAllMocks();
