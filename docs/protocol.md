@@ -858,6 +858,8 @@ validation uses `invalid-session-appearance`. Inaccessible sessions return 404
 `session-appearance-limit-exceeded`. Existing rows remain updateable and clearable
 at that bound; archived sessions remain clearable through the existing access rule.
 Retained appearances for archived or inaccessible sessions do not consume quota.
+Restoring a Session retains its customization. The snapshot can therefore return
+more than 1,000 visible appearances.
 
 `GET /v2/session-organization?includeSessionAppearances=true` returns the optional
 `sessionAppearances` collection. Omission means it was not requested or the server

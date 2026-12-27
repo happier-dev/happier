@@ -6,7 +6,6 @@ import {
   SESSION_ORGANIZATION_MAX_FOLDERS,
   SESSION_ORGANIZATION_MAX_LABELS,
   SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
-  SESSION_ORGANIZATION_MAX_SESSION_APPEARANCES,
   SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS,
   SESSION_ORGANIZATION_MAX_TAGS,
   SESSION_ORGANIZATION_SNAPSHOT_VERSION,
@@ -100,7 +99,7 @@ export const SessionOrganizationSnapshotSchema = lazyZodSchema(() => z.strictObj
     orderEntries: z.array(SessionOrganizationOrderEntrySchema),
     labels: z.array(SessionOrganizationLabelSchema).check(z.maxLength(SESSION_ORGANIZATION_MAX_LABELS)),
     attentionStandings: z.optional(z.array(SessionAttentionStandingSchema)),
-    sessionAppearances: z.optional(z.array(SessionOrganizationSessionAppearanceSchema).check(z.maxLength(SESSION_ORGANIZATION_MAX_SESSION_APPEARANCES))),
+    sessionAppearances: z.optional(z.array(SessionOrganizationSessionAppearanceSchema)),
   }));
 export type SessionOrganizationSnapshot = z.infer<typeof SessionOrganizationSnapshotSchema>;
 

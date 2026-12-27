@@ -56,8 +56,8 @@ describe('session appearance snapshot contract', () => {
     const appearance = { sessionId: 'session_1', display: { t: 'encrypted', c: 'opaque' }, updatedAt: 1 };
     expect(SessionOrganizationSnapshotResponseSchema.parse({ snapshot: { ...snapshot, sessionAppearances: [appearance] } })
       .snapshot.sessionAppearances).toEqual([appearance]);
-    expect(SessionOrganizationSnapshotResponseSchema.safeParse({ snapshot: {
-      ...snapshot, sessionAppearances: Array.from({ length: 1_001 }, () => appearance),
-    } }).success).toBe(false);
+    const restoredAppearances = Array.from({ length: 1_001 }, (_, index) => ({ ...appearance, sessionId: `session_${index}` }));
+    expect(SessionOrganizationSnapshotResponseSchema.parse({ snapshot: { ...snapshot, sessionAppearances: restoredAppearances } })
+      .snapshot.sessionAppearances).toEqual(restoredAppearances);
   });
 });

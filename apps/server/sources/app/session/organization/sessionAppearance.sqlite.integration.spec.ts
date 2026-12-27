@@ -4,6 +4,7 @@ import { AccountEncryptionMigrateSessionOrganizationDirectiveSchema } from "@hap
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerSessionArchiveRoutes";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
 import { createRouteTestBuilder } from "@/app/api/testkit/routeTestBuilder";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -46,6 +47,7 @@ describe("session appearances on SQLite", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-appearance-", initAuth: true });
         registerSessionOrganizationRoutes(app);
+        registerSessionArchiveRoutes(app);
         origin = await app.listen({ host: "127.0.0.1", port: 0 });
     });
     beforeEach(() => { harness.resetEnv(); });
@@ -139,14 +141,35 @@ describe("session appearances on SQLite", () => {
         expect((await put.invoke({ userId: accountId, params: { sessionId }, body: { display: plainDisplay } })).reply.statusCode).toBe(200);
         const snapshot = await route("GET").invoke({ userId: accountId, query: { includeSessionAppearances: "true" } });
         expect(SessionOrganizationSnapshotResponseSchema.parse(snapshot.response).snapshot.sessionAppearances).toHaveLength(1_000);
-        await db.session.updateMany({ where: { accountId, id: { not: sessionId } }, data: { archivedAt: new Date() } });
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${token}` };
+        const archivedId = ids[1]!;
+        const archive = await fetch(`${origin}/v2/sessions/${archivedId}/archive`, {
+            method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}",
+        });
+        expect(archive.status).toBe(200);
         const nextSession = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: "{}" } });
         const next = await put.invoke({ userId: accountId, params: { sessionId: nextSession.id }, body: { display: plainDisplay } });
         expect(next.reply.statusCode).toBe(200);
         await expect(db.sessionAppearance.count({ where: { accountId } })).resolves.toBe(1_001);
-        const visible = await route("GET").invoke({ userId: accountId, query: { includeSessionAppearances: "true" } });
-        expect(SessionOrganizationSnapshotResponseSchema.parse(visible.response).snapshot.sessionAppearances?.map(row => row.sessionId).sort())
-            .toEqual([sessionId, nextSession.id].sort());
+        await db.sessionPin.create({ data: { accountId, sessionId } });
+        const read = async (includeSessionAppearances: boolean) => {
+            const response = await fetch(`${origin}/v2/session-organization?includeSessionAppearances=${includeSessionAppearances}`, { headers });
+            expect(response.status).toBe(200);
+            return SessionOrganizationSnapshotResponseSchema.parse(await response.json());
+        };
+        const beforeRestore = await read(true);
+        expect(beforeRestore.snapshot.sessionAppearances).toHaveLength(1_000);
+        expect(beforeRestore.snapshot.sessionAppearances?.some(row => row.sessionId === archivedId)).toBe(false);
+
+        const restore = await fetch(`${origin}/v2/sessions/${archivedId}/unarchive`, { method: "POST", headers });
+        expect(restore.status).toBe(200);
+        const snapshotWithoutAppearances = (await read(false)).snapshot;
+        expect(snapshotWithoutAppearances.pins).toEqual([expect.objectContaining({ sessionId })]);
+        const { sessionAppearances, ...organization } = (await read(true)).snapshot;
+        expect(organization).toEqual(snapshotWithoutAppearances);
+        expect(sessionAppearances?.map(row => row.sessionId).sort()).toEqual([...ids.slice(1), sessionId, nextSession.id].sort());
+        expect(sessionAppearances?.find(row => row.sessionId === archivedId)?.display).toEqual(plainDisplay);
     });
 
     it("cascades session and account deletion using the existing ownership FKs", async () => {
