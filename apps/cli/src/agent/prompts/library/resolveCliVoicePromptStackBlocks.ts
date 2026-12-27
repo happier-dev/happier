@@ -91,7 +91,10 @@ async function observePreparation<T>(step: PromptPreparationStep, read: () => Pr
   catch (error) { recordPromptPreparationFailure(step, error); throw error; }
 }
 
-async function prepareTarget(request?: CliVoicePromptStackInput) {
+async function withPreparedVoiceTarget<T>(
+  request: CliVoicePromptStackInput | undefined,
+  prepare: (input?: CliVoicePromptStackInput) => Promise<T>,
+): Promise<T> {
   const operation = request?.operationContext;
   if (operation && (!request?.credentials || !sameStoredCredentials(operation.credentials, request.credentials)
     || !operation.readSnapshot())) throw unavailable('lifetime');
@@ -99,10 +102,17 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
   const assertOperationCurrent = async () => {
     if (operation && !await operation.isCurrent(input?.signal)) throw unavailable('lifetime');
   };
+  const runPreparation = (args?: CliVoicePromptStackInput) => args?.serverUrl
+    ? runWithServerHttpBaseUrl(args.serverUrl, () => prepare(args)) : prepare(args);
   // A native host snapshot may describe the hidden control carrier, not its target.
   // Resolve that carrier through the same current target owner as callers without a snapshot.
   if (!input?.sessionId || (input.sessionMetadata !== undefined
-    && !isVoiceConversationSystemSessionMetadata(input.sessionMetadata))) return { input, assertCurrent: assertOperationCurrent };
+    && !isVoiceConversationSystemSessionMetadata(input.sessionMetadata))) {
+    const prepared = await runPreparation(input);
+    await assertOperationCurrent();
+    return prepared;
+  }
+  const controlSessionId = input.sessionId;
   const credentials = input.credentials;
   if (!credentials) throw unavailable('target.credentials');
   await assertOperationCurrent();
@@ -157,25 +167,26 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
       throw new PromptStackPreparationError('unavailable');
     }
   };
-  const control = await read(input.sessionId, input);
-  if (isVoiceConversationSystemSessionMetadata(input.sessionMetadata)
-    && !isVoiceConversationSystemSessionMetadata(control.metadata)) throw bindingUnavailable('voice_target_binding_control_retired');
-  let target = control;
-  let args = input;
-  let targetId = input.sessionId;
-  let bindingIdentity: string | null = null;
-  if (isVoiceConversationSystemSessionMetadata(control.metadata)) {
-    const binding = readTargetBinding(control.metadata.voiceConversationBindingV1);
-    bindingIdentity = JSON.stringify(binding);
-    if (binding.targetSessionId === null) {
-      args = { ...input, sessionId: null, profileId: null, profileEntries: input.profileEntries === undefined ? undefined : [],
-        sessionEntries: undefined, projectEntries: undefined, memoryEnabled: true,
-        disabledInheritedEntryIds: undefined, roleContext: null,
-        scope: input.scope ? { serverId: input.scope.serverId, accountId: input.scope.accountId } : null };
-    } else {
+  const carrierInput = { ...input, serverUrl: input.serverUrl ?? resolveServerHttpBaseUrl() };
+  const control = await read(controlSessionId, carrierInput);
+  const isCarrier = isVoiceConversationSystemSessionMetadata(control.metadata);
+  if (!isCarrier && isVoiceConversationSystemSessionMetadata(input.sessionMetadata)) {
+    throw bindingUnavailable('voice_target_binding_control_retired');
+  }
+  const prepareBinding = async (binding: ReturnType<typeof readTargetBinding> | null) => {
+    let target = control;
+    let args = carrierInput;
+    let targetId = controlSessionId;
+    if (binding?.targetSessionId === null) {
+      return await runPreparation({ ...args, sessionId: null, sessionMetadata: undefined, profileId: null,
+        profileEntries: input.profileEntries === undefined ? undefined : [], sessionEntries: undefined,
+        projectEntries: undefined, memoryEnabled: true, disabledInheritedEntryIds: undefined, roleContext: null,
+        scope: input.scope ? { serverId: input.scope.serverId, accountId: input.scope.accountId } : null });
+    }
+    if (binding) {
       targetId = binding.targetSessionId;
       // A control carrier's pre-resolved persona cannot become the target's Role context.
-      args = { ...input, roleContext: undefined };
+      args = { ...args, roleContext: undefined };
       if (binding.targetServerId && (!input.serverId
         || !await isServerProfileHomeIdentity(input.serverId, binding.targetServerId))) {
         if (operation) throw unavailable('target.home');
@@ -188,8 +199,6 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
       target = await read(targetId, args);
       if (isVoiceConversationSystemSessionMetadata(target.metadata)) throw bindingUnavailable('voice_target_binding_target_is_carrier');
     }
-  }
-  if (args.sessionId !== null) {
     const metadata = target.metadata;
     let roleContext = args.roleContext;
     if (roleContext === undefined && (readSessionRolesV1(metadata) || target.rawSession.manager)) {
@@ -224,17 +233,36 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
       directory: typeof metadata.path === 'string' ? metadata.path : args.directory,
       scope: accountId ? { ...args.scope, serverId: args.serverId ?? configuration.activeServerId,
         accountId, sessionId: targetId, profileId: undefined } : null };
-  }
-  return { input: args, assertCurrent: async () => {
+    return await runPreparation(args);
+  };
+  if (!isCarrier) {
+    const prepared = await prepareBinding(null);
     assertAccountCurrent();
-    if (bindingIdentity !== null) {
-      const latest = await read(input.sessionId!, input);
-      if (!isVoiceConversationSystemSessionMetadata(latest.metadata)) throw bindingUnavailable('voice_target_binding_control_retired');
-      const binding = readTargetBinding(latest.metadata.voiceConversationBindingV1);
-      if (JSON.stringify(binding) !== bindingIdentity) throw bindingUnavailable('voice_target_binding_changed');
-    }
     await assertOperationCurrent();
-  } };
+    return prepared;
+  }
+
+  const bindingHome = (binding: ReturnType<typeof readTargetBinding>) =>
+    (binding.targetSessionId === null ? null : binding.targetServerId) ?? input.serverId;
+  let binding = readTargetBinding(control.metadata.voiceConversationBindingV1);
+  for (;;) {
+    const prepared = await prepareBinding(binding);
+    await assertOperationCurrent();
+    const latest = await read(controlSessionId, carrierInput);
+    if (!isVoiceConversationSystemSessionMetadata(latest.metadata)) throw bindingUnavailable('voice_target_binding_control_retired');
+    const next = readTargetBinding(latest.metadata.voiceConversationBindingV1);
+    if (binding.adapterId !== next.adapterId || binding.controlSessionId !== next.controlSessionId
+      || binding.transcriptMode !== next.transcriptMode) throw bindingUnavailable('voice_target_binding_changed');
+    const home = bindingHome(binding);
+    const nextHome = bindingHome(next);
+    if (home !== nextHome && (!home || !nextHome || !await isServerProfileHomeIdentity(home, nextHome))) {
+      throw unavailable('target.home');
+    }
+    assertAccountCurrent();
+    if (binding.targetSessionId === next.targetSessionId) return prepared;
+    // The App can bind the Session its Action just opened while this turn is preparing.
+    binding = next;
+  }
 }
 
 async function resolveBlocks(input?: CliVoicePromptStackInput) {
@@ -344,20 +372,12 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
 }
 
 export async function resolveCliVoicePromptStackBlocks(input?: CliVoicePromptStackInput): Promise<string[]> {
-  const target = await prepareTarget(input);
-  const run = async () => {
-    const { blocks } = await resolveBlocks(target.input);
-    await target.assertCurrent();
-    return blocks;
-  };
-  return target.input?.serverUrl ? await runWithServerHttpBaseUrl(target.input.serverUrl, run) : await run();
+  return await withPreparedVoiceTarget(input, async target => (await resolveBlocks(target)).blocks);
 }
 
 /** Stack and tool policy are admitted from the same exact target preparation. */
 export async function resolveCliVoicePromptPreparation(args?: CliVoicePromptStackInput): Promise<VoicePromptPreparation> {
-  const target = await prepareTarget(args);
-  const input = target.input;
-  const run = async () => {
+  return await withPreparedVoiceTarget(args, async input => {
     const { blocks: systemAppendBlocks, admittedEntries } = await resolveBlocks(input);
     const hasSession = input?.sessionMetadata !== undefined && !isVoiceConversationSystemSessionMetadata(input.sessionMetadata);
     const memoryEnabled = !hasSession || readSessionMemoryEnabledV1(input?.sessionMetadata);
@@ -376,7 +396,6 @@ export async function resolveCliVoicePromptPreparation(args?: CliVoicePromptStac
       && admittedEntries.some(entry => entry.layer === 'session' && entry.entryId === 'session.instructions'
         && (entry.outcome === 'ready' || entry.outcome === 'valid-empty'))
       ? await resolveServerProfileHomeIdentityId(input.serverId ?? configuration.activeServerId) : null;
-    await target.assertCurrent();
     const preparedInstructionsFor = preparedHomeIdentity && input?.sessionId
       ? { serverId: preparedHomeIdentity, sessionId: input.sessionId } : undefined;
     return { systemAppendBlocks, memoryRecallGuidanceEnabled,
@@ -385,6 +404,5 @@ export async function resolveCliVoicePromptPreparation(args?: CliVoicePromptStac
         ...listDisabledActionIdsForSurface('voice', actionsSettingsProvider),
         ...(hasSession ? MEMORY_WRITE_ACTION_IDS_V1.filter(id => !isActionEnabledWithSessionMemory(id, memoryEnabled)) : []),
       ])] };
-  };
-  return input?.serverUrl ? await runWithServerHttpBaseUrl(input.serverUrl, run) : await run();
+  });
 }

@@ -48,6 +48,12 @@ import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissio
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { readExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { estimateTokensV1 } from '@happier-dev/protocol/capabilities/estimateTokensV1';
+import { getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
+import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { createBackgroundTaskRuntime } from '@/agent/runtime/bridges/executionRun/runtime/backgroundTaskRuntime';
+import { bindDirectVoiceTurn } from './directVoiceTurn';
 
 type VoiceTestRuntime<T extends object = object> = ExecutionRunHostRuntime & T;
 
@@ -4429,6 +4435,93 @@ describe('VoiceAgentManager', () => {
     } finally {
       await manager.dispose();
     }
+  });
+
+  it('continues a Local openSession reply when its carrier moves to the opened Session during preparation', async () => {
+    const carrierId = 'local-carrier';
+    const sourceId = 'source-session';
+    const destinationId = 'harbour-session';
+    const serverId = 'voice-home';
+    const credentials = { token: 'voice-reader', encryption: null };
+    let targetId = sourceId;
+    let publishOpenedTarget = false;
+    const preparedTargets: string[] = [];
+    const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      }
+      const id = path.slice('/v2/sessions/'.length);
+      if (![carrierId, sourceId, destinationId].includes(id)) throw new Error(`Unexpected Home read: ${path}`);
+      const metadata = id === carrierId ? buildVoiceConversationBirthMetadataV1({ initialVoiceConversation: {
+        scope: { v: 1, kind: 'voice_home' }, binding: { v: 1, adapterId: 'local_conversation', controlSessionId: carrierId,
+          transcriptMode: 'native_session', targetSessionId: targetId, targetServerId: serverId },
+      } }, () => targetId === sourceId ? 1 : 2) : { work: { promptStack: [{ id: 'session.instructions', enabled: true,
+        placement: 'system_append', required: true, ref: { kind: 'doc', artifactId: id } }] } };
+      return { status: 200, data: { session: { ...createPlainSessionFixture({ id }), metadata: JSON.stringify(metadata),
+        createdAt: 1, updatedAt: 1, active: true, activeAt: 1, archivedAt: null, pendingCount: 0, pendingVersion: 0,
+        share: null, dataEncryptionKey: null } } };
+    });
+    const open = { t: 'openSession', args: { sessionTitle: 'Harbour list' } };
+    const opened = { ok: true, status: 'opened', sessionId: destinationId };
+    const persona = (id: string) => `Voice instructions for ${id}`;
+    const streamDirectVoiceTurn = bindDirectVoiceTurn(() => async request => {
+      if (request.toolResults) {
+        expect(request.toolResults).toEqual([{ id: 'open-call', output: JSON.stringify(opened) }]);
+        return { text: 'Opened Harbour list.', toolCalls: [] };
+      }
+      if (request.text?.includes('What is this Session?')) {
+        expect(request.text).toContain(persona(destinationId));
+        expect(request.text).not.toContain(persona(sourceId));
+        return { text: 'This is Harbour list.', toolCalls: [] };
+      }
+      expect(request.text).toContain(persona(sourceId));
+      return { text: '', toolCalls: [{ id: 'open-call', name: getVoiceActionFunctionTool().name, args: open }] };
+    });
+    const manager = new VoiceAgentManager({
+      createRuntime: () => createBackgroundTaskRuntime('local-direct', async () => {
+        throw new Error('Expected the direct Voice stream');
+      }, streamDirectVoiceTurn),
+      resolvePromptPreparation: args => resolveCliVoicePromptPreparation({ ...args, credentials, serverId,
+        accountEntries: [], profileEntries: [], projectEntries: [],
+        readArtifactHeader: async () => ({ header: { v: 1, kind: 'prompt_doc.v2', title: 'Instructions' } }),
+        readArtifact: async ({ artifactId }) => {
+          preparedTargets.push(artifactId);
+          // The App's already-executed Action and its asynchronous Home write arrive independently.
+          if (publishOpenedTarget) targetId = destinationId;
+          return { id: artifactId, header: { v: 1, kind: 'prompt_doc.v2', title: 'Instructions' },
+            revision: { headerVersion: 1, bodyVersion: 1 },
+            body: JSON.stringify({ v: 1, markdown: persona(artifactId), createdAtMs: 1, updatedAtMs: 1 }) };
+        },
+      }),
+    });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only', idleTtlSeconds: 60,
+        contextSessionId: carrierId, initialContext: '', bootstrapMode: 'none' });
+      const turn = async (userText: string) => {
+        const { streamId } = await manager.startTurnStream({ voiceAgentId, userText });
+        const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId });
+        expect(events).not.toContainEqual(expect.objectContaining({ t: 'error' }));
+        let output = createVoiceAgentOutputTurnV1(streamId);
+        return events.flatMap(event => {
+          if (event.t !== 'voice_output') return [];
+          const next = ingestVoiceAgentOutputEventV1(output, event.output);
+          output = next.state;
+          return next.effects;
+        });
+      };
+      const request = (await turn('Open Harbour list.')).find(effect => effect.kind === 'execute_side_effect');
+      expect(request?.action).toEqual(open);
+      if (!request) throw new Error('Expected the open Session Action');
+
+      publishOpenedTarget = true;
+      preparedTargets.length = 0;
+      const followUp = formatVoiceToolResultsFollowUp({ toolResults: [{ ...request.action, result: opened }] });
+      expect(await turn(followUp)).toContainEqual(expect.objectContaining({ kind: 'speak', text: 'Opened Harbour list.' }));
+      expect(preparedTargets).toEqual([sourceId, destinationId]);
+      expect(await turn('What is this Session?')).toContainEqual(expect.objectContaining({ kind: 'speak', text: 'This is Harbour list.' }));
+    } finally { await manager.dispose(); home.mockRestore(); }
   });
 
   it('refreshes target memory availability even when instruction text is unchanged', async () => {

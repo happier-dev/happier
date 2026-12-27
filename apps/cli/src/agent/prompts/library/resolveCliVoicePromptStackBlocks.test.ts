@@ -24,7 +24,7 @@ import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/s
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { buildSystemSessionMetadataV1, FeaturesResponseSchema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
-import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createCurrentSessionProjectionRecordFixture, createPlainSessionFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
@@ -212,35 +212,41 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     const hidden = buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
     let currentnessReads = 0;
     let markdown = 'FIRST_TARGET';
-    let retireOnBody = false;
-    let retired = false;
+    let updatedAt = 1;
+    let targetSessionId = 'exact-target';
+    let targetServerId = 'srv_control_home';
     let controlRetired = false;
+    let publishBinding = () => { updatedAt++; };
     const sessionReads: string[] = [];
     // Run 49 carrier shape, with identities/content replaced: hidden voice_home, local native transcript.
     const controlMetadata = () => ({ ...hidden, voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
       voiceConversationBindingV1: { v: 1, adapterId: 'local_conversation', controlSessionId: 'voice-global',
-        transcriptMode: 'native_session', targetSessionId: retired ? null : 'exact-target', targetServerId: 'srv_control_home', updatedAt: 1 } });
+        transcriptMode: 'native_session', targetSessionId, targetServerId, updatedAt } });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption/currentness') { currentnessReads++; return { status: 200, data: { mode: 'plain', version: 0,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } }; }
+      if (path === '/v1/account/encryption/currentness') {
+        currentnessReads++;
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      }
       const id = path.slice('/v2/sessions/'.length);
       sessionReads.push(id);
+      if (id === 'denied-target') return { status: 404, data: {} };
       const metadata = id === 'history-session' ? (controlRetired ? {} : controlMetadata())
         : id === 'exact-target' ? { profileId: 'target-profile', voiceConversationBindingV1: {
           v: 1, adapterId: 'happier.agent.codex/realtime-codex', controlSessionId: 'exact-target',
           transcriptMode: 'native_session', targetSessionId: 'exact-target', targetServerId: 'srv_control_home', updatedAt: 1 }, work: { promptStack: [{ ...entry('session.instructions'), ref: { kind: 'doc', artifactId: 'target-doc' }, required: true }] } }
           : (() => { throw new Error(`Unexpected exact Session read: ${path}`); })();
-      return { status: 200, data: { session: { id, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, archivedAt: null,
-        encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0, pendingCount: 0,
+      return { status: 200, data: { session: { ...createPlainSessionFixture({ id }), createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, archivedAt: null, pendingCount: 0,
         pendingVersion: 0, share: null, metadata: JSON.stringify(metadata), dataEncryptionKey: null } } };
     });
-    const args = { credentials, serverId: configuration.activeServerId, machineId: 'machine', profileId: 'voice-profile', accountEntries: [], profileEntries: [],
+    const args = { credentials, serverId: configuration.activeServerId, serverUrl: 'https://receipt.example.test',
+      machineId: 'machine', profileId: 'voice-profile', accountEntries: [], profileEntries: [],
       ...(suppliedSnapshot ? { sessionMetadata: controlMetadata(),
         roleContext: { availableRoles: [], notes: 'CONTROL_ROLE_NOTES' } } : {}),
       readArtifactHeader: async () => ({ header: { v: 1, kind: 'prompt_doc.v2', title: 'Instructions' } }),
       sessionId: 'history-session', readArtifact: async (ref: { artifactId: string }) => {
-        if (retireOnBody) retired = true;
+        publishBinding();
         return doc(ref.artifactId, markdown);
       } };
     expect(await resolveCliVoicePromptStackBlocks(args)).toEqual(['FIRST_TARGET']);
@@ -250,22 +256,27 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       serverId: 'srv_control_home', sessionId: 'exact-target',
     });
     expect(currentnessReads).toBe(1);
-    // Keep the tested post-read binding witness when preparation retires its carrier.
+    // Publishing the same target again must not read its instructions twice.
     expect(sessionReads).toEqual(['history-session', 'exact-target', 'history-session']);
     markdown = 'EDITED_TARGET';
     expect(await resolveCliVoicePromptStackBlocks(args)).toEqual(['EDITED_TARGET']);
     expect([...new Set(sessionReads)]).toEqual(['history-session', 'exact-target']);
     const logs = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
-    retireOnBody = true;
+    publishBinding = () => { targetSessionId = 'denied-target'; };
+    await expect(resolveCliVoicePromptPreparation(args)).rejects.toMatchObject({ reason: 'unavailable' });
+    expect(sessionReads.slice(-2)).toEqual(['history-session', 'denied-target']);
+    targetSessionId = 'exact-target';
+    publishBinding = () => { targetServerId = 'srv_other_home'; };
+    await expect(resolveCliVoicePromptPreparation(args)).rejects.toMatchObject({ reason: 'unavailable' });
+    expect(logs).toHaveBeenCalledWith('[Session] Prompt preparation failed', expect.objectContaining({ step: 'target.home' }));
+    targetServerId = 'srv_control_home';
+    publishBinding = () => { controlRetired = true; };
     await expect(resolveCliVoicePromptStackBlocks(args)).rejects.toMatchObject({ reason: 'unavailable', admittedEntries: [] });
     expect(logs).toHaveBeenCalledWith('[Session] Prompt preparation failed', expect.objectContaining({
-      step: 'target.binding', errorClass: 'VoicePromptTargetBindingError', errorCode: 'voice_target_binding_changed',
+      step: 'target.binding', errorClass: 'VoicePromptTargetBindingError', errorCode: 'voice_target_binding_control_retired',
     }));
     if (suppliedSnapshot) {
       // A snapshot captured as a carrier cannot be reinterpreted as an ordinary target after retirement.
-      retireOnBody = false;
-      retired = false;
-      controlRetired = true;
       await expect(resolveCliVoicePromptStackBlocks(args)).rejects.toMatchObject({ reason: 'unavailable' });
     }
   });
