@@ -15,7 +15,6 @@ import type {
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionPluginCaller } from '@happier-dev/protocol/actions';
-import type { ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -148,7 +147,7 @@ function projectApprovalRequest(
     approvalRequestId: string,
     value: unknown,
 ): ApprovalRequest {
-    const request = readRecord(value) as ApprovalRequestPublicRead | null;
+    const request = readRecord(value);
     if (
         !request
         || !isApprovalStatus(request.status)
@@ -156,7 +155,7 @@ function projectApprovalRequest(
         || typeof request.createdAtMs !== 'number'
         || typeof request.updatedAtMs !== 'number'
     ) return invalidQueueResponse();
-    const subject = 'kind' in request && request.kind === 'plugin_target_action'
+    const subject = request.kind === 'plugin_target_action'
         ? { actionId: request.qualifiedActionId, input: request.input }
         : { actionId: request.actionId, input: request.actionArgs };
     if (typeof subject.actionId !== 'string') return invalidQueueResponse();
