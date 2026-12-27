@@ -1,7 +1,9 @@
 import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
 import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import {
+  CommunityIndexSlugV1Schema,
   projectRegistryAssetPackListingV1,
   type CommunityIndexPublishInputV1,
   type HappierCatalogV1,
@@ -57,14 +59,15 @@ export type StorePublishDraft = Readonly<{
 
 /** The listing's address follows its title, in the index's slug alphabet. */
 export function deriveStoreListingSlug(title: string): string {
-  return title
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
+  const normalized = title.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const slug = normalized
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64)
     .replace(/-+$/, '');
+  // Keep different localized titles distinct when their letters cannot appear in the slug.
+  if (!/(?![a-z])\p{Letter}/u.test(normalized) && CommunityIndexSlugV1Schema.safeParse(slug).success) return slug;
+  return `item-${computeSha256HexDigest(title.normalize('NFC'))}`;
 }
 
 export function storePublishLicenceName(
@@ -119,12 +122,11 @@ export function buildStorePublishInput(
   publication: StorePublication,
 ): CommunityIndexPublishInputV1 | null {
   const title = draft.title.trim();
-  const slug = deriveStoreListingSlug(title);
   const license = storePublishLicenceName(draft);
   const publisherByline = draft.byline.trim();
-  if (!title || !slug || !license || !publisherByline) return null;
+  if (!title || !license || !publisherByline) return null;
   return {
-    slug,
+    slug: deriveStoreListingSlug(title),
     kind: publication.registryKind,
     title,
     summary: draft.summary.trim(),

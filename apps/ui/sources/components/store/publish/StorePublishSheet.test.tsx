@@ -2,7 +2,7 @@ import * as React from 'react';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { freezeRegistryWorkflowV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+import { CommunityIndexPublishInputV1Schema, freezeRegistryWorkflowV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -646,6 +646,7 @@ describe('Publish to Store', () => {
         expect(shown).toContain(t(`capabilities.store.community.publish.file.${hint}`));
       }
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+      screen.changeTextByTestId('store.publish.title', 'Дизайн');
       screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
       screen.changeTextByTestId('store.publish.category', 'Shapes & icons');
       screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
@@ -657,13 +658,43 @@ describe('Publish to Store', () => {
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')).toBeNull());
       const { fileName, bytes } = saveClientFile.mock.calls[1]![0] as { fileName: string; bytes: Uint8Array };
-      expect(fileName).toBe('line-icons.catalog.json');
+      expect(fileName).toBe(saveClientFile.mock.calls[0]![0].fileName);
       const catalog = parseHappierCatalogV1(JSON.parse(new TextDecoder().decode(bytes)));
-      expect(readInlineHappierCatalogItemV1(catalog, { sourceId: 'team-catalog', kind: 'asset', itemId: 'line-icons', fetchedAt: 1 }))
-        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Line icons', description: 'Twelve calm line icons.', category: 'Shapes & icons',
+      const itemId = catalog.items[0]!.summary.itemId;
+      expect(fileName).toBe(`${itemId}.catalog.json`);
+      expect(readInlineHappierCatalogItemV1(catalog, { sourceId: 'team-catalog', kind: 'asset', itemId, fetchedAt: 1 }))
+        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Дизайн', description: 'Twelve calm line icons.', category: 'Shapes & icons',
           publisher: { name: 'Mika Tanaka' }, license: 'CC BY 4.0', version: '3', assetPackMetadata: { itemType: 'icon', itemCount: 1 } },
         payload: pack });
       expect(posts).toEqual([]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('publishes localized titles with distinct addresses that survive retry', async () => {
+    const { screen, posts } = await open(() => Response.json({ error: 'slug_taken' }, { status: 409 }), undefined, 'Public Creator');
+    try {
+      async function submitTitle(title: string, count: number) {
+        screen.changeTextByTestId('store.publish.title', title);
+        await vi.waitFor(() => {
+          expect(screen.findByTestId('store.publish.title')?.props.value).toBe(title);
+          expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync('store.publish.primary');
+        await vi.waitFor(() => expect(posts).toHaveLength(count));
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
+      }
+      await submitTitle('大切な資料', 1);
+      await submitTitle('大切な資料', 2);
+      await submitTitle('東京 1', 3);
+      await submitTitle('冬 1', 4);
+      await submitTitle('München', 5);
+      const entries = posts.map(request => CommunityIndexPublishInputV1Schema.parse(request.body));
+      expect(entries.map(entry => entry.title)).toEqual(['大切な資料', '大切な資料', '東京 1', '冬 1', 'München']);
+      expect(entries[0]).toEqual(entries[1]);
+      expect(new Set(entries.map(entry => entry.slug)).size).toBe(4);
+      expect(entries[4]?.slug).toBe('munchen');
     } finally {
       await screen.unmount();
     }
