@@ -117,10 +117,12 @@ export function resolveMcpToolIdentity(input: Readonly<{ toolName: string; permi
     : readCatalogApprovalSettings(input.context.catalog, bound);
   if (!settings) return null;
   const tool = settings.tools.find(tool => tool.name === identity.tool);
+  // Once the running server has listed the tool, what it says now counts, also when it says nothing.
+  const annotations = selected ? selected.annotations : tool?.annotations;
   return { ...identity, item: { serverId: bound.serverId, ...(bound.plugin ? { plugin: bound.plugin } : {}) },
     serverTitle: settings.serverTitle,
-    ...(tool?.title ? { toolTitle: tool.title } : {}), ...(tool?.annotations ? { annotations: tool.annotations } : {}),
-    decision: resolveMcpToolDecisionV1({ policy: settings.policy, toolName: identity.tool, annotations: selected?.annotations ?? tool?.annotations,
+    ...(tool?.title ? { toolTitle: tool.title } : {}), ...(annotations ? { annotations } : {}),
+    decision: resolveMcpToolDecisionV1({ policy: settings.policy, toolName: identity.tool, annotations,
       permissionMode: input.permissionMode, appVisibility: selected?.appVisibility, ownWork: input.ownWork }),
   };
 }

@@ -15,6 +15,21 @@ it('counts a call as own work only for a known turn or App click of the servers\
   expect(isOwnMcpToolCall({ accountId: 'owner', turn: undefined, requesterAccountId: 'guest' })).toBe(false);
 });
 
+it('asks again once the running server no longer says that a tool only reads', () => {
+  const context = { catalog: null, mcpServerIdentities: { journal: { serverId: 'journal', serverTitle: 'journal' } },
+    admittedApprovalSettings: McpToolApprovalSettingsSchema.parse({ journal: { policy: { default: 'allow_read_only', overrides: {} },
+      tools: [{ name: 'target', annotations: { readOnlyHint: true } }] } }) };
+  const approval = (permissionMode: 'default' | 'read-only', selectedTool?: { server: string; tool: string; annotations?: { readOnlyHint: boolean } }) =>
+    resolveMcpToolIdentity({ toolName: 'mcp__journal__target', permissionMode, context, selectedTool })?.decision.approval;
+  const now = { server: 'journal', tool: 'target' };
+
+  expect(approval('default', now)).toBe('ask');
+  expect(approval('read-only', now)).toBe('deny');
+  expect(approval('read-only', { ...now, annotations: { readOnlyHint: true } })).toBe('allow');
+  // Before anything has asked the server, its saved answer is all there is.
+  expect(approval('read-only')).toBe('allow');
+});
+
 it('projects only a known tool and keeps the decision of the whole server policy', () => {
   const tool = (name: string) => ({ name, title: `Title ${name}`, tokens: 24, annotations: { readOnlyHint: true } });
   const catalog = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [{

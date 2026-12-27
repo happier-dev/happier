@@ -642,7 +642,10 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
         structuredContent: { echoed: `ok-${toolCalls}` },
         isError: false,
       };
-    });
+    }, server => server.registerTool('unmarked', { description: 'Says nothing about reading' }, async () => {
+      toolCalls += 1;
+      return { content: [] };
+    }));
     cleanups.push(() => remote.stop());
 
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
@@ -749,11 +752,14 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     // Nothing chosen for the server: a tool it marks read-only runs for the person's own Workflow, and asks for another person's.
     currentSnapshot = makeSnapshot({ scopeKey, revision: 5, catalog: { ...catalog,
       servers: catalog.servers.map(server => server.id === selected.id ? { ...server, tools: undefined,
-        toolsSnapshot: { checkedAt: 1, machineId: 'machine-1', tools: [{ name: 'echo', annotations: { readOnlyHint: true }, tokens: 1 }] } } : server) } });
+        toolsSnapshot: { checkedAt: 1, machineId: 'machine-1', tools: ['echo', 'unmarked'].map(name => ({ name, annotations: { readOnlyHint: true }, tokens: 1 })) } } : server) } });
     const own = await openWorkflowCodeModeMcpBroker(brokerInput);
     cleanups.push(() => own.close());
     await expect(own.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'own' } }, controller.signal))
       .resolves.toMatchObject({ ok: true });
+    // The saved list still calls this tool read-only, but the running server no longer does.
+    await expect(own.bridge.call({ source: 'fixture-source', toolName: 'unmarked', args: {} }, controller.signal))
+      .resolves.toMatchObject({ ok: false, errorCode: 'approval_required' });
     const others = await openWorkflowCodeModeMcpBroker({ ...brokerInput, context: { ...brokerInput.context,
       actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'server-1', accountId: 'acct-guest' },
         persona: { serverId: 'server-1', sessionId: 'session-1' }, origin: null } } });

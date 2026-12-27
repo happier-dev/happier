@@ -1233,12 +1233,10 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       const permissionMode = params.context.actionCaller?.kind === 'workflowRun'
         ? params.context.actionCaller.authorization.admittedPermissionCeiling
         : 'default';
-      const toolAnnotations = ('annotations' in callInput.selectedTool ? callInput.selectedTool.annotations : undefined)
-        ?? liveSettings.toolsSnapshot?.tools.find((candidate) => candidate.name === callInput.toolName)?.annotations;
       const decision = resolveMcpToolDecisionV1({
         policy: liveSettings.tools,
         toolName: callInput.toolName,
-        annotations: toolAnnotations,
+        annotations: callInput.selectedTool.annotations,
         permissionMode,
         ownWork: !isUnapprovedWorkForAnotherPersonV1(params.context),
         appVisibility: callInput.selectedTool.appVisibility,
