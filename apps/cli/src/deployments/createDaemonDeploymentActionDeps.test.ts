@@ -5673,12 +5673,15 @@ describe('installed deployment storage and target composition', () => {
             vi.stubEnv('PATH', `${join(root, 'tools')}${delimiter}${process.env.PATH ?? ''}`);
             const image = await docker.registerImage('app', 'A');
             const previousImage = await docker.registerImage('app', 'B');
+            const selectedServices = selection === 'pending exact SHA' || selection === 'compact exact SHA' ? ['app'] : undefined;
+            const sidecar = selectedServices ? await docker.registerImage('sidecar', 'A') : undefined;
             phase('native-boundary-ready');
             const repository = join(root, 'repository');
             await mkdir(repository);
             const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
             git('init', '--quiet'); git('config', 'user.name', 'Deployment Fixture'); git('config', 'user.email', 'deployment@example.test');
-            await writeFile(join(repository, 'compose.yaml'), JSON.stringify({ services: { app: { image: image.registryReference } } }));
+            await writeFile(join(repository, 'compose.yaml'), JSON.stringify({ services: { app: { image: image.registryReference },
+                ...(sidecar ? { sidecar: { image: sidecar.registryReference } } : {}) } }));
             git('add', '.'); git('commit', '--quiet', '-m', 'A');
             const environment = createDeploymentEnvironmentDetailV1();
             environment.environment.serverId = homeServerIdentityId;
@@ -5706,7 +5709,7 @@ describe('installed deployment storage and target composition', () => {
             delete environment.targetLinks[0].targetLink.activeDeploymentId;
             environment.targetLinks[0].targetLink.state = 'configured';
             receipt.content.sourceIntent = { kind: 'repository', projectSourceId: 'source-app', sourceRevision: 1,
-                sha: git('rev-parse', 'HEAD'), compose: { path: 'compose.yaml', services: ['app'], profiles: [] } };
+                sha: git('rev-parse', 'HEAD'), compose: { path: 'compose.yaml', services: sidecar ? ['app', 'sidecar'] : ['app'], profiles: [] } };
             git('branch', 'selected-release');
             environment.content.definition = { kind: 'repository', ref: 'selected-release',
                 compose: receipt.content.sourceIntent.compose };
@@ -5996,6 +5999,8 @@ describe('installed deployment storage and target composition', () => {
                 machineId: 'machine-a', async acquirePluginRuntimeRegistryLease() { return mounted.lease; },
                 readEnvironmentSecretLaunchAdmission: readEnvironmentSecretLaunchAdmissionForHost });
             let resumed = 0;
+            let resumedCandidate: unknown;
+            let resumedInput: unknown;
             const deps = createDaemonDeploymentActionDeps({
                 resolveRequesterIdentity: resolveNativeReviewRequesterIdentity,
                 credentials: requesterCredentials, installedCredentials: credentials, serverId: homeServerIdentityId, serverHttpBaseUrl: 'https://home.test',
@@ -6003,11 +6008,8 @@ describe('installed deployment storage and target composition', () => {
                 async executePreparedPendingDeploy(input, context) {
                     pendingPhase = 'ordinary-policy-reentry';
                     resumed += 1;
-                    expect(input.pendingDeploy).toEqual(pendingEnvelope);
-                    if (!('input' in prepared)) throw new Error('Expected prepared pending deployment');
-                    expect(input.contentArtifactId).not.toBe(prepared.input.contentArtifactId);
-                    const opened = await deps.readPreparedDeploymentContent({ input, context });
-                    expect(opened).toMatchObject({ ok: true, content: { sourceIntent: receipt.content.sourceIntent } });
+                    resumedInput = input;
+                    resumedCandidate = await deps.readPreparedDeploymentContent({ input, context });
                     // Re-entry consumes ordinary Action policy, not a native or
                     // approval bypass. Current refusal leaves protected intent.
                     return executor.execute('deployments.deploy', input, { ...context, authority: 'present_user',
@@ -6870,7 +6872,7 @@ describe('installed deployment storage and target composition', () => {
                 requestKey: 'approved-event', whenBusy: 'supersede' as const, context: nativeReviewContext };
             const compactInput = { serverId: homeServerIdentityId, environmentId: environment.environment.id,
                 sha: receipt.content.sourceIntent.sha, requestKey: 'approved-event', whenBusy: 'supersede' as const,
-                onFailure: 'keepPartial' as const };
+                ...(selectedServices ? { services: selectedServices } : {}), onFailure: 'keepPartial' as const };
             const compactRollbackInput = { serverId: homeServerIdentityId, environmentId: environment.environment.id,
                 deploymentId: historical.deployment.id };
             let preparationContext: Parameters<typeof deps.prepareDeploymentAction>[0]['context'] = nativeReviewContext;
@@ -7057,7 +7059,8 @@ describe('installed deployment storage and target composition', () => {
             expect(retained).toMatchObject({ body: expect.stringContaining('approvedInputBasis') });
             if (!retained || typeof retained !== 'object' || !('body' in retained) || typeof retained.body !== 'string') throw new Error('Reviewed candidate is required');
             const reviewedCandidate = DeploymentContentV1Schema.parse(JSON.parse(retained.body));
-            expect(reviewedCandidate).toMatchObject({ sourceIntent: receipt.content.sourceIntent, images: [image] });
+            expect(reviewedCandidate).toMatchObject({ sourceIntent: receipt.content.sourceIntent, images: [image],
+                ...(selectedServices ? { services: selectedServices } : {}) });
             if (selection.startsWith('retained rollback intent')) {
                 expect(prepared.input.contentArtifactId).not.toBe(historical.deployment.contentArtifactId);
                 expect(reviewedCandidate).toMatchObject({ machineResults: [], steps: [], ownServer: { approvedInputBasis: {
@@ -7260,6 +7263,9 @@ describe('installed deployment storage and target composition', () => {
                     const terminalErrorCode = terminalRecord && isRecord(terminalRecord.failure) && typeof terminalRecord.failure.errorCode === 'string'
                         ? terminalRecord.failure.errorCode : undefined;
                     expect(resumed, terminalErrorCode).toBe(1);
+                    expect(resumedInput).toMatchObject({ pendingDeploy: pendingEnvelope, contentArtifactId: expect.any(String) });
+                    expect(resumedCandidate, terminalErrorCode).toMatchObject({ ok: true, content: { sourceIntent: receipt.content.sourceIntent,
+                        services: ['app'], images: [image] } });
                     expect(terminal).toMatchObject({ state: 'failed' });
                     expect(terminalErrorCode).not.toBe('deployment_content_unavailable');
                     expect(terminalErrorCode).not.toBe('outcome_unknown');

@@ -3409,11 +3409,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             targetLinkId: prepared.input.targetLinkId, sourceIntent,
                             ...(reviewedPreview && sourceIntent.kind === 'repository' ? { sha: sourceIntent.sha } : {}),
                             ...(prepared.intent.sourceMethod ? { sourceMethod: prepared.intent.sourceMethod } : {}),
+                            ...(prepared.intent.services === undefined ? {} : { services: prepared.intent.services }),
                             ...(prepared.intent.onFailure ? { onFailure: prepared.intent.onFailure } : {}),
                             requestKey: prepared.intent.requestKey, whenBusy: 'supersede', context });
                         if (!fresh.ok) return fresh;
                         if (!sameStrictJsonValue(fresh.content.sourceIntent, prepared.intent.sourceIntent)
                             || fresh.content.sourceMethod !== prepared.intent.sourceMethod
+                            || !isDeepStrictEqual(fresh.content.services, prepared.intent.services)
                             || (fresh.content.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE)
                                 !== (prepared.intent.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE)) return failure('target_mismatch');
                         const resumedInput = { ...fresh.input, pendingDeploy: prepared.input.pendingDeploy };
@@ -3603,6 +3605,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     if (replayingDeployment) return failure('invalid_parameters');
                     preparationEnvironment ??= await targetHostReaders.readEnvironment({ environmentId: originalInput.environmentId,
                         context: originalRequest.context }, pending?.current);
+                    const services = captured ? captured.services : originalInput.services;
                     const candidate = await prepareAdmittedDeployCandidate({ environmentId: originalInput.environmentId,
                         admittedTemplateSource: originalRequest.admittedTemplateSource,
                         targetLinkId: captured?.targetLinkId ?? originalInput.targetLinkId, context: originalRequest.context,
@@ -3612,7 +3615,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             : originalInput.sourceMethod ? { sourceMethod: originalInput.sourceMethod } : {}),
                         ...(captured?.onFailure ? { onFailure: captured.onFailure }
                             : originalInput.onFailure ? { onFailure: originalInput.onFailure } : {}),
-                        ...((captured?.services ?? originalInput.services) ? { services: captured?.services ?? originalInput.services } : {}),
+                        ...(services === undefined ? {} : { services }),
                         ...(originalInput.requestKey ? { requestKey: originalInput.requestKey } : {}),
                         ...(originalInput.whenBusy ? { whenBusy: originalInput.whenBusy } : {}) }, preparationEnvironment);
                     if (!candidate.ok) return candidate;
