@@ -119,6 +119,7 @@ export type OperationOutputActionResultById = {
     readonly "projects.execution.output.copy": {
         kind: 'bytes' | 'copied';
         output: ActionDtoShape_945bcd99afe89436;
+        followingPages?: undefined | ActionDtoShape_945bcd99afe89436[];
         selection?: undefined | {
             request: {
                 serverId: string;

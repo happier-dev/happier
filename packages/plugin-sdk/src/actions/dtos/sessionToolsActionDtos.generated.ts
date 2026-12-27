@@ -45,6 +45,7 @@ export type SessionToolsActionResultById = {
         ok: false;
         errorCode: string;
         refusalCause?: ActionFailureCauseV1 | undefined;
+        signInMessage?: string | undefined;
     } | {
         ok: true;
         result: JsonValue;
