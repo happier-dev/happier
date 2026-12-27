@@ -1,5 +1,5 @@
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { isMachineStoppedAnsweringError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
 import {
@@ -30,7 +30,9 @@ export type TransferFailureReason =
     | 'unreachable' | 'carrierUnavailable' | 'carrierInterrupted' | 'declined' | 'accessRefused' | 'teamSignIn'
     | 'updateRequired' | 'executionUnavailable' | 'permission' | 'tooLarge' | 'sourceUnavailable' | 'sessionUnavailable' | 'unconfirmed' | 'other';
 
-const REACHABILITY_CODES: ReadonlySet<string> = new Set([MACHINE_RPC_TIMEOUT_ERROR_CODE, 'server_unreachable', 'home_unreachable']);
+const REACHABILITY_CODES: ReadonlySet<string> = new Set([
+    MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, 'server_unreachable', 'home_unreachable',
+]);
 // Happier refused this caller's access (its credential, grant or role), so only the owner can change it.
 const ACCESS_REFUSED_CODES: ReadonlySet<string> = new Set([
     RPC_ERROR_CODES.FORBIDDEN, 'credential_scope_denied', 'forbidden', 'access_denied', 'role_policy_denied',

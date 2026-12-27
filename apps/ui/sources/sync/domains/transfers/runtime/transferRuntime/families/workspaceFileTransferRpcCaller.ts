@@ -1,7 +1,7 @@
 import { assertRpcResponseWithSuccess } from '@/sync/runtime/assertRpcResponseWithSuccess';
 import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
-import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 
+import { readTransferFailureCode } from '../plumbing/transferFailureCode';
 import { resolvePreferScopedMachineRpc } from '../routing/resolvePreferScopedMachineRpc';
 
 type WorkspaceFileTransferRpcCallParams<TRequest> = Readonly<{
@@ -59,7 +59,7 @@ export function createWorkspaceFileTransferRpcCaller(params: Readonly<{
                 return {
                     success: false,
                     error: error instanceof Error ? error.message : 'Workspace transfer RPC failed',
-                    errorCode: readRpcErrorCode(error),
+                    errorCode: readTransferFailureCode(error),
                 } as unknown as TResponse;
             }
         },

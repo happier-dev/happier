@@ -1,7 +1,12 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
+import {
+    createRpcCallError,
+    MACHINE_RPC_TIMEOUT_ERROR_CODE,
+    MACHINE_RPC_UNREACHABLE_ERROR_CODE,
+    RPC_ERROR_CODES,
+} from '@happier-dev/protocol/rpcErrors';
 
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
@@ -228,8 +233,11 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
         expect(hook.getCurrent().uploadState).toEqual({ status: 'idle' });
     });
 
-    it('settles at once, as the Machine not answering, when the preflight read of the destination gets no answer, instead of going on to a second long attempt', async () => {
-        harness.setStatResponse({ success: false, error: 'Machine RPC call timeout', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+    it.each([
+        { reason: 'local RPC deadline', error: Object.assign(new Error('Machine RPC call timeout'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }) },
+        { reason: 'scoped socket connection failure', error: createRpcCallError({ error: 'Connection failed', errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE }) },
+    ])('stops upload admission when destination preflight throws a $reason', async ({ error }) => {
+        harness.setStatResponse(error);
         const hook = await renderTransfers();
         await act(async () => {
             await expect(hook.getCurrent().startUploads(uploadInput())).resolves.toMatchObject({ ok: false });
@@ -240,7 +248,7 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
     });
 
     it('still uploads when the preflight read fails for a reason that says nothing about reachability', async () => {
-        harness.setStatResponse({ success: false, error: 'Method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+        harness.setStatResponse(createRpcCallError({ error: 'Method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }));
         const hook = await renderTransfers();
         await act(async () => {
             await expect(hook.getCurrent().startUploads(uploadInput())).resolves.toEqual({ ok: true });

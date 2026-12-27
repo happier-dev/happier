@@ -158,7 +158,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] } });
     const requests: { method: string; url: string; signal: AbortSignal | null | undefined }[] = [];
     const rpcRequests: { machineId: string; method: string; payload: unknown }[] = [];
-    let statResponse: WorkspaceStatFileResponse = { success: true, exists: true, kind: 'file', sizeBytes: bytes.byteLength, modifiedMs: 1 };
+    let statResponse: WorkspaceStatFileResponse | Error = { success: true, exists: true, kind: 'file', sizeBytes: bytes.byteLength, modifiedMs: 1 };
     let transferCount = 0;
     let failChunk = false;
     let deferredChunk: DeferredChunkBoundary | null = null;
@@ -317,7 +317,10 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             if (method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ && options.downloadActionInputSchema) {
                 return { ok: true, inputSchema: options.downloadActionInputSchema };
             }
-            if (method === RPC_METHODS.STAT_FILE) return statResponse;
+            if (method === RPC_METHODS.STAT_FILE) {
+                if (statResponse instanceof Error) throw statResponse;
+                return statResponse;
+            }
             if (method === 'daemon.filesystem.upload') {
                 const envelope = TargetedActionRpcRequestV1Schema.parse(payload);
                 if (envelope.target.kind !== 'machine' || envelope.target.machineId !== machineId) throw new Error('Wrong upload Machine target');
@@ -429,7 +432,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                 prepared: preparePublication() };
         },
         switchAccount: async () => { await homes.switchAccount(serverId, 'replacement-download-account', { currentAccount: true }); },
-        setStatResponse(response: WorkspaceStatFileResponse) { statResponse = response; },
+        setStatResponse(response: WorkspaceStatFileResponse | Error) { statResponse = response; },
         failNextChunk() { failChunk = true; },
         failNextUploadFinalize() {
             nextUploadFinalizeResponse = { status: 409, body: { success: false, error: 'Upload finalize failed' } };
