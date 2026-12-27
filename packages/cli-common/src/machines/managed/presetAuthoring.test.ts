@@ -102,6 +102,7 @@ describe('preset author source review', () => {
     } satisfies Parameters<typeof managed.prepareManagedMachinePresetAuthoringV1>[1];
     let nativeOptions = 0;
     const executor = createActionExecutor({ prepareHostReviewedChildren: request => managed.prepareManagedMachinePresetAuthoringV1(request, deps),
+      itemShareRecord: async () => ({ mode: 'plain' }),
       managedMachineAction: async ({ actionId }) => {
         expect(actionId).toBe('machines.provisioners.options');
         nativeOptions += 1;

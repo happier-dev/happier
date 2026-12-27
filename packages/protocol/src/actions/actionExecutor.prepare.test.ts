@@ -2,6 +2,7 @@ import { ActionIdSchema } from './actionIds.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '../auth/accountPasswordCredential.js';
 import { createActionExecutorWithEmptyAutomationPort as createActionExecutor } from './executor/actionAutomationAdmission.testkit.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
@@ -845,11 +846,9 @@ describe('ActionExecutor prepared invocation', () => {
 
   it('observes private-safe settlement without an interceptor and preserves diagnostic errors and explicit bypass', async () => {
     const observations: Parameters<NonNullable<ActionExecutorDeps['observeActionExecution']>>[0][] = [];
-    const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'account.password.change': ['cli'] } });
     let issuedInput: unknown = null;
     let observerFails = false;
     const executor = createExecutor({
-      readActionsSettings: () => (settings),
       // The Account HTTP writer and plugin observation receiver are boundaries;
       // admission, preparation and confidential projections remain real.
       accountPasswordChangeAction: async ({ input }) => {
@@ -861,11 +860,13 @@ describe('ActionExecutor prepared invocation', () => {
         if (observerFails) throw new Error('observation receiver unavailable');
       },
     });
-    const input = { v: 1 as const, kind: 'plain' as const, expectedCredentialRevision: 7,
-      currentPassword: 'current private password', newPassword: 'replacement private password' };
+    const currentAuthKey = 'A'.repeat(43);
+    const newAuthKey = 'Q'.repeat(42) + 'A';
+    const input = { v: 1 as const, kind: 'plain' as const, expectedCredentialRevision: 7, currentAuthKey,
+      newPasswordKey: { authKey: newAuthKey, kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'A'.repeat(22) } } };
     const approvalOrigin = { kind: 'transcript_tool_call' as const, sessionId: 'session-1', toolCallId: 'call-1', toolInput: input };
-    const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-      approvalOrigin };
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      presentUserConfirmation: { actionId: 'account.password.change' }, approvalOrigin };
     const result = { ok: true, result: { v: 1, status: 'updated' } };
     const prepared = await executor.prepare('account.password.change', input, context);
     expect(prepared.kind).toBe('ready');
@@ -878,7 +879,8 @@ describe('ActionExecutor prepared invocation', () => {
       input: { v: 1, kind: 'plain', expectedCredentialRevision: 7 },
       context: { ...context, approvalOrigin: { kind: 'transcript_tool_call', sessionId: 'session-1', toolCallId: 'call-1' } },
       caller: { kind: 'host' }, result }]);
-    expect(JSON.stringify(observations)).not.toContain('private password');
+    expect(JSON.stringify(observations)).not.toContain(currentAuthKey);
+    expect(JSON.stringify(observations)).not.toContain(newAuthKey);
     expect(approvalOrigin.toolInput).toEqual(input);
 
     observerFails = true;

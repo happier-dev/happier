@@ -10,7 +10,7 @@ import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { isAgentInitiatedApprovalRequiredByDefault } from './actionApprovalPolicy.js';
 import { actionInputValidationFailure } from './executor/actionInputValidation.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionPostResultV1Schema, DiscussionOpenedSummaryV1Schema,
-  type DiscussionOpenedSummaryV1 } from '../discussions/actions.js';
+  type DiscussionCreateInputV1, type DiscussionOpenedSummaryV1 } from '../discussions/actions.js';
 
 const ref = { kind: 'doc' as const, artifactId: 'doc', serverId: 'home' };
 const revision = { headerVersion: 2, bodyVersion: 3 };
@@ -304,7 +304,7 @@ describe('Doc collaboration Actions', () => {
     });
 
   it('refuses API initial invitations before publication while admitting present-user invitations and ordinary agent comments', async () => {
-    const publications: unknown[] = [];
+    const publications: DiscussionCreateInputV1[] = [];
     const executor = createActionExecutor({ discussionAction: async ({ actionId, input }) => {
       if (actionId !== 'discussion.create') throw new Error('Expected the canonical initial Discussion owner');
       const request = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(input);
@@ -320,7 +320,8 @@ describe('Doc collaboration Actions', () => {
     expect(await executor.execute('doc.comment.reply', inviting, person)).toMatchObject({ ok: true });
     expect(publications[0]).toMatchObject({ participants: inviting.participants });
     expect(await executor.execute('doc.comment.reply', ordinary, { ...context, bypassApprovals: true })).toMatchObject({ ok: true });
-    expect(publications[1]).not.toHaveProperty('participants');
+    expect(publications).toHaveLength(2);
+    expect(publications[1]?.participants).toBeUndefined();
   });
 
   it('sums active readable Doc root counts once across every list page, excluding archived, locked and source-withheld roots', async () => {
