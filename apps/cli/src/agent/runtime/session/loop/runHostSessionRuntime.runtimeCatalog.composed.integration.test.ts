@@ -14008,6 +14008,179 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it.each([
+    { connection: 'updated', refusal: undefined },
+    { connection: 'deleted', refusal: 'provider_connection_not_found' },
+    { connection: 'disabled', refusal: 'provider_connection_disabled' },
+  ] as const)('returns to the previous model after a failed turn with an $connection Provider connection', async ({ refusal }) => {
+    const { createProviderErrorV1 } = await import('@happier-dev/protocol/providers/errors');
+    const harness = createHarness();
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    const agentId = 'opencode';
+    const pluginId = 'happier.agent.opencode';
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    const working = '~fixture/working-latest:free';
+    const missing = 'fixture/missing:free';
+    const connectionId = 'pc_model_return';
+    let grant = 'launch';
+    const binding = (modelId: string) => {
+      const handoff = lateExternalProviderBindingHandoff({ connectionId, modelId, agentTargetKey });
+      const metadata = handoff.sessionBindingMetadata;
+      return { ...handoff, sessionBindingMetadata: {
+        ...metadata,
+        bindingSecurityFingerprint: `binding-security:v1:${modelId}:${grant}`,
+        runtimeBindingBasis: {
+          ...metadata.runtimeBindingBasis,
+          credentialAuthorization: {
+            ...metadata.runtimeBindingBasis.credentialAuthorization,
+            grantFingerprint: `grant:v1:${grant}`,
+          },
+        },
+      } };
+    };
+    const selection = (modelId: string) => ({
+      agentTargetKey, modelId, providerConnectionId: binding(modelId).sessionBindingMetadata.connectionId,
+    });
+    const contributions = createExternalContributionFixtures(agentId);
+    const bundled = { provenance: 'first_party', source: { kind: 'bundled' }, pluginId } as const;
+    const sessionCapabilities = { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false,
+      configuration: true } as const;
+    const conversation = 'model-return-conversation';
+    const opens: Array<{ modelId: string; conversation?: string }> = [];
+    const delivered: string[] = [];
+    let marker: string | undefined;
+    harness.config.policyAgentId = agentId;
+    harness.config.flavor = agentId;
+    harness.opts.backendTarget = { kind: 'backend', backendId: agentId, sourceKind: 'built_in' };
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: selection(working) };
+    harness.opts.environmentVariables = {
+      [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]: serializeProviderBindingLaunchHandoffForEnv(binding(working)),
+    };
+    harness.deps.daemonModelTransitionAuthorizer = async input => {
+      const metadata = binding(input.selection.modelId).sessionBindingMetadata;
+      return { selection: input.selection, policy: 'restart_session', model: metadata.model,
+        sessionBindingMetadata: metadata, runtimeBindingBasis: metadata.runtimeBindingBasis };
+    };
+    let committedSequence = 0;
+    harness.session.enqueueAgentMessageCommitted.mockImplementation(async () => ({
+      persisted: true, delivered: true, committedSequence: ++committedSequence,
+    }));
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+      backend: { ...contributions.backend, ...bundled },
+      agent: { ...contributions.agent, ...bundled, identity: { pluginId, localId: agentId }, richDefinition: {
+        ...contributions.agent.richDefinition, provenance: 'first_party', definition: {
+          ...contributions.agent.richDefinition.definition, capabilities: { sessions: sessionCapabilities },
+        },
+      } },
+      lease: { ...createReplacementLease(agentId), pluginId },
+      createSessionHostServiceOwners: createReplacementHostOwners,
+      sessionCapabilities,
+      sessionInput: buildPluginSessionBindingInput({
+        credentials: harness.opts.credentials, directory: harness.opts.directory,
+        backendTarget: harness.opts.backendTarget, modelSelection: harness.opts.modelSelection,
+      }),
+      prepareProviderBindingReplacement: async ({ selection: requested }) => {
+        if (!('modelId' in requested)) throw new Error('Expected a personal Provider selection');
+        if (grant === 'updated' && refusal) throw createProviderErrorV1(refusal);
+        return { handoff: binding(requested.modelId), environmentOverlay: [], additionalRedactionValues: [],
+          cleanup: async () => undefined };
+      },
+      runtime: { sessions: { async open(request, context) {
+        const modelId = request.providerBinding?.model.id;
+        if (!modelId) throw new Error('Expected a personal Provider binding');
+        opens.push({ modelId, ...(request.kind === 'resume' ? { conversation: request.providerSessionId } : {}) });
+        const models = context.session.services.models.bind({
+          read: () => ({ models: null, currentModelId: modelId }), subscribe: () => ({ dispose() {} }),
+        });
+        let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let sequence = 0;
+        const emit = (event: Record<string, unknown>) => listener?.({
+          sessionId: request.sessionId, emittedAtMs: ++sequence, sequence, ...event,
+        } as AgentSessionRuntimeEvent);
+        return {
+          async updateConfiguration(configuration) {
+            expect(configuration.model.value).toBe(modelId);
+            return { status: 'applied', changed: ['model'] };
+          },
+          async send(input) {
+            const id = input.inputIds[0]!;
+            const { turnId } = input.delivery;
+            delivered.push(id);
+            emit({ kind: 'provider-session-id', providerSessionId: conversation });
+            emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+            if (modelId === missing) {
+              emit({ kind: 'turn-failed', turnId, diagnostic: {
+                code: 'fixture_provider_model_unavailable', severity: 'error',
+                details: { v: 1, source: 'provider_error', agentId,
+                  failureCause: { phase: 'turn', failureReason: 'model_not_available', httpStatus: 400 } },
+              } });
+            } else {
+              if (id === 'initial') marker = 'blue alder';
+              else emit({ kind: 'transcript-message-committed', turnId, messageId: 'continued-answer',
+                role: 'assistant', text: request.kind === 'resume' && request.providerSessionId === conversation ? marker : undefined });
+              emit({ kind: 'turn-complete', turnId });
+            }
+            return { status: 'admitted' };
+          },
+          watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+          async dispose() { models.dispose(); },
+        };
+      } } },
+    });
+    setSessionRuntimeFactory(harness.config, plan.config.createSessionRuntime);
+    harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+    harness.deps.createProviderEnforcedPermissionHandlerFn = () => new ProviderEnforcedPermissionHandler(
+      harness.session, { logPrefix: '[ReturnToModel]' });
+    const inputs = [
+      { id: 'initial', modelId: working }, { id: 'missing', modelId: missing }, { id: 'return', modelId: working },
+    ];
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      let settled = 0;
+      let preparationFailure: unknown;
+      const enqueue = ({ id, modelId }: typeof inputs[number]) => params.messageQueue.push(
+        { text: id, localId: id }, { permissionMode: 'default', modelSelection: selection(modelId) });
+      enqueue(inputs[0]!);
+      await runPermissionModePromptLoop({ ...params,
+        shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
+        onPromptFailure: async (error, info) => {
+          await params.onPromptFailure?.(error, info);
+          if (info.startupPhase === 'turn_start') {
+            preparationFailure = error;
+            stop.abort();
+          }
+        },
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason !== 'turn_completed') return;
+          // The replacement admission sees the Account change after the failed turn.
+          if (settled === 1) grant = 'updated';
+          const next = inputs[++settled];
+          if (next) enqueue(next);
+          else stop.abort();
+        },
+      });
+      if (preparationFailure) throw preparationFailure;
+    };
+    const runtime = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    if (refusal) {
+      await expect(runtime).rejects.toMatchObject({ name: 'PreTurnPromptFailure', code: refusal });
+      expect(opens).toEqual([{ modelId: working }, { modelId: missing, conversation }]);
+      expect(delivered).toEqual(['initial', 'missing']);
+      return;
+    }
+    await runtime;
+    expect(opens).toEqual([{ modelId: working }, { modelId: missing, conversation }, { modelId: working, conversation }]);
+    expect(delivered).toEqual(inputs.map(input => input.id));
+    const mutations = harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly [unknown]) =>
+      SessionTurnMutationV1Schema.parse(mutation));
+    expect(mutations.filter(mutation => mutation.action === 'fail')).toHaveLength(1);
+    expect(mutations.filter(mutation => mutation.action === 'complete')).toHaveLength(2);
+    expect(harness.session.enqueueAgentMessageCommitted.mock.calls.map(([, body]: readonly [unknown, unknown]) => body))
+      .toContainEqual(expect.objectContaining({ message: 'blue alder' }));
+  });
+
   it('uses the corrected personal Provider key on the next input in the same native conversation', async () => {
     const harness = createHarness();
     const stop = new AbortController();

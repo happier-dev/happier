@@ -2322,8 +2322,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     (startProviderFilesRemoved && selectedProviderConnectionId !== null) ||
                     selectedProviderConnectionId !== launchConnectionId
                     || (launchHandoff?.sessionBindingMetadata !== undefined
-                        && launchHandoff.sessionBindingMetadata.runtimeBindingBasis?.deployment.kind !== 'managedLocal'
-                        && launchHandoff.sessionBindingMetadata.model?.id !== successorSelection.ref.modelId)
+                        && incumbentDeployment !== 'managedLocal'
+                        && (launchHandoff.sessionBindingMetadata.model?.id !== successorSelection.ref.modelId
+                            || (replacementSelection !== undefined && params.prepareProviderBindingReplacement !== undefined)))
                 );
                 // A foreground claim or daemon child can admit the managed
                 // deployment for the runner to open after startup ACK.
@@ -2477,7 +2478,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     resolvedLateProviderBindingHandoff = launchHandoff;
                     resolvedLateLaunchSecretValues = [...resolvedLateLaunchSecretValues, ...(successor?.additionalRedactionValues ?? [])];
                 } else if (replacementSelection && selectedProviderConnectionId !== null && !useRunnerManagedProviderBinding) {
-                    // Back on the Provider this Session was started with: its own binding is the admitted one.
+                    // A launch without runner custody retains its original Provider materialization.
                     resolvedLateProviderBindingHandoff ??= launchHandoff;
                 }
                 openInputs = buildNativeAgentSessionOpenInputs(
