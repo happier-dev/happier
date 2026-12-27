@@ -116,7 +116,7 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
-import { isDeploymentTelemetryCompareAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentTelemetryCompareAdmissionV1, isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -1856,8 +1856,38 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             },
         },
         async openReceipt(deployment, context) {
-            const receipt = await openReceipt(deployment, context);
-            return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+            const binding = context.externalActionExecutionAuthorization?.binding;
+            const scope = binding?.deploymentReadAdmission;
+            if (!isExactDeploymentBuildLogCarrierAdmissionV1(scope, host.machineId)) {
+                return narrowNativeReceipt(await openReceipt(deployment, context));
+            }
+            const { credentials } = custodian;
+            const accountId = readAccountIdFromToken(credentials.token);
+            const { encryption } = credentials;
+            const options = { signal: context.signal, prepareRecipients: false, includeSharedAudience: false };
+            // The Home already admitted this log. Use only its exact receipt and the builder's existing key custody.
+            const receipt = await openDeploymentReceiptForHost(deployment, context, {
+                assertCurrent: assertHttpAuthority,
+                async open(id) {
+                    const authorizationHeaders = artifactAuthorization(context);
+                    if (!binding || !accountId || accountId !== binding.custodianAccountId) {
+                        throw new ArtifactEncryptionMaterialUnavailableError();
+                    }
+                    const installed = binding.accountId === accountId ? artifacts
+                        : createCredentialedAccountArtifactStore(credentials, { serverIdentityId: host.serverId });
+                    try {
+                        return await atHome(() => installed.read(id, { ...options, authorizationHeaders }));
+                    } catch (error) {
+                        if (!(error instanceof ArtifactEncryptionMaterialUnavailableError)
+                            || !encryption || !hasResourceContentRoot(encryption)) throw error;
+                    }
+                    const receipts = createCredentialedAccountArtifactStore({ token: credentials.token, encryption: null }, {
+                        serverIdentityId: host.serverId, deploymentReceipts: { accountId, encryption, environmentId: deployment.environmentId },
+                    });
+                    return atHome(() => receipts.read(id, { ...options, authorizationHeaders }));
+                },
+            });
+            return narrowNativeReceipt(receipt);
         },
         assertCurrent: assertHttpAuthority,
         ensureServiceObservations: host.ensureServiceObservations });

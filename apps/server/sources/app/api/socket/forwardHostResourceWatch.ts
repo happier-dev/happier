@@ -2,7 +2,7 @@ import type { Socket } from 'socket.io';
 
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { DATABASE_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isExactDeploymentBuildLogCarrierAdmissionV1, isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -61,12 +61,13 @@ export async function forwardHostResourceWatch(input: Readonly<{
     const admittedMachine = await inReadSnapshot(async tx => {
         if (!await auth.isSignedCredentialCurrent(tx, { accountId: root.accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.signIn?.id, legacySignIn: credential.legacySignIn })) return null;
         const deploymentRead = root.deploymentReadAdmission;
-        if (!isSelectedDeploymentDatabaseReadV1(deploymentRead)
-            || formatQualifiedPluginActionId(deploymentRead.action) !== DATABASE_DESCRIBE_ACTION_ID_V1) {
+        const isEnvironmentResource = isExactDeploymentBuildLogCarrierAdmissionV1(deploymentRead, machineId)
+            || (isSelectedDeploymentDatabaseReadV1(deploymentRead)
+                && formatQualifiedPluginActionId(deploymentRead.action) === DATABASE_DESCRIBE_ACTION_ID_V1);
+        if (!isEnvironmentResource) {
             return readActiveMachineAdmissionInTx(tx, { actorAccountId: root.accountId, machineId });
         }
-        // A Link-only Guest can borrow precisely the signed Environment describe, with the
-        // same current Link and installation checks as the Home Action relay.
+        // These Resources borrow the same current Environment and installation admission as their finite Actions.
         const machine = await resolveExternalActionExecutionMachineAdmissionInTx(tx, {
             actorAccountId: root.accountId, machineId, actionId: root.actionId, executionBinding: root, envelope,
             authentication: { authenticationAuthority: authority, authenticationEvidence: credential.authenticationEvidence },

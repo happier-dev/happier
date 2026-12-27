@@ -8,7 +8,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { ACCOUNT_UPGRADE_REQUIRED_REASON, PRESET_NEEDS_MANAGING_COMPUTER_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
-import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
+import { readArtifactForCallerInTx, type ArtifactContentReadAdmission, type ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
 import { findActionSpec, isWorkflowStepActionSpecV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { requestsNotificationChannelOptionsV1 } from '@happier-dev/protocol/actions/notificationChannelOptions';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
@@ -313,7 +313,7 @@ import { isUsageSessionFactRecordAddress } from '@happier-dev/protocol/usage/usa
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { isExternalActionHomeRelayAccountEligible, projectExternalActionSessionPluginChildV1, projectExternalActionPendingResetStartAdmissionV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, projectExternalActionDeploymentReadEnvelopeAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isDeploymentReadCarrierAdmissionV1, isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentReadCarrierAdmissionV1, isEnvironmentDatabaseAdmissionV1, isExactDeploymentBuildLogCarrierAdmissionV1, isSelectedDeploymentDatabaseReadV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
@@ -4745,6 +4745,28 @@ async function readFiniteDeploymentArtifactInTx(
     return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
 }
 
+/** Only the signed builder receives the exact receipt selected by the Home's log admission. */
+async function readBuildLogReceiptForCarrier(
+    content: ArtifactContentReadAdmission['content'], custodianAccountId: string,
+): Promise<Extract<ArtifactFullReadResult, { ok: true }> | null> {
+    const artifactId = content.contentArtifactId;
+    const read = (accountId: string) => readArtifactForCallerInTx(db, {
+        actorAccountId: accountId, artifactId, admittedContent: { content, requesterAccountId: accountId },
+    });
+    let receipt = await read(custodianAccountId);
+    if (!receipt.ok) {
+        const source = await db.artifact.findFirst({ where: {
+            id: artifactId, kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, deletedAt: null,
+        }, select: { accountId: true } });
+        if (!source?.accountId || source.accountId === custodianAccountId) return null;
+        // A chosen deployer may have sealed the receipt to their own Account with the builder's existing receipt key.
+        receipt = await read(source.accountId);
+        if (!receipt.ok || receipt.artifact.encryptionMode !== 'e2ee') return null;
+    }
+    return { ok: true, artifact: { ...receipt.artifact, access: 'view', canManageGrants: false, canDelete: false,
+        provenance: null, provenanceDataEncryptionKey: null } };
+}
+
 /** Finite reads consume their signed scope; open logs retain current access admission. */
 async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, exactTransportPurpose: boolean): Promise<Pick<VerifiedExternalActionExecutionRequest,
@@ -4753,6 +4775,7 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
     if (!admission || admission.actionId === PROJECT_READINESS_ACTION_IDS_V1[0]
         || admission.actionId === ACTION_INVOKE_ACTION_ID_V1 || !isDeploymentReadActionIdV1(verified.binding.actionId)) return false;
     const openLogs = admission.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1;
+    const buildLogCarrier = verified.boundMachineSigned && isExactDeploymentBuildLogCarrierAdmissionV1(admission, verified.binding.machineId);
     const current = openLogs ? await readDeploymentReadAuthorizationInTx(db, verified.binding, admission, {
         authenticationAuthority: verified.effectiveAuthority, authenticationEvidence: verified.principal.authenticationEvidence,
     }) : null;
@@ -4764,7 +4787,8 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
     const declaredRead = readDeclaredDeploymentReadActionId(verified, proof);
     if (declaredRead) {
         if (!await isAdmittedDeclaredDeploymentReadInScope(verified.binding, declaredRead, proof)) return false;
-        return openLogs ? {} : { acceptedDeploymentReceipt: { read: { environmentId: admission.environmentId,
+        if (openLogs && !(buildLogCarrier && declaredRead === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1)) return {};
+        return { acceptedDeploymentReceipt: { read: { environmentId: admission.environmentId,
             ...('deploymentId' in admission && declaredRead === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1
                 ? { deploymentId: admission.deploymentId } : {}), contentCustody: true } } };
     }
@@ -4772,7 +4796,14 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return {};
     const artifactId = readArtifactGetHttpPurpose(proof);
     if (!artifactId) return false;
-    if (current) return current.artifactIds.includes(artifactId) ? {} : false;
+    if (current) {
+        if (!current.artifactIds.includes(artifactId)) return false;
+        if (buildLogCarrier && current.receiptContent?.contentArtifactId === artifactId) {
+            const receipt = await readBuildLogReceiptForCarrier(current.receiptContent, verified.binding.custodianAccountId);
+            if (receipt) return { deploymentChildArtifactRead: receipt };
+        }
+        return {};
+    }
     if (!('deploymentId' in admission)) return false;
     return readFiniteDeploymentArtifactInTx(verified, admission, artifactId);
 }

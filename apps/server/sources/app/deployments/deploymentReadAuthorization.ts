@@ -41,6 +41,7 @@ import { hasReceiptLinkGrantInTx } from '@/app/artifacts/artifactSourceReaders';
 import { deploymentTelemetryCapabilitiesSelect, projectDeploymentTelemetryCapabilities } from './deploymentPublication';
 
 type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly string[]; receiptTargetLinkId?: string;
+    receiptContent?: DeploymentContentReference;
     deploymentDatabaseAccess?: ExternalActionExecutionAuthorizationBindingV1['deploymentDatabaseAccess'];
     deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'] }>
     | Readonly<{ ok: false; code: 'source_changed' | 'source_access_denied' }>
@@ -613,7 +614,10 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     // today's builder or active head. Their native owner proves that private fact.
     if (scope.target !== 'historical_receipt' && 'expectedRevision' in admission && scope.requireEnvironmentRevision
         && admission.expectedRevision !== environment.revision) return { ok: false, code: 'source_changed' };
-    return { ok: true, artifactIds, ...(!copy ? { receiptTargetLinkId: receipt.targetLinkId } : {}) };
+    return { ok: true, artifactIds, ...(!copy ? { receiptTargetLinkId: receipt.targetLinkId } : {}),
+        ...(scope.target === 'historical_receipt' && hasDeploymentReceiptContentV1(receipt)
+            ? { receiptContent: { contentArtifactId: receipt.contentArtifactId,
+                contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion } } : {}) };
 }
 
 /** An admitted Project read selects current content membership without repeating Source authority. */

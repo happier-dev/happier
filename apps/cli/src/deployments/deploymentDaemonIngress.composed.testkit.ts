@@ -25,6 +25,7 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/ext
 import { registerExternalActionRpcHandler, type ExternalActionRpcRegistrationOptions, type ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
 import type { DaemonExternalActionExecutorFactory } from '@/daemon/externalActions/execution';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import { APPROVAL_RPC_SCOPES, collectActionSpecRpcMethodsForScopes } from '@/rpc/handlers/actionSpecRpcRegistration';
 import { prepareInstalledRequesterAccountActionContext, resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -136,6 +137,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     }>): readonly string[] | Promise<readonly string[]>;
     /** Whether this Machine keeps people apart, as its daemon reads it for each request. */
     readAgentIsolation?: () => ReturnType<typeof readAgentIsolationSnapshot>;
+    hostResourceFollow?: boolean;
     /** Observe the actual socket frame without replacing admission or dispatch. */
     observeReceivedRequest?(request: SocketRpcRequestPayload): Promise<void>;
     /** Exercise the installed daemon's owner-scoped Activity publisher. */
@@ -290,7 +292,15 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             }),
         }, source),
     });
+    if (input.hostResourceFollow) {
+        registerDaemonContributionRegistryProjectionHandler(rpc, {
+            resolveHostActionExecutor: () => executor,
+            readHostResourceAccountId: () => home.accountId,
+        });
+    }
     registerExternalActionRpcHandler(rpc, {
+        ...(input.hostResourceFollow ? { invokeResource: (method, request, context) =>
+            rpc.invokeLocal(method, request, { signal: context.signal, localActionContext: context.localActionContext, rpcContext: context }) } : {}),
         machineId: home.machineId, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
         resolveAccountId: async () => home.accountId,
         resolveInstallationId: () => home.installationId,
@@ -326,6 +336,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         accountId: home.accountId, projectManagedServices: input.projectManagedServices,
         resolveLauncherActionExecutor: () => executor });
     const methods: string[] = [EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
+        ...(input.hostResourceFollow ? [RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW] : []),
         ...(input.resolveDeploymentRequesterIdentity ? [RPC_METHODS.DAEMON_DEPLOYMENT_CHILD] : []),
         ...collectActionSpecRpcMethodsForScopes(ACTION_SPECS, APPROVAL_RPC_SCOPES),
         RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE,
