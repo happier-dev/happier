@@ -406,7 +406,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const resolveRequiredPromptModel = async (modelId: string): Promise<OpenCodePromptModel> => {
     const resolvedModel = await resolvePromptModel(modelId);
     if (!resolvedModel) {
-      throw new Error(`OpenCode model "${normalizeString(modelId)}" is not selectable`);
+      throw new PluginError({
+        code: 'provider_model_not_found',
+        message: 'The selected model is not selectable.',
+        retryable: false,
+        effectAttempted: false,
+        failureCause: {
+          code: 'provider_model_not_found',
+          phase: 'turn_start',
+          failureReason: 'model_selection_invalid',
+          retryable: false,
+        },
+      });
     }
     return resolvedModel;
   };

@@ -500,6 +500,23 @@ describe('OpenCode catalog observation', () => {
     } finally { await operations.resetOrDisposeRuntime(); }
   });
 
+  it('reports an unavailable model before changing the current selection', async () => {
+    const client = createClientFixture();
+    client.providersList = async () => [{ id: 'example', models: { text: { id: 'text', capabilities: { input: ['text'] } } } }];
+    const operations = await createStartedRuntime({ client });
+    try {
+      await expect(operations.updateSessionRuntimeConfig({ modelId: 'example/missing' })).rejects.toMatchObject({
+        code: 'provider_model_not_found',
+        data: {
+          retryable: false,
+          effectAttempted: false,
+          failureCause: { code: 'provider_model_not_found', phase: 'turn_start', failureReason: 'model_selection_invalid' },
+        },
+      });
+      await operations.updateSessionRuntimeConfig({ modelId: 'example/text' });
+    } finally { await operations.resetOrDisposeRuntime(); }
+  });
+
   it('publishes observed inventory separately from native assistant model readback', async () => {
     const client = createClientFixture();
     client.providersList = async () => [{ id: 'example', models: { text: { id: 'text', name: 'Text', capabilities: { input: ['text'], tools: false } } } }];
