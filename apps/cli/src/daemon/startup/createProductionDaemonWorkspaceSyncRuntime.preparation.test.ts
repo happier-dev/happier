@@ -779,8 +779,8 @@ describe('signed Project clean preparation', () => {
           'shared TARGET, access ended'].includes(scenario);
         expect(refusal, evidence).toMatchObject({ code: homeRefuses ? RPC_ERROR_CODES.FORBIDDEN
           : scenario.includes('without the original request') ? 'workspace_sync_update_required'
-            // The person's own confirmation is taken; the next step fetches the files, which this fixture does not serve.
-            : scenario.endsWith('confirmed') ? 'target_bootstrap_offline'
+            // The person's own confirmation is taken; the next step fetches the files over a direct connection, which this fixture does not have.
+            : scenario.endsWith('confirmed') ? 'machine_carrier_unavailable'
               : scenario.includes('folder with files') ? 'approval_stale' : 'workspace_sync_child_unavailable' });
         // Nothing of a refused handoff stays, not even the folder in the person's own list.
         expect(target.readRequesterAccountIds(), evidence).toEqual([]);
