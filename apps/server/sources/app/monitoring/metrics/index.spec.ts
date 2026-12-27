@@ -43,11 +43,6 @@ describe("monitoring/metrics/index", () => {
         expect(register.getSingleMetric("runtime_event_loop_lag_seconds")).toBeTruthy();
         expect(register.getSingleMetric("runtime_heap_used_bytes")).toBeTruthy();
         expect(register.getSingleMetric("database_records_total")).toBeTruthy();
-        expect(register.getSingleMetric("voice_provider_identity_backfill_remaining")).toBeTruthy();
-        expect(register.getSingleMetric("voice_provider_identity_backfill_processed_total")).toBeTruthy();
-        expect(register.getSingleMetric("voice_provider_identity_backfill_collisions_total")).toBeTruthy();
-        expect(register.getSingleMetric("voice_provider_identity_backfill_failures_total")).toBeTruthy();
-        expect(register.getSingleMetric("voice_provider_identity_backfill_last_success_unixtime_seconds")).toBeTruthy();
     });
 
     it("reuses already registered metrics when metric modules are evaluated again", async () => {
@@ -63,7 +58,6 @@ describe("monitoring/metrics/index", () => {
         await expect(importDuplicateMetricModule("./sessionWriteMetrics?duplicate-registration")).resolves.toBeTruthy();
         await expect(importDuplicateMetricModule("./sessionBindingMetrics?duplicate-registration")).resolves.toBeTruthy();
         await expect(importDuplicateMetricModule("./usageMetrics?duplicate-registration")).resolves.toBeTruthy();
-        await expect(importDuplicateMetricModule("./voiceProviderIdentityBackfillMetrics?duplicate-registration")).resolves.toBeTruthy();
 
         expect(register.getSingleMetric("websocket_connections_total")).toBeTruthy();
         expect(register.getSingleMetric("runtime_gc_events_total")).toBeTruthy();

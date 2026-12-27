@@ -700,7 +700,7 @@
     "no-prisma-await-in-loop": 1
   },
   "apps/server/sources/app/api/routes/voice/voiceProviderConversationIdentityBackfill.ts": {
-    "no-prisma-await-in-loop": 4
+    "no-prisma-await-in-loop": 2
   },
   "apps/server/sources/app/api/socket/machineSocketOwnershipRegistry.ts": {
     "require-setinterval-owner-comment": 1

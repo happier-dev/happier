@@ -65,17 +65,17 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
             },
             select: { id: true },
         });
-        return { account, lease, conversation };
+        return { account, conversation };
     }
 
-    it("backfills legacy conversation and lease rows in bounded idempotent batches", async () => {
+    it("backfills legacy conversations in bounded idempotent batches", async () => {
         const legacy = await createLegacyIdentity({
             publicKey: "pk-voice-backfill",
             providerConversationId: "conv_backfill",
         });
 
         const first = await backfillVoiceProviderConversationIdentityBatch({ batchSize: 1 });
-        expect(first).toEqual({ conversationsUpdated: 1, leasesUpdated: 1, hasMore: true });
+        expect(first).toEqual({ conversationsUpdated: 1, hasMore: true });
         const expectedKey = deriveVoiceProviderConversationKey({
             providerId: "elevenlabs_agents",
             providerConversationId: "conv_backfill",
@@ -84,36 +84,30 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
             where: { id: legacy.conversation.id },
             select: { providerConversationKey: true },
         })).toEqual({ providerConversationKey: expectedKey });
-        expect(await db.voiceSessionLease.findUnique({
-            where: { id: legacy.lease.id },
-            select: { providerConversationKey: true },
-        })).toEqual({ providerConversationKey: expectedKey });
 
         expect(await backfillVoiceProviderConversationIdentityBatch({ batchSize: 1 }))
-            .toEqual({ conversationsUpdated: 0, leasesUpdated: 0, hasMore: false });
+            .toEqual({ conversationsUpdated: 0, hasMore: false });
     });
 
-    it("drains both legacy tables without counting them again after the terminal batch", async () => {
-        const { conversation, lease } = await createLegacyIdentity({
+    it("settles a retained conversation at startup without reading any lease or counting again", async () => {
+        const { conversation } = await createLegacyIdentity({
             publicKey: "pk-voice-backfill-terminal",
             providerConversationId: "conv_backfill_terminal",
         });
-        const counts: string[] = [];
+        const requests: string[] = [];
         const stop = observeSqliteRequests({ before: request => {
-            if ((request.model === "VoiceConversation" || request.model === "VoiceSessionLease")
-                && request.action === "aggregate") counts.push(request.model);
+            if (request.model?.startsWith("Voice")) requests.push(`${request.model}.${request.action}`);
         } });
         try {
-            expect(await runVoiceProviderIdentityBackfill({ batchSize: 10 }))
-                .toMatchObject({ stopReason: "zero", conversationsProcessed: 1, leasesProcessed: 1 });
+            await startVoiceProviderIdentityBackfillWorker().done;
         } finally { stop(); }
         const expected = deriveVoiceProviderConversationKey({
             providerId: "elevenlabs_agents",
             providerConversationId: "conv_backfill_terminal",
         });
         expect((await db.voiceConversation.findUniqueOrThrow({ where: { id: conversation.id } })).providerConversationKey).toBe(expected);
-        expect((await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.id } })).providerConversationKey).toBe(expected);
-        expect(counts).toEqual([]);
+        expect(requests).toContain("VoiceConversation.updateMany");
+        expect(requests.filter(request => request.startsWith("VoiceSessionLease") || request.endsWith("aggregate"))).toEqual([]);
     });
 
     it("fails closed without mutating a legacy row on an exact-identity collision", async () => {
@@ -136,51 +130,6 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
             .rejects.toBeInstanceOf(VoiceProviderConversationIdentityCollisionError);
         expect(await db.voiceConversation.findUnique({
             where: { id: target.conversation.id },
-            select: { providerConversationKey: true },
-        })).toEqual({ providerConversationKey: null });
-    });
-
-    it("fails closed without mutating a legacy lease when its digest collides in the same account", async () => {
-        const account = await db.account.create({
-            data: { publicKey: "pk-voice-backfill-lease-collision" },
-            select: { id: true },
-        });
-        const targetId = "conv_backfill_lease_target";
-        const collisionKey = deriveVoiceProviderConversationKey({
-            providerId: "elevenlabs_agents",
-            providerConversationId: targetId,
-        });
-        const commonLeaseData = {
-            accountId: account.id,
-            sessionId: null,
-            periodKey: "2026-07",
-            grantedBy: "subscription",
-            reservedSeconds: 60,
-            providerId: "elevenlabs_agents",
-            expiresAt: new Date(Date.now() + 60_000),
-        } as const;
-        await db.voiceSessionLease.create({
-            data: {
-                ...commonLeaseData,
-                providerConversationId: "conv_backfill_lease_other_raw",
-                providerConversationKey: collisionKey,
-                providerBindingNonce: "nonce_lease_collision_owner",
-            },
-        });
-        const target = await db.voiceSessionLease.create({
-            data: {
-                ...commonLeaseData,
-                providerConversationId: targetId,
-                providerConversationKey: null,
-                providerBindingNonce: "nonce_lease_collision_target",
-            },
-            select: { id: true },
-        });
-
-        await expect(backfillVoiceProviderConversationIdentityBatch({ batchSize: 10 }))
-            .rejects.toBeInstanceOf(VoiceProviderConversationIdentityCollisionError);
-        expect(await db.voiceSessionLease.findUnique({
-            where: { id: target.id },
             select: { providerConversationKey: true },
         })).toEqual({ providerConversationKey: null });
     });
@@ -223,9 +172,7 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
             stopReason: "time_budget",
             batches: 1,
             conversationsProcessed: 1,
-            leasesProcessed: 1,
             remainingConversations: 1,
-            remainingLeases: 1,
         });
 
         const resumed = await runVoiceProviderIdentityBackfill({
@@ -236,7 +183,6 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
         expect(resumed).toMatchObject({
             stopReason: "zero",
             remainingConversations: 0,
-            remainingLeases: 0,
         });
     });
 
@@ -257,12 +203,9 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
             stopReason: "time_budget",
             batches: 1,
             conversationsProcessed: 1,
-            leasesProcessed: 1,
             remainingConversations: 1,
-            remainingLeases: 1,
         });
         expect(await db.voiceConversation.count({ where: { providerConversationKey: null } })).toBe(1);
-        expect(await db.voiceSessionLease.count({ where: { providerConversationKey: null } })).toBe(1);
     });
 
     it("verifies zero twice and fails when a legacy row appears during the stability window", async () => {
@@ -282,8 +225,8 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
         });
         expect(becameNonZero).toEqual({
             stableZero: false,
-            first: { conversations: 0, leases: 0 },
-            second: { conversations: 1, leases: 1 },
+            first: { conversations: 0 },
+            second: { conversations: 1 },
         });
     });
 
@@ -396,12 +339,12 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
         const second = await createLegacyIdentity({ publicKey: "pk-voice-resume-b", providerConversationId: "conv-resume-b" });
         const controller = new AbortController();
         const stopObserving = observeSqliteRequests({ after: request => {
-            if (request.rawSql?.includes('UPDATE "VoiceSessionLease"')
-                || (request.model === "VoiceSessionLease" && request.action === "updateMany")) controller.abort();
+            if (request.rawSql?.includes('UPDATE "VoiceConversation"')
+                || (request.model === "VoiceConversation" && request.action === "updateMany")) controller.abort();
         } });
         try {
             await expect(runVoiceProviderIdentityBackfill({ batchSize: 1, signal: controller.signal }))
-                .resolves.toMatchObject({ stopReason: "aborted", conversationsProcessed: 1, leasesProcessed: 1 });
+                .resolves.toMatchObject({ stopReason: "aborted", conversationsProcessed: 1 });
         } finally {
             stopObserving();
         }
@@ -411,8 +354,7 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
         for (const [fixture, providerConversationId] of [[first, "conv-resume-a"], [second, "conv-resume-b"]] as const) {
             const expected = deriveVoiceProviderConversationKey({ providerId: "elevenlabs_agents", providerConversationId });
             const conversation = await db.voiceConversation.findUniqueOrThrow({ where: { id: fixture.conversation.id } });
-            const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: fixture.lease.id } });
-            expect([conversation.providerConversationKey, lease.providerConversationKey]).toEqual([expected, expected]);
+            expect(conversation.providerConversationKey).toBe(expected);
         }
     });
 });

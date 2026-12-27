@@ -18,16 +18,14 @@ describe("runVoiceProviderIdentityBackfill cost contract (W29-D)", () => {
 
     it("skips full-table remaining counts through the terminal batch", async () => {
         let remainingConversations = 475;
-        let remainingLeases = 0;
 
         backfillBatchMock.mockImplementation(async ({ batchSize }: { batchSize: number }) => {
             const updated = Math.min(batchSize, remainingConversations);
             remainingConversations -= updated;
-            return { conversationsUpdated: updated, leasesUpdated: 0, hasMore: updated === batchSize };
+            return { conversationsUpdated: updated, hasMore: updated === batchSize };
         });
         countRemainingMock.mockImplementation(async () => ({
             conversations: remainingConversations,
-            leases: remainingLeases,
         }));
 
         const result = await runVoiceProviderIdentityBackfill({
@@ -40,11 +38,9 @@ describe("runVoiceProviderIdentityBackfill cost contract (W29-D)", () => {
             stopReason: "zero",
             batches: 10,
             conversationsProcessed: 475,
-            leasesProcessed: 0,
             remainingConversations: 0,
-            remainingLeases: 0,
         });
-        // A partial terminal selection exhausts both tables.
+        // A partial terminal selection exhausts the table.
         expect(countRemainingMock).not.toHaveBeenCalled();
     });
 
@@ -56,11 +52,10 @@ describe("runVoiceProviderIdentityBackfill cost contract (W29-D)", () => {
             const updated = Math.min(batchSize, remainingConversations);
             remainingConversations -= updated;
             now += 40;
-            return { conversationsUpdated: updated, leasesUpdated: 0, hasMore: updated === batchSize };
+            return { conversationsUpdated: updated, hasMore: updated === batchSize };
         });
         countRemainingMock.mockImplementation(async () => ({
             conversations: remainingConversations,
-            leases: 0,
         }));
 
         const result = await runVoiceProviderIdentityBackfill({
@@ -74,9 +69,7 @@ describe("runVoiceProviderIdentityBackfill cost contract (W29-D)", () => {
             stopReason: "time_budget",
             batches: 3,
             conversationsProcessed: 150,
-            leasesProcessed: 0,
             remainingConversations: 50,
-            remainingLeases: 0,
         });
         // 3 full batches before time_budget -> 1 remaining count at budget stop (not 3).
         expect(countRemainingMock).toHaveBeenCalledTimes(1);
