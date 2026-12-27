@@ -412,7 +412,11 @@ it('marks pre-effect action_operations failures as noRunsLaunched while failing 
     noRunsLaunched: true,
   });
 
-  for (const completion of [deployCompletion, projectScriptCompletion, reviewCompletion]) {
+  const walkthroughCompletion = getActionSpec('review.walkthrough').completion;
+  expect(prepareActionCompletionV1(walkthroughCompletion, { ok: false, errorCode: 'review_narrator_required',
+    error: 'review_narrator_required', effectAttempted: false })).toMatchObject({ kind: 'failed', noRunsLaunched: true });
+
+  for (const completion of [deployCompletion, projectScriptCompletion, reviewCompletion, walkthroughCompletion]) {
     for (const ambiguous of [
       { ok: false as const, errorCode: 'native_failed', error: 'missing effect proof' },
       { ok: false as const, errorCode: 'native_failed', error: 'effect started', effectAttempted: true },

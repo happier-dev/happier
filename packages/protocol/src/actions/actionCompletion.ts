@@ -244,7 +244,7 @@ export function prepareActionCompletionV1(
   | Readonly<{ kind: 'awaiting'; state: ActionCompletionStateV1 }> {
   if (!executed.ok) {
     const details = StrictJsonValueSchema.safeParse(executed.details);
-    const noEffectAttempted = (declaration?.awaits === 'workflow_runs' || declaration?.awaits === 'action_operations')
+    const noEffectAttempted = declaration !== undefined
       && executed.effectAttempted === false
       && executed.errorCode !== 'action_failed'
       && !isActionOutcomeUnknownErrorCodeV1(executed.errorCode);

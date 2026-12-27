@@ -132,7 +132,7 @@ it('never answers with a later round or another Review', async () => {
   await run.finish();
   const later = await run.start('review', true);
   await run.claimAgain();
-  expect((await run.step()).progress.result).toEqual(run.reviewRound);
+  expect((await run.step()).progress.result).toEqual({ ...run.reviewRound, reviewRunIds: reviewers.map(key => `run-${key}`) });
   expect((await run.records.read('review'))?.rounds.find(round => round.ordinal === later.reviewRound.roundOrdinal)?.state).toBe('running');
   expect((await run.records.read(other.reviewRound.reviewId))?.rounds.at(-1)?.state).toBe('running');
 });

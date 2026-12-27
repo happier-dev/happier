@@ -87,7 +87,11 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
   const stageIds: string[] = [];
   const { reviewers: _reviewers, steps: _steps, then: _then, reviewRound: _round,
     reviewReviewerId: _reviewerId, reviewRetryFromRunId: _retryRunId,
-    reviewRoundSettlement: _settlement, sessionId: _sessionId, ...leafInput } = reviewInput;
+    reviewRoundSettlement: _settlement, sessionId: _sessionId, outputs, narrator, ...sharedInput } = reviewInput;
+  // A single Agent walks through its own findings. Several share one walkthrough after the last of them has finished.
+  const sharesWalkthrough = outputs?.includes('walkthrough') === true && Boolean(comparison || reviewInput.comparisonId)
+    && stages.flatMap(stage => stage.reviewers).filter(reviewer => reviewer.kind === 'engine').length > 1;
+  const leafInput = { ...sharedInput, ...(sharesWalkthrough ? {} : { outputs, narrator }) };
   stages.forEach((stage, stepIndex) => {
     const stageId = `step-${stepIndex + 1}`;
     const prepared = result('prepare', [], { kind: 'outer', levels: 1 });
@@ -149,6 +153,12 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
   blocks.push({ kind: 'action', id: 'settle', name: 'Settle the Review coverage', actionId: 'review.settle_round', input: {
     reviewRound: result('prepare', ['reviewRound']), reviewerResults: { kind: 'list', items: stageIds.map(id => result(id)) },
   } });
+  if (sharesWalkthrough) blocks.push({ kind: 'action', id: 'walkthrough', name: 'Walk through the review', actionId: 'review.walkthrough',
+    onlyWhen: { kind: 'exists', value: result('settle', ['reviewRunIds']) },
+    // The findings are saved already; a missing walkthrough takes nothing from them.
+    onFailure: { then: 'continue' },
+    input: { target: literal({ kind: 'detached' }), runId: result('settle', ['reviewRunIds', 0]), reviewRunIds: result('settle', ['reviewRunIds']),
+      comparisonId: result('prepare', ['comparisonId']), ...(narrator ? { narrator: literal(narrator) } : {}) } });
   if (reviewInput.then === 'fix') blocks.push({ kind: 'action', id: 'review-result', name: 'Read the persisted Review result', actionId: 'review.get',
     input: { reviewId: result('prepare', ['reviewRound', 'reviewId']) } });
   if (reviewInput.then === 'fix') blocks.push({ kind: 'action', id: 'fix', name: 'Fix accepted findings once', actionId: 'review.apply',

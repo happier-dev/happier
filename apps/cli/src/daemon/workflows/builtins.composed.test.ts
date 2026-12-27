@@ -101,6 +101,7 @@ import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protoc
 import { projectReviewNeedsYouV1, type ReviewRequestedReviewerV1, type ReviewVerdictV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { reviewReviewerIdsForStartV1, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewWalkthroughRequestSchema, type ReviewWalkthroughRequest } from '@happier-dev/protocol/reviews/reviewNarration';
 import * as reviewComposition from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -209,6 +210,8 @@ type Fixtures = {
   reviewCatalogRefusal?: boolean;
   reviewPartial?: boolean;
   reviewLaunchFailureAgentId?: string;
+  /** The narrating Run is a native boundary; its request and place in the Workflow are real. */
+  startWalkthrough?: (request: ReviewWalkthroughRequest) => unknown;
   requireReviewWorkflowReadProof?: boolean;
   comments?: () => readonly ReviewCommentV1[];
   panelCommentIds?: readonly string[];
@@ -494,6 +497,10 @@ function harness(fixtures: Fixtures = {}) {
           ...(!run.failed ? { result: { kind: typeof run.value === 'string' ? 'text' : 'json', value: run.value } } : {}),
         } } } };
     },
+    ...(fixtures.startWalkthrough ? { executionRunAction: async (_sessionId, { actionId, input }) => {
+      if (actionId !== 'review.walkthrough') throw new Error(`Unexpected Run Action: ${actionId}`);
+      return fixtures.startWalkthrough!(ReviewWalkthroughRequestSchema.parse(input));
+    } } satisfies Pick<ActionExecutorDeps, 'executionRunAction'> : {}),
     reviewEnginesList: async request => {
       reviewInventoryReads.push(request);
       if (fixtures.reviewCatalogRefusal) throw createActionExecuteFailureError({ ok: false,
@@ -501,8 +508,10 @@ function harness(fixtures: Fixtures = {}) {
         failureCause: { phase: 'acp_catalog.snapshot.source_stale', errorClass: 'Error', errorCode: 'ACP_CATALOG_UNAVAILABLE',
           nativeErrorReason: 'source-stale', httpStatus: null } });
       return { items: [engine, otherEngine].map((value) => ({ value, label: value,
-        ...(fixtures.sessionTranscriptGet ? { capabilities: { structuredNarration: false, sessionTranscript: true } } : {}),
-      })) };
+        ...(fixtures.startWalkthrough || fixtures.sessionTranscriptGet ? { capabilities: {
+          structuredNarration: fixtures.startWalkthrough !== undefined,
+          ...(fixtures.sessionTranscriptGet ? { sessionTranscript: true } : {}),
+        } } : {}) })) };
     },
     agentsBackendsList: async () => ({ items: [engine, otherEngine].map((targetKey) => ({ targetKey, label: targetKey, enabled: true })) }),
     sessionUserActionAnswer: fixtures.sessionUserActionAnswer,
@@ -2008,6 +2017,29 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         ? { reason: { run: 'launch_failed', errorCode: 'execution_run_target_unavailable' } }
         : { outcome: 'completed' });
     }
+  });
+  it.each(['both reviewers', 'one reviewer', 'a failed walkthrough'] as const)('walks once through the findings of %s', async mode => {
+    const requests: ReviewWalkthroughRequest[] = [];
+    const h = harness({ reviewCounts: { total: 2, needsDecision: 2 },
+      ...(mode === 'one reviewer' ? { reviewLaunchFailureAgentId: agentTarget.identity.localId } : {}),
+      startWalkthrough: request => {
+        requests.push(request);
+        // Nobody walks through a Review whose reviewers haven't all finished.
+        expect(h.launches.filter(launch => launch.request.intent === 'review')).toHaveLength(mode === 'one reviewer' ? 1 : 2);
+        if (mode === 'a failed walkthrough') return { ok: false, errorCode: 'review_narrator_required', error: 'review_narrator_required', effectAttempted: false };
+        return { ok: true, result: { runId: 'narrator', mode: 'seeded_narrator', state: 'collecting', comparisonId: request.comparisonId } };
+      } });
+    const reviewInput = ReviewStartInputSchema.parse({ reviewers: [otherEngine, engine].map(engineId => ({ kind: 'engine', engineId })),
+      instructions: 'Review once', source: { kind: 'workingTree' }, comparisonId: 'c'.repeat(64), outputs: ['walkthrough'],
+      narrator: { engineId: engine } });
+    const binding = await h.admitReview(reviewInput);
+    const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
+    const run = await h.runAccepted(await accepted(composed.definition, composed.inputs));
+    expect(run).toMatchObject({ state: 'succeeded', finalOutput: binding });
+    expect(requests).toEqual([{ comparisonId: 'c'.repeat(64), narrator: { engineId: engine },
+      reviewRunIds: mode === 'one reviewer' ? ['native-0'] : ['native-0', 'native-1'] }]);
+    expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes?.map(outcome => outcome.outcome))
+      .toEqual(mode === 'one reviewer' ? expect.arrayContaining(['completed', 'failed']) : ['completed', 'completed']);
   });
   it('keeps authored Review and verification engines read-only despite a broader launch preference', async () => {
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });

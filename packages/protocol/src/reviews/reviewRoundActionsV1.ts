@@ -75,6 +75,12 @@ export const ReviewSettleRoundInputV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type ReviewSettleRoundInputV1 = z.infer<typeof ReviewSettleRoundInputV1Schema>;
 
+/** The settled round, with the reviewer Runs a walkthrough of it reads. */
+export const ReviewSettledRoundV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ReviewRoundBindingV1Schema.shape,
+  reviewRunIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+}));
+
 export type ReviewRunContinuityV1 =
   | Readonly<{ ok: true; continuity: 'continues'; savedWork?: true }>
   | Readonly<{ ok: true; continuity: 'fresh'; savedWork?: never }>

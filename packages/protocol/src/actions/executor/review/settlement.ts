@@ -42,8 +42,9 @@ export async function dispatchReviewSettlementAction(input: Readonly<{
   if (caller?.kind !== 'workflowRun') {
     return { ok: false, errorCode: 'invalid_parameters', error: 'workflow_run_required' };
   }
+  const reviewerOutcomes = collectReviewRoundOutcomes(parsed);
   const round = await records.settle({ ...parsed.reviewRound, outcome: 'completed',
-    reviewerOutcomes: collectReviewRoundOutcomes(parsed), finishedAt: Date.now(),
+    reviewerOutcomes, finishedAt: Date.now(),
     runs: [{ kind: 'workflow', runId: caller.runId }], signal: input.ctx.signal });
   // The settled round owns coverage. Zero usable results must stop the Workflow even
   // when a native Run was acknowledged, or when the reviewer provided no typed cause.
@@ -52,5 +53,6 @@ export async function dispatchReviewSettlementAction(input: Readonly<{
     const errorCode = reason?.errorCode ?? 'review_output_unavailable';
     return parseActionExecuteFailure({ ...reason, ok: false, errorCode, error: reason?.error ?? errorCode })!;
   }
-  return { ok: true, result: parsed.reviewRound };
+  const reviewRunIds = [...new Set(reviewerOutcomes.flatMap(outcome => outcome.runId ? [outcome.runId] : []))];
+  return { ok: true, result: { ...parsed.reviewRound, ...(reviewRunIds.length > 0 ? { reviewRunIds } : {}) } };
 }

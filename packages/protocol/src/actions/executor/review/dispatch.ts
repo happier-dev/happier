@@ -437,6 +437,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const payload = readReviewRunActionPayload(response.result);
         const host = readRecord(payload);
         if (host.ok === false) return { ok: false,
+          ...(host.effectAttempted === false ? { effectAttempted: false } : {}),
           errorCode: typeof host.errorCode === 'string' ? host.errorCode : 'review_action_failed',
           error: typeof host.error === 'string' ? host.error : 'review_action_failed' };
         if (actionId === 'review.walkthrough') return { ok: true, result: payload };

@@ -20,8 +20,7 @@ import { redactObservationInputPaths } from './observationRedaction.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
 import { readOnlyExecutionRunPermissionFieldV1 } from '../executionRunActionPermissionMode.js';
 import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSettleRoundInputV1Schema,
-  ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
-import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
+  ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema, ReviewSettledRoundV1Schema } from '../../reviews/reviewRoundActionsV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
 import { resolveReviewExecutionPlacementForInput } from '../executor/reviewEngineInventoryTarget.js';
 import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
@@ -46,7 +45,7 @@ function createReviewActionSpecs(): readonly [
   PreNormalizedActionSpec & { readonly id: typeof REVIEW_HUMAN_ACTION_IDS_V1.setReviewers; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewReviewersSetInputV1Schema; readonly outputSchema: typeof ReviewHumanActionStateV1Schema },
   PreNormalizedActionSpec & { readonly id: typeof REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'present_user'; readonly inputSchema: typeof ReviewVerdictActionInputV1Schema; readonly outputSchema: typeof ReviewHumanActionStateV1Schema },
   PreNormalizedActionSpec & { readonly id: typeof REVIEW_PREPARE_ROUND_ACTION_ID_V1; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewPrepareRoundInputV1Schema; readonly outputSchema: typeof ReviewPreparedRoundV1Schema },
-  PreNormalizedActionSpec & { readonly id: typeof REVIEW_SETTLE_ROUND_ACTION_ID_V1; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewSettleRoundInputV1Schema; readonly outputSchema: typeof ReviewRoundBindingV1Schema },
+  PreNormalizedActionSpec & { readonly id: typeof REVIEW_SETTLE_ROUND_ACTION_ID_V1; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewSettleRoundInputV1Schema; readonly outputSchema: typeof ReviewSettledRoundV1Schema },
   PreNormalizedActionSpec & { readonly id: typeof REVIEW_NEW_ROUND_ACTION_ID_V1; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewNewRoundInputV1Schema; readonly outputSchema: typeof ReviewNewRoundResultV1Schema },
   PreNormalizedActionSpec & { readonly id: 'reviews.list'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewListRequestV1Schema; readonly outputSchema: typeof ReviewListResponseV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.get'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewGetRequestV1Schema; readonly outputSchema: typeof ReviewGetResponseV1Schema },
@@ -116,7 +115,7 @@ function createReviewActionSpecs(): readonly [
     description: 'Settle one admitted Review round from its host-published reviewer outcomes.',
     inputHints: { description: 'Finish the round using the results submitted by its reviewers.', fields: [], },
     surfaces: { ui: false, cli: false, agent: false, mcp: false, voice: false, rpc: false },
-    inputSchema: ReviewSettleRoundInputV1Schema, outputSchema: ReviewRoundBindingV1Schema,
+    inputSchema: ReviewSettleRoundInputV1Schema, outputSchema: ReviewSettledRoundV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: REVIEW_NEW_ROUND_ACTION_ID_V1, executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },

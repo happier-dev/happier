@@ -46,7 +46,8 @@ type Host = Readonly<{
   failNarration: (runId: string, inputId: string | undefined, code: string, message: string) => Promise<void>;
 }>;
 
-function failure(errorCode: string, error: string): ExecutionRunActionResult { return { ok: false, errorCode, error }; }
+/** A refusal before any narrator started or received input. */
+function failure(errorCode: string, error: string): ExecutionRunActionResult { return { ok: false, errorCode, error, effectAttempted: false }; }
 
 /** The retained Run registry supplies findings, including full-identity follow-up state. */
 function readReview(run: ExecutionRunState, runs: ReadonlyMap<string, ExecutionRunState>): ReviewFindingsOverlayReview
@@ -253,8 +254,9 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
     intentInput: { cwd: host.cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['walkthrough'] },
     reviewNarration: { phase: 'writing', provenance: basis },
   }); } catch (error) {
-    return failure(readExecutionRunStartRunCreation(readScmDiffSummaryIntent(error).details) === 'noRunCreated' ? 'admission_failed' : 'admission_unknown',
-      'The narrator admission did not confirm a created Run.');
+    const message = 'The narrator admission did not confirm a created Run.';
+    return readExecutionRunStartRunCreation(readScmDiffSummaryIntent(error).details) === 'noRunCreated'
+      ? failure('admission_failed', message) : { ok: false, errorCode: 'admission_unknown', error: message };
   }
   const collect = async (): Promise<void> => {
     const controller = host.controllers.get(started.runId);
