@@ -2,7 +2,8 @@ import { z } from "zod";
 import { clearConnectedServiceAuthGroupMemberRuntimeBlockers } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inAccountWriteTx } from "@/storage/inAccountWriteTx";
+import type { Tx } from "@/storage/inTx";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import {
     parseConnectedServiceAuthGroupPolicyJson,
@@ -383,7 +384,7 @@ export async function deleteConnectedServiceCredential(params: {
     storageMode: "plain" | "sealed";
     expectedCredentialRevision?: string;
 }): Promise<DeleteConnectedServiceCredentialResult> {
-    return inTx(async (tx) => deleteConnectedServiceCredentialInTx(tx, params));
+    return inAccountWriteTx(params.accountId, async (tx) => deleteConnectedServiceCredentialInTx(tx, params));
 }
 
 export function encodePolicyForStorage(policy: ConnectedServiceAuthGroupPolicyV1): string {

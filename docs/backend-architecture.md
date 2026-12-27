@@ -395,8 +395,12 @@ Every session of an Account advances the same `Account.seq` row. Read Committed 
 writers wait for that row and continue from its latest value. Under Serializable, a writer
 that waited behind another session's commit is aborted and replayed, and a busy Account can
 exhaust the retry budget. Session deletion takes the same Session lock but stays Serializable.
-Session creation, archive, organization, Agent transition, share, and account-level mutations
+Session creation, archive, organization, Agent transition, share, and most account-level mutations
 also stay Serializable.
+
+Connected-service credential, credential health, and account pool writes use `inAccountWriteTx`.
+It locks the Account before the first read and runs under Read Committed. Credential writes also
+lock the credential row, because refresh leases change it without updating the Account.
 
 Share mutations use the same Session lock. Collaborator writes also lock the existing
 share grant while verifying access, so downgrades and revocations from older servers
