@@ -8380,7 +8380,8 @@ describe('startDaemonSessionControlRuntime', () => {
         retryAfterDaemonRestart: () => Promise<unknown>;
         parkOnUsedUpPool: (resetsAtMs: number) => Promise<void>; switchByHand: (accountId: string) => Promise<unknown>;
         /** The owner asks for another account by the App, the CLI or an Action. */
-        switchAccountNow: (failed?: Readonly<{ accountId: string | null }>) => Promise<unknown>;
+        switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
+        onPoolSwitch: (effect: () => void) => void;
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         enableLimitWait: () => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
@@ -8426,6 +8427,7 @@ describe('startDaemonSessionControlRuntime', () => {
         let active = 'first';
         let generation = 1;
         let runtimeStateRevision = 1;
+        let onPoolSwitch: (() => void) | undefined;
         const memberStates = new Map<string, unknown>();
         let applyClaudeGeneration: ((profileId: string, generation: number) => Promise<void>) | undefined;
         const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
@@ -8456,7 +8458,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })) }),
                 setActiveAccount: async ({ mutation }) => {
                     if (!('connectedAccountId' in mutation)) throw new Error('Unexpected Team member');
-                    active = mutation.connectedAccountId; generation += 1; return await readGroup(); },
+                    active = mutation.connectedAccountId; generation += 1; onPoolSwitch?.(); return await readGroup(); },
                 updateRuntimeState: async ({ patch }) => {
                     for (const member of patch.runtimeState.memberStates ?? []) {
                         if (!('connectedAccountId' in member)) throw new Error('Unexpected Team member');
@@ -8839,11 +8841,13 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(response.statusCode).toBe(200);
                 return response.json().result;
             };
-            const reportLimit = async (request: Readonly<{ requestedSwitch?: true; resetsAtMs: number | null; accountId?: string | null }>) => {
+            const reportLimit = async (request: Readonly<{ requestedSwitch?: true; resetsAtMs: number | null; accountId?: string | null;
+                resumePromptMode?: 'standard' | 'off' }>) => {
                 const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                     headers: { 'x-happier-daemon-token': 'control' },
                     payload: { reportId: `switch-${turn += 1}`, sessionId: 'pool-session', switchesThisTurn: 0,
-                        ...(request.requestedSwitch ? { requestedSwitch: true } : {}), classification: { kind: 'usage_limit',
+                        ...(request.requestedSwitch ? { requestedSwitch: true } : {}),
+                        ...(request.resumePromptMode ? { resumePromptMode: request.resumePromptMode } : {}), classification: { kind: 'usage_limit',
                         serviceId: 'acme.accounts/keys', profileId: request.accountId === undefined ? active : request.accountId, groupId: 'two-keys', resetsAtMs: request.resetsAtMs,
                         planType: null, rateLimits: null, limitCategory: 'usage_limit', quotaScope: 'unknown', source: 'provider_runtime_marker' } } });
                 expect(response.statusCode).toBe(200);
@@ -8984,7 +8988,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         expect(runtime.providerAccountUsageStore.resolveRecordId(record.recordId)?.meters)
                             .toContainEqual(expect.objectContaining({ meterId: 'openrouter_key_limit', status: 'ok', isExhausted: spent }));
                     },
-                    switchAccountNow: async failed => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...failed }),
+                    switchAccountNow: async request => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...request }),
+                    onPoolSwitch: effect => { onPoolSwitch = effect; },
                     endRunner: () => {
                         trackedSessionsByKey.delete(tracked.trackingKey);
                         fetchSessionByIdCompatMock.mockImplementation((async () => ({ id: 'pool-session', active: false, metadataVersion: 1, encryptionMode: 'plain',
@@ -9241,6 +9246,45 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(await reachReset()).toEqual({ status: 'inactive' });
                 expect(sendSessionMessageMock).toHaveBeenCalledOnce();
             }, false);
+        });
+
+        it.each([
+            { saved: 'standard', explicit: 'off', waiting: false, sendsPrompt: false },
+            { saved: 'off', explicit: 'standard', waiting: true, sendsPrompt: true },
+            { saved: 'standard', changedTo: 'off', waiting: true, sendsPrompt: false },
+        ] as const)('uses the named or current prompt mode when switching accounts ($saved, $explicit, $changedTo)', async scenario => {
+            let savedMode: 'standard' | 'off' = scenario.saved;
+            const readSettings = getActiveAccountSettingsSnapshotMock.getMockImplementation()!;
+            const defaultSettings = AccountSettingsSchema.parse({});
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => {
+                const snapshot = readSettings();
+                const settings = snapshot?.settings ?? defaultSettings;
+                return {
+                    settingsSecretsReadKeys: snapshot?.settingsSecretsReadKeys ?? [],
+                    settings: { ...settings, usageLimitRecoverySettingsV1: { ...settings.usageLimitRecoverySettingsV1, resumePromptMode: savedMode } },
+                };
+            });
+            try {
+                await withSessionsOnPool('direct', false, async ({ readActive, refuseCurrentAccount, reportLimitOfUnknownScope,
+                    switchAccountNow, onPoolSwitch, reachReset }) => {
+                    if (scenario.waiting) {
+                        expect(await reportLimitOfUnknownScope(Date.now() + 60 * 60_000)).toMatchObject({ status: 'temporary_retry_armed' });
+                    }
+                    if ('changedTo' in scenario) {
+                        onPoolSwitch(() => { savedMode = scenario.changedTo; });
+                    }
+                    await refuseCurrentAccount();
+                    expect(await switchAccountNow('explicit' in scenario ? { resumePromptMode: scenario.explicit } : undefined))
+                        .toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                    expect(readActive()).toBe('second');
+                    if (scenario.waiting) expect(await reachReset()).toEqual({ status: 'inactive' });
+                    expect(sendSessionMessageMock.mock.calls.map(([message]) => message.pendingAdmissionMode)).toEqual([
+                        scenario.sendsPrompt ? 'continuation_if_no_queued_user_input' : 'queued_user_input_only',
+                    ]);
+                }, false);
+            } finally {
+                getActiveAccountSettingsSnapshotMock.mockImplementation(readSettings);
+            }
         });
 
         it('keeps a refusal of a Run apart from the Session that started it', async () => {

@@ -596,6 +596,22 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(prompts()).toEqual([]);
   });
 
+  it('uses the requested prompt mode when a switch ends a wait', async () => {
+    fixture({ active: true });
+    const request = {
+      credentials,
+      interruptedOriginId: null,
+      resumePromptMode: 'standard',
+      explicitResumePromptMode: 'off',
+      customResumePrompt: null,
+      resolveInterruption: () => 'provider_failed_turn',
+    } as const;
+    await createConnectedServiceContinuationHandler(request)({
+      sessionId, attemptId: 'by-hand', action: 'hot_applied', switchReason: 'manual', endedWait: recovery,
+    });
+    expect(postedModes()).toEqual(['queued_user_input_only']);
+  });
+
   it.each([0, 1_000, 4_000])('continues the same failed turn after a %i ms reset-clock change', async driftMs => {
     const resetAtMs = 1_800_000_120_000;
     const failedIssue = {

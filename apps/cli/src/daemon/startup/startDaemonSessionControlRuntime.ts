@@ -9503,6 +9503,7 @@ export async function startDaemonSessionControlRuntime(
       switchesThisTurn?: number;
       interruptedOriginId?: string;
       resumePromptMode?: SessionContinuationResumePromptModeV1;
+      explicitResumePromptMode?: SessionContinuationResumePromptModeV1;
       // Scheduler replays (`scheduler_retry`) of persisted intents may be superseded when the
       // failing profile is no longer the session's spawned active profile; in-band reports
       // (default `daemon_report`) are fresh evidence and always run the pipeline.
@@ -9707,6 +9708,7 @@ export async function startDaemonSessionControlRuntime(
             },
             interruptedOriginId,
             resumePromptMode: interruptedContinuation?.resumePromptMode ?? 'off',
+            explicitResumePromptMode: input.explicitResumePromptMode,
             resolveResumePromptMode: () => readRuntimeAuthContinuationPolicy(),
             customResumePrompt:
               interruptedContinuation?.customResumePrompt ?? null,

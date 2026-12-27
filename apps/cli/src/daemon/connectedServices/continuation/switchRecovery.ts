@@ -55,6 +55,7 @@ export function createConnectedServiceContinuationHandler(
     isCurrent?: () => Promise<boolean>;
     interruptedOriginId?: string | null;
     resumePromptMode: SessionContinuationResumePromptModeV1;
+    explicitResumePromptMode?: SessionContinuationResumePromptModeV1;
     resolveResumePromptMode?: () => Promise<SessionContinuationResumePromptModeV1>;
     customResumePrompt?: string | null;
     pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
@@ -88,7 +89,7 @@ export function createConnectedServiceContinuationHandler(
     input: Readonly<{
       sessionId: string;
       attemptId: string;
-      /** The usage-limit wait this switch ended: the turn that failed there goes on, as that wait was set. */
+      /** The usage-limit wait that identifies the interrupted turn and its saved prompt mode. */
       endedWait?: SessionUsageLimitRecoveryV1;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
@@ -106,7 +107,8 @@ export function createConnectedServiceContinuationHandler(
         action: input.action,
         switchReason: input.switchReason,
       }),
-      resumePromptMode: endedWait?.resumePromptMode ?? await params.resolveResumePromptMode?.() ?? params.resumePromptMode,
+      resumePromptMode: params.explicitResumePromptMode ?? endedWait?.resumePromptMode
+        ?? await params.resolveResumePromptMode?.() ?? params.resumePromptMode,
       customResumePrompt: params.customResumePrompt,
       ...(params.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: params.pendingQueueDeliveryTiming } : {}),
       recoveryKind: params.recoveryKind,

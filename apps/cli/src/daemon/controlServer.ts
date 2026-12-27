@@ -916,6 +916,7 @@ export function createDaemonControlApp({
     switchesThisTurn: number;
     interruptedOriginId?: string;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+    explicitResumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     requestedSwitch?: true;
@@ -2656,7 +2657,10 @@ export function createDaemonControlApp({
         } : classification,
         ...(sourceAuthorization ? { sourceAuthorization } : {}),
         ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
-        ...(body.requestedSwitch ? { requestedSwitch: true as const } : {}),
+        ...(body.requestedSwitch ? {
+          requestedSwitch: true as const,
+          explicitResumePromptMode: body.resumePromptMode,
+        } : {}),
       });
       if (runtimeAuthRecoveryScheduler?.enqueueApplyFailure) {
         try {
@@ -5034,6 +5038,7 @@ export function startDaemonControlServer({
     switchesThisTurn: number;
     interruptedOriginId?: string;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+    explicitResumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     requestedSwitch?: true;
