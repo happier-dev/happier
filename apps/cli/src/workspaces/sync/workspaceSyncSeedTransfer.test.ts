@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkspaceManifest } from '@happier-dev/protocol';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
@@ -11,6 +12,7 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { readWorkspaceSyncRootObjectIdentity } from './workspaceSyncRootIdentity';
 import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
+import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
@@ -78,6 +80,55 @@ describe('workspace sync seed transfer', () => {
       await expect(createWorkspaceSyncSeedExport({ operationId: 'unavailable-seed', activeServerDir: root,
         sourcePath, workspaceTransfer: resolveWorkspaceSyncSeedTransfer({ selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [] }), registry }))
         .rejects.toMatchObject({ errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE });
+    } finally { await Promise.all([rm(repository.rootPath, { recursive: true, force: true }), rm(root, { recursive: true, force: true })]); }
+  });
+
+  it('restores a Git checkout when the handoff manifest finishes before the blobs open', async () => {
+    const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'handoff-seed-' });
+    const root = await mkdtemp(join(tmpdir(), 'handoff-seed-target-'));
+    const registration = createGitScmBackendRuntimeRegistration();
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration,
+    })]);
+    const operationId = 'handoff-seed';
+    const manifestWritten = Promise.withResolvers<void>();
+    try {
+      await writeFile(join(repository.rootPath, 'tracked.txt'), 'local changes');
+      const seed = await createWorkspaceSyncSeedExport({ operationId, activeServerDir: root, sourcePath: repository.rootPath,
+        workspaceTransfer: resolveWorkspaceSyncSeedTransfer({ selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [] }),
+        registry });
+      let releaseStarted: Promise<void> | undefined;
+      const { files } = await createSessionHandoffSourceExportStore({ activeServerDir: root }).writeWorkspaceSeedFiles({
+        handoffId: operationId, transferId: operationId, seed: {
+          ...seed,
+          payloadSource: {
+            ...seed.payloadSource,
+            get manifestHash() {
+              manifestWritten.resolve();
+              return seed.payloadSource.manifestHash;
+            },
+            dispose: async () => { await (releaseStarted = Promise.resolve(seed.payloadSource.dispose?.())); },
+          },
+          onDemandScope: { ...seed.onDemandScope, resolvePayloadSourceOnOpen: async input => {
+            await manifestWritten.promise;
+            // Let the manifest writer finish. If it released the staging early, wait for the real deletion.
+            await setImmediate();
+            await releaseStarted;
+            return await seed.onDemandScope.resolvePayloadSourceOnOpen(input);
+          } },
+        },
+      });
+      const targetPath = join(root, 'target');
+      const custody = await materializeWorkspaceSyncSeedExport({ operationId, targetPath,
+        requestPayload: async request => {
+          const file = files[request.transferId];
+          await writeFile(request.destinationPath, await readFile(file.filePath));
+        },
+        materializeWorkspaceExportArtifacts: input => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...input, registry }),
+      });
+      await custody.commit();
+      expect(runScmExecutable(targetPath, 'git', ['rev-parse', 'HEAD'])).toBe(repository.headCommit);
+      expect(await readFile(join(targetPath, 'tracked.txt'), 'utf8')).toBe('local changes');
     } finally { await Promise.all([rm(repository.rootPath, { recursive: true, force: true }), rm(root, { recursive: true, force: true })]); }
   });
 

@@ -2,6 +2,7 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionHandoffMetadataV2, SessionHandoffStartRequest, SessionHandoffStatus, TransferEndpointCandidate } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { createWorkspaceSyncSeedExport, resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { buildSessionHandoffWorkspaceSeedTransferId } from '@/session/handoff/agentBundle/transferPublication';
@@ -145,7 +146,10 @@ export async function prepareStartedState(input: Readonly<{
       },
     };
   } catch (error) {
-    if (managedSeedStarted) await input.sourceExportStore.releaseTransferFiles(callInput.handoffId);
+    if (managedSeedStarted) {
+      await input.sourceExportStore.releaseTransferFiles(callInput.handoffId)
+        .catch(() => logger.warnLocalFile('[Session handoff] Staged transfer cleanup failed'));
+    }
     throw error;
   }
 }
