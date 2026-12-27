@@ -115,6 +115,17 @@ function openedTexts(elements: readonly ElementBoundary[]): string[] {
 }
 
 describe("isolated public viewer browser boundary", () => {
+    it('opens a plain Artifact header and body and refuses either malformed envelope', async () => {
+        const read = (content: typeof plain.content) => loadPublicShareViewerContent({
+            location, fetch: async () => new Response(JSON.stringify({ ...plain, content })),
+        });
+        expect(await read(plain.content)).toMatchObject({ status: 'ready', title: 'Shared document' });
+        for (const field of ['header', 'body'] as const) {
+            expect(await read({ ...plain.content, [field]: 'malformed' })).toEqual({ status: 'invalid_content' });
+            expect(await read({ ...plain.content, [field]: encodePlainArtifactStoredContent(null) })).toEqual({ status: 'invalid_content' });
+        }
+    });
+
     it('uses the saved title of a frozen Workflow in the guest page heading', async () => {
         const title = 'Release Playbook';
         const revision = { headerVersion: 1, bodyVersion: 1 };

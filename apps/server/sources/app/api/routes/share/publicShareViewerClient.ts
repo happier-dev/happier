@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 
 import {
-    decodeBase64, decodePlainArtifactStoredContent, isPlainArtifactStoredContent,
+    decodeBase64, decodePlainArtifactStoredContent,
     openPublicShareDataKeyV1, openSessionDataKeyBundle,
     readStoredContentPublicShareSecretV1, StoredContentPublicShareReadResponseV1Schema,
     ArtifactBlobReferenceV1Schema, artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1,
@@ -106,8 +106,9 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
     if (share.encryptionMode === "e2ee" && !key) return { status: "invalid_link" };
     const open = async (encoded: string): Promise<unknown> => {
         if (share.encryptionMode === "plain") {
-            if (!isPlainArtifactStoredContent(encoded)) throw new Error("Content mode mismatch");
-            return decodePlainArtifactStoredContent(encoded);
+            const value = decodePlainArtifactStoredContent(encoded);
+            if (value === null) throw new Error("Invalid plain content");
+            return value;
         }
         const opened = await openSessionDataKeyBundle(decodeBase64(encoded), key!);
         if (opened.status !== "authenticated") throw new Error("Content authentication failed");
