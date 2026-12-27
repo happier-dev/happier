@@ -3889,6 +3889,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 actionId: formatQualifiedPluginActionId(request.action),
                 input: request.input,
                 context: { ...request.approvalContext, serverId: accountServerId, surface: 'plugin', authority: 'account_automation',
+                    // An admitted Session requester also supplies the principal for this Account Action.
+                    ...(requester ? { runtimeAccountId: readAccountIdFromToken(requester.credentials.token) ?? undefined } : {}),
                     ...(tokenRootAdmitted && tokenRootAuthorization ? { externalActionExecutionAuthorization: tokenRootAuthorization } : {}),
                     expectedContributedActionOccurrenceId: request.expectedContributorOccurrenceId,
                     actionCaller: request.initiatingActionCaller,

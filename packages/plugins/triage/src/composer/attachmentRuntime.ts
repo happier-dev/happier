@@ -1,5 +1,5 @@
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type {
     ComposerAttachmentResolveRequestV1,
     ComposerAttachmentResolveRequestV2,
@@ -31,7 +31,7 @@ export function createTriageEntryAttachmentRuntime(): ComposerAttachmentRuntime 
             const collections = bindCorpusCollections(requireTriageAccountStorage(context));
             const sessionId = 'sessionId' in request ? request.sessionId
                 : request.scope.kind === 'session' ? request.scope.sessionId : undefined;
-            return await resolveTriageEntryForDispatch({ attachments: request.attachments,
+            const result = await resolveTriageEntryForDispatch({ attachments: request.attachments,
                 ...(sessionId === undefined ? {} : { sessionId }) }, {
                 sourceRelations: createTriageSourceSessionRelations(context, collections),
                 sessionLinks: collections.sessionLinks,
@@ -39,6 +39,18 @@ export function createTriageEntryAttachmentRuntime(): ComposerAttachmentRuntime 
                     .executeAdmittedTargetedOperation(operation, getInput, options ?? {})),
                 ...(context.signal === undefined ? {} : { signal: context.signal }),
             });
+            const blocker = result.attachments.find(outcome => outcome.status !== 'ready');
+            if (blocker?.sourceFailureCode) {
+                // Use the host's typed failure channel for the first blocking read.
+                throw new PluginError({ code: blocker.sourceFailureCode, retryable: blocker.retryable,
+                    message: blocker.message ?? 'This entry could not be read.' });
+            }
+            if (!blocker) return result;
+            return { attachments: result.attachments.map(outcome => {
+                if (outcome.status === 'ready') return outcome;
+                const { sourceFailureCode: _cause, ...wire } = outcome;
+                return wire;
+            }) };
     };
     return {
         async prepareForSend(request) {

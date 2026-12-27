@@ -103,6 +103,7 @@ export type TriageEntryDispatchOutcomeV1 =
         status: 'unavailable' | 'notFound' | 'invalid' | 'failed';
         retryable: boolean;
         message?: string;
+        sourceFailureCode?: string;
     }>;
 
 export type TriageEntryDispatchResultV1 = Readonly<{
@@ -187,10 +188,10 @@ function blocked(
     status: 'unavailable' | 'notFound' | 'invalid' | 'failed',
     retryable: boolean,
     message?: string,
+    sourceFailureCode?: string,
 ): TriageEntryDispatchOutcomeV1 {
-    return message === undefined
-        ? { instanceId, status, retryable }
-        : { instanceId, status, retryable, message };
+    return { instanceId, status, retryable, ...(message === undefined ? {} : { message }),
+        ...(sourceFailureCode === undefined ? {} : { sourceFailureCode }) };
 }
 
 /**
@@ -465,7 +466,8 @@ async function executeOneRead(
             return {
                 kind: 'outcome',
                 outcome: blocked(attachment.instanceId, status, retryableFailure(failure),
-                    describeTriageSourceFailureV1(failure, 'Its source could not confirm this entry.', undefined, 'en')),
+                    describeTriageSourceFailureV1(failure, 'Its source could not confirm this entry.', undefined, 'en'),
+                    status === 'failed' ? failure.code : undefined),
             };
         }
     }
