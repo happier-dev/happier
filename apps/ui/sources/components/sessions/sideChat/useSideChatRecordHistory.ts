@@ -50,12 +50,12 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
     const { serverId, accountId } = scope;
     const { kind, id } = record;
     const [state, setState] = React.useState<State>({ rows: [], nextCursor: null, loading: true, failed: false });
-    const stateRef = React.useRef(state);
-    stateRef.current = state;
     const load = React.useRef<(cursor?: SessionRecordHistoryRowV1) => void>(() => {});
     React.useEffect(() => {
         const lifetime = new AbortController();
         let associationKey: string | undefined;
+        // undefined: no successful page yet. null: the requested range reached the end.
+        let loadedCursor: SessionRecordHistoryRowV1 | null | undefined;
         // Reconcile only the pushes delivered during the in-flight response.
         let pending: Map<string, RowChange> | null = null;
         let retryRead = () => read();
@@ -67,15 +67,14 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                 setState(current => (current.loading && !current.failed ? current : { ...current, loading: true, failed: false }));
             }
             try {
-                const loadedRange = backgroundRefresh ? stateRef.current : null;
+                const tail = backgroundRefresh ? loadedCursor : undefined;
                 let page = await loadRecordSessionHistory({
                     scope: { serverId, accountId }, record: { kind, id }, cursor: next,
                     signal: lifetime.signal, onAssociationKeyCaptured: key => { associationKey = key; },
                 });
                 if (lifetime.signal.aborted) return;
-                if (loadedRange) {
+                if (tail !== undefined) {
                     const sessions = [...page.sessions];
-                    const tail = loadedRange.nextCursor;
                     // Reconcile exactly the already requested range, including a removed tail.
                     // An exhausted cursor means the person had requested the whole history.
                     while (page.nextCursor && (!tail || page.nextCursor.createdAt > tail.createdAt
@@ -87,18 +86,8 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                     }
                     page = { sessions, nextCursor: page.nextCursor };
                 }
+                loadedCursor = page.nextCursor;
                 const changes = Array.from(pending.values());
-                if (
-                    backgroundRefresh
-                    && !next
-                    && changes.length === 0
-                    && !stateRef.current.loading
-                    && !stateRef.current.failed
-                    && sameRows(stateRef.current.rows, page.sessions)
-                    && sameCursor(stateRef.current.nextCursor, page.nextCursor)
-                ) {
-                    return;
-                }
                 setState(current => {
                     const known = next ? new Set(current.rows.map(row => row.sessionId)) : null;
                     const rows = known ? [...current.rows, ...page.sessions.filter(row => !known.has(row.sessionId))] : page.sessions;
