@@ -197,6 +197,30 @@ it('offers first-run choice only while Account rules remain undecided and separa
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it('clears Compare when a rescan finds the adopted bytes in the library', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-home-adopted.test');
+    try {
+        await prepareWarmCacheEncryptionKey();
+        const scan = (scannedAt: number, inLibrary: string | null) => {
+            const result = SkillFoundListResultV1Schema.parse({ scannedAt, roots: [],
+                items: ['adopted', 'different'].map(name => ({ name, description: null, path: `/skills/${name}`,
+                    digest: name, agents: ['codex'], scope: 'user', masksLibrary: true,
+                    inLibrary: name === 'adopted' ? inLibrary : null, happierInstalled: false,
+                    managedSkillId: null, pluginOwned: null })) });
+            saveFoundWarmCacheEntry(home.scope.serverId, home.scope.accountId,
+                { kind: 'skill', machineId: 'nl2', observedAt: scannedAt, result });
+        };
+        scan(5, null);
+        const screen = await renderScreen(<SkillsHomepage library={library([skill('adopted'), skill('different')])} />);
+        await vi.waitFor(() => expect(screen.findByTestId('skills.home.needs.adopted')).not.toBeNull());
+
+        await act(async () => scan(6, 'adopted'));
+
+        expect(screen.findByTestId('skills.home.needs.adopted')).toBeNull();
+        expect(screen.findByTestId('skills.home.needs.different')).not.toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
 it('shows a few addable skills found on the machines from the last known scan, without reading a machine, and anticipates them when the library is empty', async () => {
     const home = await createSkillsSurfaceHarness('https://skills-home-found.test');
     try {
