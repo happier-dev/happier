@@ -22,7 +22,12 @@ import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveWebServerEntrySignInRoute } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 
-import { MCP_OAUTH_AUTHORIZE_PATH } from '@happier-dev/protocol/mcp/mcpOAuthWebConsentV1';
+import { MCP_OAUTH_APPROVAL_PROFILE_ELIGIBILITY_PATH, MCP_OAUTH_AUTHORIZE_PATH } from '@happier-dev/protocol/mcp/mcpOAuthWebConsentV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { getApprovalProfileCatalogRows, readApprovalProfileCatalog } from '@/sync/engine/settings/approvalProfileCatalog';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+
 import { useMcpOAuthConsent } from './useMcpOAuthConsent';
 
 installTokenStorageWebPlatformMocks();
@@ -112,9 +117,12 @@ async function ready() {
 }
 
 describe('writing encrypted-content consent', () => {
-    it('asks the person to try again when a named approval profile cannot be opened here', async () => {
-        await setupHome('e2ee');
-        installBrowser(entry());
+    it('keeps a profile read refusal on a plain Account and accepts a new choice on retry', async () => {
+        await setupHome('plain');
+        homes.answer(serverId, 'POST /v1/artifacts/read', {
+            body: { items: [{ artifactId: 'missing-profile', ok: false, error: 'artifact_not_found', status: 404, retryable: false }] },
+        });
+        const replace = installBrowser(entry());
         homes.answer(serverId, `POST ${MCP_OAUTH_AUTHORIZE_PATH}`, { body: { redirectUrl: `${loopback}?code=accepted` } });
         const hook = await ready();
         try {
@@ -126,8 +134,82 @@ describe('writing encrypted-content consent', () => {
                 approvalProfile: { profileId: 'missing-profile', profileRevision: { headerVersion: 1, bodyVersion: 1 } },
             } }));
             expect(homes.requestsFor(MCP_OAUTH_AUTHORIZE_PATH).filter(request => request.method === 'POST')).toEqual([]);
-            expect(hook.getCurrent()).toMatchObject({ kind: 'review', submitting: false, refusal: { reason: 'encrypted_content_unavailable' } });
+            const retry = hook.getCurrent();
+            expect(retry).toMatchObject({ kind: 'review', submitting: false,
+                refusal: { error: 'approval_profile_unavailable', reason: 'approval_profile_unavailable' } });
+            if (retry.kind !== 'review') throw new Error('Consent did not stay open');
+            await act(() => retry.submit({ decision: 'approve', grant: {
+                v: 1, actions: null, targets: null, models: null, permissionModes: null, origins: [], approve: false, create: null,
+                approvalProfile: { profileId: 'builtin:read_only' },
+            } }));
+            expect(replace).toHaveBeenCalledWith(`${loopback}?code=accepted`);
         } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each(['approval_profile_changed', 'approval_profile_unavailable', 'approval_profile_not_owner_exclusive'] as const)(
+        'rechecks the choices when Home returns %s', async reason => {
+        await setupHome('plain');
+        const replace = installBrowser(entry());
+        const refusal = { error: 'invalid_grant', reason };
+        const path = MCP_OAUTH_APPROVAL_PROFILE_ELIGIBILITY_PATH;
+        const previous = { profiles: [{ profileId: 'previous-profile', ownerExclusive: true }], unlistedReason: 'profile_unavailable' };
+        const latest = { profiles: [{ profileId: 'current-profile', ownerExclusive: true }], unlistedReason: 'profile_unavailable' };
+        const profileRow = (id: string, version: number) => {
+            const content = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+                profile: { name: id, unlistedDefault: 'off', actions: {} } } as const;
+            return createPlainArtifactHttpFixture({
+                id, title: id, isDecrypted: true, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+                body: JSON.stringify(content), headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
+            }, accountId);
+        };
+        let row = profileRow('previous-profile', 1);
+        homes.answer(serverId, 'GET /v1/artifacts', {
+            select: async (_input, request) => ({ body: await createArtifactListHttpResponse(new URL(request.url), [row]).json() }),
+        });
+        homes.answer(serverId, 'POST /v1/artifacts/read', {
+            select: async input => ({ body: await createArtifactReadBatchHttpResponse(input, artifactId => ({
+                artifactId, ok: true, artifact: row, recipientCensus: null,
+            })).json() }),
+        });
+        homes.answer(serverId, `GET ${path}`, { body: previous });
+        const hook = await ready();
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const review = hook.getCurrent();
+            if (review.kind !== 'review') throw new Error('Consent did not open');
+            const signal = new AbortController().signal;
+            expect(await review.readProfileEligibility(signal)).toEqual(previous);
+            expect((await readApprovalProfileCatalog(account)).map(profile => profile.id)).toEqual(['previous-profile']);
+            homes.answer(serverId, `GET ${path}`, { body: latest });
+            const grant = { v: 1, actions: null, targets: null, models: null, permissionModes: null, approve: false, create: null } as const;
+            const choosing = { ...grant, origins: [], approvalProfile: {
+                profileId: 'previous-profile', profileRevision: { headerVersion: 1, bodyVersion: 1 },
+            } };
+            homes.answer(serverId, `POST ${MCP_OAUTH_AUTHORIZE_PATH}`, {
+                select: () => {
+                    row = profileRow('current-profile', 2);
+                    return { status: 409, body: refusal };
+                },
+            });
+            await act(() => review.submit({ decision: 'approve', grant: choosing }));
+            const renewed = hook.getCurrent();
+            expect(renewed).toMatchObject({ kind: 'review', submitting: false, refusal });
+            if (renewed.kind !== 'review') throw new Error('Consent did not stay open');
+            // The sheet renews eligibility when its reader changes, even if the catalog's revisions stay the same.
+            expect(renewed.readProfileEligibility).not.toBe(review.readProfileEligibility);
+            expect(await renewed.readProfileEligibility(signal)).toEqual(latest);
+            homes.answer(serverId, `POST ${MCP_OAUTH_AUTHORIZE_PATH}`, { body: { redirectUrl: `${loopback}?code=accepted` } });
+            expect(getApprovalProfileCatalogRows(account.accountLifetime.scope).map(profile => profile.id)).toEqual(['current-profile']);
+            await act(() => renewed.submit({ decision: 'approve', grant: { ...grant, origins: [], approvalProfile: {
+                profileId: 'current-profile', profileRevision: { headerVersion: 2, bodyVersion: 2 },
+            } } }));
+            expect(homes.requestsFor(MCP_OAUTH_AUTHORIZE_PATH).filter(request => request.method === 'POST').at(-1)?.input)
+                .toMatchObject({ grant: { approvalProfile: { profileId: 'current-profile', profileRevision: { headerVersion: 2, bodyVersion: 2 } } } });
+            expect(replace).toHaveBeenCalledWith(`${loopback}?code=accepted`);
+        } finally {
+            account.dispose();
             await hook.unmount();
         }
     });

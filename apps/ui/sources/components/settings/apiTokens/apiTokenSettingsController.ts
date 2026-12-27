@@ -315,7 +315,14 @@ export function createApiTokenSettingsController(
     let activeLifetime: ActiveServerAccountScopeLifetime | null = null;
     let retirement: Readonly<{ dispose(): void }> | null = null;
     const listeners = new Set<() => void>();
-    let creation: { cancelled: boolean; dismissed: boolean; tokenId: string; encrypted: boolean } | null = null;
+    let creation: {
+        cancelled: boolean;
+        dismissed: boolean;
+        tokenId: string;
+        encrypted: boolean;
+        settled: Promise<void>;
+        finish: () => void;
+    } | null = null;
 
     const publish = (next: ApiTokenSettingsState): void => {
         if (retired) return;
@@ -324,7 +331,10 @@ export function createApiTokenSettingsController(
     };
 
     const dropScopeState = (): void => {
-        if (creation) creation.cancelled = true;
+        if (creation) {
+            creation.cancelled = true;
+            creation.finish();
+        }
         creation = null;
         activeRequest?.abort();
         activeRequest = null;
@@ -685,7 +695,9 @@ export function createApiTokenSettingsController(
             const lifetime = captureLifetime();
             if (!lifetime || scope && !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
             if (reconciliation) return reconciliation;
-            const read = Promise.resolve(listRead).then(() => {
+            const read = Promise.resolve(listRead).then(async () => {
+                // Home changes received during creation share one read after the attempt releases the list.
+                while (creation && lifetime.isCurrent() && !retired) await creation.settled;
                 // A change from here on may be missing in this answer, so it asks for a read of its own.
                 if (reconciliation === read) reconciliation = null;
                 return lifetime.isCurrent() && !retired && startListRead(lifetime);
@@ -752,7 +764,11 @@ export function createApiTokenSettingsController(
             const limited = grant !== null && isApiTokenGrantRestrictedV1(grant) && draft.embedConfig === undefined ? grant : null;
             const stated = grant && draft.embedConfig ? withApiTokenApprovalSettingsV1(grant) : limited;
             const expiresAt = resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
+            let finish!: () => void;
+            const settled = new Promise<void>(resolve => { finish = resolve; });
             const attempt = {
+                settled,
+                finish,
                 cancelled: false,
                 dismissed: false,
                 tokenId: randomUUID(),
@@ -854,6 +870,7 @@ export function createApiTokenSettingsController(
             } finally {
                 prepared?.wrappingSecret.fill(0);
                 if (creation === attempt) { creation = null; activeRequest = null; }
+                attempt.finish();
                 if (!retired && lifetime.isCurrent() && state.recoveryTokenId) await controller.refresh();
             }
         },
@@ -1003,7 +1020,10 @@ export function createApiTokenSettingsController(
         retire() {
             if (retired) return;
             targetRetirement?.dispose();
-            if (creation) creation.cancelled = true;
+            if (creation) {
+                creation.cancelled = true;
+                creation.finish();
+            }
             creation = null;
             activeRequest?.abort();
             activeRequest = null;

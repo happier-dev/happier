@@ -34,7 +34,7 @@ afterEach(async () => {
 async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = null,
     { mode = 'plain', labelSource, editProfile, beforeMount }: Readonly<{
         mode?: 'plain' | 'e2ee'; labelSource?: 'app' | 'person'; editProfile?: boolean;
-        beforeMount?: () => void;
+        beforeMount?: (harness: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>) => void;
     }> = {}) {
     const token = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({ tokenId, label: 'Claude',
         displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt,
@@ -95,7 +95,7 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
     await harness.controller.refresh();
     const { tokens, listError } = harness.controller.getState();
     if (!tokens.some(row => row.tokenId === tokenId)) throw new Error(`The Home fixture did not open the record (${listError})`);
-    beforeMount?.();
+    beforeMount?.(harness);
     return renderScreen(
         <InjectedAuthProvider credentials={credentials}>
             <ApiTokenSettingsScope controller={harness.controller} readOnMount={false}>
@@ -155,6 +155,32 @@ describe('a key’s record', () => {
         expect(screen.getTextContent()).toContain('actionPresentation.titles.session_list');
         expect(screen.getTextContent()).toContain('apiTokenRecord.tokenDetail');
         expect(screen.getTextContent()).not.toContain('apiTokenRecord.howValue');
+    });
+
+    it('keeps Manage open and reconciles a renewal once when the loaded expiry passes', async () => {
+        const expires = Date.now() + 60_000;
+        let home!: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>;
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth }, new Date(expires).toISOString(), {
+            beforeMount: harness => {
+                home = harness;
+                vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            },
+        });
+        try {
+            const row = home.readRow(tokenId);
+            if (!row) throw new Error('The Home fixture did not store the connection');
+            home.putRow({ ...row, expiresAt: new Date(expires + 86_400_000).toISOString() });
+            await React.act(async () => { await vi.advanceTimersByTimeAsync(60_005); });
+            vi.useRealTimers();
+            await vi.waitFor(() => expect(home.controller.getState().tokens[0]?.expiresAt)
+                .toBe(new Date(expires + 86_400_000).toISOString()));
+            expect(screen.findByTestId('settings-api-token-detail-expired')).toBeNull();
+            expect(screen.findByTestId('settings-api-token-detail-reconnect')).toBeNull();
+            expect(home.requests.filter(request => request.path === '/v1/auth/api-tokens/list')).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+            await screen.unmount();
+        }
     });
 
     it('sends an expired connection back to Connect, and offers an expired key no reconnection', async () => {

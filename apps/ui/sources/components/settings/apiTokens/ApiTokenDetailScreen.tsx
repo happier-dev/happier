@@ -86,7 +86,7 @@ export const ApiTokenDetailScreen = React.memo(function ApiTokenDetailScreen() {
             />
         );
     }
-    return <ApiTokenDetail token={token} />;
+    return <ApiTokenDetail key={tokenId} token={token} />;
 });
 
 const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ token: ApiTokenSettingsToken }>) {
@@ -97,8 +97,20 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     const operations = useApiTokenOperations(controller);
     const token = props.token;
     const grant = token.grant;
-    const nowMs = useApiTokenSettingsClock([token], useHostActivelyViewed());
+    const active = useHostActivelyViewed();
+    const nowMs = useApiTokenSettingsClock([token], active);
     const presentation = buildApiTokenRowPresentation({ token, nowMs });
+    const passedExpiry = presentation.status === 'expired' ? token.expiresAt : null;
+    // A row that was already expired when opened came from the initial list read.
+    const [checkedExpiry, setCheckedExpiry] = React.useState(passedExpiry);
+    React.useEffect(() => {
+        if (!active || passedExpiry === null || checkedExpiry === passedExpiry) return;
+        let disposed = false;
+        fireAndForget(controller.refreshAfterChange().finally(() => {
+            if (!disposed) setCheckedExpiry(passedExpiry);
+        }), { tag: 'ApiTokenDetail.expiry' });
+        return () => { disposed = true; };
+    }, [active, checkedExpiry, controller, passedExpiry]);
     const busy = state.operation !== null || state.createPending || state.accessEdit?.pending === true;
 
     const revoke = React.useCallback(async () => {
@@ -108,7 +120,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     }, [operations, router, token]);
 
     const connection = grant.oauth ?? null;
-    const expired = presentation.status === 'expired';
+    const expired = passedExpiry !== null && checkedExpiry === passedExpiry;
     const expiry = token.expiresAt === null ? null : formatInstant(token.expiresAt);
     const serverId = useActiveServerAccountScope()?.serverId ?? '';
     const home = resolveHomeSentenceLabel(serverId ? getServerProfileById(serverId) : null, serverId);

@@ -3,7 +3,7 @@ import { resealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindin
 import { isApiTokenStatementCurrentV2, readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { resolveApiTokenDeploymentGrantV1, resolveOwnApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createRemoteAssistantConsentProofV2, verifyRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { z } from 'zod/mini';
 
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
@@ -271,8 +271,15 @@ async function withCurrentAccountContentRoot<T>(
         if (!lifetime.isCurrent()) return unavailable();
         if (currentness.mode === 'plain' && plain) return await plain({ scope, signal });
         if (!serverIdentityId) return unavailable();
-        const material = await resolveTerminalProvisioningMaterial(credentials, currentness);
-        if (material.type !== 'dataKey' && material.type !== 'rotatedContent') return unavailable();
+        const proofMaterialUnavailable: ActionExecuteFailure = {
+            ok: false, errorCode: 'api_token_encryption_not_ready', error: 'api_token_encryption_not_ready',
+        };
+        const material = await resolveTerminalProvisioningMaterial(credentials, currentness).catch(() => {
+            throw createActionExecuteFailureError(proofMaterialUnavailable);
+        });
+        if (material.type !== 'dataKey' && material.type !== 'rotatedContent') {
+            throw createActionExecuteFailureError(proofMaterialUnavailable);
+        }
         try {
             signal.throwIfAborted();
             if (!lifetime.isCurrent()) return unavailable();
@@ -333,7 +340,11 @@ async function resolveOwnGrant(grant: ApiTokenGrantV1, { serverId, accountId }: 
         import('@/sync/ops/actions/actionAccountContext'), import('@/sync/engine/settings/approvalProfileConnections')]);
     const account = await captureLazyActionAccountContext(serverId, signal, undefined, { serverId, accountId });
     try {
-        return await resolveOwnApiTokenGrantV1(grant, profileId => prepareConnectionProfile(account, profileId, 'retry', signal)) ?? unavailable();
+        return await resolveOwnApiTokenGrantV1(grant, async profileId => {
+            const prepared = await prepareConnectionProfile(account, profileId, 'retry', signal);
+            if (!prepared.ok) throw createActionExecuteFailureError(prepared);
+            return prepared;
+        }) ?? unavailable();
     } finally { account.dispose(); }
 }
 
@@ -466,8 +477,9 @@ export async function updateCurrentAccountApiToken(
             if (!lifetime) return { ok: false, errorCode: 'api_token_encryption_not_ready', error: 'api_token_encryption_not_ready' };
             prepared = await prepareCurrentAccountRemoteAssistantGrant(input.tokenId, input.grant,
                 { lifetime, signal: options?.signal }, input.deployment);
-        } catch {
-            return { ok: false, errorCode: 'api_token_encryption_not_ready', error: 'api_token_encryption_not_ready' };
+        } catch (error) {
+            return parseActionExecuteFailure(error)
+                ?? { ok: false, errorCode: 'api_token_encryption_not_ready', error: 'api_token_encryption_not_ready' };
         }
         if (!lifetime.isCurrent()) return { ok: false, errorCode: 'account_changed', error: 'account_changed' };
         proofRequest = { ...input, grant: prepared.grant, ...(prepared.proof === null ? {} : { oauthEncryptedContentProof: prepared.proof }) };

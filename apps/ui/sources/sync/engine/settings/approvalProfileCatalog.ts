@@ -223,6 +223,14 @@ export async function requestApprovalProfileDescriptors(binding: ServerCredentia
     await loader.refresh(entry.target);
 }
 
+/** An explicit refusal can leave the held catalog behind even with no change notification. */
+export async function invalidateApprovalProfileCatalog(scope: ServerAccountScope, signal?: AbortSignal): Promise<void> {
+    const entry = entries.get(serverAccountScopeKeySuffix(scope));
+    if (!entry) return;
+    entry.changedIds = null;
+    await loader.invalidate(entry.target, signal);
+}
+
 export function getApprovalProfileCatalogRows(scope: ServerAccountScope | null | undefined): readonly ReadableApprovalProfileV1[] {
     return scope ? entries.get(serverAccountScopeKeySuffix(scope))?.snapshot.rows ?? emptyRows : emptyRows;
 }

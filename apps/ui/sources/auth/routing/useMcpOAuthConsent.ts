@@ -9,15 +9,19 @@ import {
     type McpOAuthWebConsentEncryptedContentV1,
     type McpOAuthApprovalProfileEligibilityReplyV1,
     McpOAuthWebConsentRefusalV1Schema,
+    McpOAuthWebConsentRefusalReasonV1Schema,
     McpOAuthWebConsentResumeV1Schema,
     type McpOAuthWebConsentInfoV1,
     type McpOAuthWebConsentRefusalV1,
 } from '@happier-dev/protocol/mcp/mcpOAuthWebConsentV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
 import { randomUUID } from '@/platform/randomUUID';
 import { prepareCurrentAccountRemoteAssistantGrant } from '@/sync/api/account/apiTokens';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
+import { invalidateApprovalProfileCatalog } from '@/sync/engine/settings/approvalProfileCatalog';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, type ActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createServerFetchAtEndpoint, readHomeTransportFailure } from '@/sync/http/client';
@@ -155,9 +159,19 @@ export function useMcpOAuthConsent(params: Readonly<{
                 return;
             }
             const { consentToken, ...info } = parsed.data;
+            let eligibilityReader = readProfileEligibility;
             const review = (submitting: boolean, refusal?: McpOAuthWebConsentRefusalV1) => publish({
-                kind: 'review', info, submit, submitting, readProfileEligibility, ...(refusal ? { refusal } : {}),
+                kind: 'review', info, submit, submitting, readProfileEligibility: eligibilityReader, ...(refusal ? { refusal } : {}),
             });
+            async function reviewRefusal(refusal: McpOAuthWebConsentRefusalV1) {
+                if (!isCurrent()) return;
+                if (refusal.reason?.startsWith('approval_profile_')) {
+                    // The catalog owns its load and error state. The original refusal still belongs to this review.
+                    await invalidateApprovalProfileCatalog(lifetime.scope, controller.signal).catch(() => undefined);
+                    eligibilityReader = signal => readProfileEligibility(signal);
+                }
+                review(false, refusal);
+            }
             async function readProfileEligibility(signal: AbortSignal): Promise<McpOAuthApprovalProfileEligibilityReplyV1 | null> {
                 if (settled || !isCurrent()) return null;
                 try {
@@ -198,8 +212,16 @@ export function useMcpOAuthConsent(params: Readonly<{
                                 encrypted_content_proof: proof,
                                 token_id: tokenId,
                             };
-                        } catch {
-                            review(false, { error: 'invalid_request', reason: 'encrypted_content_unavailable' });
+                        } catch (error) {
+                            const code = readActionErrorCodeV1(error);
+                            const reason = McpOAuthWebConsentRefusalReasonV1Schema.safeParse(code);
+                            const storageFailure = classifyAccountStorageReadFailure(error, controller.signal);
+                            await reviewRefusal({
+                                error: code ?? storageFailure,
+                                ...(reason.success ? { reason: reason.data }
+                                    : code === 'api_token_encryption_not_ready' || storageFailure === 'encryption-material-unavailable'
+                                        ? { reason: 'encrypted_content_unavailable' } : {}),
+                            });
                             return;
                         }
                     }
@@ -223,7 +245,7 @@ export function useMcpOAuthConsent(params: Readonly<{
                     if (!isCurrent()) return;
                     if (decision.kind === 'refusal' && decision.refusal.reason
                         && decision.refusal.reason !== 'consent_expired') {
-                        review(false, decision.refusal);
+                        await reviewRefusal(decision.refusal);
                         return;
                     }
                     settled = true;
