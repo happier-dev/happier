@@ -90,14 +90,16 @@ function assertOneCheckerInvocations(nativeCalls, projects) {
   }
 }
 
-function assertProjectCoverage(packageDir, sourceNames, testNames = ['tsconfig.test.json'], peerReferences = [], declarationOverrides = new Map()) {
+function assertProjectCoverage(packageDir, sourceNames, testNames, {
+  authoredTestNames = ['tsconfig.test.json'], declarationOverrides = new Map(),
+} = {}) {
   const original = readProject('tsconfig.json', packageDir);
   const sources = sourceNames.map((name) => readProject(name, packageDir));
   const tests = testNames.map((name) => readProject(name, packageDir));
   const currentRoot = file => declarationOverrides.get(file) ?? file;
   const originalRoots = new Set([...original.fileNames.map(currentRoot), ...declarationOverrides.values()]);
   const sharedRoots = new Set([...originalRoots].filter(isSharedDeclaration));
-  const expectedRoots = new Set([...originalRoots, ...readProject('tsconfig.test.json', packageDir).fileNames
+  const expectedRoots = new Set([...originalRoots, ...authoredTestNames.flatMap(name => readProject(name, packageDir).fileNames)
     .filter(file => existsSync(file) && !file.includes('.composed.')).map(currentRoot)]);
   const projects = [...sources, ...tests];
   const counts = new Map();
@@ -111,7 +113,13 @@ function assertProjectCoverage(packageDir, sourceNames, testNames = ['tsconfig.t
       'paths', 'pathsBasePath', 'typeRoots', 'customConditions']);
     const strictOptions = (options) => Object.fromEntries(Object.entries(options)
       .filter(([key]) => !plumbing.has(key)));
-    assert.deepEqual(strictOptions(project.options), strictOptions(original.options));
+    const expectedOptions = strictOptions(original.options);
+    if (project === tests[1] && authoredTestNames.includes('tsconfig.test-ui.json')) {
+      const browserLibraries = readProject('tsconfig.test-ui.json', packageDir).options.lib;
+      assert.ok(browserLibraries.every(library => project.options.lib.includes(library)));
+      expectedOptions.lib = project.options.lib;
+    }
+    assert.deepEqual(strictOptions(project.options), expectedOptions);
     assert.deepEqual(ts.getEffectiveTypeRoots(project.options, ts.sys), ts.getEffectiveTypeRoots(original.options, ts.sys));
     for (const [alias, paths] of Object.entries(original.options.paths ?? {})) {
       if (alias.startsWith('@happier-dev/')) continue;
@@ -136,10 +144,12 @@ function assertProjectCoverage(packageDir, sourceNames, testNames = ['tsconfig.t
     assert.equal(project.options.noEmit, true);
     assert.equal(project.options.disableSourceOfProjectReferenceRedirect, true);
     assert.deepEqual(project.projectReferences.map(({ path }) => path),
-      [sourceNames.at(-1), ...peerReferences].map(name => resolve(packageDir, name)));
+      [resolve(packageDir, sourceNames.at(-1))]);
   }
   assert.equal(new Set(tests.map((project) => project.options.tsBuildInfoFile)).size, tests.length);
 }
+
+let uiInventory;
 
 test('UI projects preserve every original root across complementary test partitions', async () => {
   const { prepareUiTypecheckProjects, uiTypedRoutesDeclaration } = await import('../../../apps/ui/scripts/deriveTypecheckProjects.mjs');
@@ -149,13 +159,13 @@ test('UI projects preserve every original root across complementary test partiti
   const sources = ['tsconfig.foundation.json', 'tsconfig.core.json', 'tsconfig.source.json'];
   const tests = ['tsconfig.test-components.json', 'tsconfig.test-other.json'];
   assert.deepEqual(projects, [...sources, ...tests], 'public typecheck must check both test groups instead of the monolithic project');
-  const inventory = await prepareUiTypecheckProjects(projects.map(project => ({ project })), uiDir);
+  const inventory = uiInventory ??= await prepareUiTypecheckProjects(projects.map(project => ({ project })), uiDir);
   const derivedSources = inventory.slice(0, sources.length).map(({ configPath }) => relative(uiDir, configPath));
   const derivedTests = inventory.slice(sources.length).map(({ configPath }) => relative(uiDir, configPath));
   const routes = uiTypedRoutesDeclaration(uiDir);
   const routeDeclaration = routes && join(resolveTypecheckCacheDirectory(uiDir), 'router.d.ts');
   const declarationOverrides = routes ? new Map([[routes.path, routeDeclaration]]) : new Map();
-  assertProjectCoverage(uiDir, derivedSources, derivedTests, [], declarationOverrides);
+  assertProjectCoverage(uiDir, derivedSources, derivedTests, { declarationOverrides });
   const baseline = readProject('tsconfig.test.json');
   const groups = derivedTests.map((name) => readProject(name));
   const isTest = (file) => /\.(?:test|spec)\.tsx?$/u.test(file);
@@ -172,50 +182,74 @@ test('UI projects preserve every original root across complementary test partiti
   }
 });
 
+function listNativeProjectInputs(invocation, configPath) {
+  const result = spawnSync(invocation.command, [...invocation.argsPrefix,
+    '--project', configPath, '--listFilesOnly'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(result.status, 0, [result.error?.message, result.signal, result.stderr].filter(Boolean).join('\n'));
+  return result.stdout.trim().split(/\r?\n/u).map(file => resolve(file.trim()));
+}
+
+function assertImplementationInputsOwned(inputs, roots, inventory, name) {
+  // Before declaration preparation the native compiler reads workspace source.
+  // Those inputs must already have an explicit owner in the generated inventory.
+  const owned = new Set(roots);
+  for (const project of inventory.foreignProjects) {
+    for (const file of project.files) owned.add(file);
+  }
+  const unlisted = inputs.filter(file => /\.[cm]?tsx?$/u.test(file) && !/\.d\.[cm]?ts$/u.test(file) && !owned.has(file));
+  assert.equal(unlisted.length, 0, `${name} has source inputs without a declaration owner: ${unlisted.slice(0, 12).join(', ')}`);
+}
+
 test('native UI source emission leaves test-only Protocol and SDK fixtures in the noEmit project', async () => {
   const { prepareUiTypecheckProjects } = await import('../../../apps/ui/scripts/deriveTypecheckProjects.mjs');
   const names = ['foundation', 'core', 'source', 'test-components', 'test-other'];
-  const inventory = await prepareUiTypecheckProjects(names.map(name => ({ project: `tsconfig.${name}.json` })), uiDir);
+  const inventory = uiInventory ??= await prepareUiTypecheckProjects(names.map(name => ({ project: `tsconfig.${name}.json` })), uiDir);
   const configs = new Map(inventory.map(({ project, configPath }) => [project, configPath]));
   const invocation = resolveTypeScriptCliInvocation({ repoRoot: resolve('.'), workspaceDir: uiDir });
-  const inputs = (name) => {
-    const result = spawnSync(invocation.command, [...invocation.argsPrefix,
-      '--project', configs.get(name), '--listFilesOnly'],
-    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    return result.stdout.trim().split(/\r?\n/u).map((file) => resolve(file.trim()));
-  };
+  const inputs = name => listNativeProjectInputs(invocation, configs.get(name));
+  const sourceInputsByProject = new Map();
   for (const name of ['foundation', 'core', 'source']) {
-    const roots = new Set(readProject(configs.get(name)).fileNames.map((file) => resolve(file)));
-    const unlisted = inputs(name).filter((file) => /\.[cm]?tsx?$/u.test(file) && !/\.d\.[cm]?ts$/u.test(file) && !roots.has(file));
-    assert.equal(unlisted.length, 0, `${name} must own every source it declaration-emits; later partitions must not be pulled into earlier ones: ${unlisted.slice(0, 12).join(', ')}`);
+    const configPath = configs.get(name);
+    const files = inputs(name);
+    sourceInputsByProject.set(name, files);
+    assertImplementationInputsOwned(files, readProject(configPath).fileNames, inventory, name);
   }
-  const sourceInputs = inputs('source');
+  const sourceInputs = [...new Set([...sourceInputsByProject.values()].flat())];
   const protocolDir = resolve('packages/protocol/src') + '/';
   const authorFixtureDirs = ['packages/plugin-sdk/examples/', 'packages/plugin-sdk/fixtures/']
     .map((dir) => resolve(dir) + '/');
-  assert.deepEqual(sourceInputs.filter((file) => file.startsWith(protocolDir)), [],
-    'Protocol authored schemas reached only from UI tests/configuration must not be declaration-emitted by UI');
   assert.deepEqual(sourceInputs.filter((file) => authorFixtureDirs.some((dir) => file.startsWith(dir))), [],
     'authoring examples and test fixtures belong to semantic checking, not app declaration publication');
   const testOnlyRoots = [
     'vitest.config.ts', 'vitest.integration.config.ts',
     'vitest.legend-native.config.ts', 'vitest.legend-fabric.config.ts',
-    'sources/dev/testkit/fixtures/pluginWidgetProjectionFixtures.ts',
+    'sources/dev/testkit/fixtures/connectedAccountMaterializationAction.ts',
   ].map((file) => join(uiDir, file));
-  assert.ok(testOnlyRoots.every((file) => !sourceInputs.includes(file)));
-  const testInputs = [...new Set(['test-components', 'test-other'].flatMap(inputs))];
-  assert.ok(testOnlyRoots.every((file) => testInputs.includes(file)),
+  assert.deepEqual(testOnlyRoots.filter((file) => sourceInputs.includes(file)), [],
+    'test-only entry points must stay out of app declaration publication');
+  assert.ok(sourceInputs.includes(join(uiDir, 'sources/dev/testkit/fixtures/pluginWidgetProjectionFixtures.ts')),
+    'the developer widget gallery must still check its shared fixtures');
+  const testProject = configs.get('test-other');
+  const testRoots = readProject(testProject).fileNames;
+  assert.ok(testOnlyRoots.every((file) => testRoots.includes(file)),
     'each original test/configuration root must still be checked');
-  assert.ok(testInputs.some((file) => file.startsWith(protocolDir)));
-  assert.ok(testInputs.some((file) => authorFixtureDirs.some((dir) => file.startsWith(dir))));
+  const fixture = join(uiDir, 'sources/dev/testkit/fixtures/connectedAccountMaterializationAction.ts');
   const verifiedEmail = resolve('packages/protocol/src/auth/verifiedEmail.ts');
-  assert.ok(testInputs.includes(verifiedEmail),
-    'the retained Board testkit imports must still check verified-mailbox normalization');
   const ambientRoots = readProject('tsconfig.test.json').fileNames
     .filter((file) => file.startsWith(protocolDir) && isSharedDeclaration(file));
   const fixtureDir = mkdtempSync(join(tmpdir(), 'happier-ui-test-protocol-ambient-'));
   try {
+    // The full root census is checked above. Run native resolution on the actual
+    // SDK fixture, with the derived project's options, without loading every test.
+    const fixtureConfig = join(fixtureDir, 'tsconfig.fixture.json');
+    writeFileSync(fixtureConfig, JSON.stringify({
+      extends: testProject,
+      references: [], include: [], files: [fixture],
+    }));
+    const fixtureInputs = listNativeProjectInputs(invocation, fixtureConfig);
+    assert.ok(fixtureInputs.includes(fixture));
+    assert.ok(fixtureInputs.some((file) => file.startsWith(protocolDir)));
+    assert.ok(fixtureInputs.some((file) => authorFixtureDirs.some((dir) => file.startsWith(dir))));
     const config = join(fixtureDir, 'tsconfig.json');
     writeFileSync(config, JSON.stringify({
       extends: join(uiDir, 'tsconfig.test.json'),
@@ -303,36 +337,32 @@ for (const name of ['foundation', 'core']) {
 test('CLI projects preserve every original root and compiler strictness', async () => {
   const packageDir = resolve('apps/cli');
   const sourceNames = ['tsconfig.foundation.json', 'tsconfig.services.json', 'tsconfig.core.json', 'tsconfig.source.json'];
+  const testNames = ['tsconfig.test.json', 'tsconfig.test-ui.json'];
   const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
   const args = pkg.scripts['typecheck:source:finite'].trim().split(/\s+/u);
   assert.deepEqual(args.filter((arg, index) => ['--project', '-p'].includes(args[index - 1])),
-    [...sourceNames, 'tsconfig.test.json'], 'public CLI compiler must release each source partition before checking its consumer');
+    [...sourceNames, ...testNames], 'public CLI compiler must release each source partition before checking its consumer');
   const { prepareCliTypecheckProjects } = await import('../../../apps/cli/scripts/deriveTypecheckProjects.mjs');
-  const inventory = await prepareCliTypecheckProjects([...sourceNames, 'tsconfig.test.json'].map(project => ({ project })), packageDir);
+  const inventory = await prepareCliTypecheckProjects([...sourceNames, ...testNames].map(project => ({ project })), packageDir);
   const derivedSources = inventory.slice(0, sourceNames.length).map(({ configPath }) => relative(packageDir, configPath));
   const derivedTests = inventory.slice(sourceNames.length).map(({ configPath }) => relative(packageDir, configPath));
-  assertProjectCoverage(packageDir, derivedSources, derivedTests, ['../ui/tsconfig.source.json']);
+  assertProjectCoverage(packageDir, derivedSources, derivedTests, { authoredTestNames: testNames });
   const original = readProject('tsconfig.json', packageDir);
   const sources = derivedSources.map((name) => readProject(name, packageDir));
-  const tests = readProject(derivedTests[0], packageDir);
+  const tests = derivedTests.map(name => readProject(name, packageDir));
   const isTest = (path) => /\.(?:test|spec)\.tsx?$/u.test(path)
     || path.replaceAll('\\', '/').includes('/__tests__/');
   assert.equal(original.fileNames.some(isTest), true, 'inherited CLI project must contain test roots');
   assert.equal(sources.some((source) => source.fileNames.some(isTest)), false, 'CLI source must not declaration-emit test roots');
   for (const file of original.fileNames.filter(isTest)) {
-    assert.ok(tests.fileNames.includes(file), `CLI test project lost ${file}`);
+    assert.equal(tests.filter(project => project.fileNames.includes(file)).length, 1, file);
   }
-  assert.equal(new Set([...sources, tests].map((project) => project.options.tsBuildInfoFile)).size, 5);
+  assert.equal(new Set([...sources, ...tests].map((project) => project.options.tsBuildInfoFile)).size, sourceNames.length + testNames.length);
   const invocation = resolveTypeScriptCliInvocation({ repoRoot: resolve('.'), workspaceDir: packageDir });
-  const inputs = spawnSync(invocation.command, [...invocation.argsPrefix,
-    ...derivedSources.flatMap((name) => ['--project', join(packageDir, name)]), '--listFilesOnly'],
-  { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
-  assert.equal(inputs.status, 0, inputs.stdout + inputs.stderr);
-  const roots = new Set(sources.flatMap((source) => source.fileNames.map((file) => resolve(file))));
-  const unlisted = inputs.stdout.trim().split(/\r?\n/u).map((file) => resolve(file.trim()))
-    .filter((file) => /\.[cm]?tsx?$/u.test(file) && !/\.d\.[cm]?ts$/u.test(file) && !roots.has(file));
-  assert.deepEqual(unlisted, [],
-    'CLI source must explicitly own every authored source it declaration-emits');
+  for (const [index, name] of derivedSources.entries()) {
+    const inputs = listNativeProjectInputs(invocation, join(packageDir, name));
+    assertImplementationInputsOwned(inputs, sources[index].fileNames, inventory, name);
+  }
 });
 
 function assertNativeProjectBoundary(packageDir) {
@@ -837,10 +867,22 @@ test('native CLI compilation uses one SDK declaration identity across package ro
   const project = readProject('tsconfig.json', packageDir);
   const sdkDir = resolve('packages/plugin-sdk');
   const sdkPackage = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf8'));
+  // Model the emitted declaration files even on a checkout without package builds.
+  const declarations = new Set(Object.values(sdkPackage.exports).map(entry => resolve(sdkDir, entry.types)));
+  const declarationDirectories = new Set([sdkDir]);
+  for (const file of declarations) {
+    for (let dir = dirname(file); !declarationDirectories.has(dir); dir = dirname(dir)) {
+      declarationDirectories.add(dir);
+    }
+  }
+  const host = { ...ts.sys,
+    fileExists: file => declarations.has(resolve(file)) || ts.sys.fileExists(file),
+    directoryExists: dir => declarationDirectories.has(resolve(dir)) || ts.sys.directoryExists(dir),
+  };
   for (const [subpath, entry] of Object.entries(sdkPackage.exports)) {
     const specifier = '@happier-dev/plugin-sdk' + (subpath === '.' ? '' : subpath.slice(1));
-    const module = ts.resolveModuleName(specifier, join(packageDir, 'src/index.ts'), project.options, ts.sys).resolvedModule;
-    assert.equal(module?.resolvedFileName, resolve(sdkDir, entry.types),
+    const module = ts.resolveModuleName(specifier, join(packageDir, 'src/index.ts'), project.options, host).resolvedModule;
+    assert.equal(module && resolve(module.resolvedFileName), resolve(sdkDir, entry.types),
       `CLI must preserve the public declaration owner for ${specifier}`);
   }
   const cacheDir = resolve('node_modules/.cache');

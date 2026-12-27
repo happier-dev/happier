@@ -30,6 +30,7 @@ export function deriveUiTypecheckProjects(packageDir, options = {}) {
   return deriveTypecheckProjects(packageDir, {
     sourceNames, testNames,
     testGroup: path => path.startsWith('sources/components/') ? 0 : 1,
+    isTestSupport: path => path.startsWith('sources/dev/testkit/'),
     ...options,
   });
 }

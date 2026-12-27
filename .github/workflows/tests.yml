@@ -803,6 +803,9 @@ jobs:
           path: ${{ runner.temp }}/gate-ui-unit-durations-${{ matrix.part }}.jsonl
           if-no-files-found: ignore
           retention-days: 30
+      - name: Verify authored typecheck partitions
+        if: ${{ !cancelled() && matrix.package == 'group' && steps.gate-unit-install.outcome == 'success' }}
+        run: node --max-old-space-size=4096 --test scripts/testing/lib/uiTypecheckProjects.test.mjs
       - name: Run affected package integration suites
         # UI integration configs are not sharded: run them once, on its first partition.
         if: ${{ !cancelled() && matrix.part == 1 && steps.gate-unit-install.outcome == 'success' }}

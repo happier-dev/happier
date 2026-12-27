@@ -233,7 +233,7 @@ export function readWorkspaceTypecheckProjectImports(configPath, workspaceSource
  * remainder, and caller-selected test programs from the current graph.
  * TypeScript 5 is used only as a compiler API; checking stays with native TS7.
  */
-export async function deriveTypecheckProjects(packageDir, { sourceNames, testNames, testProject = "test", testGroup = () => 0, testCompilerOptions = () => ({}), resolveSourceOwners = true, check = false, writeAuthored = false, declarationOverrides = new Map() } = {}) {
+export async function deriveTypecheckProjects(packageDir, { sourceNames, testNames, testProject = "test", testGroup = () => 0, isTestSupport = () => false, testCompilerOptions = () => ({}), resolveSourceOwners = true, check = false, writeAuthored = false, declarationOverrides = new Map() } = {}) {
   const names = [...sourceNames, ...testNames];
   packageDir = resolve(packageDir);
   const workspaceSources = await readWorkspaceTypecheckSources(packageDir);
@@ -276,11 +276,11 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const authoredTestProjects = [testConfig, ...projects.slice(sourceNames.length)];
   const existingTests = new Set(authoredTestProjects.flatMap(project => project.parsed.fileNames)
     .map(declarationRoot).filter(file => existsSync(file) && !basename(file).includes('.composed.')));
+  const path = file => relative(packageDir, file).replaceAll('\\', '/');
   const testRoots = new Set([...existingTests, ...originalRoots].filter(file => !sharedSet.has(file) && existsSync(file)
-    && (existingTests.has(file) || isIndependentTypecheckTest(file))));
+    && (existingTests.has(file) || isIndependentTypecheckTest(file) || isTestSupport(path(file)))));
   const owned = new Set();
   const results = [];
-  const path = file => relative(packageDir, file).replaceAll('\\', '/');
   const originalConfigPath = resolve(packageDir, 'tsconfig.json');
   const contexts = new Map([[originalConfigPath, { ...original, configPath: originalConfigPath }]]);
   const privateNamespace = context => context.parsed.options.paths?.['@/*']?.map(path => resolve(
