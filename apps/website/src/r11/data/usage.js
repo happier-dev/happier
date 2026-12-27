@@ -1067,8 +1067,8 @@ export default {
         },
         {
           icon: 'clock',
-          title: '90-day quota history &amp; UTC rollups',
-          text: 'Retained quota snapshots roll up into daily UTC summaries (encrypted on E2EE accounts), or stay in full forever on self-hosted Homes.',
+          title: 'Quota history that stays',
+          text: 'Your Home keeps quota readings in full until its owner sets an age. Older days then keep a daily summary (encrypted on E2EE accounts).',
         },
         {
           icon: 'check',
@@ -1115,7 +1115,7 @@ export default {
           specs: [
             ['Server-queryable', 'numbers, models, timestamps, costs'],
             ['Never sent', 'prompts, replies, paths'],
-            ['E2EE-sealed on encrypted accounts', 'credentials, quota snapshots &amp; 90-day history, project labels, entered subscription prices'],
+            ['E2EE-sealed on encrypted accounts', 'credentials, quota snapshots &amp; history, project labels, entered subscription prices'],
           ],
           pic: {
             ...D2_SRC_A,
@@ -1140,22 +1140,22 @@ export default {
         },
         {
           title: 'Retention & self-hosted controls',
-          claim: '90-day detail, then encrypted daily rollups',
-          body: 'Quota detail is kept for 90 days by default, then rolls up into daily UTC summaries that stay end-to-end encrypted on E2EE accounts. Self-hosted Homes can keep the full history forever and turn off outbound LiteLLM catalog fetches. If a Home sets an age limit for Usage events, personal analytics flags periods that overlap deleted history.',
+          claim: 'Full history until you set an age',
+          body: 'A Home keeps Usage and quota detail until its owner sets an age. Quota readings past that age leave a daily UTC summary that stays end-to-end encrypted on E2EE accounts. Self-hosted Homes can also turn off outbound LiteLLM catalog fetches. If a Home sets an age limit for Usage events, personal analytics flags periods that overlap deleted history.',
           specs: [
-            ['Default', '90 days of detail, then daily UTC rollups'],
-            ['Self-hosted', 'Keep full quota history forever'],
+            ['Default', 'Nothing is deleted by age'],
+            ['With an age', 'Older quota detail becomes daily UTC summaries'],
             ['Air-gapped Homes', 'Offline price catalog snapshot'],
           ],
           code: {
             title: 'Retention & offline pricing',
-            html: `<span class="c-sun">Quota detail</span>      90 days, then daily UTC rollups
-<span class="c-sun">Encryption</span>        Rollups stay end-to-end encrypted on E2EE accounts
-<span class="c-sun">Self-hosted</span>       Keep full quota history forever
+            html: `<span class="c-sun">Quota detail</span>      Kept until the Home sets an age
+<span class="c-sun">Past that age</span>     Daily UTC summaries
+<span class="c-sun">Encryption</span>        Summaries stay end-to-end encrypted on E2EE accounts
 <span class="c-sun">Price catalog</span>     Bundled offline LiteLLM snapshot (~2,769 models)
 <span class="c-sun">Outbound fetch</span>    Can be turned off for air-gapped Homes`,
           },
-          cap: '90-day detail with encrypted daily rollups by default, or full history forever on self-hosted Homes.',
+          cap: 'Full history by default. With an age set, older quota detail becomes encrypted daily summaries.',
         },
         {
           title: 'Actions, CLI & MCP parity',
@@ -1189,7 +1189,7 @@ export default {
       items: [
         [
           'Are my usage numbers end-to-end encrypted?',
-          'On an E2EE account, your connected-account credentials, quota snapshots, 90-day quota history, readable project labels, and entered subscription prices are end-to-end encrypted. Numeric usage accounting (token counts, models, agents, timestamps, and costs) is stored server-queryable so phone and multi-machine views work while your machines sleep; prompts, replies, and file paths are never sent.',
+          'On an E2EE account, your connected-account credentials, quota snapshots, quota history, readable project labels, and entered subscription prices are end-to-end encrypted. Numeric usage accounting (token counts, models, agents, timestamps, and costs) is stored server-queryable so phone and multi-machine views work while your machines sleep; prompts, replies, and file paths are never sent.',
         ],
         [
           'Does Happier scan my terminal or VS Code agent logs automatically?',

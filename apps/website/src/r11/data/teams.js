@@ -1462,7 +1462,7 @@ export default {
         { icon: 'workflow', title: 'Unattended Team CI tokens', text: 'Renew Team API tokens cleanly for CI pipelines without manual rotation.', href: '/features/workflows' },
         { icon: 'subagents', title: 'Shared Task contributions', text: 'Work on a shared Task from your own Session or Crew. You choose whether the lead sees the work or only your report.' },
         { icon: 'apps', title: 'Team-owned reusable setup', text: 'Give the Team its own Roles, Presets and Workflows. Everyone starts from the same setup, and it stays when someone leaves.' },
-        { icon: 'clock', title: 'Usage & access-log retention', text: '90 days of detailed usage history and public-link access logs, then daily rollups.' },
+        { icon: 'clock', title: 'Usage & access-log retention', text: 'Usage history stays until the Home sets an age. Public-link access logs are kept for 90 days by default.' },
         { icon: 'check', title: 'Cloud hours in every seat', text: 'Each paid seat includes 30 standard cloud computer hours a month (preview, may change). Admins see hours and cost, never what a private Session says.', href: '/plans' },
       ],
     },
