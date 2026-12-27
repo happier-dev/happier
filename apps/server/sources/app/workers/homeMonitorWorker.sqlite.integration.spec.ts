@@ -685,6 +685,7 @@ it('admits a durable failure on heartbeat expiry and recovers after a new accept
         wake?.();
         await worker.settled();
     };
+    vi.stubEnv('HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED', '1');
     try {
         await worker.settled();
         expect(await setHomeMonitor({ accountId: account.id, now: new Date(now), input: {
@@ -713,6 +714,7 @@ it('admits a durable failure on heartbeat expiry and recovers after a new accept
         expect(await stored()).toMatchObject({ previousStatus: 'up', consecutiveFailures: 0 });
         expect((await stored()).pending).toBeUndefined();
     } finally {
+        vi.unstubAllEnvs();
         await worker.stop();
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
     }
