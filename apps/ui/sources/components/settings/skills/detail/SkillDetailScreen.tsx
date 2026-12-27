@@ -27,7 +27,7 @@ import {
 import {
   WhereItsOnControl,
 } from '@/components/capabilities/where/WhereItsOnControl';
-import { useFoundSkillsCache } from '@/sync/domains/skills/useFoundSkills';
+import { useFoundSkills } from '@/sync/domains/skills/useFoundSkills';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -146,21 +146,21 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const router = useRouter();
   const detail = useSkillDetail(skillId);
   const places = useSkillPlaces();
-  const foundCache = useFoundSkillsCache(
-    React.useMemo(() => places.placeMachines.map((machine) => machine.machineId), [places.placeMachines]),
-  );
-  // Where Happier's own copies of this skill sit, per machine (the Found scan's receipts).
+  const onlineMachines = React.useMemo(() => places.placeMachines.filter((machine) => machine.online), [places.placeMachines]);
+  const { scans, scan } = useFoundSkills(React.useMemo(() => onlineMachines.map((machine) => machine.machineId), [onlineMachines]));
+  const refreshInstalledPaths = React.useCallback(() => {
+    for (const machine of onlineMachines) void scan(machine.machineId);
+  }, [onlineMachines, scan]);
   const installedPaths = React.useMemo(
-    () =>
-      Object.fromEntries(
-        Object.entries(foundCache).map(([machineId, result]) => [
-          machineId,
-          (result?.items ?? [])
-            .filter((item) => item.inLibrary === skillId && item.happierInstalled)
-            .map((item) => item.path),
-        ]),
-      ),
-    [foundCache, skillId],
+    () => Object.fromEntries(scans.map(({ machineId, result }) => [
+      machineId,
+      (result?.items ?? []).filter((item) => item.managedSkillId === skillId).map((item) => item.path),
+    ])),
+    [scans, skillId],
+  );
+  const scanningMachines = React.useMemo(
+    () => new Set(scans.filter((entry) => entry.scanning).map((entry) => entry.machineId)),
+    [scans],
   );
   const reach = useReachRules('skill', skillId);
   const projection = useReachProjection('skill', skillId);
@@ -515,10 +515,10 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           skillId={skillId}
           revision={read.revision}
           allowInstall={!hostOwned}
-          onlineMachines={places.placeMachines.filter(
-            (machine) => machine.online,
-          )}
+          onlineMachines={onlineMachines}
           installedPaths={installedPaths}
+          scanningMachines={scanningMachines}
+          onOpen={refreshInstalledPaths}
           execute={detail.execute}
         />
       ) : null}

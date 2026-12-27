@@ -5,6 +5,7 @@ import type { CodeEditorProps, TextEditorHandle } from '@/components/ui/code/edi
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPromptRegistrySkillFixture } from '@/dev/testkit/harness/promptMachineTransferBoundary';
 import {
@@ -55,6 +56,9 @@ vi.mock('@/modal', async () => {
 // The browser download / share sheet is the platform boundary of Export.
 const fileSaves = vi.hoisted(() => ({ saveFileBytes: vi.fn(async (_input: { bytes: Uint8Array; fileName: string; mimeType: string }) => 'saved' as const) }));
 vi.mock('@/sync/runtime/files/saveFileBytes', () => fileSaves);
+
+const machineRpc = vi.hoisted(() => vi.fn<(request: Readonly<{ method: string; payload: Record<string, unknown> }>) => Promise<unknown>>());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
@@ -236,6 +240,63 @@ async function seededHome(
   storage.setState({ isDataReady: true, artifactsLoaded: false });
   return { ...home, catalog };
 }
+
+it('reopens Details with Remove for a managed copy after installation and after an external edit', async () => {
+  const home = await seededHome('https://managed-skill-details.test');
+  const scope = { serverId: home.home.id, accountId: 'artifact-account' };
+  const machine = createMachineFixture({ id: 'my-machine', active: true, activeAt: Date.now() });
+  storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+  storage.getState().markMachineListSettled(scope.serverId);
+  const { SkillDetailScreen } = await import('./SkillDetailScreen');
+  const path = '/home/me/.agents/skills/release-notes';
+
+  try {
+    const { prepareWarmCacheEncryptionKey } = await import('@/sync/domains/state/warmCacheEncryptionKey');
+    const { loadFoundWarmCacheEntry } = await import('@/sync/domains/state/warmCachePersistence');
+    await prepareWarmCacheEncryptionKey();
+    for (const variant of ['fresh', 'edited'] as const) {
+      machineRpc.mockReset().mockImplementation(async ({ method }) => {
+        if (method === 'skills.machine.uninstall') {
+          return { ok: false, errorCode: 'externally_modified', error: 'externally_modified' };
+        }
+        if (method !== 'skills.found.list') throw new Error(`Unexpected Machine RPC ${method}`);
+        return { scannedAt: Date.now(), roots: [], items: [{
+          name: 'release-notes', description: null, path, digest: variant, agents: ['codex'], scope: 'user',
+          inLibrary: null, masksLibrary: false, happierInstalled: variant !== 'edited',
+          managedSkillId: 'release-notes', pluginOwned: null,
+        }] };
+      });
+      modalSpies.confirm.mockReset().mockResolvedValue(false);
+      if (variant === 'edited') modalSpies.confirm.mockResolvedValueOnce(true);
+      const screen = await renderScreen(<SkillDetailScreen skillId="release-notes" />);
+      try {
+        await vi.waitFor(() => expect(screen.findByTestId('skill.detail.details:header')).not.toBeNull());
+        await screen.pressByTestIdAsync('skill.detail.details:header');
+        await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledWith(
+          expect.objectContaining({ method: 'skills.found.list', payload: { machineId: machine.id } }),
+        ));
+        await vi.waitFor(() => {
+          const entry = loadFoundWarmCacheEntry(scope.serverId, scope.accountId, 'skill', machine.id);
+          expect(entry?.kind === 'skill' ? entry.result.items[0]?.digest : undefined).toBe(variant);
+          expect(screen.findByTestId(`skill.detail.details:receipt:${machine.id}`)).not.toBeNull();
+          expect(screen.findByTestId(`skill.detail.details:toggle:${machine.id}`)?.props.accessibilityState?.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync(`skill.detail.details:toggle:${machine.id}`);
+        await vi.waitFor(() => expect(modalSpies.confirm).toHaveBeenCalledTimes(variant === 'edited' ? 2 : 1));
+        const uninstallCalls = machineRpc.mock.calls.filter(([request]) => request.method === 'skills.machine.uninstall');
+        expect(uninstallCalls.map(([request]) => request.payload)).toEqual(variant === 'edited'
+          ? [{ machineId: machine.id, skillId: 'release-notes' }]
+          : []);
+      } finally {
+        await screen.unmount();
+      }
+    }
+  } finally {
+    machineRpc.mockReset();
+    modalSpies.confirm.mockReset().mockResolvedValue(false);
+    await home.dispose();
+  }
+});
 
 describe('SkillDetailScreen instructions autosave', () => {
   it('preserves a file read refusal as a typed error', async () => {

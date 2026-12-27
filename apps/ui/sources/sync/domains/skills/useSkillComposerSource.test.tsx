@@ -392,10 +392,10 @@ it('offers the library and Found groups through the real `$` kind, and a library
     const scope = { serverId: home.home.id, accountId: 'artifact-account' };
     const found = SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [{
         name: 'native', description: null, path: '/native', digest: 'digest', agents: ['codex'], scope: 'user',
-        inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null,
+        inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null,
     }, {
         name: 'hidden-native', description: null, path: '/hidden-native', digest: 'hidden-digest', agents: ['codex'], scope: 'user',
-        inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null, userInvocable: false,
+        inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null, userInvocable: false,
     }] });
     transport.mockReset(); transport.mockResolvedValue(found);
     const scan = await createDefaultActionExecutor().execute('skills.found.list', { machineId: 'machine' },
@@ -455,7 +455,7 @@ it.each([
     const scope = { serverId: home.home.id, accountId: 'artifact-account' };
     const found = SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [{
         name: 'native', description: null, path: '/native', digest: 'digest', agents: ['codex'], scope: 'user',
-        inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null,
+        inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null,
     }] });
     transport.mockReset(); transport.mockResolvedValue(found);
     await createDefaultActionExecutor().execute('skills.found.list', { machineId: 'machine' },

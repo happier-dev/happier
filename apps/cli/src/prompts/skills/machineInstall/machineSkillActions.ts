@@ -223,13 +223,17 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
         if (!skillIdByDigest.has(skill.digest)) skillIdByDigest.set(skill.digest, skill.skillId);
         libraryNames.add(skill.name);
       }
-      const isReceiptCurrent = createMachineSkillReceiptMatcher(context);
-      return SkillFoundListResultV1Schema.parse({ scannedAt: nowMs(), roots: scan.roots, items: scan.items.map(item => ({
-        ...item,
-        inLibrary: skillIdByDigest.get(item.digest) ?? null,
-        masksLibrary: item.scope !== 'plugin' && libraryNames.has(item.name),
-        happierInstalled: item.scope !== 'plugin' && isReceiptCurrent(item),
-      })) });
+      const matchReceipt = createMachineSkillReceiptMatcher(context);
+      return SkillFoundListResultV1Schema.parse({ scannedAt: nowMs(), roots: scan.roots, items: scan.items.map(item => {
+        const receipt = item.scope === 'plugin' ? null : matchReceipt(item);
+        return {
+          ...item,
+          inLibrary: skillIdByDigest.get(item.digest) ?? null,
+          masksLibrary: item.scope !== 'plugin' && libraryNames.has(item.name),
+          happierInstalled: receipt?.current ?? false,
+          managedSkillId: receipt?.managedSkillId ?? null,
+        };
+      }) });
     },
     install: async (request: Readonly<{ skillId: string; agents?: readonly string[]; signal?: AbortSignal }>): Promise<MachineSkillActionsMutation> => {
       const agents = await selectedAgents(request.agents, request.signal);

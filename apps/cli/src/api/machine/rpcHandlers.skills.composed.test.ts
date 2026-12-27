@@ -170,11 +170,12 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
     const scriptPath = join(pluginPath, 'scripts', 'run.sh');
     writeFileSync(scriptPath, '#!/bin/sh\nprintf plugin\n');
     chmodSync(scriptPath, 0o755);
-    const found = SkillFoundListResultV1Schema.parse(await manager.invokeLocal('skills.found.list', { machineId: 'machine' }, context));
+    const listFoundSkills = async () => SkillFoundListResultV1Schema.parse(await manager.invokeLocal('skills.found.list', { machineId: 'machine' }, context));
+    const found = await listFoundSkills();
     expect(found.items).toMatchObject([{ name: 'happier', path, scope: 'user', agents: expect.arrayContaining(['codex']),
-      inLibrary: null, masksLibrary: true, happierInstalled: true, pluginOwned: null },
+      inLibrary: null, masksLibrary: true, happierInstalled: true, managedSkillId: 'happier:happier', pluginOwned: null },
       { name: 'happier', path: pluginPath, scope: 'plugin', agents: ['codex'], inLibrary: null,
-        masksLibrary: false, happierInstalled: false, pluginOwned: { pluginName: 'fixture' } }]);
+        masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: { pluginName: 'fixture' } }]);
     const beforeRead = await db.artifact.count({ where: { accountId: account.id } });
     const read = await accountExecutor.execute('skills.found.read', { machineId: 'machine', path: pluginPath }, { surface: 'ui', authority: 'present_user' });
     if (!read.ok) throw new Error(read.errorCode);
@@ -203,7 +204,7 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
     ]) } });
     const copied = await store.promptLibraryStore.read(skillId);
     expect(copied?.header).toMatchObject({ kind: 'prompt_bundle.v2', skillLock: { provenance: { kind: 'machine', machineId: 'machine', path: pluginPath, agentIds: ['codex'] } } });
-    const afterAdopt = SkillFoundListResultV1Schema.parse(await manager.invokeLocal('skills.found.list', { machineId: 'machine' }, context));
+    const afterAdopt = await listFoundSkills();
     expect(afterAdopt.items.find(item => item.path === pluginPath)).toMatchObject({ inLibrary: skillId, masksLibrary: false, happierInstalled: false });
     expect(await db.artifact.count({ where: { accountId: account.id } })).toBe(beforeRead + 1);
     expect(readFileSync(join(pluginPath, 'SKILL.md'), 'utf8')).toContain('Plugin instructions');
@@ -217,8 +218,18 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
     expect((await readReceiptRow()).revision).toBe(revision);
     expect(await manager.invokeLocal('skills.machine.uninstall', { skillId: 'happier:happier', machineId: 'machine' }, context)).toMatchObject({ errorCode: 'action_interactive_review_required' });
     expect(existsSync(path)).toBe(true);
+    const edited = '---\nname: happier\ndescription: Local instructions\n---\nLocal edit';
+    writeFileSync(join(path, 'SKILL.md'), edited);
+    const reopened = await listFoundSkills();
+    expect(reopened.items.find(item => item.path === path)).toMatchObject({
+      inLibrary: null, happierInstalled: false, managedSkillId: 'happier:happier',
+    });
     confirmation = { actionId: 'skills.machine.uninstall' };
-    const removed = SkillMachineUninstallResultV1Schema.parse(await manager.invokeLocal('skills.machine.uninstall', { skillId: 'happier:happier', machineId: 'machine' }, context));
+    expect(await manager.invokeLocal('skills.machine.uninstall', { skillId: 'happier:happier', machineId: 'machine' }, context))
+      .toMatchObject({ errorCode: 'externally_modified' });
+    expect(readFileSync(join(path, 'SKILL.md'), 'utf8')).toBe(edited);
+    const removed = SkillMachineUninstallResultV1Schema.parse(await manager.invokeLocal('skills.machine.uninstall',
+      { skillId: 'happier:happier', machineId: 'machine', force: true }, context));
     expect(removed.removed).toEqual([path]);
     expect(existsSync(path)).toBe(false);
     expect((await readReceiptRow()).links).toEqual([]);

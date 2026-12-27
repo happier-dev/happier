@@ -41,15 +41,16 @@ describe('machine skill Action contracts', () => {
       ],
       items: [{ name: 'example', description: null, path: '/home/alice/.agents/skills/example',
         digest: 'sha256:' + 'a'.repeat(64), agents: ['codex'], scope: 'user', inLibrary: 'skill',
-        masksLibrary: true, happierInstalled: true, pluginOwned: null }],
+        masksLibrary: true, happierInstalled: true, managedSkillId: 'skill', pluginOwned: null }],
     };
     expect(spec.executionPlacement).toBe('machine');
     expect(spec.inputSchema.parse(input)).toEqual(input);
     expect(spec.outputSchema?.parse(output)).toEqual(output);
     expect(spec.inputSchema.safeParse({ ...input, assetTypeId: 'codex.skill' }).success).toBe(false);
     expect(spec.outputSchema?.safeParse({ ...output, items: [{ ...output.items[0], extra: true }] }).success).toBe(false);
-    const plugin = { ...output.items[0], scope: 'plugin', masksLibrary: false, pluginOwned: { pluginName: 'example-plugin' } };
+    const plugin = { ...output.items[0], scope: 'plugin', masksLibrary: false, managedSkillId: null, pluginOwned: { pluginName: 'example-plugin' } };
     expect(spec.outputSchema?.safeParse({ ...output, items: [plugin] }).success).toBe(true);
+    expect(spec.outputSchema?.safeParse({ ...output, items: [{ ...plugin, managedSkillId: undefined }] }).success).toBe(false);
     expect(spec.outputSchema?.safeParse({ ...output, items: [{ ...plugin, pluginOwned: { ...plugin.pluginOwned, extra: true } }] }).success).toBe(false);
     expect(ActionIdSchema.safeParse('daemon.promptAssets.discover').success).toBe(false);
     for (const surface of ['ui', 'cli', 'agent', 'mcp'] as const) {

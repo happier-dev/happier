@@ -32,7 +32,7 @@ export function createFoundSkillTransferFixture(input: Readonly<{
         roots: [{ path: input.path.slice(0, input.path.lastIndexOf('/')), scope: input.scope, agents: input.agents, status: 'ok' }],
         items: [{ name: input.name, description: null, path: input.path, digest: 'found-digest', agents: input.agents,
             scope: input.scope, inLibrary: input.inLibrary ?? null, masksLibrary: false, happierInstalled: false,
-            pluginOwned: input.pluginOwned ?? null }] });
+            managedSkillId: null, pluginOwned: input.pluginOwned ?? null }] });
     return { bundle, list };
 }
 

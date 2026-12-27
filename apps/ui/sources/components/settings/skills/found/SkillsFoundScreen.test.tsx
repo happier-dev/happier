@@ -26,7 +26,7 @@ afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); 
 const result = SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [
     ...['one', 'two', 'held', 'plugin', 'masked'].map(name => ({ name, description: null, path: `/skills/${name}`, digest: name,
         agents: ['codex'], scope: 'user', inLibrary: name === 'held' ? 'library-held' : null, masksLibrary: name === 'masked',
-        happierInstalled: false, pluginOwned: name === 'plugin' ? { pluginName: 'review-kit' } : null })),
+        happierInstalled: false, managedSkillId: null, pluginOwned: name === 'plugin' ? { pluginName: 'review-kit' } : null })),
 ] });
 const machine = (machineId: string, offline = false): ReachMachine => ({ machineId, name: machineId,
     platform: 'posix', agentIds: ['codex'], online: !offline, offline, lastSeenAt: offline ? 123 : null });

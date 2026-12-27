@@ -13,9 +13,9 @@ const skill = (skillId: string, name: string, userInvocable = true) => SkillList
     migratedFromContext: false, userInvocable, folderId: null });
 const found = { machineId: 'm', observedAt: 99, result: SkillFoundListResultV1Schema.parse({ scannedAt: 99, roots: [], items: [
     { name: 'native', description: null, path: '/skills/native', digest: 'digest', agents: ['codex'], scope: 'user', inLibrary: null,
-        masksLibrary: false, happierInstalled: false, pluginOwned: null },
+        masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
     { name: 'other-agent', description: null, path: '/skills/other', digest: 'other', agents: ['claude'], scope: 'user', inLibrary: null,
-        masksLibrary: false, happierInstalled: false, pluginOwned: null },
+        masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
 ] }) };
 
 describe('composer skill groups', () => {

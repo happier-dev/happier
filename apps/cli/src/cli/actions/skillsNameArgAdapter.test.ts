@@ -58,11 +58,11 @@ async function fixture(options: Readonly<{ names?: readonly string[]; unavailabl
   };
   const found = SkillFoundListResultV1Schema.parse({ scannedAt: 1, roots: [], items: [
     { name: 'native-review', description: null, path: '/native/review', digest: 'sha256:review', agents: ['claude'], scope: 'plugin',
-      inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: { pluginName: 'example' } },
+      inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: { pluginName: 'example' } },
     { name: 'native-secondary', description: null, path: '/native/secondary', digest: 'sha256:secondary', agents: ['codex'], scope: 'user',
-      inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null },
+      inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
     ...(options.ambiguousFound ? [{ name: 'native-review', description: null, path: '/native/other', digest: 'sha256:other', agents: ['codex'], scope: 'user',
-      inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null }] : []),
+      inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null }] : []),
   ] });
   const nativeFiles = [{ path: 'SKILL.md', contentKind: 'utf8' as const,
     contentBase64: Buffer.from('---\nname: native-review\n---\nReview native changes.').toString('base64'), unixMode: 0o644 },

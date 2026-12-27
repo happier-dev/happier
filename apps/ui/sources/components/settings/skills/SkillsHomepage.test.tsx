@@ -39,7 +39,7 @@ it.each(['wide', 'phone'] as const)('retains shared reach and every attention fi
         saveFoundWarmCacheEntry(home.scope.serverId, home.scope.accountId, { kind: 'skill', machineId: 'nl2', observedAt: 5,
             result: SkillFoundListResultV1Schema.parse({ scannedAt: 5, roots: [], items: [{ name: 'masked', description: 'Machine copy',
                 path: '/skills/masked', digest: 'masked', agents: ['codex'], scope: 'user',
-                inLibrary: null, masksLibrary: true, happierInstalled: false, pluginOwned: null }] }) });
+                inLibrary: null, masksLibrary: true, happierInstalled: false, managedSkillId: null, pluginOwned: null }] }) });
         const retry = vi.fn();
         const state = library([
             skill('update', { upstream: { state: 'update_available' } }),
@@ -202,7 +202,7 @@ it('shows a few addable skills found on the machines from the last known scan, w
     try {
         const found = SkillFoundListResultV1Schema.parse({ scannedAt: 5, roots: [], items: ['grill-me', 'ui-polish', 'held', 'plugin', 'masked', 'extra']
             .map(name => ({ name, description: `${name} purpose`, path: `/skills/${name}`, digest: name, agents: ['codex'], scope: 'user',
-                inLibrary: name === 'held' ? 'library-held' : null, masksLibrary: name === 'masked', happierInstalled: false,
+                inLibrary: name === 'held' ? 'library-held' : null, masksLibrary: name === 'masked', happierInstalled: false, managedSkillId: null,
                 pluginOwned: name === 'plugin' ? { pluginName: 'review-kit' } : null })) });
         await prepareWarmCacheEncryptionKey();
         saveFoundWarmCacheEntry(home.scope.serverId, home.scope.accountId, { kind: 'skill', machineId: 'nl2', observedAt: 5, result: found });

@@ -107,6 +107,8 @@ export const SkillFoundListResultV1Schema = lazyZodSchema(() => z.strictObject({
     path: z.string().check(z.minLength(1)), digest: z.string().check(z.minLength(1)), agents: z.array(AgentIdV1Schema),
     scope: z.enum(['user', 'project', 'plugin']), inLibrary: z.nullable(skillId),
     masksLibrary: z.boolean(), happierInstalled: z.boolean(),
+    /** Ownership comes from a validated receipt and survives disk edits. */
+    managedSkillId: z.nullable(skillId),
     pluginOwned: z.nullable(z.strictObject({ pluginName: z.string().check(z.minLength(1)) })),
   })),
 }));

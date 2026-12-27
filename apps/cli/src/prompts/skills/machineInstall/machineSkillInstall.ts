@@ -4,7 +4,7 @@ import { validatePromptBundleBodyV1AgainstSchemaId } from '@happier-dev/protocol
 import { SKILL_NAME_PATTERN_V1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 import { computePromptBundleDirectoryDigest, materializePromptBundleBodyToDirectory } from '@/prompts/assets/shared/promptBundleDirectory';
 import { deleteManagedBundleSymlinkInstall, resolveAllowedManagedBundleSymlinkTarget, resolvePromptAssetManagedBundleInstallDir } from '@/prompts/assets/shared/promptAssetManagedSymlinkInstall';
@@ -116,35 +116,27 @@ function receiptTarget(
   return candidates.length === 1 ? candidates[0]! : null;
 }
 
-/** Found supplies the observed disk digest; receipt target validation stays with the write owner. */
-export function isMachineSkillReceiptCurrent(context: MachineSkillInstallContext, receipt: PromptExternalLinkEntryV1,
-  observed: Readonly<{ path: string; digest: string }>): boolean {
-  if (receipt.lastExternalDigest !== observed.digest) return false;
-  try {
-    const target = receiptTarget(context, receipt);
-    return Boolean(target?.contentRoot && resolve(target.path) === resolve(observed.path));
-  } catch { return false; }
-}
-
-/** Pre-indexed receipt matcher for Found lists: resolves declaredRoots once and each matching receipt target at most once. */
-export function createMachineSkillReceiptMatcher(context: MachineSkillInstallContext): (observed: Readonly<{ path: string; digest: string }>) => boolean {
-  if (context.receipts.length === 0) return () => false;
-  const byDigest = new Map<string, PromptExternalLinkEntryV1[]>();
+/** Found supplies the observed disk digest; resolve ownership and freshness against the same target. */
+export function createMachineSkillReceiptMatcher(context: MachineSkillInstallContext):
+  (observed: Readonly<{ path: string; digest: string }>) => Readonly<{ current: boolean; managedSkillId: string | null }> {
+  const candidatesByName = new Map<string, PromptExternalLinkEntryV1[]>();
   for (const receipt of context.receipts) {
-    const digest = receipt.lastExternalDigest;
-    if (typeof digest !== 'string') continue;
-    const bucket = byDigest.get(digest);
+    const name = receipt.externalRef.skillName;
+    if (typeof name !== 'string') continue;
+    const bucket = candidatesByName.get(name);
     if (bucket) bucket.push(receipt);
-    else byDigest.set(digest, [receipt]);
+    else candidatesByName.set(name, [receipt]);
   }
-  if (byDigest.size === 0) return () => false;
   let rootsIndex: DeclaredRootsIndex | null = null;
   const resolvedTargetPaths = new Map<PromptExternalLinkEntryV1, string | null>();
   return observed => {
-    const candidates = byDigest.get(observed.digest);
-    if (!candidates) return false;
+    const candidates = candidatesByName.get(basename(observed.path));
+    if (!candidates) return { current: false, managedSkillId: null };
     rootsIndex ??= indexDeclaredRoots(context.agents);
     const observedPath = resolve(observed.path);
+    let current = false;
+    let managedSkillId: string | null = null;
+    let ambiguous = false;
     for (const receipt of candidates) {
       let targetPath = resolvedTargetPaths.get(receipt);
       if (targetPath === undefined) {
@@ -156,9 +148,12 @@ export function createMachineSkillReceiptMatcher(context: MachineSkillInstallCon
         }
         resolvedTargetPaths.set(receipt, targetPath);
       }
-      if (targetPath === observedPath) return true;
+      if (targetPath !== observedPath) continue;
+      if (receipt.lastExternalDigest === observed.digest) current = true;
+      if (managedSkillId === null) managedSkillId = receipt.artifactId;
+      else if (managedSkillId !== receipt.artifactId) ambiguous = true;
     }
-    return false;
+    return { current, managedSkillId: ambiguous ? null : managedSkillId };
   };
 }
 
