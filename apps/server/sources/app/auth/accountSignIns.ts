@@ -10,6 +10,7 @@ import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { markAccountPushRegistrationsChanged } from "@/app/activity/markAccountPushRegistrationsChanged";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { resolveJoinedMachineDriveReach } from "@/app/machines/machineDriveReach";
 import { isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 
@@ -93,6 +94,7 @@ export async function readSignedInOtherComputerIdInTx(tx: Tx, accountId: string,
  * list keeps one row per computer; ending that row ends all of this Account's work there.
  */
 export async function ensureOtherComputerSignInInTx(tx: Tx, accountId: string, machineId: string): Promise<string> {
+    await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "serializing");
     return await findOtherComputerSignInInTx(tx, accountId, machineId)
         ?? await createAccountSignInInTx(tx, { accountId, kind: "terminal", method: otherComputerSignInMethod(machineId) });
 }
