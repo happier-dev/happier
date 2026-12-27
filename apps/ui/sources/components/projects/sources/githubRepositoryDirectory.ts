@@ -28,7 +28,10 @@ export type GithubRepositoryDirectoryPage = Readonly<{
 /** Why a repository directory could not be read, in the sentence every picker shows for it. */
 export function repositoryDirectoryFailure(code: string | undefined): SelectionListSectionFailure {
     const cause = code ?? 'repository_directory_unavailable';
-    return new SelectionListSectionFailure({ hint: t('errors.errorWithCode', { message: t('common.error'), code: cause }), causeKey: cause });
+    const hint = cause === 'github_unauthorized' ? t('connectedServices.purposeTargets.accountReconnect')
+        : cause === 'github_rate_limited' || cause === 'github_secondary_rate_limited' ? t('session.providerEndpointFailure.rateLimited')
+        : t('errors.errorWithCode', { message: t('common.error'), code: cause });
+    return new SelectionListSectionFailure({ hint, causeKey: cause });
 }
 
 /** A credential-free selector for one github.com repository; null when the name is not one. */

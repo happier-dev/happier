@@ -986,7 +986,8 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
       const refused = await renderScreen(<NewAppScreen onClose={() => {}} />);
       try {
         await waitForHomeGovernance(() => expect(refused.findByTestId('newApp.code.repositoriesFailed:action')).toBeTruthy());
-        expect(refused.getTextContent()).toContain('github_unauthorized');
+        expect(refused.getTextContent()).toContain(t('connectedServices.purposeTargets.accountReconnect'));
+        expect(refused.getTextContent()).not.toContain('github_unauthorized');
         expect(refused.findByTestId('newApp.code:source-storefront')).toBeTruthy();
         answer = () => page(['status-page'], null);
         await refused.pressByTestIdAsync('newApp.code.repositoriesFailed:action');
