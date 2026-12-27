@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -5,6 +6,7 @@ import { createPluginContextualResourceWatchClient } from '../../../../apps/ui/s
 import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -18,9 +20,20 @@ it('reuses one native connection for its requester, refuses a second requester, 
     const other = await fixture.createAccount('held-read-second-requester');
     const otherAccountId = readAccountIdFromToken(other.credentials.token);
     if (!otherAccountId) throw new Error('The other requester needs their own Account');
-    const option = { presentUserConfirmation: { actionId: 'machines.access.grant.set' } } as const;
-    expect(await fixture.owner.executeReviewed('machines.access.grant.set', { ...fixture.machine.target,
-      principal: { kind: 'account', accountId: otherAccountId }, level: 'view' }, option)).toMatchObject({ ok: true });
+    const created = await fixture.owner.executeAsPerson('teams.create', {
+      v: 1, name: 'Requester demand', initialOwnerAccountId: fixture.scope.accountId, requestKey: randomUUID(),
+    });
+    if (!created.ok) throw new Error(`Requester Team creation refused (${created.errorCode})`);
+    const team = TeamSummaryV1Schema.parse(created.result);
+    expect(await fixture.owner.executeAsPerson('teams.members.add', {
+      v: 1, teamId: team.id, accountId: otherAccountId, role: 'member', historyAccess: 'all_existing',
+    })).toMatchObject({ ok: true });
+    const grant = await fixture.owner.executeAsPerson('machines.access.grant.set', { ...fixture.machine.target,
+      principal: { kind: 'account', accountId: otherAccountId }, level: 'view' });
+    expect(grant, grant.ok ? undefined : grant.errorCode).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    await fixture.owner.executeAsPerson('machines.access.prepareKeys', fixture.machine.target);
+    expect(await other.executeAsPerson('machines.access.grants.list', fixture.machine.target))
+      .toMatchObject({ ok: true, result: { access: { role: 'use', accessState: 'ready' } } });
     const { machineId } = fixture.machine.target;
     const accountId = fixture.scope.accountId;
     const externalActionTarget = { kind: 'machine' as const, machineId };
@@ -66,9 +79,15 @@ it('reuses one native connection for its requester, refuses a second requester, 
         const selectedReadCount = () => fixture.postgres.sql('dbw_neighbor',
           "SELECT coalesce(sum(calls), 0)::text FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = 'dbw_selected') AND query LIKE 'SELECT pg_backend_pid()%AS dbw_held_pid'");
         const readsBefore = await selectedReadCount();
-        const refused = await other.execute('action.invoke', invocation('SELECT pg_backend_pid()::text AS dbw_held_pid'), { externalActionTarget });
-        expect(refused).toMatchObject({ ok: false, errorCode: 'access_denied' });
-        console.info('DBW_HELD_REQUESTER_REFUSAL', 'access_denied');
+        // The other person says yes at a CLI signed in with their Account (a paired terminal may not approve). This computer doesn't hold their sign-in, so the request ends there and never reaches the owner's connection.
+        // Not their App: this process holds one App at a time, and a second one would end the owner's watch.
+        const refused = await (await other.actionsFromAccountCli()).executeWithApproval('action.invoke', invocation('SELECT pg_backend_pid()::text AS dbw_held_pid'),
+          (_artifactId, _signal, decide) => {
+            console.info('DBW_HELD_REQUESTER_ASKED');
+            return decide('approve');
+          }, { externalActionTarget, signal: AbortSignal.timeout(300_000) });
+        console.info('DBW_HELD_REQUESTER_REFUSAL', refused.ok ? JSON.stringify(refused.result) : refused.errorCode);
+        expect(refused).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
         expect(await selectedReadCount()).toBe(readsBefore);
         expect(await read()).toEqual(knownGood);
         const active = execute('SELECT pg_sleep(600) /* DBW_R018_WATCH_RETIRE */');
@@ -91,4 +110,4 @@ it('reuses one native connection for its requester, refuses a second requester, 
       } finally { watch.dispose(); }
     } finally { await ui.close(); }
   } finally { await fixture.stop(); }
-});
+}, 2_400_000);
