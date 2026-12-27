@@ -1736,7 +1736,7 @@ describe('Artifact composed view reads', () => {
         const round = (ordinal: number, reviewerId: string, name: string) => ({ ordinal, state: 'completed', startedAt: ordinal,
             finishedAt: ordinal + 1, reviewerIds: [reviewerId], reviewerDisplayNames: { [reviewerId]: name }, runs: [] });
         const first = round(1, 's0:r0', 'Claude');
-        const revision = (version: number, rounds: unknown[]): DecryptedArtifact => ({ id: 'document', title: 'Started Review',
+        const revision = (version: number, rounds: unknown[]): Extract<DecryptedArtifact, { isDecrypted: true }> => ({ id: 'document', title: 'Started Review',
             isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: 'document', title: 'Started Review' },
             body: JSON.stringify({ v: 1, rounds }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
             headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version });

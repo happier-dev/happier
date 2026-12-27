@@ -240,7 +240,7 @@ it('retries the same capture after a transient failure on a computer with unknow
     const machineId = 'teammates-computer';
     const row = createPlainMachineRowFixture({ id: machineId, accountId: 'alice' });
     fixture = await createSessionFilesViewFixture({ machine: null, rootPath: '/repo', request: async (url, init) => {
-        const path = new URL(url).pathname;
+        const path = new URL(url instanceof Request ? url.url : url).pathname;
         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machineId ? row : null);
         if (path === `/v1/machines/${machineId}`) return Response.json({ machine: row });
         return null;
