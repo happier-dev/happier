@@ -1661,7 +1661,7 @@ describe('editor workflow composer', () => {
         } });
         const definitionId = '8fab3a81-5e64-4000-8000-000000000007';
         const sourceRunId = '8fab3a81-5e64-4000-8000-000000000008';
-        const project = { machineId: 'machine-1', directory: '/repo' };
+        const project = { machineId: 'machine-1', directory: '/source-run-project' };
         const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'branch', valueType: 'string', required: false, default: 'current-default' }], blocks: [
             { kind: 'wait', id: 'prepare', document: { text: 'Prepare input', references: [], attachments: [] } },
             { kind: 'wait', id: 'review', document: { text: 'Review input', references: [], attachments: [] } },
@@ -1735,11 +1735,13 @@ describe('editor workflow composer', () => {
                 return startRequests()[count - 1]!;
             }
             const first = await testReview(1);
+            expect(runStart.mock.calls[0]?.[1]).toMatchObject(project);
             expect(first.inputs).toEqual({ branch: 'accepted-branch' });
             expect(first.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath, seed, mockOutputs: [pin] } });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${first.runId}`));
             await act(async () => { unpinWorkflowOutput(scope, definitionId, pin.occurrencePath); });
             const second = await testReview(2);
+            expect(runStart.mock.calls[1]?.[1]).toMatchObject(project);
             expect(second.inputs).toEqual({ branch: 'accepted-branch' });
             expect(second.runId).not.toBe(first.runId);
             expect(second.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath } });

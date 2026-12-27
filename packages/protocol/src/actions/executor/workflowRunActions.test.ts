@@ -5429,6 +5429,84 @@ definition:
     } finally { vi.useRealTimers(); }
   });
 
+  it('uses the completed source Run Session and project for a private Test step', async () => {
+    const session = { serverId: 'home', sessionId: 'source-session' };
+    const draft = { ...definition, defaults: { ...definition.defaults, conversation: { kind: 'input', name: 'target' } },
+      inputs: [{ name: 'target', valueType: 'json', required: true, inputType: { hostType: 'session' }, defaultFrom: 'origin_session' }] };
+    const source = runSnapshot();
+    source.run = { ...source.run, state: 'succeeded', sourceArtifactId: 'def-1' };
+    const workspaceTarget = { project: { machineId: 'machine-a', directory: '/source-project', checkoutRootPath: '/source-project' } };
+    const original = await materializeWorkflowAcceptedSnapshotV1({
+      definition: draft, admission: { kind: 'user' },
+      context: { source: { kind: 'inline', sourceArtifactId: 'def-1' }, inputs: {},
+        machineId: 'machine-a', workspaceTarget, executionTarget: { kind: 'session' },
+        origin: { kind: 'direct', originSessionId: 'source-session' }, authorization: { principal: { kind: 'host' } } },
+      effects: { resolveSessionTarget: async () => ({ address: session, machineId: 'machine-a' }),
+        resolveTargetAvailability: async () => true },
+    });
+    if (!original.ok) throw new Error(JSON.stringify(original.error));
+    source.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: original.snapshot,
+    }));
+    const root = storedRootInvocation(source);
+    const fromOccurrencePath = { blockId: original.snapshot.authoredDefinition.blocks[0]!.id, scope: [] };
+    const id = '77777777-7777-4777-8777-777777777777';
+    const index = WorkflowRunInvocationIndexV1Schema.parse({ ...root.index, id, parentRecordId: root.index.id, sequence: '1' });
+    const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+        recordId: id, sequence: index.sequence, parentRecordId: root.index.id, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      progress: WorkflowProgressEnvelopeV1Schema.parse({ ...root.progress, blockKind: 'step',
+        invocationPath: fromOccurrencePath, logicalInvocationRecordId: id, result: 'original result' }),
+    }));
+    const destinationRunId = '88888888-8888-4888-8888-888888888888';
+    let sessionPresent = false;
+    let sessionOnMachine = false;
+    let admitted: Readonly<Record<string, unknown>> | undefined;
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get' && operation.runId === runId) return source;
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation === 'invocations.list') return { invocations: [root.index, index], parentRevision: 0,
+          ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId: { [root.index.id]: root.contentEnvelope, [id]: envelope } } : {}) };
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        admitted = operation;
+        return { kind: 'created', run: { ...runSnapshot().run, id: destinationRunId } };
+      } }),
+      prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: {
+        machineId: projectTarget.machineId, directory: projectTarget.directory, checkoutRootPath: projectTarget.directory,
+      } } }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveSessionTarget: async () => sessionPresent ? { address: session, machineId: 'machine-a' } : null,
+        resolveTargetAvailability: async (_leaf, { sessionIds }) => sessionOnMachine && sessionIds.includes(session.sessionId)
+          ? true : { code: 'target_unavailable', reason: 'session_unavailable' },
+      } }),
+    });
+    const execute = (directory?: string) => owner.execute({ actionId: 'workflow.run.start',
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        ...(directory ? { externalActionTarget: { kind: 'machine', machineId: 'machine-a',
+          project: { machineId: 'machine-a', directory } } } : {}) },
+      input: WorkflowRunStartRequestV1Schema.parse({ runId: destinationRunId,
+        source: { kind: 'inline', sourceArtifactId: 'def-1', definition: draft,
+          testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId: id } } },
+      }),
+    });
+
+    await expect(execute()).rejects.toMatchObject({ code: 'target_unavailable', details: { reason: 'session_unavailable' } });
+    sessionPresent = true;
+    await expect(execute('/source-project')).rejects.toMatchObject({ code: 'target_unavailable', details: { reason: 'session_unavailable' } });
+    sessionOnMachine = true;
+    await expect(execute('/editor-project')).rejects.toMatchObject({
+      code: 'target_unavailable', details: { reason: 'target_binding_mismatch' },
+    });
+    expect(admitted).toBeUndefined();
+    await expect(execute('/source-project')).resolves.toMatchObject({ admission: 'created' });
+    expect(admitted).toMatchObject({ visibleTeamId: null });
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: destinationRunId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted?.acceptedEnvelope)),
+    })).toMatchObject({ kind: 'available', content: { origin: { originSessionId: 'source-session' }, workspaceTarget } });
+  });
+
   it('refuses a Test step container or failure handler before admitting a Run', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const { workspaceTarget } = acceptedSnapshotResult.snapshot;

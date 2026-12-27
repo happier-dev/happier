@@ -1146,6 +1146,58 @@ describe('accepted Workflow selection bindings', () => {
     expect(miswiredTarget).toMatchObject({ ok: false, error: { code: 'invalid_input', issues: [{ path: '/inputs/reviewSession' }] } });
   });
 
+  it('rebinds inherited Session inputs on Run again and retains a fixed Session', async () => {
+    const first = { serverId: 'home', sessionId: 'first' };
+    const second = { serverId: 'home', sessionId: 'second' };
+    const authored = {
+      ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'input', name: 'target' } },
+      inputs: [{ name: 'target', valueType: 'json', required: true, inputType: { hostType: 'session' }, defaultFrom: 'origin_session' }],
+      blocks: [
+        { ...definition.blocks[0], id: 'first-inherited' },
+        { ...definition.blocks[0], id: 'second-inherited' },
+        { ...definition.blocks[0], id: 'fixed', execution: {
+          conversation: { kind: 'existing_session', sessionId: 'fixed', machineId: 'machine' },
+        } },
+      ],
+    };
+    const origin = { kind: 'direct' as const, originSessionId: first.sessionId };
+    let secondAllowed = true;
+    const availableSessions: string[] = [];
+    const effects: MaterializeWorkflowAcceptedSnapshotV1Input['effects'] = {
+      resolveTargetAvailability: async (_leaf, { sessionIds }) => { availableSessions.push(...sessionIds); return true; },
+      resolveSessionTarget: async value => value === first.sessionId || JSON.stringify(value) === JSON.stringify(first)
+        ? { address: first, machineId: 'machine' }
+        : JSON.stringify(value) === JSON.stringify(second) ? { address: second, machineId: 'machine' } : null,
+      admitSessionAuthority: async target => target.address.sessionId !== second.sessionId || secondAllowed,
+    };
+    const start = (inputs: Readonly<Record<string, JsonValue>>, replay?: MaterializeWorkflowAcceptedSnapshotV1Input['replay']) =>
+      materialize({ definition: authored, context: { ...context, origin, inputs }, effects, replay });
+    const firstRun = await start({});
+    if (!firstRun.ok) throw new Error(JSON.stringify(firstRun.error));
+    const selectedSessions = (run: typeof firstRun) => run.snapshot.materializedLeaves.map(leaf =>
+      resolveWorkflowAcceptedStepSelectionV1(leaf, undefined, run.snapshot.inputs).selection.conversation);
+    const conversation = (sessionId: string) => ({ kind: 'existing_session', sessionId, machineId: 'machine' });
+    const onSecond = [conversation('second'), conversation('second'), conversation('fixed')];
+    const direct = await start({ target: second });
+    if (!direct.ok) throw new Error(JSON.stringify(direct.error));
+    expect(selectedSessions(direct)).toEqual(onSecond);
+
+    availableSessions.length = 0;
+    const replay = { snapshot: firstRun.snapshot };
+    const repeated = await start({ target: second }, replay);
+    expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true, snapshot: { inputs: { target: second } } });
+    if (!repeated.ok) throw new Error(JSON.stringify(repeated.error));
+    expect(selectedSessions(repeated)).toEqual(onSecond);
+    expect(repeated.snapshot.materializedLeaves.map(leaf => leaf.selection.conversation)).toEqual(onSecond);
+    expect(availableSessions).toEqual(['first', 'second', 'first', 'second', 'first', 'fixed']);
+    expect(firstRun.snapshot.inputs).toEqual({ target: first });
+    expect(selectedSessions(firstRun)).toEqual([conversation('first'), conversation('first'), conversation('fixed')]);
+
+    secondAllowed = false;
+    await expect(start({ target: second }, replay)).resolves.toMatchObject({ ok: false, error: { code: 'subtree_denied' } });
+  });
+
   it('freezes separate Session input witnesses for each use of a nested workflow', async () => {
     const first = { serverId: 'home', sessionId: 'first' };
     const second = { serverId: 'home', sessionId: 'second' };

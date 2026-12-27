@@ -1055,6 +1055,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         if (targets.length > 0) authorityBindings.push({ inputName: field.name, targets });
       }
     }
+    const editableReplaySessions = new Set(replay && !replay.anotherRound
+      ? leaves.map(leaf => frozenLeafByKey?.get(`${sourceKey}\u0000${leaf.id}`)?.sessionBindings?.inputName)
+      : []);
     const targetById = new Map<string, WorkflowRunExecutionTargetV1>();
     let conditionalStepIds: ReadonlySet<string> | undefined;
     const retainLeaf = (sidecar: WorkflowMaterializedLeafV1) => {
@@ -1300,27 +1303,19 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               selection: { ...choice.selection, permissionMode: 'read-only' } }));
           }
         }
-        if (frozen?.sessionBindings) {
-          boundSessions = structuredClone(frozen.sessionBindings);
-          const acceptedSessions = boundSessions;
-          if (frameInputs.some(inputs => !acceptedSessions.targets.some(target => sameStrictJsonValue(target.address, inputs[acceptedSessions.inputName])))) {
-            throw workflowInputErrorV1(acceptedSessions.inputName, 'invalid_input');
-          }
-        }
-        else if (purpose === 'run' && !participantBinding && conversation?.kind === 'input') {
-          const declaration = authored.inputs.find(field => field.name === conversation.name);
+        const sessionInputName = frozen?.sessionBindings?.inputName
+          ?? (!participantBinding && conversation?.kind === 'input' ? conversation.name : undefined);
+        if (purpose === 'run' && sessionInputName !== undefined) {
+          const declaration = authored.inputs.find(field => field.name === sessionInputName);
           if (!declaration?.inputType || !('hostType' in declaration.inputType) || declaration.inputType.hostType !== 'session') {
-            throw workflowInputErrorV1(conversation.name, 'invalid_input');
+            throw workflowInputErrorV1(sessionInputName, 'invalid_input');
           }
-          boundSessions = { inputName: conversation.name, targets: [],
+          const targets = authorityBindings.find(binding => binding.inputName === sessionInputName)?.targets ?? [];
+          if (frameInputs.some(inputs => !targets.some(target => sameStrictJsonValue(target.address, inputs[sessionInputName])))) {
+            throw workflowInputErrorV1(sessionInputName, 'invalid_input');
+          }
+          boundSessions = { inputName: sessionInputName, targets,
             ...(declaration.defaultFrom ? { defaultFrom: declaration.defaultFrom } : {}) };
-          const sessionTargets = boundSessions.targets;
-          for (const inputs of frameInputs) {
-            const value = inputs[conversation.name];
-            const target = value === undefined ? null : await resolveSessionTarget?.(value);
-            if (!target || !sameStrictJsonValue(target.address, value) || !target.machineId.trim()) throw workflowInputErrorV1(conversation.name, 'invalid_input');
-            if (!sessionTargets.some(candidate => sameStrictJsonValue(candidate.address, target.address))) sessionTargets.push(structuredClone(target));
-          }
         }
         const sessionTargets = boundSessions;
         const resolveSelection = async (itemValue?: JsonValue, inputs = frameInputs[0] ?? {}) => {
@@ -1373,6 +1368,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           : structuredClone(frozen.selection), executionTarget: frozen.executionTarget, role: frozen.role }
           : boundEngines ? boundEngines.selections[0] ?? resolveWorkflowStepSelectionV1({ defaults: definition.defaults,
             step: leaf.execution, purpose: 'authoring' }) : await resolveSelection();
+        const firstSession = boundSessions?.targets[0];
+        if (frozen && firstSession) {
+          resolved = { ...resolved, selection: { ...resolved.selection, conversation: {
+            kind: 'existing_session', sessionId: firstSession.address.sessionId, machineId: firstSession.machineId,
+          } } };
+        }
       } catch (error) {
         if (error instanceof WorkflowInputErrorV1) return invalidInput(leaf.id, error.issues);
         if (error instanceof WorkflowStepSelectionErrorV1) {
@@ -1514,7 +1515,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (authorityBindings.length > 0) {
         for (const binding of authorityBindings) {
           const previous = frozen?.sessionAuthorityBindings?.find(accepted => accepted.inputName === binding.inputName);
-          if (replay && binding.targets.some(target => !previous?.targets.some(accepted => sameStrictJsonValue(accepted, target)))) {
+          if (replay && binding.targets.some(target => {
+            const accepted = previous?.targets.find(candidate => sameStrictJsonValue(candidate.address, target.address));
+            // A new input can carry today's admitted address. An unchanged address keeps its frozen Machine binding.
+            return accepted ? !sameStrictJsonValue(accepted, target) : !previous || !editableReplaySessions.has(binding.inputName);
+          })) {
             return invalidInput(leaf.id, workflowInputErrorV1(binding.inputName, 'invalid_input').issues);
           }
         }
@@ -1632,7 +1637,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               if (!target || !sameStrictJsonValue(target.address, address) || !target.machineId.trim()) return invalidInput(leaf.id);
               const previous = frozen?.sessionAuthorityBindings?.find(binding => binding.inputName === undefined);
               const admittedInput = authorityBindings.some(binding => binding.targets.some(accepted => sameStrictJsonValue(accepted, target)));
-              // Named witnesses already passed the unchanged frozen-input replay check above.
+              // A new embedded address on replay must come from an admitted named input.
               if (replay && !admittedInput && !previous?.targets.some(accepted => sameStrictJsonValue(accepted, target))) return invalidInput(leaf.id);
               if (!admittedInput && !targets.some(accepted => sameStrictJsonValue(accepted, target))) {
                 if (input.effects.admitSessionAuthority) {

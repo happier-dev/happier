@@ -1664,10 +1664,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           : prepareStart(start, ingressContext, combined));
       }
     }
-    const admittedTarget = requestedTarget ?? (replaySource ? {
-      ...replaySource.accepted.workspaceTarget.project,
-      sessionPlacement: replaySource.accepted.workspaceTarget.sessionPlacement,
-    } : undefined);
+    const testStepSource = testStep ? seededSource?.accepted : undefined;
+    const sourceContext = replaySource?.accepted ?? testStepSource;
+    const sourcePlacement = sourceContext?.workspaceTarget;
+    const sourceTarget = sourcePlacement ? {
+      machineId: sourcePlacement.project.machineId,
+      directory: sourcePlacement.project.directory,
+      workspaceRefId: sourcePlacement.project.workspaceRefId,
+      sessionPlacement: sourcePlacement.sessionPlacement,
+    } : undefined;
+    const admittedTarget = testStepSource ? sourceTarget : requestedTarget ?? sourceTarget;
     const replayDiscussion = replaySource?.accepted.origin?.discussion;
     const requestedDiscussion = input.origin ?? (replayDiscussion ? { kind: 'discussion' as const,
       discussion: replayDiscussion.discussion, addressingMessageId: replayDiscussion.messageId } : undefined);
@@ -1675,7 +1681,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       replayDiscussion ? { kind: 'discussion', discussion: replayDiscussion.discussion, addressingMessageId: replayDiscussion.messageId } : undefined)) {
       throw workflowError('invalid_input');
     }
-    const originSessionId = replaySource ? replaySource.accepted.origin?.originSessionId
+    const originSessionId = sourceContext ? sourceContext.origin?.originSessionId
       : requestedDiscussion ? undefined : args.context.defaultSessionId ?? undefined;
     // An event or a schedule started this Run without a Session, so a Session's Agent can repeat it like anybody else.
     if (originSessionId && replaySource && !replayDiscussion && args.context.defaultSessionId && args.context.defaultSessionId !== originSessionId) throw workflowError('invalid_input');
@@ -2109,7 +2115,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       let materialization = await materializationPromise;
       missingAgents = materialization.missingAgents;
       const readArtifactDefinition = materialization.effects.readWorkflowDefinition;
+      const resolveSessionTarget = materialization.effects.resolveSessionTarget;
       materialization = { ...materialization, effects: { ...materialization.effects,
+        ...(testStepSource && resolveSessionTarget ? {
+          resolveSessionTarget: async (value: JsonValue) => {
+            const target = await resolveSessionTarget(value);
+            if (!target && (value === originSessionId || testStepSource.materializedLeaves.some(leaf =>
+              leaf.sessionBindings?.targets.some(accepted => sameStrictJsonValue(accepted.address, value))))) {
+              throw workflowError('target_unavailable', { code: 'target_unavailable', reason: 'session_unavailable' });
+            }
+            return target;
+          },
+        } : {}),
         readWorkflowDefinition: (ref) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
           readRepository,
           readPluginWorkflows: deps.readPluginWorkflows,
