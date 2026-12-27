@@ -42,7 +42,7 @@ function readShellBridgeCall(value: unknown, includeCustomMcp = false): Readonly
 /** Consume the canonicalizer's typed annotation, never reparse an arbitrary shell command. */
 export function readHappierActionToolName(toolName: string, input: unknown): string {
     const bridge = readShellBridgeCall(input);
-    return bridge && toolName === bridge.rawToolName ? `happier__${bridge.tool}` : toolName;
+    return bridge && (toolName === bridge.rawToolName || toolName === bridge.tool) ? `happier__${bridge.tool}` : toolName;
 }
 
 /** Normalizers preserve operands at the top level; `_raw` is only a truncated preview. */
