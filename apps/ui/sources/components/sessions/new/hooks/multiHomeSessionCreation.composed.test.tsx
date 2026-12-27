@@ -6109,10 +6109,11 @@ describe('multi-Home Session creation composition', () => {
             if (!otherMachine) throw new Error('Missing other Machine');
             // Observe the actual debounced write before checking pending custody.
             await selectMachine(otherMachine);
-            expect(readNewSessionDraftFromRepository({ scope, draftId })?.composerAttachmentSeeds).toEqual(seeds);
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.composerAttachments).toMatchObject([{ key: 'current-screen' }]);
             expect(readComposer().attachmentRowItems).toMatchObject([{ kind: 'badge', label: 'Sessions' }]);
             await act(async () => readComposer().attachmentRowItems[0]?.onRemove?.());
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.composerAttachmentSeeds).toBeUndefined();
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.composerAttachments ?? []).toEqual([]);
             expect(readComposer().attachmentRowItems).toEqual([]);
             const firstMachine = machines[0];
             if (!firstMachine) throw new Error('Missing first Machine');
