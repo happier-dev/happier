@@ -2216,10 +2216,8 @@ describe('editor workflow composer', () => {
         if (!changeWhere) throw new Error('Expected the editor target control');
         await act(async () => { changeWhere({ machineId: 'machine-1', directory: '/repo' }); });
         await screen.pressByTestIdAsync('workflow-editor-test-run');
-        await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
-        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('workflow-run-inputs-run');
-        expect(startRequests()).toHaveLength(1);
+        // Nothing is left to choose for the person's own draft, so one press starts it.
+        await vi.waitFor(() => expect(startRequests()).toHaveLength(1));
         await screen.pressByTestIdAsync('workflow-editor-view:steps');
         // An editable document's agent step gets the Test Run's output line (output, duration, Open details) too.
         await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStepDataEditor)
@@ -2323,11 +2321,8 @@ describe('editor workflow composer', () => {
             onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' });
         });
         await screen.pressByTestIdAsync('workflow-editor-run-now');
-        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-        // Run review of an editable draft can change its Agent right there (R170-3).
-        const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
-        expect(screen.root.findByType(WorkflowRunComposer).props.agentControl).toBeTruthy();
-        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        // With one Team there is nothing to choose, so the press starts what is on the page.
+        await vi.waitFor(() => expect(startRequests()).toHaveLength(1));
         expect(startRequests()[0]).toMatchObject({
             source: { kind: 'inline', sourceArtifactId: definitionId, visibleTeamId: 'team-a',
                 definition: { blocks: [{ document: { text: 'Reviewed unsaved contents' } }] } },

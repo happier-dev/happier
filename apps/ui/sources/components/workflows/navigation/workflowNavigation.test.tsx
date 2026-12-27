@@ -196,8 +196,9 @@ it.each([
     for (const id of visible) expect(screen.findByTestId('classic-pages:' + id)).not.toBeNull();
     if (pageKind === 'workflowEditor') {
         expect(screen.findByTestId('classic-pages:flow')).toBeNull();
-        await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' });
-        expect(selectPage).toHaveBeenCalledWith('flow');
+        expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' }))
+            .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+        expect(selectPage).not.toHaveBeenCalled();
     }
 });
 

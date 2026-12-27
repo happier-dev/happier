@@ -2114,7 +2114,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         );
     }
 
-    // Keep the List mounted so its place and open cards hold across view changes.
+    // The List stays mounted, out of reach, while another view shows.
     const stepsPresentation = (
         <View
             testID={`${testIDPrefix}-steps-presentation`}

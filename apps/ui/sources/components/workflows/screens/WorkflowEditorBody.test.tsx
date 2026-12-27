@@ -3756,12 +3756,12 @@ describe('workflow editor body', () => {
                 onRunNow: () => {},
             });
         }
-        // A narrow window that is no phone still reads the Flow map; its List is step cards.
+        // A narrow window that is no phone shows the same Canvas; pressing a card opens its step.
         paneState.detailsAvailable = false;
         const screen = await renderScreen(React.createElement(ControlledBody));
 
         expect(screen.findByTestId('workflow-editor-flow-node-analyze')).not.toBeNull();
-        await screen.pressByTestIdAsync('workflow-editor-flow-edit-step');
+        await screen.pressByTestIdAsync('workflow-editor-flow-node-analyze');
         await flushHookEffects();
         expect(screen.findByTestId('workflow-editor-step-io-close')).not.toBeNull();
         expect(liveComposerCount(screen)).toBe(1);
@@ -3835,13 +3835,11 @@ describe('workflow editor body', () => {
         }
         paneState.detailsAvailable = false;
         const screen = await renderScreen(React.createElement(ControlledBody));
-        const originalCard = screen.findHostByTestId('workflow-editor-step-analyze-card');
-        expect(originalCard).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-step-analyze-card')).not.toBeNull();
 
         await selectColumnTab('main', 'flow');
-        // The document stays mounted so its place and its open cards survive the
-        // reading-mode switch, but it must not be reachable by pointer or
-        // assistive technology while Flow is showing.
+        // The document stays mounted while Canvas shows, but it must not be reachable by pointer or
+        // assistive technology.
         const hiddenSteps = screen.findByTestId('workflow-editor-steps-presentation');
         expect(hiddenSteps).not.toBeNull();
         expect(hiddenSteps?.props.accessibilityElementsHidden).toBe(true);
@@ -3849,7 +3847,8 @@ describe('workflow editor body', () => {
         expect(hiddenSteps?.props.pointerEvents).toBe('none');
 
         await selectColumnTab('main', 'steps');
-        expect(screen.findHostByTestId('workflow-editor-step-analyze-card')).toBe(originalCard);
+        expect(screen.findHostByTestId('workflow-editor-step-analyze-card')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-steps-presentation')?.props.accessibilityElementsHidden).toBeUndefined();
     });
 
     /**
