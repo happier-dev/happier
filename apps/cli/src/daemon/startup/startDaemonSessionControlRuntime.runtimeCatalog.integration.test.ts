@@ -8941,7 +8941,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 applyClaudeGeneration = async (profileId, targetGeneration) => {
                     const selection = { kind: 'group' as const, serviceId, groupId: 'two-keys', activeProfileId: profileId,
                         groupGeneration: targetGeneration, credentialRevision };
-                    files = codec.materialize({ credential: claudeCredential(profileId), selection, files }).files;
+                    files = codec.materialize({ credential: poolCredential(profileId), selection, files }).files;
                     await Promise.all(Object.entries(files).map(([name, bytes]) => writeFile(join(requestAuthDirectory, name), bytes)));
                     registry.registerTarget({ pid: tracked.pid, sessionId: 'pool-session', agentId: 'claude',
                         connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
