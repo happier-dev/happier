@@ -1590,6 +1590,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     }
     homes.answer(serverId, `GET ${endpoint}`, { select: input => answerSessionMetadata('GET', input) });
     homes.answer(serverId, `PATCH ${endpoint}`, { select: input => answerSessionMetadata('PATCH', input) });
+    homes.answer(serverId, `GET /v1/sessions/${target.sessionId}/messages`, {
+      body: { messages: [], hasMore: false },
+    });
     const sessionBatch = createSessionReadBatchHttpBoundary(request => request.path === '/v2/sessions/read-batch' ? undefined
       : homes.request(request.url, { method: request.method, headers: request.headers, signal: request.signal }));
     homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: async (body, request) => {
@@ -1672,7 +1675,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       if (!firstControls) throw new Error('First mounted Side Chat Host was unavailable');
       await act(async () => {
         await expect(firstControls.open(target, firstRecord)).resolves.toEqual({ status: 'applied' });
-        await vi.dynamicImportSettled();
       });
       expect(firstRuntime.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
       const firstRoute = await readPersistedRoute();
@@ -1692,7 +1694,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       if (!secondControls) throw new Error('Second mounted Side Chat Host was unavailable');
       await act(async () => {
         await expect(secondControls.open(target, secondRecord)).resolves.toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
-        await vi.dynamicImportSettled();
       });
       expect(secondRuntime.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
       expect(await readPersistedRoute()).toEqual(firstRoute);
