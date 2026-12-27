@@ -258,7 +258,7 @@ describe('TmuxUtilities.spawnInTmux', () => {
 
         const tIndex = newWindowArgs.indexOf('-t');
         expect(tIndex).toBeGreaterThanOrEqual(0);
-        expect(newWindowArgs[tIndex + 1]).toBe('my-session');
+        expect(newWindowArgs[tIndex + 1]).toBe('=my-session:');
         expect(tIndex).toBeLessThan(commandIndex);
     });
 
@@ -446,7 +446,7 @@ describe('TmuxUtilities.spawnInTmux', () => {
                     this.calls.push({ cmd, session });
                     const tIndex = cmd.indexOf('-t');
                     const target = tIndex >= 0 ? cmd[tIndex + 1] : undefined;
-                    if (target === 'my-session:3') {
+                    if (target === '=my-session:3') {
                         return { returncode: 0, stdout: '@7\t4242\n', stderr: '', command: cmd };
                     }
                     return { returncode: 1, stdout: '', stderr: 'create window failed: index 1 in use.', command: cmd };
@@ -466,7 +466,7 @@ describe('TmuxUtilities.spawnInTmux', () => {
                 const tIndex = call.cmd.indexOf('-t');
                 return tIndex >= 0 ? call.cmd[tIndex + 1] : null;
             });
-        expect(newWindowTargets).toContain('my-session:3');
+        expect(newWindowTargets).toContain('=my-session:3');
     });
 
     it('avoids reusing the conflicting index when list-windows returns a stale next index', async () => {
@@ -485,7 +485,7 @@ describe('TmuxUtilities.spawnInTmux', () => {
                     this.attempts += 1;
                     const tIndex = cmd.indexOf('-t');
                     const target = tIndex >= 0 ? cmd[tIndex + 1] : undefined;
-                    if (target === 'my-session:2') {
+                    if (target === '=my-session:2') {
                         return { returncode: 0, stdout: '@7\t4242\n', stderr: '', command: cmd };
                     }
                     return { returncode: 1, stdout: '', stderr: 'create window failed: index 1 in use.', command: cmd };
@@ -505,7 +505,7 @@ describe('TmuxUtilities.spawnInTmux', () => {
                 const tIndex = call.cmd.indexOf('-t');
                 return tIndex >= 0 ? call.cmd[tIndex + 1] : null;
             });
-        expect(newWindowTargets).toContain('my-session:2');
+        expect(newWindowTargets).toContain('=my-session:2');
     });
 
     it('uses the conflicting index + 1 when list-windows fails', async () => {
@@ -522,7 +522,7 @@ describe('TmuxUtilities.spawnInTmux', () => {
                     this.attempts += 1;
                     const tIndex = cmd.indexOf('-t');
                     const target = tIndex >= 0 ? cmd[tIndex + 1] : undefined;
-                    if (target === 'my-session:2') {
+                    if (target === '=my-session:2') {
                         return { returncode: 0, stdout: '@7\t4242\n', stderr: '', command: cmd };
                     }
                     if (this.attempts === 1) {
@@ -545,7 +545,7 @@ describe('TmuxUtilities.spawnInTmux', () => {
                 const tIndex = call.cmd.indexOf('-t');
                 return tIndex >= 0 ? call.cmd[tIndex + 1] : null;
             });
-        expect(newWindowTargets).toContain('my-session:2');
+        expect(newWindowTargets).toContain('=my-session:2');
     });
 
     it('includes the resolved target in the tmux window creation error', async () => {

@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { TmuxUtilities } from './TmuxUtilities.js';
+import { createTerminalAttachPlan } from '@/terminal/attachment/terminalAttachPlan';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -534,6 +535,39 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
             expect(remainingIds.stdout.split('\n')).not.toContain(result.windowId);
         } finally {
             // Kill only the isolated server (never touch the user's default tmux server).
+            killIsolatedTmuxServer(socketPath);
+            await removeTmuxTempDir(dir);
+        }
+    });
+
+    it('opens and stops a shared window in the requested session when a prefix match exists', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'happier-cli-tmux-exact-'));
+        const socketPath = join(dir, 'tmux.sock');
+        const prefix = ['-S', socketPath];
+        const utils = new TmuxUtilities('happy', undefined, socketPath);
+
+        try {
+            expect(runTmux([...prefix, '-f', '/dev/null', 'new-session', '-d', '-s', 'happy-other', '-n', 'other']).status).toBe(0);
+            const result = await utils.spawnInTmux(
+                [process.execPath, '-e', 'process.stdin.resume()'],
+                { windowName: 'agent', cwd: dir },
+            );
+            expect(result.success).toBe(true);
+            if (!result.success) throw new Error(result.error);
+
+            const attach = createTerminalAttachPlan({
+                terminal: { mode: 'tmux', tmux: { target: result.sessionId } },
+                insideTmux: true,
+            });
+            expect(attach.type).toBe('tmux');
+            if (attach.type !== 'tmux') throw new Error('expected tmux attach plan');
+            expect(runTmux([...prefix, 'list-windows', '-t', attach.attachSessionArgs[2]!, '-F', '#{window_id}'])
+                .stdout.trim().split('\n')).toContain(result.windowId);
+            expect(runTmux([...prefix, ...attach.selectWindowArgs]).status).toBe(0);
+            await expect(utils.killWindow(result.sessionId)).resolves.toBe(true);
+            expect(runTmux([...prefix, 'list-windows', '-t', '=happy-other', '-F', '#{window_name}'])
+                .stdout.trim()).toBe('other');
+        } finally {
             killIsolatedTmuxServer(socketPath);
             await removeTmuxTempDir(dir);
         }
