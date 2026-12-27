@@ -119,6 +119,7 @@ const { selectMountedWidgetAreaLayout } = await import('@/sync/domains/widgets/w
 const { ProjectAsideWidgets, ProjectWidgetArea } = await import('./ProjectWidgetArea');
 const { SessionSurfaceEntityDragHandle } = await import('@/components/sessions/board/SessionSurfaceEntityDrag');
 const { storage } = await import('@/sync/domains/state/storage');
+const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { projectWidgetEntityMovementResult, readWidgetEntityMovementAdmission } = await import('@/sync/ops/actions/widgetEntityMovement');
 
 const scope = { serverId: 'home', accountId: 'viewer' };
@@ -504,6 +505,12 @@ describe('a plugin page widget area', () => {
         const defaultTab = screen.findByType(WidgetAreaLayoutBar).props.layouts.find((entry: { isDefault?: boolean }) => entry.isDefault);
         await act(async () => screen.findByType(WidgetAreaLayoutBar).props.onSelect(defaultTab.id));
         await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.widget.follow')).not.toBeNull());
+        // A person's click on the named tab shows it and tells of no failure.
+        retirePresentationNotice();
+        await act(async () => screen.findByType(WidgetAreaLayoutBar).props.onSelect(selectedId));
+        await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.widget.follow')).toBeNull());
+        await flushHookEffects({ cycles: 6 });
+        expect(readPresentationNotice()).toBeNull();
         await screen.unmount();
         expect(await executor.execute('widgets.area.layout.select', { surface }, { surface: 'mcp', bypassApprovals: true })).toMatchObject({ ok: false, errorCode: 'widget_area_layout_owner_unavailable' });
     });

@@ -97,7 +97,7 @@ export const PluginUiWidgetAreaResultV1Schema = lazyZodSchema(() => {
         z.safeExtend(success, { result: z.union([
             outputs['widgets.catalog.list'], outputs['widgets.item.list'], outputs['widgets.item.add'],
             outputs['widgets.item.inputs.get'], outputs['widgets.item.inputs.validate'], outputs['widgets.item.refresh'],
-            outputs['widgets.area.layout.list'], outputs['widgets.area.layout.create'], outputs['widgets.area.layout.delete'], outputs['widgets.area.layout.reset'],
+            outputs['widgets.area.layout.list'], outputs['widgets.area.layout.select'], outputs['widgets.area.layout.create'], outputs['widgets.area.layout.delete'], outputs['widgets.area.layout.reset'],
             ActionApprovalRequestCreatedResultSchema,
         ]) }),
         failure,
