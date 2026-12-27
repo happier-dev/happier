@@ -8,7 +8,12 @@ import sharp from 'sharp';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
-import { deriveArtifactStoredKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { CREW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { freezeWave2StoreArtifactContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { projectPortableCrewV1, readPortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { buildHomeGovernanceChangeHintV1, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -372,6 +377,75 @@ describe('Community Index through the server API', () => {
             const reopened = await app.inject({ url: selectedUrl, headers: { 'if-none-match': selected.headers.etag! } });
             expect(reopened.statusCode, reopened.body).toBe(200);
             expect(reopened.json()).toMatchObject({ summary: { version }, payload, listingDetails: revised });
+        }, { authentication: 'real' });
+    });
+
+    it('publishes a changed Crew branch under a new immutable version without editing its parent', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const creator = await db.account.create({ data: { publicKey: 'crew-branch-version-creator' } });
+        const reader = await db.account.create({ data: { publicKey: 'crew-branch-version-reader' } });
+        const publisher = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const recipient = await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const slug = 'crew-branch-edits-keep-root-version';
+        const listing = `/v1/community-index/listings/${slug}`;
+        const roleId = 'private-release-role';
+        const childId = 'private-release-crew';
+        const role = RoleArtifactV1Schema.parse({ name: 'Release reviewer', instructions: roleInstructionsFromTextV1('Check the release.'),
+            runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+        const parent = CrewArtifactV1Schema.parse({ name: 'Release Crew', members: [
+            { rowId: 'delegate', as: 'session', label: 'Review team', job: 'Run the review', setup: { kind: 'crew', crewId: childId, crewName: 'Review' } },
+        ] });
+        const childWithJob = (job: string) => CrewArtifactV1Schema.parse({ name: 'Review',
+            lead: { rowId: 'lead', as: 'session', roleId, job: 'Coordinate the review' },
+            members: [{ rowId: 'review', as: 'subagent', label: 'Reviewer', job }],
+        });
+        let child = childWithJob('Review the app');
+        const freeze = async () => {
+            const { copy } = await projectPortableCrewV1(parent, {
+                crew: async id => id === childId ? child : null,
+                role: async id => id === roleId ? role : null,
+                preset: async () => null,
+            });
+            const frozen = freezeWave2StoreArtifactContentV1('crew', { header: buildCrewArtifactHeaderV1(parent), body: JSON.stringify(copy) });
+            if (!frozen) throw new Error('Expected the projected Crew to be publishable');
+            const version = '1';
+            return { version, payload: { kind: 'crew', artifactKind: CREW_ARTIFACT_KIND_V1, version, ...frozen } };
+        };
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers: bearer(publisher), payload });
+            const preview = async () => {
+                const response = await app.inject({ url: `${COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1}?slug=${slug}`, headers: bearer(publisher) });
+                expect(response.statusCode).toBe(200);
+                const preview = CommunityIndexPublisherPreviewV1Schema.parse(response.json());
+                if (!('listing' in preview)) throw new Error('Expected the owned listing preview');
+                return preview.listing.expectedWorkflowVersion;
+            };
+            const first = await post('/v1/community-index/listings', { ...await freeze(), slug, kind: 'crew', title: parent.name, summary: '',
+                markdownDescription: '', galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0', publisherByline: 'Release author' });
+            expect(first.statusCode, first.body).toBe(201);
+
+            child = childWithJob('Review the website');
+            const edit = await freeze();
+            const next = { ...edit, expectedWorkflowVersion: await preview() };
+            const republished = await post(`${listing}/versions`, next);
+            expect(republished.statusCode, republished.body).toBe(201);
+            expect(republished.json()).toEqual({ slug, version: '2', status: 'live' });
+            expect((await post(`${listing}/versions`, next)).json()).toEqual(republished.json());
+            expect((await post(`${listing}/versions`, { ...edit, expectedWorkflowVersion: await preview() })).json()).toEqual(republished.json());
+
+            for (const [version, job] of [['1', 'Review the app'], ['2', 'Review the website']] as const) {
+                const response = await app.inject({ url: `${listing}/versions/${version}`, headers: bearer(recipient) });
+                expect(response.statusCode).toBe(200);
+                const { payload } = RegistryItemV1Schema.parse(response.json());
+                if (payload.kind !== 'crew') throw new Error('Expected a published Crew');
+                expect(readPortableCrewV1(JSON.parse(payload.body))).toMatchObject({
+                    crew: { members: [expect.objectContaining({ roleId: 'role-1' }), expect.objectContaining({ job })] }, roles: [role],
+                });
+            }
+            const catalogEntry = await app.inject({ url: listing, headers: bearer(recipient) });
+            expect(CommunityIndexListingReadV1Schema.parse(catalogEntry.json())).toMatchObject({
+                versions: [expect.objectContaining({ version: '2' }), expect.objectContaining({ version: '1' })],
+            });
         }, { authentication: 'real' });
     });
 

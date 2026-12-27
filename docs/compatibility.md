@@ -20993,11 +20993,12 @@ when set. My listings requests `gallery=1` through the uncached, selected
 owner read to show restricted gallery previews. Public gallery reads require
 a live listing.
 
-For a Workflow listing with a numeric current version, the publisher preview
-can include `expectedWorkflowVersion`. Passing that value when publishing a
-version lets the Index assign the next numeric label, including when a member
-changes without changing the root revision. A repeat with identical bytes
-returns the existing version. Requests without that field keep explicit labels.
+For a Workflow or Crew listing with a numeric current version, the publisher
+preview can include `expectedWorkflowVersion`. Passing that value lets the Index
+assign the next numeric label when a member or linked document changes without
+changing the root revision. Both kinds use the existing field name. A retry
+with identical bytes returns the existing version. Requests without that field
+keep explicit labels.
 
 Store Workflow schedule recipes carry the schedule alone. The Index rejects
 new publications with publisher-local scheduling controls. Existing versions

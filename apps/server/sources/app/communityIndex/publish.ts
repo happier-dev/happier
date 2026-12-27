@@ -15,6 +15,7 @@ import {
     type CommunityIndexPublishInputV1,
     type CommunityIndexRepublishInputV1,
     type CommunityIndexVersionInputV1,
+    type RegistryKindV1,
 } from '@happier-dev/protocol/registries';
 
 import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
@@ -68,14 +69,14 @@ export async function readOwnedCommunityIndexVersionPreview(accountId: string, s
             where: { slug, publisherAccountId: accountId },
             select: {
                 kind: true, title: true, summary: true, license: true, publisherByline: true, status: true,
-                // The next Workflow publish follows the latest reserved identity, including a purged version.
+                // Allocate after the latest reserved identity, including a purged version.
                 versions: { select: { version: true }, orderBy: versionOrder, take: 1 },
             },
         });
         if (!listing) return null;
         const { kind, versions, ...metadata } = listing;
         const current = versions[0]?.version;
-        return kind === 'workflow' && current && nextWorkflowVersion(current)
+        return current && nextCompositeStoreVersion(kind, current)
             ? { ...metadata, expectedWorkflowVersion: current }
             : metadata;
     });
@@ -86,7 +87,8 @@ async function bylineMatches(tx: Tx, accountId: string, byline: string, env: Nod
     return publicByline === null || publicByline === byline;
 }
 
-function nextWorkflowVersion(version: string): string | null {
+function nextCompositeStoreVersion(kind: RegistryKindV1, version: string): string | null {
+    if (kind !== 'workflow' && kind !== 'crew') return null;
     if (!/^[1-9][0-9]*$/u.test(version)) return null;
     const next = CommunityIndexVersionV1Schema.safeParse(String(BigInt(version) + 1n));
     return next.success ? next.data : null;
@@ -213,9 +215,9 @@ export async function publishCommunityIndexListing(accountId: string, input: Com
 }
 
 export async function addCommunityIndexVersion(accountId: string, slug: string, input: CommunityIndexRepublishInputV1) {
-    const { expectedWorkflowVersion } = input;
-    const version = expectedWorkflowVersion === undefined ? input.version : nextWorkflowVersion(expectedWorkflowVersion);
-    if (!version || (expectedWorkflowVersion !== undefined && input.payload.kind !== 'workflow')) return invalidPayload;
+    const { expectedWorkflowVersion: expectedVersion } = input;
+    const version = expectedVersion === undefined ? input.version : nextCompositeStoreVersion(input.payload.kind, expectedVersion);
+    if (!version) return invalidPayload;
     const prepared = prepareVersion(input, version);
     if (!prepared) return invalidPayload;
     return inTx(async tx => {
@@ -228,11 +230,11 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
         const status = listing.status;
         if (status !== 'live' && status !== 'restricted') return listingUnavailable;
         const saved = (savedVersion: string) => ({ status: 201, body: { slug, version: savedVersion, status } }) as const;
-        const current = expectedWorkflowVersion === undefined ? null : await tx.communityIndexVersion.findFirst({
+        const current = expectedVersion === undefined ? null : await tx.communityIndexVersion.findFirst({
             where: { listingId: listing.id }, orderBy: versionOrder, select: publishedVersionFields,
         });
         // The same content without notes of its own is still the current version, whatever that one says.
-        if (current && current.version === expectedWorkflowVersion
+        if (current && current.version === expectedVersion
             && isPublishedVersion(current, current.version, input.changelog ?? current.changelog, versionPayloadBytes(input.payload, current.version))) {
             return saved(current.version);
         }
@@ -244,7 +246,7 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
             return isPublishedVersion(existing, version, input.changelog, prepared.payloadBytes)
                 ? saved(version) : occupiedVersion;
         }
-        if (expectedWorkflowVersion !== undefined && current?.version !== expectedWorkflowVersion) return occupiedVersion;
+        if (expectedVersion !== undefined && current?.version !== expectedVersion) return occupiedVersion;
         const quota = await checkPublicationBudget(tx, accountId, prepared.payloadBytes.length);
         if (quota) return quotaExceeded(quota);
         await tx.communityIndexListing.update({
