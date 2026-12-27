@@ -1946,6 +1946,13 @@ export type ActionDtoShape_075acb53d6a0675c = [
 export type ActionDtoShape_075b2603cbc4a72f = [
     undefined | ActionDtoShape_a00d24005755804e[]
 ][0];
+export type ActionDtoShape_077521d3640b14d0 = [
+    {
+        kind: 'outcomeUnknown';
+        operationId?: string | undefined;
+        failureCause?: ActionFailureCauseV1 | undefined;
+    }
+][0];
 export type ActionDtoShape_078204a2a58f494b = [
     {
         kind: 'unavailable';
@@ -21517,12 +21524,6 @@ export type ActionDtoShape_57629da9d79b362e = [
         sourceId?: undefined;
         commit?: string | undefined;
         starterBuildGoal?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_57660a6b2de70eaa = [
-    {
-        kind: 'outcomeUnknown';
-        operationId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_5766775198163402 = [

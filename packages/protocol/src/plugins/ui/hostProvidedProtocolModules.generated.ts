@@ -2411,6 +2411,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/prompts/library/contextSelectionsV1': () => import('../../prompts/library/contextSelectionsV1.js'),
     '@happier-dev/protocol/prompts/library/happierGuideInstructionsV1': () => import('../../prompts/library/happierGuideInstructionsV1.js'),
     '@happier-dev/protocol/prompts/library/memoryActionsV1': () => import('../../prompts/library/memoryActionsV1.js'),
+    '@happier-dev/protocol/prompts/library/memoryDocFailureV1': () => import('../../prompts/library/memoryDocFailureV1.js'),
     '@happier-dev/protocol/prompts/library/memoryDocV1': () => import('../../prompts/library/memoryDocV1.js'),
     '@happier-dev/protocol/prompts/library/memoryFactCandidatesV1': () => import('../../prompts/library/memoryFactCandidatesV1.js'),
     '@happier-dev/protocol/prompts/library/promptArtifactRefsV1': () => import('../../prompts/library/promptArtifactRefsV1.js'),
