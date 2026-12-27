@@ -2502,9 +2502,9 @@ paths apply to installed plugin Agents as well as bundled Agents.
 
 In current 0.3 development, Agent install/update/cancel admission accepts Machine
 Use. The job owner consumes the signed requester Account and role and follows
-the Machine Agent placement policy. On separate-user Machines, every requester,
-including the custodian, requires an existing Linux isolated member binding and
-runs the whole installer through the same native-user launcher as Sessions.
+the Machine Agent placement policy. On Linux Machines with separate users,
+admission prepares the requester's native member runtime, including for the
+custodian. The installer uses the same native-user launcher as Sessions.
 Custodian jobs retain the daemon environment when Agent placement is not a member.
 Agent inventory follows that same placement rather than administrator file-browsing
 placement, so the install offer describes the runtime that requester can launch.

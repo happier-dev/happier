@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { afterEach, expect, test, vi } from 'vitest';
 import { createAgentIsolationMemberPreparationBoundary, runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { deriveAgentIsolationMemberIdentity, type AgentIsolationMemberRequester } from '@/daemon/agentIsolation/provisioning';
+import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
@@ -53,7 +54,13 @@ vi.mock('node:child_process', async importOriginal => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
-test.skipIf(process.platform !== 'linux').each([{ role: 'use', accountId: 'member', networkFailure: true }, { role: 'use', accountId: 'member', networkFailure: false }, { role: 'manage', accountId: 'member', networkFailure: false }, { role: 'manage', accountId: 'custodian', networkFailure: false }] as const)('registered $role $accountId install uses the Agent placement without daemon secrets (networkFailure=$networkFailure)', async ({ role, accountId, networkFailure }) => {
+test.skipIf(process.platform !== 'linux').each([
+  { role: 'use', accountId: 'member', networkFailure: true, regranted: false },
+  { role: 'use', accountId: 'member', networkFailure: false, regranted: false },
+  { role: 'manage', accountId: 'member', networkFailure: false, regranted: false },
+  { role: 'manage', accountId: 'custodian', networkFailure: false, regranted: false },
+  { role: 'use', accountId: 'member', networkFailure: false, regranted: true },
+] as const)('registered $role $accountId install uses the Agent placement (networkFailure=$networkFailure, regranted=$regranted)', async ({ role, accountId, networkFailure, regranted }) => {
   const directory = await mkdtemp(join(tmpdir(), 'member-install-boundary-'));
   const requester: AgentIsolationMemberRequester = { kind: 'isolated', separationRequired: role === 'use', homeServerIdentityId: 'home',
     requester: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } };
@@ -79,7 +86,11 @@ test.skipIf(process.platform !== 'linux').each([{ role: 'use', accountId: 'membe
       runtimeId: 'runtime', platform: 'linux',
     }), workspaceRoots: [] }),
     readMember: input => boundary.members.read(input),
-    prepareMember: () => { throw new Error('Install must not provision or repair native users'); },
+    prepareMember: async input => {
+      const result = await boundary.members.prepare(input);
+      if (result.kind !== 'ready') throw new Error('Native member preparation refused');
+      return { identity: result.identity, daemonObservation: result.daemonObservation, repaired: result.repaired };
+    },
   };
   const session: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon',
     requesterWorkAttributionV1: { ...requester.requester, accountId: 'other-account' },
@@ -98,7 +109,19 @@ test.skipIf(process.platform !== 'linux').each([{ role: 'use', accountId: 'membe
   vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', '/owner-private/tools'); vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', '/owner-private/install');
   vi.stubEnv('NPM_CONFIG_USERCONFIG', '/owner-private/.npmrc'); vi.stubEnv('GITHUB_TOKEN', 'owner-private-token');
   try {
-    const result = await handlers.get(RPC_METHODS.DAEMON_AGENTS_INSTALL_START)!({ agentId: 'fixture', intent: 'install', consent: { vendorRecipe: true } }, context);
+    const start = handlers.get(RPC_METHODS.DAEMON_AGENTS_INSTALL_START)!;
+    const request = { agentId: 'fixture', intent: 'install', consent: { vendorRecipe: true } };
+    if (regranted) {
+      // Access loss revokes RunAs and invalidates readiness while retaining the binding.
+      boundary.installed.delete('agent-runas');
+      invalidateVerifiedAgentIsolationMemberReadiness({ accountId });
+      await expect(boundary.members.read({ requesterIdentity: requester })).resolves.toMatchObject({ identity: prepared.identity });
+      await expect(start(request, { ...context, verifyMachineAdmissionCurrent: async () => false }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'install_unavailable' });
+      expect(boundary.installed.has('agent-runas')).toBe(false);
+    }
+    const result = await start(request, context);
+    expect(boundary.installed.has('agent-runas'), 'Install admission should restore the member RunAs permission').toBe(true);
     if (!result || typeof result !== 'object' || !('jobId' in result) || typeof result.jobId !== 'string') throw new Error(JSON.stringify(result));
     expect(await owner.read({ jobId: result.jobId, cursor: 0, waitForTerminal: true }, accountId))
       .toMatchObject({ done: true, outcome: expectedRetainedOutcome });
@@ -127,6 +150,7 @@ test.skipIf(process.platform !== 'linux').each([{ role: 'use', accountId: 'membe
     expect(bytes.toString()).not.toContain('owner-private');
     expect(os.dispatch[0]?.args).toEqual(['-n', '-u', identity.username, '--', memberCli, 'agent-launch']);
     expect(os.dispatch[0]?.env).not.toHaveProperty('GITHUB_TOKEN');
-    expect(boundary.mutations).toEqual([]); expect(boundary.launches).toEqual([]);
+    expect(boundary.mutations).toEqual(regranted ? ['agent-runas'] : []);
+    if (!regranted) expect(boundary.launches).toEqual([]);
   } finally { await owner.shutdown(); await rm(directory, { recursive: true, force: true }); }
 });

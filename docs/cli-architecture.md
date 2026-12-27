@@ -3264,7 +3264,9 @@ For the same requester on a separate-users Machine, the handoff's Session import
 and its working-directory creation run as the member. When the TARGET admits
 PREPARE_TARGET_V3, it prepares `prepareMemberSessionHandoffImport`
 (`apps/cli/src/session/handoff/agentBundle/memberImport.ts`). That decision uses
-the same capture predicate. The job runs a `session_import` effect in the one
+the same capture predicate. Admission uses native member preparation so a new
+grant can restore launch permission even when the member binding survived.
+The job runs a `session_import` effect in the one
 member Workspace effect child (`happier workspace-effect`, the child Project
 Open, Sync and Can use SCM reads use), with the member folder as its working
 directory and the member's HOME. All of these effects launch and talk to that
@@ -3873,9 +3875,10 @@ an existing binding; they never provision a member.
 In unreleased 0.3, Agent inventory also remains read-only. A requester without a
 member binding receives `preparation: member_not_prepared`, with the declared
 install options still available; this is not a failed probe. Deliberate Agent
-install admission uses the same native preparation owner as Session launch to
-prepare that requester's member once, then runs the installer under that held
-identity. Subsequent inventory probes that member's installed executables.
+install admission uses the same native preparation owner as Session launch.
+This can restore launch permission after a re-grant even when the member binding
+survived. The installer then uses the prepared identity, and subsequent
+inventory probes that member's installed executables.
 
 Machine Shell and Workspace Sync directory availability also remain read-only.
 For an absent member binding, the native identity owner projects its deterministic

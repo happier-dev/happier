@@ -39,11 +39,19 @@ export async function readAgentIsolationMemberDirectories(machine: HostAgentIsol
   }
 }
 
-/** Deliberate admission uses the incumbent member provisioner on a cold or
- * broken binding. Read-only inventory never calls this preparation entry. */
+type ReadMember = NonNullable<HostAgentIsolationLaunchContext['readMember']>;
+
+/** Install and handoff admission use native preparation even with a retained binding. */
 export async function prepareAgentIsolationMemberForIntent(machine: HostAgentIsolationLaunchContext,
-  input: Parameters<NonNullable<HostAgentIsolationLaunchContext['readMember']>>[0]
-): ReturnType<NonNullable<HostAgentIsolationLaunchContext['readMember']>> {
+  input: Parameters<ReadMember>[0]
+): ReturnType<ReadMember> {
+  if (!machine.readMember) throw new Error('Member identity reader is unavailable');
+  return machine.prepareMember?.(input) ?? machine.readMember(input);
+}
+
+async function readOrPrepareAgentIsolationMember(machine: HostAgentIsolationLaunchContext,
+  input: Parameters<ReadMember>[0]
+): ReturnType<ReadMember> {
   if (!machine.readMember) throw new Error('Member identity reader is unavailable');
   return machine.readMember(input).catch(error => {
     input.signal?.throwIfAborted();
@@ -132,7 +140,7 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
     if (!input.preparedIdentity && !machine.readMember) throw unavailable();
     const memberInput = { requesterIdentity, rpcContext: input.ingress, signal: input.signal };
     const native = input.preparedIdentity?.kind === 'member' ? input.preparedIdentity
-      : await prepareAgentIsolationMemberForIntent(machine, memberInput);
+      : await readOrPrepareAgentIsolationMember(machine, memberInput);
     // This operation consumes a committed member binding. Global shared-user
     // readiness is independent and is not republished by native operations.
     const memberSnapshot = projectMemberNativeOperationSnapshot(snapshot);

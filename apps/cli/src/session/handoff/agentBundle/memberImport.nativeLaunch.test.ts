@@ -16,6 +16,9 @@ import { isTerminalHandoffStatus } from '@/api/machine/sessionHandoff/prepareTar
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { agentLaunchOperationParent, retireAgentLaunchOperationRuntime } from '@/daemon/agentIsolation/agentLaunchRuntimeFs';
 import { publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
+import { createAgentIsolationMemberPreparationBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
@@ -145,17 +148,20 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
   accountId?: string;
   role?: 'use' | 'manage';
   projectChildEnvironment?: boolean;
+  memberPreparation?: ReturnType<typeof createAgentIsolationMemberPreparationBoundary>;
 }>) {
   const requester = { serverId: 'home', accountId: options?.accountId ?? 'member', machineId: 'machine', installationId: 'installation' };
   const requesterIdentity = { kind: 'isolated' as const, homeServerIdentityId: 'home', requester, separationRequired: true };
   const identity = { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 2401, agentGid: 2401 };
   const { workspaceRoot } = identity;
+  const memberPreparation = options?.memberPreparation;
   boundary.mounts = [
     { path: workspaceRoot, backing, uid: identity.agentUid, gid: identity.agentGid, mode: 0o40770 },
-    { path: identity.home, backing: join(backing, 'member-home'), uid: process.getuid!(), gid: process.getgid!(), mode: 0o40700 },
+    { path: identity.home, backing: join(backing, 'member-home'), mode: 0o40700,
+      uid: memberPreparation ? identity.agentUid : process.getuid!(), gid: memberPreparation ? identity.agentGid : process.getgid!() },
   ];
   const daemonObservation = { daemonIdentity: 'nonRoot' as const, daemonUid: 2400, daemonUsername: 'daemon', daemonPrimaryGroup: 'daemon' };
-  const agentIsolation = {
+  const agentIsolation: HostAgentIsolationLaunchContext = {
     managedHappierBinaryPath: '/opt/happier/current/happier',
     memberManagedHappierBinaryPath: memberCli,
     read: () => ({ ...readAgentIsolationSnapshot({
@@ -163,7 +169,14 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
       daemonState: { runtimeId: 'runtime' },
       runtimeId: 'runtime', platform: 'linux',
     }), workspaceRoots: [] }),
-    readMember: async () => ({ identity, daemonObservation }),
+    readMember: memberPreparation?.members.read ?? (async () => ({ identity, daemonObservation })),
+    ...(memberPreparation ? {
+      prepareMember: async input => {
+        const result = await memberPreparation.members.prepare(input);
+        if (result.kind !== 'ready') throw new Error('Native member preparation refused');
+        return { identity: result.identity, daemonObservation: result.daemonObservation, repaired: result.repaired };
+      },
+    } : {}),
   };
   const nativeOperationRuntime = {
     prepareNativeOperation: (input: Parameters<typeof prepareRequesterNativeOperation>[0]) => prepareRequesterNativeOperation(input, {
@@ -394,13 +407,35 @@ it.skipIf(process.platform !== 'linux').each(['success', 'failure', 'abort', 'fo
   },
 );
 
-it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)('runs handoff import inside the member child with only Machine policy on the daemon (%s)', async role => {
+it.skipIf(process.platform !== 'linux').each([
+  { role: 'use', regranted: false },
+  { role: 'manage', regranted: false },
+  { role: 'use', regranted: true },
+] as const)('runs handoff import inside the member child ($role, regranted=$regranted)', async ({ role, regranted }) => {
   const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
   onTestFinished(() => plugins.dispose());
   await withTempDir('handoff-native-import-', async root => {
-    const daemon = memberDaemon(root, undefined, { role });
+    const requesterIdentity = { kind: 'isolated' as const, homeServerIdentityId: 'home', separationRequired: true,
+      requester: { serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation' } };
+    const memberPreparation = regranted ? createAgentIsolationMemberPreparationBoundary({
+      activeServerDir: root, requesterIdentity, custodianAccountId: 'custodian', encryptionMode: 'plain', uid: 2401,
+    }) : undefined;
+    const daemon = memberDaemon(root, undefined, { role, memberPreparation });
+    if (memberPreparation) {
+      await mkdir(daemon.home, { mode: 0o700 });
+      const binding = await memberPreparation.prepare();
+      if (binding.kind !== 'ready') throw new Error(`Native member fixture did not prepare: ${JSON.stringify(binding)}`);
+      // Access loss revokes RunAs and invalidates readiness while retaining the binding.
+      memberPreparation.installed.delete('agent-runas');
+      invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterIdentity.requester.accountId });
+      await expect(memberPreparation.members.read({ requesterIdentity })).resolves.toMatchObject({ identity: binding.identity });
+    }
+    // The handoff import receives the new Machine admission before a normal Session starts.
     const prepared = await prepareMemberSessionHandoffImport(daemon.context, daemon);
+    if (memberPreparation) {
+      expect(memberPreparation.installed.has('agent-runas'), 'Handoff admission should restore the member RunAs permission').toBe(true);
+    }
     const configDir = join(root, 'claude');
     // This worker runs in-process behind the native boundary fixture, so
     // isolate the plugin's native config writes in this test's temporary home.
