@@ -65,6 +65,7 @@ import { useWorkflowsAvailability } from '@/components/workflows/gating/workflow
 import { executeCommandPaletteKeyboardCommand, isPaletteActionShortcutAvailable, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 import { useSavedWorkflowCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
 import { hasBoundPluginActionKeyboardShortcut, resolveKeyboardCommands } from '@/keyboard/commands';
+import { isActionKeyboardCommand, type KeyboardActionInvocation } from '@/keyboard/runtime';
 import { KeyboardShortcutProvider, buildKeyboardShortcutLabels, resolveKeyboardPlatform, type KeyboardShortcutHandlers } from '@/keyboard';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { useDesktopAppWindowCommands } from '@/desktop/window/useDesktopAppWindowCommands';
@@ -222,7 +223,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const keyboardPlatform = useMemo(resolveKeyboardPlatform, []);
     const derivedKeyboardCommands = useMemo(
         () => resolveKeyboardCommands(keyboardShortcutOverridesV1 ?? {})
-            .filter(({ id }) => id.startsWith('action:') || id.startsWith('session.action:') || (workflowsEnabled && id.startsWith('workflow:'))),
+            .filter(({ id }) => isActionKeyboardCommand(id) || (workflowsEnabled && id.startsWith('workflow:'))),
         [keyboardShortcutOverridesV1, workflowsEnabled],
     );
     const labelHandlers = useMemo<KeyboardShortcutHandlers>(
@@ -702,7 +703,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const keyboardHandlers = useMemo<KeyboardShortcutHandlers>(
         () => ({
             ...destinationKeyboardHandlers,
-            ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, (invocation?: import('@/keyboard/runtime').KeyboardActionInvocation) => executeCommandPaletteKeyboardCommand(command.id, invocation)])),
+            ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, (invocation?: KeyboardActionInvocation) => executeCommandPaletteKeyboardCommand(command.id, invocation)])),
             'commandPalette.open': showCommandPalette,
             'project.script.pick': () => {
                 const checkout = readScriptCheckout(commandContextSessionId);

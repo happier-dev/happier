@@ -25,6 +25,7 @@ import { formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/
 import type { AskHappierContext } from '@/sync/domains/pending/pendingSetupIntent.shared';
 import type { KeyboardCommandId } from '@/keyboard';
 import { defaultKeyboardCommands } from '@/keyboard/commands';
+import { isActionKeyboardCommand } from '@/keyboard/runtime';
 import { KEYBOARD_COMMAND_GROUP_TITLE_KEYS, resolveKeyboardShortcutCommandGroupId } from '@/keyboard/commandGroups';
 import {
   isCompactAppDestinationVisible,
@@ -890,9 +891,9 @@ export function buildCommandPaletteCommands(
     const id = command.id;
     if (represented.has(id)) continue;
     const admittedHandler = focusedSessionSource?.keyboardCommands?.[id];
-    // Catalog Action shortcuts look up their presenter above. Their forwarding
-    // handler cannot supply a missing row.
-    if (!admittedHandler && (id.startsWith('action:') || !params.keyboardCommands?.isAvailable(id))) continue;
+    // Action shortcuts look up their presenter in this catalog. Skip their
+    // forwarding handlers before asking the keyboard bridge about availability.
+    if (!admittedHandler && (isActionKeyboardCommand(id) || !params.keyboardCommands?.isAvailable(id))) continue;
     const group = resolveKeyboardShortcutCommandGroupId(id);
     const category = t(KEYBOARD_COMMAND_GROUP_TITLE_KEYS[group]);
     cmds.push({ id, title: command.settingsTitle ?? t(command.settingsTitleKey), category,

@@ -9,7 +9,10 @@ import { buildAppRailEntries, buildAppRailPlacementItems } from '@/components/na
 import * as desktopHost from '@/utils/platform/desktopHost';
 import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { collectKeyboardPaletteParity } from '../../../../../../scripts/testing/lib/uiActionParity';
-import { renderScreen } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { CurrentUiContextProvider, useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { storage as machineStorage } from '@/sync/domains/state/storageStore';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -33,6 +36,7 @@ import {
   type PluginContributedActionCurrentSnapshot,
 } from '@/components/plugins/actions/pluginContributedActionController';
 import { buildCommandPaletteCommands } from './buildCommandPaletteCommands';
+import { buildSessionCommands } from './sessionCommands';
 import { executeCommandPaletteAction, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 import { buildCommandPaletteSelectionListSections } from './buildCommandPaletteSelectionListSections';
 import { filterSelectionListSections } from '@/components/ui/selectionList/filterSelectionListSections';
@@ -41,7 +45,22 @@ import { readActiveFileViewActionOwner, registerFileViewActionOwner, type FileVi
 
 const createSessionActionDraftSpy = vi.fn();
 
-it('keeps catalog Actions and default keyboard commands discoverable in the real palette', () => {
+it('keeps catalog Actions and default keyboard commands discoverable in the real palette', async () => {
+    const keyboardCommands = resolveKeyboardCommands();
+    const context = await renderHook(useOptionalCurrentUiContextReader, {
+        wrapper: ({ children }) => React.createElement(MainAppTabStateProvider, { children:
+            React.createElement(AppPaneProvider, { children:
+                React.createElement(CurrentUiContextProvider, { children }),
+            }),
+        }),
+    });
+    // With no open Session, the real Session command owner contributes target choosers.
+    const sessionCommands = buildSessionCommands({
+        reader: context.getCurrent(),
+        targetCommandIds: keyboardCommands.filter(command => command.id.startsWith('session.action:')).map(command => command.id),
+        execute: async () => ({ ok: true, result: {} }),
+    });
+    await context.unmount();
     const host = vi.spyOn(desktopHost, 'desktopHostKind').mockReturnValue('tauri');
     const commands = buildCommandPaletteCommands({
         sessionsById: {}, isDev: true, activeSessionId: 'session-a', activeSessionServerId: 'server-a',
@@ -61,15 +80,15 @@ it('keeps catalog Actions and default keyboard commands discoverable in the real
         onActivateCompactAppDestination: () => {},
         // Distinct labels let the check observe aliases (e.g. new-session -> session.new)
         // through the builder's actual shortcut association, rather than a copied alias map.
-        shortcutLabels: Object.fromEntries(resolveKeyboardCommands().map(command => [command.id, command.id])),
+        shortcutLabels: Object.fromEntries(keyboardCommands.map(command => [command.id, command.id])),
         nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openNewWindow: () => {},
             openNewWorkflow: () => {}, openTextInFiles: () => {},
             openReplaceInFiles: () => {}, openFiles: () => {}, openSymbols: () => {}, openHomePairingModal: () => {}, openAskHappier: () => {} },
         actions: { execute: async () => ({ ok: true }) }, alert: () => {},
     });
     host.mockRestore();
-    const violations = collectKeyboardPaletteParity(listActionSpecs(), resolveKeyboardCommands(), [
-        ...commands, ...commands.flatMap(command => command.shortcut ? [{ id: command.shortcut }] : []),
+    const violations = collectKeyboardPaletteParity(listActionSpecs(), keyboardCommands, [
+        ...commands, ...sessionCommands, ...commands.flatMap(command => command.shortcut ? [{ id: command.shortcut }] : []),
     ]);
     if (process.env.KBD_REACH_RECORD) console.log('KBD_PALETTE_VIOLATIONS ' + JSON.stringify(violations));
     const baseline: { palette: typeof violations } = JSON.parse(readFileSync(new URL('../../../../../../scripts/testing/lib/uiKeyboardReachabilityBaseline.json', import.meta.url), 'utf8'));
@@ -81,6 +100,7 @@ vi.mock('@/modal', () => ({
   Modal: {
     alert: pluginActionModalAlert,
   },
+  useVisibleModalKind: () => null,
 }));
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');

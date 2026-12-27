@@ -83,6 +83,7 @@ const modalShow = vi.hoisted(() => vi.fn((_config: unknown) => 'modal-id'));
 const modalAlert = vi.hoisted(() => vi.fn());
 const modalPrompt = vi.hoisted(() => vi.fn<(...args: Parameters<typeof Modal.prompt>) => Promise<string | null>>(async () => null));
 let organizationEditorsEnabled = false;
+let sessionSharingEnabled = false;
 
 // Native UI adapters and HTTP/Socket.IO are external boundaries. The menu,
 // projection, Home/store readers, ask-first policy and scoped RPC remain real.
@@ -202,6 +203,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                     const features = createRootLayoutFeaturesResponse({
                         capabilities: { serverIdentity: { serverIdentityId: url.hostname === 'projection.home.test' ? SERVER_IDENTITY_ID : null } },
                     });
+                    tryWriteServerEnabledBitInPlace(features, 'sharing.session', sessionSharingEnabled);
                     tryWriteServerEnabledBitInPlace(features, 'sessions.folders', organizationEditorsEnabled);
                     return Response.json(features);
                 }
@@ -257,6 +259,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         modalAlert.mockClear();
         modalPrompt.mockClear();
         organizationEditorsEnabled = false;
+        sessionSharingEnabled = false;
     });
 
     it('uses the existing Action reminder form once and dispatches only its submitted choice to every row', async () => {
@@ -319,6 +322,110 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => { answers[1]!(null); await pending; });
         await screen.unmount();
         modalPrompt.mockImplementation(async () => null);
+    });
+
+    it('dispatches Sharing only while Session Info presents it', async () => {
+        sessionSharingEnabled = true;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+        const { SESSION_INFO_SAME_SETUP_ACTION_ID } = await import('./sessionActionIds');
+        const { useKeyboardShortcutContextSnapshot } = await import('@/keyboard/KeyboardShortcutProvider');
+        const paletteRuntime = await import('@/components/appShell/commandPalette/commandPaletteActionRuntime');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(homes.homes.projection!.serverUrl))!;
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const session = { ...storage.getState().sessions.sess_1!, active: true };
+        storage.setState({ sessions: { [session.id]: session } });
+        const address = { serverId: homes.homes.projection!.id, sessionId: session.id };
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const features = await getServerFeaturesSnapshot({ serverId: address.serverId, force: true });
+        expect(features.status === 'ready' && readServerEnabledBit(features.features, 'sharing.session')).toBe(true);
+        const sharingId = 'session.action:session.info.sharing';
+        const setupId = `session.action:${SESSION_INFO_SAME_SETUP_ACTION_ID}` as const;
+        const renameId = `session.action:${SESSION_ACTION_RENAME_ID}` as const;
+        const published: {
+            reader?: CurrentUiContextReader | null;
+            palette?: UniversalSearchRuntime;
+            keyboard?: ReturnType<typeof useKeyboardShortcutContextSnapshot>['registration'];
+        } = {};
+        function Publication() {
+            published.reader = useOptionalCurrentUiContextReader();
+            published.palette = useUniversalSearchRuntime();
+            published.keyboard = useKeyboardShortcutContextSnapshot().registration;
+            return null;
+        }
+        const tree = (infoOpen: boolean) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
+                        <SessionHeaderActionMenu sessionId={session.id} session={session} actionAccountLifetime={lifetime} />
+                        {infoOpen ? <SessionInfoBody address={address} presentation="pane" onRequestClose={() => {}} /> : null}
+                    </CommandPaletteProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(tree(false));
+        const presenterKeys = () => {
+            const reader = published.reader!;
+            return reader.readCurrentUiContext()!.commands.map(descriptor => {
+                const command = reader.resolveCurrentUiCommand(descriptor.id)?.command;
+                return command?.kind === 'hostLocal' ? command.key : undefined;
+            });
+        };
+        const findRow = (id: string) => published.palette!.buildCommands().find(command => command.id === id);
+        const keyboard = published.keyboard!;
+        const execute = paletteRuntime.executeCommandPaletteKeyboardCommand;
+        const dispatch = vi.spyOn(paletteRuntime, 'executeCommandPaletteKeyboardCommand').mockImplementation((id, invocation) => {
+            // Bound the old forwarding loop so the failure reports its repeated dispatches.
+            if (id === sharingId && dispatch.mock.calls.length >= 3) return 'pass';
+            return execute(id, invocation);
+        });
+        try {
+            expect(presenterKeys()).not.toContain('session.info.sharing');
+            expect(presenterKeys()).toContain(setupId);
+            expect(findRow(setupId)).toBeDefined();
+            expect(keyboard.isCommandAvailable(setupId)).toBe(true);
+            expect(findRow(renameId)).toBeDefined();
+            await act(async () => { expect(keyboard.executeCommand(renameId)).toBe(true); });
+            expect(modalPrompt).toHaveBeenCalledTimes(1);
+
+            dispatch.mockClear();
+            const closedRow = findRow(sharingId);
+            if (closedRow) await act(async () => { await closedRow.action(); });
+            const paletteDispatches = dispatch.mock.calls.length;
+            dispatch.mockClear();
+            let consumed: boolean | undefined;
+            await act(async () => { consumed = keyboard.executeCommand(sharingId); });
+            expect.soft({
+                offered: closedRow !== undefined,
+                available: keyboard.isCommandAvailable(sharingId),
+                consumed,
+                result: dispatch.mock.results[0]?.value,
+                paletteDispatches,
+                shortcutDispatches: dispatch.mock.calls.length,
+            }).toEqual({
+                offered: false, available: false, consumed: false, result: 'pass',
+                paletteDispatches: 0, shortcutDispatches: 1,
+            });
+
+            await screen.update(tree(true));
+            expect(screen.findByTestId('session-info-sharing')).toBeTruthy();
+            await vi.waitFor(() => expect(presenterKeys()).toContain('session.info.sharing'));
+            expect(published.keyboard!.isCommandAvailable(sharingId)).toBe(true);
+            vi.mocked(router.push).mockClear();
+            dispatch.mockClear();
+            await act(async () => { await findRow(sharingId)!.action(); });
+            expect(router.push).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('collaborationFocus=access'));
+            expect(dispatch).not.toHaveBeenCalled();
+
+            vi.mocked(router.push).mockClear();
+            await act(async () => { expect(published.keyboard!.executeCommand(sharingId)).toBe(true); });
+            expect(router.push).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('collaborationFocus=access'));
+            expect(dispatch).toHaveBeenCalledTimes(1);
+        } finally {
+            dispatch.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it.each([false, true])('publishes the Session menu through the real palette provider and runs its bound rename (commandsOnly=%s)', async (commandsOnly) => {
