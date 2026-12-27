@@ -284,7 +284,7 @@ import { projectNativeSystemIo } from '@/workspaces/projectSetup/projectNativeSy
 import { executeFilesystemMutationAction } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
 import { projectVerifiedExternalActionRequesterContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createReadFileRpcActionExecutor } from '@/rpc/handlers/fileSystem/readFileHandler';
-import { currentWorkspaceSource, runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
+import { boundWorkspaceSource, currentWorkspaceSource, runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
 import { createWriteFileRpcActionExecutor } from '@/rpc/handlers/fileSystem/writeFileHandler';
 import { createDirectoryRpcActionExecutor } from '@/rpc/handlers/fileSystem/directoryHandlers';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1, FILESYSTEM_MUTATION_ACTION_IDS } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -3505,10 +3505,16 @@ export class ApiMachineClient {
         };
     }
 
+    /** The addressed workspace: chosen by the mounted RPC, otherwise here for a signed Action. */
+    private async selectActionWorkspaceSource(context: RpcActionExecutorContext, request: unknown) {
+        return boundWorkspaceSource() ?? await this.filesystemEffectAdmission.selectWorkspaceSource(context, request);
+    }
+
     /** Preview reads locally after admission rather than re-entering its registered RPC. */
     createWorkspaceFileReplacePreviewActionExecutor(serverId: string): NonNullable<ActionExecutorDeps['workspaceFilesReplacePreview']> {
         return async ({ machineId, ...request }, context) => {
-            const custodyFailure = await this.filesystemEffectAdmission.action(context);
+            const source = await this.selectActionWorkspaceSource(context, request);
+            const custodyFailure = await this.filesystemEffectAdmission.action(context, undefined, source);
             if (custodyFailure) return { ok: false, ...custodyFailure };
             const target = context.externalActionTarget;
             if (machineId !== this.machine.id || target?.kind !== 'machine' || target.machineId !== machineId
@@ -3518,18 +3524,19 @@ export class ApiMachineClient {
             const deadlineAtMs = (context as RpcActionExecutorContext).deadlineAtMs;
             const readKnownProjectRoots = this.lifecycleDependencies.readKnownProjectRoots;
             const requesterAccountId = context.runtimeAccountId ?? null;
-            return previewWorkspaceFileReplace(request, this.machineRpcWorkingDirectory, this.filesystemAccessPolicy, {
+            return await runWithWorkspaceSourceDemand(source, () => previewWorkspaceFileReplace(request, this.machineRpcWorkingDirectory, this.filesystemAccessPolicy, {
                 signal: context.signal,
                 ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
                 ...(readKnownProjectRoots ? { readKnownProjectRoots: () => readKnownProjectRoots(requesterAccountId) } : {}),
-            });
+            }));
         };
     }
 
     /** Replacement and Undo share this native effect after canonical Action admission. */
     createWorkspaceFileReplaceActionExecutor(serverId: string): NonNullable<ActionExecutorDeps['workspaceFilesReplace']> {
         return async ({ machineId, ...request }, context) => {
-            const custodyFailure = await this.filesystemEffectAdmission.action(context);
+            const source = await this.selectActionWorkspaceSource(context, request);
+            const custodyFailure = await this.filesystemEffectAdmission.action(context, undefined, source);
             if (custodyFailure) return { ok: false, ...custodyFailure };
             const target = context.externalActionTarget;
             if (machineId !== this.machine.id || target?.kind !== 'machine' || target.machineId !== machineId
@@ -3539,14 +3546,15 @@ export class ApiMachineClient {
             if (context.operationAcceptance?.actionId === 'workspace.files.replace') {
                 context.operationAcceptance.accept({ operation: { operationId: context.operationAcceptance.operationId } });
             }
-            return await applyWorkspaceFileReplace(request, this.machineRpcWorkingDirectory, this.filesystemAccessPolicy,
-                { signal: context.signal });
+            return await runWithWorkspaceSourceDemand(source, () => applyWorkspaceFileReplace(request, this.machineRpcWorkingDirectory,
+                this.filesystemAccessPolicy, { signal: context.signal }));
         };
     }
 
     createLanguageIntelligenceApplyActionExecutor(serverId: string): NonNullable<ActionExecutorDeps['languageIntelligenceApply']> {
         return async ({ machineId, request }, context) => {
-            const custodyFailure = await this.filesystemEffectAdmission.action(context);
+            const source = await this.selectActionWorkspaceSource(context, request);
+            const custodyFailure = await this.filesystemEffectAdmission.action(context, undefined, source);
             if (custodyFailure) return { ok: false, ...custodyFailure };
             const target = context.externalActionTarget;
             if (machineId !== this.machine.id || target?.kind !== 'machine' || target.machineId !== machineId
@@ -3557,10 +3565,10 @@ export class ApiMachineClient {
             context.signal?.throwIfAborted();
             const root = authorizeFilesystemPath({ targetPath: request.rootPath, defaultDirectory: this.machineRpcWorkingDirectory, accessPolicy: this.filesystemAccessPolicy });
             if (!root.valid) return { status: 'error', errorCode: 'path_not_allowed' };
-            return getLanguageServerHost().apply({ ...request, rootPath: root.resolvedPath }, {
+            return await runWithWorkspaceSourceDemand(source, () => getLanguageServerHost().apply({ ...request, rootPath: root.resolvedPath }, {
                 signal: context.signal, requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(context,
                     this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? context.serverIdentityId),
-            });
+            }));
         };
     }
 

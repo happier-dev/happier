@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as ripgrep from '@/integrations/ripgrep/index';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -7,6 +7,7 @@ import * as filesystem from 'node:fs/promises';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import fastify from 'fastify';
 import axios from 'axios';
@@ -37,6 +38,10 @@ import { adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIde
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
+import { registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { spawnSessionHolderChild, type SessionHolderTarget } from '@/subprocess/supervision/sessionHolder';
+import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
 // Keep the filesystem real while exposing its write boundary as a configurable spy.
@@ -139,6 +144,89 @@ describe('registered workspace replace transport', () => {
     read.mockRestore();
     expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('new');
   });
+
+  const holderPath = resolveSessionHolderExecutablePath();
+  const helperPath = resolveProcessCustodySupportExecutable('linux');
+  it.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)(
+    'changes only the workspace a signed replacement addresses when this computer holds an identical copy', async () => {
+      const f = await createInstalledFilesystemMachineFixture();
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        workspaceFilesReplacePreview: f.machine.createWorkspaceFileReplacePreviewActionExecutor(f.serverId),
+        workspaceFilesReplace: f.machine.createWorkspaceFileReplaceActionExecutor(f.serverId) });
+      f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
+        stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+        currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
+      } });
+      const signed = async (actionId: 'workspace.files.replace.preview' | 'workspace.files.replace', request: Record<string, unknown>) => {
+        const input = { machineId: 'machine', ...request };
+        const outcome = await executor.execute(actionId, input, {
+          ...await admittedPersonFacts(actionId, input, 'requester', 'machine', f.homeServerIdentityId),
+          surface: 'ui', authority: 'present_user', serverId: f.serverId, runtimeAccountId: 'requester',
+          externalActionTarget: { kind: 'machine', machineId: 'machine' } });
+        return outcome.ok ? outcome.result : outcome;
+      };
+      const directory = await mkdtemp(join(tmpdir(), 'replace-target-'));
+      const [hostRoot, targetRoot, localRoot] = ['host', 'guest', 'local'].map(name => join(directory, name));
+      for (const path of [hostRoot, targetRoot, localRoot]) {
+        await mkdir(path);
+        await writeFile(join(path, 'a.txt'), 'old');
+      }
+      const contents = async () => await Promise.all([hostRoot, targetRoot, localRoot].map(path => readFile(join(path, 'a.txt'), 'utf8')));
+      const operation = { kind: 'replace', matcher, files: [{ path: 'a.txt', expectedHash: hash(Buffer.from('old')) }] };
+      const lifetime = new AbortController();
+      const target: SessionHolderTarget = {
+        id: 'replace-target', holderPath: holderPath!, socketDirectory: directory,
+        exec: command => new Promise((resolve, reject) => {
+          const child = spawn('sh', ['-c', command]);
+          let stdout = ''; let stderr = '';
+          child.stdout.on('data', chunk => { stdout += String(chunk); });
+          child.stderr.on('data', chunk => { stderr += String(chunk); });
+          child.once('error', reject);
+          child.once('close', status => resolve({ status: status ?? 1, stdout, stderr }));
+        }),
+        openChannel: ([command, ...args]) => {
+          const child = spawn(command!, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+          const channel = Duplex.from({ readable: child.stdout, writable: child.stdin });
+          child.once('close', () => channel.destroy());
+          return channel;
+        },
+      };
+      const primarySocketPath = join(directory, 'primary.sock');
+      const agent = spawnSessionHolderChild({ executablePath: holderPath!, socketPath: primarySocketPath,
+        command: 'sleep', args: ['600'], cwd: targetRoot!, target });
+      try {
+        await new Promise<void>((resolve, reject) => { agent.once('spawn', resolve); agent.once('error', reject); });
+        registerSessionTargetWorkspace({ sessionId: 'replace-session', lifetime: lifetime.signal, primarySocketPath,
+          target: { ...target, lifetime: lifetime.signal, helperPath: helperPath! }, workspace: { hostRoot: hostRoot!, targetRoot: targetRoot! } });
+
+        const outcome = await signed('workspace.files.replace', { rootPath: hostRoot, operation });
+        expect(outcome).toMatchObject({ ok: true, results: [{ path: 'a.txt', status: 'replaced' }] });
+        expect(await contents()).toEqual(['old', 'new', 'old']);
+        await writeFile(join(hostRoot!, 'a.txt'), 'new');
+        const replaced = DaemonWorkspaceFileReplaceApplyResponseSchema.parse(outcome);
+        if (!replaced.ok) throw new Error('Expected the replacement');
+        const restore = buildWorkspaceFileRestoreOperation(replaced.results);
+        expect(await signed('workspace.files.replace', { rootPath: hostRoot, operation: restore }))
+          .toMatchObject({ ok: true, results: [{ path: 'a.txt', status: 'restored' }] });
+        expect(await contents()).toEqual(['new', 'old', 'old']);
+        expect(await signed('workspace.files.replace.preview', { rootPath: hostRoot, ...matcher }))
+          .toMatchObject({ ok: true, files: [{ path: 'a.txt', hash: hash(Buffer.from('old')) }] });
+
+        // An addressed workspace that can't be reached is refused; its copy here stays as it is.
+        const workspace = { v: 2, kind: 'managed', serverId: f.homeServerIdentityId, workspaceId: 'checkout', managedId: 'gone',
+          controller: { machineId: 'machine', installationId: f.installation.installationId }, rootPath: localRoot };
+        expect(await signed('workspace.files.replace', { rootPath: localRoot, workspace, operation }))
+          .toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
+        expect(await contents()).toEqual(['new', 'old', 'old']);
+        expect(await signed('workspace.files.replace', { rootPath: localRoot, operation }))
+          .toMatchObject({ ok: true, results: [{ path: 'a.txt', status: 'replaced' }] });
+        expect(await contents()).toEqual(['new', 'old', 'new']);
+      } finally {
+        lifetime.abort();
+        agent.kill('SIGKILL');
+        await rm(directory, { recursive: true, force: true });
+      }
+    }, 30_000);
 
   it('verifies Home once for an admitted multi-file Replace and refuses the next request after revocation', async () => {
     const f = await createInstalledFilesystemMachineFixture();

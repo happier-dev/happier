@@ -228,6 +228,11 @@ export async function selectWorkspaceSource(
   return target ?? localWorkspaceSource;
 }
 
+/** The source an enclosing admission already bound, if any. */
+export function boundWorkspaceSource(): WorkspaceSource | undefined {
+  return selectedSource.getStore();
+}
+
 /** Bind the admitted request's source for every consumer reached by `effect`. */
 export function runWithWorkspaceSource<T>(source: WorkspaceSource, effect: () => T): T {
   return selectedSource.run(source, effect);
