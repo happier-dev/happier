@@ -10,7 +10,7 @@ import { migrateProjectPromptStackSkillRules, readProjectAccountRows, readProjec
   type ProjectStackSkillMigrationResult, type ProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { projectSourceContextV1, readProjectContextEntriesV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { resolveProjectContextSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import { resolveProjectContextSourceV1, resolveSessionProjectPromptSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { classifyHomeReadPreparationError, HomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
@@ -25,6 +25,8 @@ type SessionProjectPromptContext = Readonly<{
   designBreakpoints?: ReturnType<typeof projectSourceContextV1>['designBreakpoints'];
 }>;
 type SessionProjectPromptStackResult = SessionProjectPromptContext & Readonly<{ skillMigration: ProjectStackSkillMigrationResult }>;
+type ResolvedSessionProjectPromptAssociation = Extract<SessionProjectKeyResolution, { kind: 'resolved' }>
+  & Readonly<{ sourceSelection: ReturnType<typeof resolveSessionProjectPromptSourceV1> }>;
 
 const SESSION_PROJECT_PREPARATION_REQUIREMENT = {
   project_association_unavailable: 'optional',
@@ -47,6 +49,23 @@ export function throwSessionProjectPreparationPending(
     code: retryable ? 'preparation_pending' : reason,
     status: 'preparation_pending', reason, retryable, details: { v: 1, source: 'dependency_failure' },
   });
+}
+
+async function resolveSessionProjectPromptAssociation(input: SessionProjectPromptStackInput,
+  readRows: SessionProjectAccountRowsReader = readProjectAccountRows) {
+  let workspaceRefs: readonly WorkspaceRefV1[] = [];
+  const association = await resolveSessionProjectKey(input, async rowsInput => {
+    const { selection } = rowsInput;
+    // The exact checkout still identifies the Session. Source inheritance needs
+    // its Project's siblings, so use the same Home census for both decisions.
+    const rows = await readRows('key' in selection && selection.key.kind === 'workspace-ref' ? { ...rowsInput,
+      selection: { kinds: ['workspace-ref'], serverId: selection.key.serverId },
+    } : rowsInput);
+    workspaceRefs = rows.workspaceRefs;
+    return rows;
+  });
+  if (association.kind !== 'resolved') return association;
+  return { ...association, sourceSelection: resolveSessionProjectPromptSourceV1({ checkout: association.workspaceRef, workspaceRefs }) };
 }
 
 export type SessionProjectPromptStackPreparation = Readonly<{
@@ -75,12 +94,12 @@ export function createSessionProjectPromptStackPreparation(binding: Readonly<{
   return { assertCurrent, resolve: async local => {
     binding.signal?.throwIfAborted();
     const input = { ...binding, metadata: local.metadata, machineId: local.machineId, directory: local.directory };
-    const resolved = await resolveSessionProjectKey(input, readRows);
+    const resolved = await resolveSessionProjectPromptAssociation(input, readRows);
     if (resolved.kind === 'none') return { entries: [], projectKey: null, skillMigration: { status: 'ready' } };
     if (resolved.kind === 'pending') return throwSessionProjectPreparationPending(resolved.reason);
     // Association remains per Session. Only the selected Project's identical
     // source/context read is shared, not its Session attachments or exclusions.
-    const key = JSON.stringify([resolved.projectKey, resolved.workspaceRef.source ?? null]);
+    const key = JSON.stringify([resolved.projectKey, resolved.sourceSelection.kind === 'source' ? resolved.sourceSelection.sourceId : null]);
     let context = contexts.get(key);
     if (!context) {
       context = readResolvedSessionProjectPromptContext(input, resolved, serverHttpBaseUrl)
@@ -127,7 +146,7 @@ export async function resolveSessionProjectPromptStack(input: SessionProjectProm
 export async function readSessionProjectPromptContext(input: SessionProjectPromptStackInput): Promise<SessionProjectPromptContext> {
   input.signal?.throwIfAborted();
   const serverHttpBaseUrl = input.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-  const resolved = await resolveSessionProjectKey(input);
+  const resolved = await resolveSessionProjectPromptAssociation(input);
   if (resolved.kind === 'none') return { entries: [], projectKey: null };
   if (resolved.kind === 'pending') return throwSessionProjectPreparationPending(resolved.reason);
   return readResolvedSessionProjectPromptContext(input, resolved, serverHttpBaseUrl);
@@ -168,13 +187,15 @@ export async function readSessionProjectDesignPrompt(input: Readonly<{
 }
 
 async function readResolvedSessionProjectPromptContext(input: SessionProjectPromptStackInput,
-  resolved: Extract<SessionProjectKeyResolution, { kind: 'resolved' }>, serverHttpBaseUrl: string): Promise<SessionProjectPromptContext> {
+  resolved: ResolvedSessionProjectPromptAssociation,
+  serverHttpBaseUrl: string): Promise<SessionProjectPromptContext> {
   const serverId = input.serverId ?? input.credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
   const workspaceRef = resolved.workspaceRef;
   let entries: readonly PromptStackEntryV1[];
   let designSystem: SessionProjectPromptContext['designSystem'];
   let designBreakpoints: SessionProjectPromptContext['designBreakpoints'];
-  if (workspaceRef.source) {
+  const { sourceSelection } = resolved;
+  if (sourceSelection.kind === 'source') {
     const sourceOwner = createCliProjectSourceActionDeps({
       serverHttpBaseUrl,
       preserveReadTransportErrors: true,
@@ -182,7 +203,7 @@ async function readResolvedSessionProjectPromptContext(input: SessionProjectProm
         ? null : { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' },
       resolveRequestHeaders: () => ({ Authorization: `Bearer ${input.credentials.token}` }),
     });
-    const result = await sourceOwner.projectSourcesRead!({ serverId, sourceId: workspaceRef.source.sourceId }, { signal: input.signal })
+    const result = await sourceOwner.projectSourcesRead!({ serverId, sourceId: sourceSelection.sourceId }, { signal: input.signal })
       .catch(error => {
         input.signal?.throwIfAborted();
         return throwSessionProjectPreparationPending('project_source_unavailable', classifyServerEndpointError(error).retryable);

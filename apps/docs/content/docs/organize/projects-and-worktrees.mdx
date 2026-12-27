@@ -502,6 +502,10 @@ This is the most important mental model:
 - the **selected worktree** changes the checkout context used by Files, Source control, terminals, and new sessions
 
 Selecting a worktree does **not** turn the project into a different project.
+New sessions inherit prompts from the selected checkout's Source. A checkout
+without a Source inherits shared prompts if the other checkouts of its Project
+all link to the same Source or only one is linked. If the Project's checkouts
+link to different Sources, an unlinked checkout uses your private Project prompts.
 
 The project overview stays anchored to the base repository, while the selected checkout affects:
 

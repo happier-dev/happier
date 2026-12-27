@@ -13,7 +13,7 @@ const { captureLazyActionAccountContext } = await import('./actionAccountContext
 const { createUiStartPromptPorts } = await import('./readUiStartPrompts');
 afterEach(() => homes.reset());
 
-it("reads the person's own prompts as text for a start on another person's Machine", async () => {
+it.each([false, true])("reads the selected Project's prompts on another person's Machine (competing Sources: %s)", async competingSources => {
   const serverId = await homes.addHome({ name: 'Prompts', serverUrl: 'https://start-prompts.test', serverIdentityId: 'srv_start_prompts', accountId: 'guest', currentAccount: true });
   const entry = (id: string, artifactId: string) => ({ id, ref: { kind: 'doc' as const, artifactId }, enabled: true, placement: 'system_append' as const });
   homes.answer(serverId, '/v2/account/settings', { body: { version: 0, content: { t: 'plain', v: {} } } });
@@ -44,8 +44,11 @@ it("reads the person's own prompts as text for a start on another person's Machi
   }
   const folder = (id: string, source?: ProjectAccountWorkspaceRefV1['source']): ProjectAccountWorkspaceRefV1 => ({ id, serverId: homeId, machineId: 'other-machine', rootPath: `/work/${id}`, projectKey: id, createdAtMs: 1, ...(source ? { source } : {}) });
   homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({
-    workspaceRefs: [folder('shop', { sourceId: 'team-shop', revision: 1 }), folder('own')],
-    organizations: [{ key: { kind: 'project-organization', serverId: homeId, projectKey: 'own' }, revision: 1, value: { promptStack: [entry('own.notes', 'notes')] } }] }) });
+    workspaceRefs: [folder('shop', { sourceId: 'team-shop', revision: 1 }),
+      { ...folder('shop-worktree'), projectKey: 'shop' }, folder('own'),
+      ...(competingSources ? [{ ...folder('other-team', { sourceId: 'other-shop', revision: 1 }), projectKey: 'shop' }] : [])],
+    organizations: ['own', 'shop'].map(projectKey => ({ key: { kind: 'project-organization', serverId: homeId, projectKey },
+      revision: 1, value: { promptStack: [entry('own.notes', 'notes')] } })) }) });
   const source = { ok: true, canManage: false, source: { id: 'team-shop', revision: 1, name: 'Shop', owner: { kind: 'team', teamId: 'team' }, createdByAccountId: null,
     audience: [], attachments: [{ purpose: 'context', entry: entry('team.handbook', 'handbook') },
       { purpose: 'design_system', ref: { kind: 'design_system', artifactId: 'design' }, revision: { kind: 'pinned', bodyVersion: 1 } }] } };
@@ -56,10 +59,19 @@ it("reads the person's own prompts as text for a start on another person's Machi
   try {
     await expect(start()).resolves.toEqual({ inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'] });
     await expect(start('/work/own')).resolves.toEqual({ inheritedBlocks: ['Answer briefly.', 'Own: use the staging shop.'], sessionBlocks: ['Fix the login.'] });
-    await expect(start('/work/shop')).resolves.toEqual({ inheritedBlocks: ['Answer briefly.', 'Team: ship behind a flag.'],
-      sessionBlocks: ['Fix the login.', expect.stringContaining('Buttons are square.')] });
+    const teamStart = { inheritedBlocks: ['Answer briefly.', 'Team: ship behind a flag.'],
+      sessionBlocks: ['Fix the login.', expect.stringContaining('Buttons are square.')] };
+    if (competingSources) {
+      await expect.soft(start('/work/shop')).resolves.toEqual(teamStart);
+      await expect(start('/work/shop-worktree')).resolves.toEqual({
+        inheritedBlocks: ['Answer briefly.', 'Own: use the staging shop.'], sessionBlocks: ['Fix the login.'],
+      });
+      return;
+    }
+    await expect(start('/work/shop')).resolves.toEqual(teamStart);
+    await expect(start('/work/shop-worktree')).resolves.toEqual(teamStart);
     // The Team took it away: the Session starts and says that something is missing.
     homes.answer(serverId, '/v1/projects/sources/team-shop', { status: 404, body: { ok: false, errorCode: 'not_found', error: 'not_found' } });
-    await expect(start('/work/shop')).resolves.toEqual({ inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'], incomplete: true });
+    await expect(start('/work/shop-worktree')).resolves.toEqual({ inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'], incomplete: true });
   } finally { account.dispose(); }
 });

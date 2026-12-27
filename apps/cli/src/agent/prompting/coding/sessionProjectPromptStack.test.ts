@@ -187,10 +187,13 @@ it('uses only current Source context for a Source-backed Project and retains the
   const workspace = { id: 'checkout', serverId, machineId: 'machine', rootPath: '/repo', createdAtMs: 1,
     projectKey: 'project', source: { sourceId: 'source', revision: 1 } };
   const workspaceKey = { kind: 'workspace-ref', serverId, id: workspace.id };
+  const { source: _link, ...checkout } = workspace;
+  const grouped = { ...checkout, id: 'grouped', rootPath: '/grouped' };
   const organizationKey = { kind: 'project-organization', serverId, projectKey: 'project' };
   const entry = (id: string) => ({ id, ref: { kind: 'doc', artifactId: id }, enabled: true, placement: 'system_append' });
   mockProjectAccountRowsHttpBoundary([
     { key: workspaceKey, revision: 1, content: { t: 'plain', v: { key: workspaceKey, value: workspace } } },
+    createPlainProjectAccountRefRow(grouped),
     { key: organizationKey, revision: 1, content: { t: 'plain', v: { key: organizationKey, value: { promptStack: [entry('personal')] } } } },
   ]);
   const source = { id: 'source', revision: 2, name: 'Current Source', owner: { kind: 'account', accountId: 'account' }, createdByAccountId: 'account', audience: [],
@@ -207,15 +210,19 @@ it('uses only current Source context for a Source-backed Project and retains the
   expect((await resolveSessionProjectPromptStack(input)).entries).toMatchObject([
     { id: 'shared', ref: { serverId } },
   ]);
-  expect((await resolveSessionProjectPromptStack(input)).entries.map(value => value.id)).toEqual(['shared-new']);
+  const admitted = { ...input, admittedProjectKey: 'project', directory: grouped.rootPath,
+    metadata: { workspaceId: grouped.id, projectId: 'project', path: grouped.rootPath } };
+  expect(await resolveSessionProjectPromptStack(admitted)).toMatchObject({
+    entries: [{ id: 'shared-new' }], workspaceRef: { id: grouped.id },
+  });
   sourceRead.mockResolvedValue({ status: 200, data: { ok: true, canManage: false, source: {
     ...source, revision: 4, attachments: [{ purpose: 'context', entry: entry('shared-current') }],
   } } });
   const before = sourceRead.mock.calls.length;
   const rowsBefore = vi.mocked(axios.post).mock.calls.length;
   const preparation = createSessionProjectPromptStackPreparation({ credentials: input.credentials, serverId });
-  for (let session = 0; session < 3; session++) {
-    expect((await preparation.resolve(input)).entries.map(value => value.id)).toEqual(['shared-current']);
+  for (const session of [input, admitted, input]) {
+    expect((await preparation.resolve(session)).entries.map(value => value.id)).toEqual(['shared-current']);
   }
   await preparation.assertCurrent();
   // Same finite union, one authenticated refs read and one Source read. A later
@@ -229,6 +236,45 @@ it('uses only current Source context for a Source-backed Project and retains the
   const next = createSessionProjectPromptStackPreparation({ credentials: input.credentials, serverId });
   await expect(next.resolve(input)).rejects.toMatchObject({ code: 'project_source_unavailable', status: 'preparation_pending' });
 });
+it.each(['linked', 'unlinked', 'shared preparation'] as const)('starts with the right prompts beside competing Project Sources (%s)', async mode => {
+  const serverId = configuration.activeServerId;
+  const entry = (id: string) => ({ id, ref: { kind: 'doc', artifactId: id }, enabled: true, placement: 'system_append' });
+  const key = { kind: 'project-organization' as const, serverId, projectKey: 'project' };
+  const rows = mockProjectAccountRowsHttpBoundary([
+    ...['alpha', 'beta', 'personal'].map(id => createPlainProjectAccountRefRow({
+      id, serverId, machineId: 'machine', rootPath: `/${id}`, projectKey: 'project', createdAtMs: 1,
+      ...(id === 'personal' ? {} : { source: { sourceId: id, revision: 1 } }),
+    })),
+    { key, revision: 1, content: { t: 'plain', v: { key, value: { promptStack: [entry('personal')] } } } },
+  ]);
+  const sourceRead = vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+    const id = new URL(url!).pathname.split('/').at(-1)!;
+    return { status: 200, data: { ok: true, canManage: false, source: {
+      id, revision: 1, name: id, owner: { kind: 'team', teamId: `team-${id}` }, createdByAccountId: null,
+      audience: [], attachments: [{ purpose: 'context', entry: entry(id) }],
+    } } };
+  });
+  const credentials = { token: 'project-token', encryption: null };
+  const session = (id: string) => ({ metadata: { workspaceId: id, projectId: 'project', path: `/${id}` },
+    machineId: 'machine', directory: `/${id}` });
+  if (mode === 'shared preparation') {
+    const preparation = createSessionProjectPromptStackPreparation({ credentials, serverId });
+    for (const id of ['alpha', 'beta', 'alpha']) {
+      await expect(preparation.resolve(session(id))).resolves.toMatchObject({ entries: [{ id }], workspaceRef: { id } });
+    }
+    await preparation.assertCurrent();
+    expect(rows).toHaveBeenCalledTimes(1);
+    expect(sourceRead.mock.calls.map(([request]) => new URL(request.url!).pathname)).toEqual([
+      '/v1/projects/sources/alpha', '/v1/projects/sources/beta',
+    ]);
+  } else {
+    const id = mode === 'linked' ? 'alpha' : 'personal';
+    await expect(resolveSessionProjectPromptStack({ credentials, serverId, admittedProjectKey: 'project', ...session(id) }))
+      .resolves.toMatchObject({ entries: [{ id }], workspaceRef: { id } });
+    if (mode === 'unlinked') expect(sourceRead).not.toHaveBeenCalled();
+  }
+});
+
 it.each(['busy', 'network', 'access refused'] as const)('settles a Project Source read at client start when Home is %s', async reason => {
   const serverId = configuration.activeServerId;
   const workspace = { id: 'checkout', serverId, machineId: 'machine', rootPath: '/repo', createdAtMs: 1,
