@@ -833,7 +833,7 @@ describe('own-server target at the Action host boundary', () => {
             if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
             if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...stored.values()]) };
             if (runtimeRead || scenario === 'runtime_stage' || scenario === 'member_child_cost' || promotionScenario || scenario === 'public_backup'
-                || scenario === 'public_restore_drill') {
+                || scenario === 'public_restore_drill' || scenario === 'candidate_start_first') {
                 const id = path.split('/')[3];
                 const link = environment.targetLinks.find(item => item.targetLink.contentArtifactId === id);
                 const content = id === environment.environment.contentArtifactId ? { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, value: environment.content }
@@ -5523,14 +5523,40 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                         && handle.deploymentId === receipt.deployment.id);
                     if (service?.kind !== 'environment' || !service.identity) throw new Error('Expected the activated service');
                     const serviceIdentity = service.identity;
+                    receipt.deployment.state = 'succeeded';
+                    environment.targetLinks[0]!.targetLink.activeDeploymentId = receipt.deployment.id;
+                    const reads = createDaemonDeploymentActionDeps({ ...host, resolveRequesterIdentity });
+                    const readDrift = () => reads.deploymentAction('deployments.drift.read', {
+                        serverId: 'home', environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
+                        targetLinkId: receipt.deployment.targetLinkId, machineId: 'machine-a', installationId: 'installation-a',
+                        expectedRevision: environment.environment.revision, service: serviceIdentity,
+                    }, { surface: 'cli', authority: 'present_user' });
+                    const drift = await readDrift();
+                    expect(drift, JSON.stringify(drift)).toMatchObject({
+                        ok: true, status: 'in_sync', differingFields: [], missingFields: [],
+                    });
+
+                    const basis = receipt.content.ownServer!.approvedInputBasis;
+                    const projection = {
+                        machineId: 'machine-a', installationId: 'installation-a',
+                        physicalProjectName: 'another-compose-project',
+                        manifestFingerprint: basis.manifestFingerprint, configInputDigests: basis.configInputDigests,
+                        toolVersion: basis.toolVersion, services: basis.services, profiles: basis.profiles,
+                        platform: review.runtimePlatform,
+                    };
+                    try {
+                        receipt.content.ownServer!.approvedInputBasis = { ...basis, runtimeProjections: [projection] };
+                        await expect(readDrift()).resolves.toMatchObject({
+                            ok: true, status: 'drifted', differingFields: ['ownerLabels'], missingFields: [],
+                        });
+                    } finally {
+                        receipt.content.ownServer!.approvedInputBasis = basis;
+                    }
                     for (const handle of owner.listProjectServices()) {
                         if (!incumbentServices.has(handle)) await handle.dispose();
                     }
                     expect(await owner.resolveMachineServiceTarget({ serverId: 'home', machineId: 'machine-a',
                         serviceId: serviceIdentity.serviceId, logs: true })).toBeNull();
-                    receipt.deployment.state = 'succeeded';
-                    environment.targetLinks[0]!.targetLink.activeDeploymentId = receipt.deployment.id;
-                    const reads = createDaemonDeploymentActionDeps({ ...host, resolveRequesterIdentity });
                     const readRuntimeLogs = () => reads.deploymentAction('deployments.logs.read', {
                         serverId: 'home', environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
                         targetLinkId: receipt.deployment.targetLinkId, machineId: 'machine-a', installationId: 'installation-a',

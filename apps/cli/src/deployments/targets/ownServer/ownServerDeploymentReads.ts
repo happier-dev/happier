@@ -13,6 +13,7 @@ import { readOwnServerDeploymentStageLogs } from './stageLog';
 import { isDeploymentSourceUnchangedManifestInput } from './exactCommitRelease';
 import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
 import { withMachineServiceLogTarget } from '@/daemon/local/services/launch/machineServiceTarget';
+import { resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { projectDeploymentFailure as failure } from '@/deployments/deploymentFailure';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { decodeBase64 } from '@/api/encryption';
@@ -257,7 +258,17 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                 if (basis) missingFields.push('ownerLabels');
             }
             else {
-                if (basis && containers.some(row => row.composeProject !== basis.physicalProjectName || row.service !== service.composeService)) differingFields.push('ownerLabels');
+                if (basis) {
+                    const member = basis.runtimeProjections?.find(value => value.machineId === input.machineId
+                        && value.installationId === input.installationId);
+                    const baseProject = member?.physicalProjectName ?? basis.physicalProjectName;
+                    const expectedProject = basis.ownServer?.rollout === 'startFirst'
+                        ? resolveNativeComposeCandidateProjectName(baseProject, input.deploymentId)
+                        : baseProject;
+                    if (containers.some(row => row.composeProject !== expectedProject || row.service !== service.composeService)) {
+                        differingFields.push('ownerLabels');
+                    }
+                }
                 const expectedImages = receipt.content.images.filter(image => image.service === service.composeService);
                 if (!expectedImages.length || containers.some(row => !row.imageConfigDigest || row.configurationMatches === undefined)) missingFields.push('configDigest');
                 if (containers.some(row => row.configurationMatches === false
