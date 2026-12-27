@@ -623,10 +623,12 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           await saveWorkflowSchedule?.({ ...input.schedule, definitionId: input.definitionId,
             definition: accepted.definition, metadata: accepted.metadata, owner: input.owner }, caller);
         } catch (error) {
-          if (!isConfirmedActionWriteRefusal(error)) throw error;
+          if (!isConfirmedActionWriteRefusal(error)
+            && !(isActionExecuteFailure(error) && error.effectAttempted === false)) throw error;
           const failure = normalizeWorkflowActionThrownError(error, undefined, false, 'workflow.definition.create');
           throw Object.assign(createActionExecuteFailureError({
-            ...failure, effectAttempted: true, workflowScheduleRecovery: { definitionId: accepted.definitionId },
+            ...failure, error: `The Workflow is saved, but its schedule is not. ${failure.error}`,
+            effectAttempted: true, workflowScheduleRecovery: { definitionId: accepted.definitionId },
           }), { cause: error });
         }
       }

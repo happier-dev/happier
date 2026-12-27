@@ -22,7 +22,7 @@ import { resolveAutomationTemplateRetainedSession } from '@/daemon/automation/au
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import { readPublishedMachineRowWithLegacyOwnerProof } from '@/api/machine/readPublishedMachineRow';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
@@ -159,6 +159,9 @@ export function createCliAutomationEncryptionResolver(params: Readonly<{
       });
       if (resolved.kind === 'unavailable' && 'cause' in resolved
         && classifyServerEndpointError(resolved.cause).retryable) throw resolved.cause;
+      // A guest's Account key never reaches somebody else's computer; without it nothing here can be opened or sealed.
+      if (resolved.kind === 'retry') throw createActionExecuteFailureError({ ok: false, errorCode: 'content_unavailable', effectAttempted: false,
+        error: "This computer doesn't have your current Account key. Do this on a computer that is signed in to your own Account." });
       if (resolved.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
       return resolved;
   };

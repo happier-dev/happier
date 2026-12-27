@@ -58,11 +58,13 @@ import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../..
 import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
+import { automationRoutes } from '../../../../server/sources/app/api/routes/automations/automationRoutes';
+import { kvRoutes } from '../../../../server/sources/app/api/routes/kv/kvRoutes';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
-import { resolveMachineAccess } from '../../../../server/sources/app/machines/machineAccess';
+import { commitMachineRecipientKeyEnvelopesInTx, listMachineAccessGrantsInTx, readMachineRecipientCensusInTx, resolveMachineAccess } from '../../../../server/sources/app/machines/machineAccess';
 import { inTx } from '../../../../server/sources/storage/inTx';
-import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
+import { sealMachineRecipientEnvelopeFixture, setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
 
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
@@ -114,6 +116,7 @@ import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolati
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { cmdSessionReviewStart } from '@/cli/commands/session/review/start';
 import { handleSessionCommand } from '@/cli/commands/session/handleSessionCommand';
+import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ensureLocalMachineId, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -133,7 +136,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { publishMachineOperationProtocolCapabilitiesOnSocket } from '@/api/machine/publishMachineOperationProtocolCapabilities';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { createS0DeploymentDaemonIngress } from '@/deployments/deploymentDaemonIngress.composed.testkit';
+import { createS0DeploymentDaemonIngress, readS0ControllerCredentials } from '@/deployments/deploymentDaemonIngress.composed.testkit';
 import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from '../externalActions/execution';
 import { executeExternalAction } from '../externalActions/executeExternalAction';
@@ -159,15 +162,22 @@ function unmounted<T>(name: string): T {
 const computerRuns = { externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] },
   sessionInputAdmission: { protocolVersions: [1, 2, 3] } } satisfies MachineOperationProtocolCapabilitiesV1;
 
-async function openHome(startTransport?: { drop: 'before' | 'after' | null }, configureReviewComments = false) {
+async function openHome(startTransport?: { drop: 'before' | 'after' | null }, configureReviewComments = false, encrypted = false) {
   const signatures: string[] = [];
-  const home = await createDeploymentSocketHome({ configureApp: async app => {
+  const home = await createDeploymentSocketHome({ ...(encrypted ? {
+    encryptionMode: 'e2ee' as const, credentialVariant: 'legacy' as const, enrollPqAccount: true,
+    prepareMachineContent: async (key: Uint8Array, metadata: unknown) =>
+      createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey' }).encodeStored(metadata),
+  } : {}), configureApp: async app => {
     accessKeysRoutes(app);
     sessionRoutes(app);
     sessionPendingRoutes(app);
     registerDiscussionRoutes(app);
     registerQualifiedConnectedAccountCredentialRoutesV4(app);
-    registerAutomationActionIndexRoutes(app);
+    if (encrypted) {
+      automationRoutes(app);
+      kvRoutes(app);
+    } else registerAutomationActionIndexRoutes(app);
     if (configureReviewComments) {
       registerReviewCommentRoutes(app);
       registerReviewReadRoutes(app);
@@ -209,7 +219,8 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
     createdAt: 1, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
     privateKey: Buffer.from(home.keys.secretKey).toString('base64url'),
     xWingSeed: Buffer.from((await machineSecretGrantTestKeys(home.keys.secretKey)).xWingSeed).toString('base64url') }), { mode: 0o600 });
-  const ownerCredentials: StoredCredentials = { token: home.daemonToken, encryption: null, credentialProvenance: 'stored_session' };
+  const ownerCredentials: StoredCredentials = encrypted ? readS0ControllerCredentials({ ...home, token: home.daemonToken })
+    : { token: home.daemonToken, encryption: null, credentialProvenance: 'stored_session' };
   await writeStoredCredentialsForServerId(serverId, ownerCredentials);
   await db.machine.update({ where: { id: home.machineId }, data: { operationProtocolCapabilities: computerRuns, operationProtocolCapabilitiesRevision: 1 } });
   /** The computer's road for requests, once it is connected. */
@@ -220,7 +231,7 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
 type Home = Awaited<ReturnType<typeof openHome>>;
 
 /** A person with "Can use" on the owner's computer, or Full access, and a computer of their own. */
-async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level: 'view' | 'admin' = 'view') {
+async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level: 'view' | 'admin' = 'view', full = false) {
   const secret = encryptionMode === 'e2ee' ? nacl.randomBytes(32) : null;
   const keys = secret ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)) : null;
   const { id: accountId } = await db.account.create({ data: { encryptionMode,
@@ -241,7 +252,19 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level:
     expect(AccountSettingsV2UpdateResponseSchema.parse(saved.data)).toMatchObject({ success: true });
   }
   expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: home.accountId, machineId: home.machineId,
-    principal: { kind: 'account', accountId }, level }))).toMatchObject({ kind: 'saved' });
+    principal: { kind: 'account', accountId }, level, ...(full ? { accessClass: 'full' } : {}) }))).toMatchObject({ kind: 'saved' });
+  if (full && home.machineEncryptionKey) {
+    const target = { actorAccountId: home.accountId, machineId: home.machineId };
+    const census = await inTx(tx => readMachineRecipientCensusInTx(tx, target));
+    if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) throw new Error('Missing Machine census');
+    const envelope = await sealMachineRecipientEnvelopeFixture(accountId, home.machineEncryptionKey);
+    expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { ...target,
+      expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+      expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
+      expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
+      recipientKeyEnvelopes: [envelope],
+    }))).toMatchObject({ appliedRecipientAccountIds: [accountId] });
+  }
   const terminal = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
   const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
   if (!signInId) throw new Error('Missing guest computer sign-in');
@@ -380,7 +403,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
       boundary: { serverId, serverHttpBaseUrl: home.baseUrl, happyHomeDir: configuration.happyHomeDir },
       verifyMachineAdmissionCurrent: async () => (await resolveMachineAccess({ actorAccountId: accountId, machineId: home.machineId }))?.accessState === 'ready',
       machineAdmission: { actorAccountId: accountId, custodianAccountId: home.accountId, machineId: home.machineId,
-        installationId: home.installationId, role: guest.level === 'admin' ? 'manage' : 'use', encryptionMode: 'plain' },
+        installationId: home.installationId, role: guest.level === 'admin' ? 'manage' : 'use', encryptionMode: home.encryptionMode },
     });
     if (!prepared) throw new Error('Missing guest Session bootstrap');
     cleanups.push(() => prepared.cleanupOnFailure());
@@ -564,17 +587,27 @@ async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof a
 
 const readRow = (id: string) => db.session.findUniqueOrThrow({ where: { id } });
 
-it("returns the saved Workflow to an encrypted guest using the owner's computer", async () => {
-  const fixture = await openHome();
-  const { home, serverId, features } = fixture;
-  const guest = await addGuest(fixture, 'e2ee', 'admin');
+it.each(['owner computer', 'guest CLI'] as const)('answers what was saved of a Workflow with a schedule by the encrypted guest via %s', async entry => {
+  const fixture = await openHome(undefined, false, true);
+  const { home } = fixture;
+  const guest = await addGuest(fixture, 'e2ee', 'view', true);
+  expect(await inTx(tx => listMachineAccessGrantsInTx(tx, {
+    actorAccountId: guest.accountId, machineId: home.machineId, includeAccessClass: true,
+  }))).toMatchObject({ access: { role: 'use', effectiveAccessClass: 'full', accessState: 'ready' } });
   const { createExecutor } = await openSessionActions(fixture, guest);
   const device = await openGuestDevice(fixture, guest, createExecutor);
-  const terminal = createCliActionExecutorFromCredentials({ credentials: device.credentials,
-    externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId,
-    readCredentials: async () => device.credentials, resolveServerFeaturesSnapshot: () => features });
-  const context = { surface: 'cli', authority: 'present_user', serverId, serverIdentityId: home.serverId,
-    runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' } } as const;
+  const invoke = async (action: string, input: unknown, ...flags: string[]) => {
+    const output = captureStdoutJsonOutput<{ ok: boolean; error?: { code?: string; message?: string; effectAttempted?: boolean } }>();
+    const previousExitCode = process.exitCode;
+    try {
+      await handleActionsCommand(['invoke', action, '--input-json', JSON.stringify(input), '--json', ...flags],
+        { readCredentialsFn: async () => device.credentials });
+      return output.json();
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
+  };
   const definitionId = randomUUID();
   const input = {
     definitionId,
@@ -587,12 +620,15 @@ it("returns the saved Workflow to an encrypted guest using the owner's computer"
     metadata: { title: 'Saved from the shared computer' },
   };
   await runWithServerHttpBaseUrl(home.baseUrl, async () => {
-    const saved = await terminal.execute('workflow.definition.create', input, {
-      ...context, actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: home.machineId },
-    });
-    const receipt = { ok: true, result: { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } };
-    expect(await terminal.execute('workflow.definition.get', { definitionId }, context), 'reopened by the encrypted owner').toMatchObject(receipt);
-    expect(saved, saved.ok ? undefined : JSON.stringify(saved)).toMatchObject(receipt);
+    const saved = await invoke('workflow.definition.create', {
+      ...input, schedule: { project: { machineId: home.machineId, directory: join(home.baseDir, 'review') }, triggers: [] },
+    }, ...(entry === 'owner computer' ? ['--machine-id', home.machineId] : []));
+    const receipt = { ok: true, kind: 'actions_invoke', data: { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } };
+    expect(await invoke('workflow.definition.get', { definitionId }), 'reopened by the encrypted guest').toMatchObject(receipt);
+    // The owner's computer never gets the guest's Account key, so only the guest's own computer can seal the schedule.
+    if (entry === 'guest CLI') expect(saved).toMatchObject(receipt);
+    else expect(saved).toMatchObject({ ok: false, error: { code: 'content_unavailable', effectAttempted: true,
+      message: expect.stringContaining('The Workflow is saved, but its schedule is not.') } });
   });
 }, 180_000);
 
