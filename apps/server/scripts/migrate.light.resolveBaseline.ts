@@ -1,5 +1,7 @@
 import { mkdir, readdir } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
+import { resolveSqliteDatabaseFilePath } from '../sources/flavors/light/sqliteMigrations';
 import { runCommand } from './runCommand';
 import { resolveServerWorkspaceRoot } from './prismaCli';
 import { runPrismaMigrateCli } from './prismaMigrateCli';
@@ -25,6 +27,13 @@ async function main() {
     await mkdir(dataDir, { recursive: true });
 
     await runCommand('pnpm', ['--silent', 'run', 'schema:sync', '--quiet'], env);
+
+    // The deploy reads a relative address from this folder; Prisma would read it from its staged schema's.
+    const databaseUrl = env.DATABASE_URL?.trim() ?? '';
+    const databasePath = resolveSqliteDatabaseFilePath(databaseUrl);
+    if (databasePath && !isAbsolute(databasePath)) {
+        env.DATABASE_URL = databaseUrl.replace(databasePath, () => resolve(databasePath));
+    }
 
     const baseline = await findBaselineMigrationDir();
     await runPrismaMigrateCli({

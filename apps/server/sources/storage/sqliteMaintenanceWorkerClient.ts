@@ -106,20 +106,24 @@ function openBinding(dbPath) {
     };
 }
 
-async function retryWhileBusy(busyTimeoutMs, attempt) {
+async function retryWhileBusy(busyTimeoutMs, attempt, isBusyResult = () => false) {
     let deadlineAtMs = null;
     for (let retry = 0; ; retry += 1) {
+        const delayMs = BUSY_DELAYS_MS[Math.min(retry, BUSY_DELAYS_MS.length - 1)];
+        const expired = () => Date.now() + delayMs > (deadlineAtMs ??= Date.now() + busyTimeoutMs);
         try {
-            return attempt();
+            const result = attempt();
+            if (!isBusyResult(result) || expired()) return result;
         } catch (error) {
-            deadlineAtMs ??= Date.now() + busyTimeoutMs;
-            const delayMs = BUSY_DELAYS_MS[Math.min(retry, BUSY_DELAYS_MS.length - 1)];
-            if (!isSqliteBusy(error) || Date.now() + delayMs > deadlineAtMs) {
-                throw error;
-            }
-            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            if (!isSqliteBusy(error) || expired()) throw error;
         }
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
+}
+
+// This checkpoint reports a reader in its way as a row. SQLite's own wait would hold up every writer.
+function isBusyTruncate(sql) {
+    return (rows) => /^PRAGMA wal_checkpoint\\(TRUNCATE\\)/i.test(sql) && Number(Object.values(rows[0] ?? {})[0]) === 1;
 }
 
 let db = null;
@@ -156,7 +160,7 @@ parentPort.on("message", (msg) => {
                 throw new Error("SQLite maintenance connection is closed");
             }
             if (msg.op === "query") {
-                const rows = await retryWhileBusy(workerData.busyTimeoutMs, () => db.query(msg.sql));
+                const rows = await retryWhileBusy(workerData.busyTimeoutMs, () => db.query(msg.sql), isBusyTruncate(msg.sql));
                 parentPort.postMessage({ kind: "reply", id: msg.id, ok: true, rows });
                 return;
             }

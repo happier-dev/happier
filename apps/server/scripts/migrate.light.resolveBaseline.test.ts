@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 const { spawnMock, fixture } = vi.hoisted(() => ({
     spawnMock: vi.fn(),
@@ -53,7 +53,12 @@ describe('migrate.light.resolveBaseline.ts', () => {
         vi.resetModules();
     });
 
-    it('resolves the first migration through the canonical migrator with the existing database environment', async () => {
+    it.each([
+        ['an absolute', (path: string) => path],
+        // Prisma would read it from its staged schema's folder.
+        ['a relative', (path: string) => relative(process.cwd(), path)],
+    ])('resolves the first migration through the canonical migrator in the existing database at %s address', async (_name, spelled) => {
+        vi.stubEnv('DATABASE_URL', `file:${spelled(join(tmpDir, 'existing.sqlite'))}?connection_limit=1`);
         await import('./migrate.light.resolveBaseline');
         await vi.waitFor(() => expect(spawnMock.mock.calls.some(([, args]) =>
             Array.isArray(args) && args.includes('migrate') && args.includes('resolve'))).toBe(true));
@@ -65,7 +70,7 @@ describe('migrate.light.resolveBaseline.ts', () => {
             'migrate', 'resolve', '--applied', '20260101000000_baseline', '--config', expect.any(String),
         ]);
         const env = (prismaCall?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
-        expect(env?.DATABASE_URL).toBe(`file:${join(tmpDir, 'existing.sqlite')}`);
+        expect(env?.DATABASE_URL).toBe(`file:${join(tmpDir, 'existing.sqlite')}?connection_limit=1`);
         expect(env?.HAPPIER_SERVER_LIGHT_DATA_DIR).toBe(join(tmpDir, 'data'));
     });
 });
