@@ -31,7 +31,7 @@ const RULE = /^[\s\u2500\u2501]+$/u;
 const HEADER = /^\s*(?:\u2190\s+)?[\u2610\u2612]\s+.+?\s*$/u;
 const HINT = /^Enter to select \u00B7 (?:\u2191\/\u2193 to navigate|Tab\/Arrow keys to navigate)(?: \u00B7 n to add notes)?(?: \u00B7 Tab to switch questions)?(?: \u00B7 ctrl\+g to edit in .+)? \u00B7 Esc to cancel$/u;
 const COMPACT_HEADER = /^\s*Ask(?: \u00B7 | {2,})(\S.*)$/u;
-const COMPACT_HINT = /^\u2191\/\u2193 to navigate \u00B7 (?:\u2190\/\u2192 to switch \u00B7 )?(?:enter to (?:select|confirm)|space to toggle)(?: \u00B7 ctrl\+g to edit in .+)? \u00B7 esc to cancel$/iu;
+const COMPACT_HINT = /^\u2191\/\u2193 to navigate \u00B7 (?:\u2190\/\u2192 to switch \u00B7 )?(?:enter to (?:select|confirm|submit)|space to toggle)(?: \u00B7 ctrl\+g to edit in .+)? \u00B7 esc to cancel$/iu;
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
