@@ -43,6 +43,7 @@ type HomeDomainActionRowInput<
   id: TActionId;
   approval: PreNormalizedActionSpec['approval'];
   approvalPolicy?: PreNormalizedActionSpec['approvalPolicy'];
+  safetyForInput?: PreNormalizedActionSpec['safetyForInput'];
   permissionChangingForInput?: PreNormalizedActionSpec['permissionChangingForInput'];
   approvalPresentation?: PreNormalizedActionSpec['approvalPresentation'];
   title: string;
@@ -136,6 +137,7 @@ export function homeDomainActionRow<
   return {
     id: spec.id, approval: spec.approval,
     ...(spec.approvalPolicy ? { approvalPolicy: spec.approvalPolicy } : {}),
+    ...(spec.safetyForInput ? { safetyForInput: spec.safetyForInput } : {}),
     ...(spec.permissionChangingForInput ? { permissionChangingForInput: spec.permissionChangingForInput } : {}),
     ...(approvalPresentation ? { approvalPresentation } : {}),
     title: spec.title,

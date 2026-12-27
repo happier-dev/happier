@@ -12302,8 +12302,10 @@ rule for declarations marked `permissionChanging`, which include
 back older approval rules. `home.policy.set` and `teams.policy.set` follow it when
 the input replaces their Session defaults, because leaving out `approvalProfileId`
 removes the saved one, and `projects.sources.update` and
-`projects.organization.update` when the saved Project default would change; their
-other edits keep the ordinary Ask. On the CLI the Settings writes ask first unless
+`projects.organization.update` when the saved Project default would change.
+A Team policy edit that changes only usage budgets proceeds without asking by
+default. An explicit Ask still applies. Other edits keep the ordinary Ask.
+On the CLI the Settings writes ask first unless
 the person waives that Action's CLI row. Writers refuse an
 ineligible row with `session_approval_consent_unsupported`.
 

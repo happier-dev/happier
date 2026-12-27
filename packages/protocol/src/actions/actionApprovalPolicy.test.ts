@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { isActionAllowedByProfileDefaultV1 } from './actionReadOnlyProfile.js';
-import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { ACTION_IDS } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
@@ -35,6 +35,21 @@ import {
 } from './actionApprovalPolicy.js';
 
 const EMPTY_SETTINGS: ActionsSettingsV1 = { v: 1, actions: {} as any };
+
+it('asks an Agent for a Team access change or an explicit Ask, and allows an ordinary budget update', () => {
+  const actionId = TEAM_POLICY_SET_ACTION_ID_V1;
+  const budget = { v: 1, teamId: 'team', usageBudgets: [{ subject: { kind: 'team' }, monthlyUsd: 40 }] };
+  const route = (input: unknown, settings = EMPTY_SETTINGS) => resolveActionApprovalRouting({
+    actionId, input, spec: getActionSpec(actionId), settings,
+    context: { surface: 'agent', authority: 'account_automation', agentAuthoredContent: true },
+  }).required;
+  const ask = normalizeActionsSettingsV1({ v: 1, actions: {
+    [actionId]: { approvalRequiredSurfaces: ['agent'] },
+  } });
+  expect(route({ ...budget, previousAuthenticationPolicy: null, authenticationPolicy: null })).toBe(true);
+  expect(route(budget, ask)).toBe(true);
+  expect(route(budget)).toBe(false);
+});
 
 describe('mounted operation Stop approval', () => {
   const actionId = ACTION_OPERATION_CANCEL_ACTION_ID_V1;

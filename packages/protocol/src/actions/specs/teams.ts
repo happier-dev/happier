@@ -1061,6 +1061,13 @@ function createTeamActionSpecs(): TeamActionSpecs {
   }),
   homeDomainActionRow({
     id: TEAM_POLICY_SET_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
+    safetyForInput: input => {
+      const parsed = TeamPolicySetInputV1Schema.safeParse(input);
+      if (!parsed.success || parsed.data.usageBudgets === undefined) return undefined;
+      const budgetOnly = Object.entries(parsed.data).every(([key, value]) =>
+        value === undefined || key === 'v' || key === 'teamId' || key === 'usageBudgets');
+      return budgetOnly ? 'safe' : undefined;
+    },
     // The default approval profile decides what members' later Sessions may do without asking. These saves
     // replace the stored defaults, so leaving the profile out removes it.
     permissionChangingForInput: input => {
