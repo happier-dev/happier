@@ -673,6 +673,8 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         ['Unix address metadata without a bind path', "Error: listen EADDRINUSE\naddress: '/tmp/service.sock'", 'process_exited'],
         ['Windows pipe without metadata', String.raw`Error: listen EADDRINUSE: address already in use \\.\pipe\service`, 'process_exited'],
         ['TCP collision with a source path in its stack', 'Error: listen EADDRINUSE: address already in use :::49152\n    at bind (/tmp/service.js:18:3)', 'port_in_use'],
+        ['Docker host port before the container port', 'Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint app: failed to bind host port 127.0.0.1:49152:172.18.0.2:8080/tcp: address already in use', 'port_in_use'],
+        ['Docker IPv6 host port', 'Error response from daemon: failed to bind host port for [::1]:49152:172.18.0.2:8080/tcp: address already in use', 'port_in_use'],
         ['unrelated exit on an occupied port', 'Configuration failed: fixture-private-value', 'process_exited'],
     ] as const)('retains exit evidence without inventing collision causality (%s)', async (_shape, stderr, cause) => {
         // Only OS terminal output and the platform listener census are simulated.

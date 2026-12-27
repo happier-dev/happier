@@ -1433,7 +1433,9 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             // Node uses EADDRINUSE on Linux/macOS/Windows; native Winsock also
             // reports WSAEADDRINUSE/10048. A bound port alone is not exit causality.
             const collision = /\b(?:EADDRINUSE|WSAEADDRINUSE)\b|address already in use|Only one usage of each socket address/iu.test(stderr);
+            // Docker names the taken host port before the container's own: "bind host port 127.0.0.1:43969:172.18.0.2:8080/tcp".
             const parsedPort = collision ? Number(/\bport\s*:\s*(\d+)\b/iu.exec(stderr)?.[1]
+                ?? /\bbind host port (?:for )?(?:\[[^\]\s]*\]|[^\s:[]*):(\d+)\b/iu.exec(stderr)?.[1]
                 ?? /(?:listen|bind)[^\r\n]*:(\d+)\b/iu.exec(stderr)?.[1]) : NaN;
             // A Unix socket or named pipe can fail before the declared HTTP bind.
             // Its path/negative port contradicts attribution to a TCP listener.
