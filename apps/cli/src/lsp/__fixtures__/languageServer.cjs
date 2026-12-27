@@ -1,5 +1,6 @@
 // External stdio boundary used by the host integration tests.
 const fs = require('node:fs');
+const { pathToFileURL } = require('node:url');
 const log = process.argv[2];
 const options = JSON.parse(process.argv[3] || '{}');
 let input = Buffer.alloc(0), registered = false, queued = [], documents = new Map(), pending = new Map(), externalDiagnosticMessage, progressRequest, commandRequest, organizerUri;
@@ -41,7 +42,7 @@ const answer = message => {
     send({id:message.id,error:{code:-32602,message:'The document language id is unsupported'}});return;
   }
   if (message.method === 'textDocument/hover') reply(message.id, {contents:{kind:'markdown',value:document?.text || ''},range});
-  if (message.method === 'textDocument/definition') reply(message.id, [{uri,range}]);
+  if (message.method === 'textDocument/definition') reply(message.id, [{uri: options.outsideDefinition ? pathToFileURL('../outside.ts').href : uri,range}]);
   if (message.method === 'textDocument/references') reply(message.id, options.referenceCount ? Array.from({length:options.referenceCount},(_,line)=>({uri,range:{start:{line,character:0},end:{line,character:1}}})) : [{uri,range}]);
   if (message.method === 'textDocument/documentSymbol') reply(message.id, [{name:'fixture',kind:12,range,selectionRange:range}]);
   if (message.method === 'textDocument/rename') {
@@ -95,7 +96,12 @@ const receive = (message, fromQueue = false) => {
   }
   if (message.method === 'exit') { process.exit(0); }
   if (!registered) { queued.push(message); return; }
-  if (message.method === 'textDocument/didOpen') documents.set(message.params.textDocument.uri,message.params.textDocument);
+  if (message.method === 'textDocument/didOpen') {
+    documents.set(message.params.textDocument.uri,message.params.textDocument);
+    if (options.pushDocumentDiagnostic) send({method:'textDocument/publishDiagnostics',params:{
+      uri:pathToFileURL('a.ts').href,version:message.params.textDocument.version,diagnostics:[{range,severity:1,message:'Target diagnostic'}],
+    }});
+  }
   if (message.method === 'textDocument/didClose') documents.delete(uriOf(message));
   if (message.method === 'textDocument/didChange') {
     const previous=documents.get(uriOf(message));const change=message.params.contentChanges[0];

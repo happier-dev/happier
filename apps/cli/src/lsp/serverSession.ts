@@ -2,7 +2,6 @@ import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/pr
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createHash, randomUUID } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { ProcessOwnerRef } from '@/processes/ownerTag';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
@@ -20,7 +19,7 @@ import type { z } from 'zod/mini';
 import { applyDocumentTextEdit } from './documentText';
 import { createDiagnosticsPullScheduler } from './diagnosticsPull';
 import { normalizeLspDiagnostics, readLspObject } from './languageServerResults';
-import { workspacePathToUri, workspaceUriToPath } from './workspaceUris';
+import { workspacePathToUri, workspaceUriToPath, type WorkspacePathContext } from './workspaceUris';
 import { readSemanticTokenBaseline, selectSemanticTokenRange, type SemanticTokenBaseline } from './semanticTokens';
 export type LanguageServerDocument = Readonly<{
     path: string;
@@ -99,6 +98,7 @@ export type CreateServerSessionOptions = Readonly<{
     definition: LanguageServerDefinition;
     rootPath: string;
     workspaceRoot: string;
+    commandPaths?: WorkspacePathContext['commandPaths'];
     openProtocol: OpenLanguageServerProtocol;
     readInitializationOptions?: ReadLanguageServerInitializationOptions;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
@@ -118,7 +118,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
     const diagnostics = new Map<string, LanguageIntelligenceDiagnosticsEntry & { nativeItems?: JsonValue[] }>();
     const hiddenDiagnostics: ReadonlyMap<string, LanguageIntelligenceDiagnosticsEntry> = new Map();
     const platform = options.platform ?? process.platform;
-    const uriContext = { rootPath: options.workspaceRoot, platform };
+    const uriContext = { rootPath: options.workspaceRoot, platform, commandPaths: options.commandPaths };
     let generation = randomUUID();
     let state: LanguageIntelligenceServerStatus['state'] = 'idle';
     let reason: LanguageIntelligenceServerStatus['reason'];
@@ -207,12 +207,24 @@ export function createServerSession(options: CreateServerSessionOptions): Server
         } });
     const pullSoon = (path: string) => { if (diagnosticsEnabled && capabilities.diagnostics === 'pull')
         void pulls.trigger(path).catch(error => logger.debug('[LSP] Diagnostics pull failed', { serverId: options.definition.id, error })); };
-    const refresh = async (signal?: AbortSignal) => {
+    const enableDiagnostics = () => {
+        if (diagnosticsEnabled) return;
+        diagnosticsEnabled = true;
+        if (diagnostics.size) changed([...diagnostics.keys()]);
+    };
+    const refresh = async (paths = [...documents.keys()], signal?: AbortSignal) => {
         if (!diagnosticsEnabled || capabilities.diagnostics !== 'pull') return;
-        for (const path of [...documents.keys()]) {
-            if (signal?.aborted) return;
-            try { await pulls.trigger(path); }
-            catch (error) { logger.debug('[LSP] Diagnostics refresh failed', { serverId: options.definition.id, path, error }); }
+        const cancel = () => { for (const path of paths) pulls.cancel(path); };
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+            for (const path of paths) {
+                if (signal?.aborted) throw new LanguageServerSessionError('cancelled');
+                try { await pulls.trigger(path); }
+                catch (error) { logger.debug('[LSP] Diagnostics refresh failed', { serverId: options.definition.id, path, error }); }
+            }
+            if (signal?.aborted) throw new LanguageServerSessionError('cancelled');
+        } finally {
+            signal?.removeEventListener('abort', cancel);
         }
     };
     const notifyOpen = async (document: LanguageServerDocument) => {
@@ -306,7 +318,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                     if (capabilities.acceptsExternalChanges) { capabilities = { ...capabilities, acceptsExternalChanges: false }; changed(); }
                     return null;
                 });
-                const folders = [{ uri: pathToFileURL(options.rootPath, { windows: platform === 'win32' }).href, name: options.rootPath }];
+                const folders = [{ uri: workspacePathToUri({ ...uriContext, rootPath: options.rootPath }, '.'), name: options.rootPath }];
                 client.onRequest('workspace/workspaceFolders', () => folders);
                 client.onRequest('workspace/configuration', request => {
                     const params = readLspObject(request.params);
@@ -551,20 +563,22 @@ export function createServerSession(options: CreateServerSessionOptions): Server
             await protocol!.client.notify('textDocument/didClose', { textDocument: { uri: uri(path) } }); changed([path]); }); if (documents.size === 0)
             await stop(); },
         external: (paths, workspaceRoot) => enqueue(async () => { if (state === 'ready' && capabilities.acceptsExternalChanges)
-            await protocol!.client.notify('workspace/didChangeWatchedFiles', { changes: paths.map(path => ({ uri: workspacePathToUri({ rootPath: workspaceRoot ?? options.workspaceRoot, platform }, path), type: 2 })) }); }),
+            await protocol!.client.notify('workspace/didChangeWatchedFiles', { changes: paths.map(path => ({ uri: workspacePathToUri({ ...uriContext, rootPath: workspaceRoot ?? options.workspaceRoot }, path), type: 2 })) }); }),
         async query(input) {
             if (input.signal?.aborted)
                 throw new LanguageServerSessionError('cancelled');
-            if (input.kind === 'diagnostics' && input.scope !== 'project' && !diagnosticsEnabled) {
-                diagnosticsEnabled = true;
-                if (diagnostics.size) changed([...diagnostics.keys()]);
-            }
+            if (input.kind === 'diagnostics' && input.scope !== 'project') enableDiagnostics();
             await start();
             await operations;
             const document = documents.get(input.path), opened = protocol;
             if (!document || !opened || state !== 'ready')
                 throw new LanguageServerSessionError('session_unavailable');
             const requestGeneration = generation, version = document.version, wasLoading = loadingTokens.size > 0;
+            const requireCurrentDocument = () => {
+                const current = documents.get(input.path);
+                if (requestGeneration !== generation || current?.version !== version || current.text !== document.text)
+                    throw new LanguageServerSessionError('stale_query');
+            };
             const supported = input.kind === 'documentSymbols' ? capabilities.documentSymbol
                 : input.kind === 'semanticTokens' ? input.range ? capabilities.semanticTokensRange || capabilities.semanticTokensDelta : !!input.previousResultId && capabilities.semanticTokensDelta
                 : input.kind === 'diagnostics' ? input.scope === 'project' ? capabilities.workspaceDiagnostics : capabilities.diagnostics !== 'none'
@@ -683,18 +697,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                         ...(formattingOptions ? { options: formattingOptions } : {}) });
                 }
                 else if (input.kind === 'diagnostics') {
-                    if (capabilities.diagnostics === 'pull') {
-                        const paths = [...documents.keys()];
-                        const cancel = () => { for (const path of paths) pulls.cancel(path); };
-                        input.signal?.addEventListener('abort', cancel, { once: true });
-                        try {
-                            if (input.signal?.aborted) throw new LanguageServerSessionError('cancelled');
-                            await refresh(input.signal);
-                            if (input.signal?.aborted) throw new LanguageServerSessionError('cancelled');
-                        } finally {
-                            input.signal?.removeEventListener('abort', cancel);
-                        }
-                    }
+                    if (capabilities.diagnostics === 'pull') await refresh(undefined, input.signal);
                     const entry = diagnostics.get(input.path);
                     if (capabilities.diagnostics === 'push' && (!entry || entry.generation !== generation || entry.version !== version || entry.state === 'unavailable')) {
                         // No push is not an authoritative empty report. Keep only
@@ -714,8 +717,12 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                     }
                     else if (input.kind === 'codeActions') {
                         if (capabilities.diagnostics === 'pull') {
-                            const pulled = await session.query({ path: input.path, kind: 'diagnostics', signal: input.signal });
-                            diagnosticsLoading = pulled.loading;
+                            enableDiagnostics();
+                            await refresh([input.path], input.signal);
+                            const pulled = diagnostics.get(input.path);
+                            if (!pulled || pulled.state === 'unavailable') throw new LanguageServerSessionError('request_failed');
+                            diagnosticsLoading = pulled.state === 'checking';
+                            requireCurrentDocument();
                         }
                         const entry = diagnostics.get(input.path);
                         const range = input.range ?? { start: input.position!, end: input.position! };
@@ -758,8 +765,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                     }
                 }
                 if (input.signal?.aborted) throw new LanguageServerSessionError('cancelled');
-                if (requestGeneration !== generation || documents.get(input.path)?.version !== version || documents.get(input.path)?.text !== document.text)
-                    throw new LanguageServerSessionError('stale_query');
+                requireCurrentDocument();
                 if (semanticBaseline) semanticBaselines.set(input.path, semanticBaseline);
                 return { value, loading: diagnosticsLoading || wasLoading || loadingTokens.size > 0, generation: requestGeneration, version };
             }

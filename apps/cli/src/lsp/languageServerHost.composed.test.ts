@@ -697,6 +697,54 @@ describe('language intelligence composed host', () => {
             } finally { await f.host.dispose(); }
         });
     });
+    it('lists and applies a quick fix while the server is still pulling diagnostics for another document', async () => {
+        await withTempDir('happier-lsp-codeaction-isolated-', async rootPath => {
+            await writeFile(join(rootPath, 'a.ts'), 'broken');
+            await writeFile(join(rootPath, 'b.ts'), 'old');
+            await writeFile(join(rootPath, 'c.ts'), 'other');
+            const f = await fixture(rootPath, 1, {
+                semanticEdits: true, requireDiagnosticContext: true, commandDirectEdits: true, delayDiagnostic: true, delayDiagnosticPath: 'c.ts',
+            });
+            const abort = new AbortController();
+            const unrelatedPulls = async () => (await f.messages()).filter(message =>
+                message.method === 'textDocument/diagnostic'
+                && String(readLspObject(readLspObject(message.params)?.textDocument)?.uri).endsWith('/c.ts')).length;
+            let pending: Promise<unknown> | undefined;
+            try {
+                await f.open('c.ts', 'other');
+                pending = f.call(RPC_METHODS.DAEMON_LSP_QUERY, { rootPath, path: 'c.ts', kind: 'diagnostics', text: 'disk' }, abort.signal);
+                await vi.waitFor(async () => expect(await unrelatedPulls()).toBe(1));
+                await f.open('a.ts', 'broken');
+                let listed: unknown;
+                const listing = f.call(RPC_METHODS.DAEMON_LSP_QUERY, {
+                    rootPath, path: 'a.ts', kind: 'codeActions', text: 'disk', position: { line: 0, character: 0 },
+                }, abort.signal).then(result => { listed = result; });
+                try {
+                    await vi.waitFor(async () => expect(listed !== undefined || await unrelatedPulls() > 1).toBe(true));
+                    expect(await unrelatedPulls()).toBe(1);
+                    const reply = DaemonLspQueryResponseSchema.parse(listed);
+                    if (reply.status !== 'ok' || reply.kind !== 'codeActions') throw new Error('Expected code actions');
+                    expect(reply.actions).toMatchObject([{ title: 'Fix fixture' }]);
+                    const request = { rootPath, path: 'a.ts', operation: {
+                        kind: 'codeAction' as const, action: reply.actions[0], expectedHash: reply.fileHash!,
+                    } };
+                    await writeFile(join(rootPath, 'b.ts'), 'changed');
+                    expect(await f.host.apply(request, { signal: abort.signal })).toMatchObject({ status: 'error', errorCode: 'stale_query' });
+                    await writeFile(join(rootPath, 'b.ts'), 'old');
+                    expect(await f.host.apply(request, { signal: abort.signal })).toMatchObject({ ok: true });
+                    expect(await unrelatedPulls()).toBe(1);
+                    expect(await readFile(join(rootPath, 'moved.ts'), 'utf8')).toBe('broken');
+                } finally {
+                    abort.abort();
+                    await listing;
+                }
+            } finally {
+                abort.abort();
+                await pending;
+                await f.host.dispose();
+            }
+        });
+    });
     it('undoes direct edits then command edits on the same file and a source move through the restore Action', async () => {
         await withTempDir('happier-lsp-command-undo-', async rootPath => {
             await writeFile(join(rootPath, 'a.ts'), 'old');
@@ -766,6 +814,46 @@ describe('language intelligence composed host', () => {
             } finally { await f.host.dispose(); }
         });
     });
+    it('returns move and importer receipts with a nested Markdown session held and restores both files', async () => {
+        await withTempDir('happier-lsp-nested-rename-', async rootPath => {
+            await writeFile(join(rootPath, 'a.ts'), 'old');
+            await writeFile(join(rootPath, 'b.ts'), 'old importer');
+            await mkdir(join(rootPath, 'docs'));
+            await writeFile(join(rootPath, 'docs', '.marksman.toml'), '');
+            await writeFile(join(rootPath, 'docs', 'notes.md'), '# Notes');
+            const f = await fixture(rootPath, 2, { semanticEdits: true }, undefined, undefined, [
+                { languageIds: { typescript: 'typescript' }, filePatterns: ['**/*.ts'] },
+                { title: 'Marksman', languageIds: { markdown: 'markdown' }, filePatterns: ['**/*.md'], rootMarkers: ['.marksman.toml'] },
+            ]);
+            const intent = { surface: 'ui', authority: 'present_user' } as const;
+            const target = { machineId: 'machine', rootPath, path: 'a.ts' };
+            try {
+                expect(await f.host.sync({ rootPath, op: { op: 'open', path: 'docs/notes.md',
+                    languageId: 'markdown', version: 1, text: '# Notes', unsaved: false } }))
+                    .toMatchObject({ status: 'ok', servers: [{ state: 'ready' }] });
+                const rename = await f.executor.execute('code.file.rename.preview', { ...target, newPath: 'moved.ts' }, { surface: 'agent' });
+                if (!rename.ok) throw new Error('File rename unavailable');
+                const edits = DaemonLspQueryResponseSchema.parse(rename.result);
+                if (edits.status !== 'ok' || edits.kind !== 'willRenameFiles') throw new Error('Expected rename edits');
+                const outcome = await f.executor.execute('code.file.rename.apply', { ...target, files: edits.files }, intent);
+                if (!outcome.ok) throw new Error('Apply failed');
+                const applied = DaemonLspApplyResponseSchema.parse(outcome.result);
+                if (!('ok' in applied) || !applied.ok) throw new Error('Expected writer receipts');
+                expect.soft(applied.results).toMatchObject([
+                    { path: 'a.ts', renameTo: 'moved.ts', status: 'replaced' }, { path: 'b.ts', status: 'replaced' },
+                ]);
+                expect(await readFile(join(rootPath, 'moved.ts'), 'utf8')).toBe('old');
+                expect(await readFile(join(rootPath, 'b.ts'), 'utf8')).toBe('updated importer');
+                expect(await f.executor.execute('workspace.files.replace', { machineId: 'machine', rootPath,
+                    operation: buildWorkspaceFileRestoreOperation(applied.results),
+                }, intent)).toMatchObject({ ok: true, result: { ok: true, results: [{ status: 'restored' }, { status: 'restored' }] } });
+                expect(await readFile(join(rootPath, 'a.ts'), 'utf8')).toBe('old');
+                expect(await readFile(join(rootPath, 'b.ts'), 'utf8')).toBe('old importer');
+                await expect(readFile(join(rootPath, 'moved.ts'))).rejects.toMatchObject({ code: 'ENOENT' });
+            } finally { await f.host.dispose(); }
+        });
+    });
+
     it('applies reviewed file renames and fresh server commands through Actions and the one guarded writer', async () => {
         await withTempDir('happier-lsp-semantic-apply-', async rootPath => {
             await writeFile(join(rootPath, 'a.ts'), 'old');

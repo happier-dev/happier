@@ -1,5 +1,7 @@
 import { posix } from 'node:path';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ManagedExecutableRef } from '@happier-dev/protocol';
+import { isExecutableManagedDependency } from '@/plugins/projection/registry/managedDependencyExecutables';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import type { ResolvedContributionRegistry, ResolvedLanguageServerContribution } from '@/plugins/projection/registry/types';
 
@@ -29,6 +31,20 @@ export function resolveLanguageServerDocumentLanguageId(
     // declared LSP id is authoritative; several different ids cannot be inferred.
     const languageIds = new Set(Object.values(definition.languageIds));
     return languageIds.size === 1 ? languageIds.values().next().value! : null;
+}
+
+/** Read declared PATH names without resolving or installing anything on this Machine. */
+export function readLanguageServerCommandNames(
+    registry: ResolvedContributionRegistry | null | undefined, pluginId: string, executable: ManagedExecutableRef,
+): readonly string[] {
+    if (executable.kind === 'packaged-runtime-binary') return [executable.executableBaseName];
+    const key = buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(executable.id, pluginId));
+    if (executable.kind === 'systemTool') return registry?.systemToolsById?.get(key)?.definition.executableNames ?? [];
+    const dependency = registry?.managedDependenciesByKey?.get(key);
+    if (!dependency) return [];
+    if (isExecutableManagedDependency(dependency)) return dependency.definition.binary.commands;
+    const command = 'executable' in dependency.definition ? dependency.definition.executable : undefined;
+    return typeof command === 'string' ? [command] : [];
 }
 
 const EMPTY_LANGUAGE_SERVER_DEFINITIONS: readonly LanguageServerDefinition[] = Object.freeze([]);

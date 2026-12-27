@@ -9025,8 +9025,10 @@ example, a schema-backed JSON property string); fallback searches remain lexical
 An optional `projectCheck` contribution declares `executable`, `args`, a
 workspace-relative `projectFile`, and `output: { kind: 'typescript' }`. It uses
 the same managed-dependency/system-tool reference admission as the server.
-The Machine executes it only for an explicit project diagnostics request when
-the server does not advertise workspace pull diagnostics. The output codec
+An explicit project diagnostics request runs it when the server does not
+advertise workspace pull diagnostics. For a target Session, the workspace
+source resolves the declared command on the target's PATH and runs it there.
+The output codec
 accepts file diagnostics, continuation lines and source-less configuration
 errors (attributed to `projectFile`). Unknown output or a failing process
 without diagnostic evidence is a failed check, never an empty success.
