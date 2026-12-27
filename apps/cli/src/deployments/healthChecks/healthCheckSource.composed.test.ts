@@ -76,6 +76,7 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
     let now = 1000;
     let status: HealthCheckResultV1['status'] = 'down';
     let safe = true;
+    let refuseNextAdmission = false;
     let active = true;
     let watcher = materialization;
     let revision = 1;
@@ -118,6 +119,10 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         }
         if (id === 'automation.event.admit') {
             const request = AutomationEventAdmitInputV1Schema.parse(input); admissions.push(request);
+            if (refuseNextAdmission) {
+                refuseNextAdmission = false;
+                return { results: request.definitions.map(() => ({ kind: 'blocked', reason: 'temporarilyUnavailable', checkpointSafe: false })) };
+            }
             return { results: safe ? request.definitions.map(() => ({ kind: 'admitted', checkpointSafe: true, runId: 'run-1' })) : [] };
         }
         throw new Error(`Unexpected host Action ${id}`);
@@ -167,6 +172,7 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         onSourceReport(listener: () => void) { sourceReports.add(listener); },
         configure(next: HealthCheckSourceConfigV1) { configuredSource = next; revision += 1; },
         arm(trigger: PluginCheckpointedEventSourceDefinitionV1) { linkedTrigger = trigger; revision += 1; },
+        refuseOnce() { refuseNextAdmission = true; },
         safe(value: boolean) { safe = value; }, remove() { active = false; revision += 1; },
         assign(machineId: string) { watcher = { ...materialization, machineId }; revision += 1; },
         // A continuous runner retains its owner across adoption cycles. The
@@ -1310,6 +1316,30 @@ describe('saved health source registration and finite cycles', () => {
             expect(f.admissions).toHaveLength(1);
             expect(f.errors).toEqual([]);
         } finally { subscription.dispose(); }
+    });
+
+    it('retries the same late heartbeat alert after a temporary Home refusal without a new ping', async () => {
+        const f = fixture({ ...source, checks: [{ ...source.checks[0]!, checkId: 'heartbeat',
+            kind: { pluginId: materialization.pluginId, localId: 'heartbeat' }, consecutiveFailuresBeforeAlerting: 1,
+            config: { webhookEndpointId: 'endpoint', graceMs: 200 } }] });
+        const lastAcceptedAt = f.now();
+        f.read.mockImplementation(async () => [{ checkId: 'heartbeat', ...readHeartbeatHealthCheckV1({
+            observer: { machineId: materialization.machineId, installationId: 'installation' }, vantage: 'outside',
+            periodMs: 1000, graceMs: 200, lastAcceptedAt }, f.now()) }]);
+        await f.cycle();
+        f.clock(lastAcceptedAt + 1201);
+        f.refuseOnce();
+        const abort = new AbortController();
+        const running = runCheckpointedPluginEventObserverV1({ context: { ...f.context, signal: abort.signal },
+            source: f.adapter, now: f.now, sleep: async delay => { f.clock(f.now() + delay); } });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(f.admissions).toHaveLength(2);
+            expect(f.admissions[1]?.occurrenceId).toBe(f.admissions[0]?.occurrenceId);
+        } finally {
+            abort.abort();
+            await running;
+        }
     });
 
     it('re-reads a missed first receipt on reconnect while unrelated catalog invalidation stays quiet', async () => {

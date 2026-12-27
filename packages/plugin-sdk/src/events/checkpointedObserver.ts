@@ -394,11 +394,12 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         reportedEligibleAt = disposition.failure?.retryable === false ? null : eligibility(reportedEligibleAt);
                         // An unsettled admission retries on the source's own backoff, never
                         // sooner: a replaying source may report a probe deadline it did not advance.
-                        const failureRetryAt = disposition.failure === undefined || reportedEligibleAt === null ? null
-                            : eligibility(source.retryAt({ error: Object.assign(new Error(disposition.failure.code), { code: disposition.failure.code }),
-                                now: now(), definition }));
-                        const nextEligibleAt = disposition.failure === undefined || reportedEligibleAt === null ? reportedEligibleAt
-                            : failureRetryAt === null ? null : Math.max(failureRetryAt, reportedEligibleAt);
+                        const failure = disposition.failure;
+                        let nextEligibleAt = reportedEligibleAt;
+                        if (failure && failure.retryable !== false && (reportedEligibleAt !== null || failure.retryable === true)) {
+                            const retryAt = eligibility(source.retryAt({ error: Object.assign(new Error(failure.code), failure), now: now(), definition }));
+                            nextEligibleAt = retryAt === null ? null : Math.max(retryAt, reportedEligibleAt ?? 0);
+                        }
                         sourceState.nextEligibleAt = nextEligibleAt;
                         if (disposition.admissions?.some(({ result }) => result.kind === 'refreshDefinition' && result.reason === 'definitionStale')
                             && (refreshRejectedCatalog || lastRejectedCatalogRevision !== currentRevision)) {

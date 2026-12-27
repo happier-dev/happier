@@ -607,6 +607,8 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
         ))
             ? 'checkpointSafe' : 'unsettled',
         admissions,
+        ...(admitted.results.some(result => result.kind === 'blocked' && result.reason === 'temporarilyUnavailable')
+            ? { failure: { code: 'temporarilyUnavailable', retryable: true } } : {}),
     };
 }
 

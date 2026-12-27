@@ -588,13 +588,10 @@ async function observeRequesterHealthChecks({ deployments = [] }: ReturnType<typ
         try {
             const startedAt = Date.now();
             const result = await adapter.observe(attempt);
-            const { kind, admissions, ...settled } = await processCheckpointedPluginEventAttemptV1({ ...attempt, observations: result.observations, complete: result.complete,
+            const { kind, failure } = await processCheckpointedPluginEventAttemptV1({ ...attempt, observations: result.observations, complete: result.complete,
                 save: async disposition => {
                     if (result.checkpoint) await adapter.save({ ...attempt, checkpoint: result.checkpoint, disposition });
                 } });
-            // The Event executor answers a failed request to the Home with this result instead of throwing.
-            const failure = settled.failure ?? (deploys && admissions?.some(({ result }) => result.kind === 'blocked' && result.reason === 'temporarilyUnavailable')
-                ? { code: 'temporarilyUnavailable', retryable: true } : undefined);
             const retryAt = failure ? adapter.retryAt({ error: Object.assign(new Error(failure.code), failure), now: Date.now(), definition }) : null;
             // An unsettled pass can't ask for another one at once: it would repeat without progress.
             next = !failure ? kind !== 'checkpointSafe' && result.nextEligibleAt !== null && result.nextEligibleAt <= startedAt
