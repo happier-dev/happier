@@ -6155,9 +6155,10 @@ definition:
     expect(readReportPolicy).toHaveBeenCalledTimes(scenario.delivery ? 1 : 0);
   });
 
-  it.each(['restore_action', 'retry_action', 'restore_parallel', 'restore_parallel_inherited', 'restore_denied', 'restore_cancelled', 'restore_unknown',
+  it.each(['restore_action', 'restore_sandbox', 'retry_action', 'restore_parallel', 'restore_parallel_inherited', 'restore_denied', 'restore_cancelled', 'restore_unknown',
     'retry_rejoin_unavailable', 'restore_rejoin_unavailable', 'retry_rejoin_cancelled', 'restore_rejoin_cancelled'] as const)(
     'preserves non-Agent recovery outcomes and response-loss causes (%s)', async testCase => {
+    const runSandbox = testCase === 'restore_sandbox';
     const rejoinFailure = testCase.includes('_rejoin_');
     const restoreFailure = testCase === 'restore_denied' || testCase === 'restore_cancelled' || testCase === 'restore_unknown';
     const scenario = testCase.startsWith('retry_') ? 'retry_action' : testCase.startsWith('restore_parallel') ? 'restore_parallel' : 'restore_action';
@@ -6180,7 +6181,11 @@ definition:
       context: {
         source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null },
         inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
-        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' },
+          ...(runSandbox ? { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'machine-a' },
+            configuredSandbox: { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept',
+              provisioner: { pluginId: 'test.sandbox', localId: 'local' }, presetId: 'development' },
+          } } : {}) },
         origin: { kind: 'direct', originSessionId: 'origin-1' }, authorization: { principal: { kind: 'host' } },
       }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
@@ -6346,7 +6351,10 @@ definition:
     } }), observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: false }),
       restoreWorkspace: async request => {
         expect(request).toEqual(workspace);
-        restorations++; if (restoreFailure) throw failure; return { ok: true };
+        restorations++;
+        if (runSandbox) return { ok: false, code: 'workflow_workspace_restore_unavailable' };
+        if (restoreFailure) throw failure;
+        return { ok: true };
       } });
     const context = { authority: 'present_user', callerPermissionMode: 'safe-yolo', actionRequestId: 'recover-non-agent',
       externalActionTarget: { kind: 'machine', machineId: 'machine-a' } } as const;
@@ -6376,7 +6384,7 @@ definition:
     }
     await expect(owner.execute(args)).resolves.toMatchObject(expected);
     expect(admissions).toBe(1);
-    expect(restorations).toBe(scenario === 'retry_action' ? 0 : 1);
+    expect(restorations).toBe(runSandbox || scenario === 'retry_action' ? 0 : 1);
     expect(replacementProgress).toMatchObject({ blockKind: progress.blockKind, attempt: inherited ? '2' : '1', previousAttemptRecordId: recordId,
       logicalInvocationRecordId: inherited ? predecessorId : recordId, ...(progress.workspace ? { workspace: progress.workspace } : {}) });
     if (scenario === 'restore_parallel') {

@@ -3668,15 +3668,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (prior.progress.execution && choice.acknowledgeUncertainPriorEffects !== true) throw workflowError('workflow_outcome_unresolved');
           if (choice.conversation === 'same_conversation' && !evidence.canContinueConversation) throw workflowError('ineligible_state');
           const workspaceTarget = openedAccepted.accepted.workspaceTarget;
-          const restoredList = await Promise.all(restoreWorkspaces.map(async workspace =>
-            await (workspaceTarget.sessionPlacement?.kind === 'in_place'
-              ? deps.restoreWorkspace?.(workspace, { workspaceTarget, executionTargetKind: openedAccepted.accepted.executionTarget.kind,
-                accountId: openedAccepted.snapshot.run.ownerAccountId,
-                ...(signal ? { signal } : {}) })
-              : deps.restoreWorkspace?.(workspace))
-              ?? { ok: false as const, code: 'workflow_workspace_restore_unavailable' as const }));
-          const failedRestore = restoredList.find(restored => !restored.ok);
-          if (failedRestore && !failedRestore.ok) throw workflowError(failedRestore.code);
+          // The next claim opens the Run-owned Sandbox and verifies its recorded workspace there.
+          if (workspaceTarget.sessionPlacement?.kind !== 'machine' || !workspaceTarget.sessionPlacement.configuredSandbox) {
+            const restoredList = await Promise.all(restoreWorkspaces.map(async workspace =>
+              await (workspaceTarget.sessionPlacement?.kind === 'in_place'
+                ? deps.restoreWorkspace?.(workspace, { workspaceTarget, executionTargetKind: openedAccepted.accepted.executionTarget.kind,
+                  accountId: openedAccepted.snapshot.run.ownerAccountId,
+                  ...(signal ? { signal } : {}) })
+                : deps.restoreWorkspace?.(workspace))
+                ?? { ok: false as const, code: 'workflow_workspace_restore_unavailable' as const }));
+            const failedRestore = restoredList.find(restored => !restored.ok);
+            if (failedRestore && !failedRestore.ok) throw workflowError(failedRestore.code);
+          }
         }
       }
     }
