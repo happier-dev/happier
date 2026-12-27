@@ -823,6 +823,8 @@ describe('mounted Design panel result', () => {
                 const title = requested?.headerVersion === variant.revision.headerVersion ? 'Plans' : 'Renamed';
                 return { artifact: { ...data.artifact, header: { ...data.artifact.header, title } } };
             }
+            if (id === 'action.options.resolve') return { options: [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }] };
+            if (id === DESIGN_ACTION_IDS.panelStart) return { runId: 'next-run' };
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
             if (id === 'ui.side_chat.list') {
                 expect(value).toEqual({ serverId: session.serverId, record });
@@ -1002,6 +1004,20 @@ describe('mounted Design panel result', () => {
             ...(decision === 'accept' ? { expectedRevision: latest } : {}),
         }), expect.anything());
         expect(element.querySelector('.dce-propchip')).toBeNull();
+        if (decision === 'accept') {
+            // The editor behind Refine goes on from the same run as the card and Details, not from the design's title.
+            await act(async () => element.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')!.click());
+            const improve = [...element.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(item => item.textContent?.startsWith('Keep improving'));
+            await act(async () => improve!.click());
+            await act(async () => element.querySelector<HTMLButtonElement>('[role=dialog][aria-modal=true] button[type=submit]')!.click());
+            const started = executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.panelStart)?.[1];
+            expect(started).toMatchObject({ previous: { runId, round: 1 }, improve: { revision: accepted, frameId } });
+            expect(started).not.toHaveProperty('brief');
+            await act(async () => button('Implement')!.click());
+            expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
+                displayedSelection: 'refined', destination: expect.objectContaining({ revision: accepted }),
+            }), expect.anything());
+        }
         await act(async () => button('Close refinement')!.click());
         if (decision === 'accept') {
             expect(variant.revision.bodyVersion).toBe(3);

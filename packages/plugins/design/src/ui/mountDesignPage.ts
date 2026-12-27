@@ -806,7 +806,10 @@ export async function mountDesignPage(context: RenderContext) {
         }
         function openPanelEditor(label: string, input: Omit<Parameters<typeof mountWorkEditor>[0], 'element'>, onClose: () => void) {
             closePanelEditor();
-            closeMountedEditor = mountWorkEditor({ ...input, element: canvas,
+            closeMountedEditor = mountWorkEditor({
+                // Keep improving goes on from this card's run, as it does from the card and from Details.
+                ...(panelRunId ? { improveFrom: { previous: { runId: panelRunId, round: 1 } } } : {}),
+                ...input, element: canvas,
                 editorOptions: { ...input.editorOptions, onBack: closePanelEditor, backLabel: label },
             });
             onCloseEditor = onClose;
@@ -833,7 +836,7 @@ export async function mountDesignPage(context: RenderContext) {
                     onSavedRevision: async saved => {
                         await displayed.write(ref, saved, { ...options, round: candidate.round }, 'refined', original);
                     },
-                    onImplement: (saved, id) => sendToAgent(saved, id),
+                    onImplement: (saved, id) => sendToAgent(saved, id, original),
                     async reopen(requested) {
                         const next = await readWork(ref.artifactId, requested);
                         const current = openedWork(next, next.breakpointProjection
