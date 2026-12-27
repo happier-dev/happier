@@ -639,8 +639,11 @@ describe('resolveCliTestLaunchSpec', () => {
         expect(input).toMatchObject({
           command: process.execPath,
           args: [
+            '--import',
+            resolve(repoRoot, 'packages', 'cli-common', 'registerSourceRuntime.mjs'),
+            '--conditions=happier-source',
             '--experimental-strip-types',
-            resolve(repoRoot, 'scripts', 'migrations', 'extensions', 'generateBundledPluginEntries.ts'),
+            resolve(repoRoot, 'apps', 'cli', 'scripts', 'build-owned', 'generateBundledPluginEntries.ts'),
             '--root',
             repoRoot,
             '--mode',

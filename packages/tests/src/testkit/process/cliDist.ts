@@ -939,8 +939,11 @@ export async function ensureCliBundledPluginProjectionsCurrent(
   await runCommand({
     command: process.execPath,
     args: [
+      '--import',
+      resolve(rootDir, 'packages', 'cli-common', 'registerSourceRuntime.mjs'),
+      '--conditions=happier-source',
       '--experimental-strip-types',
-      resolve(rootDir, 'scripts', 'migrations', 'extensions', 'generateBundledPluginEntries.ts'),
+      resolve(rootDir, 'apps', 'cli', 'scripts', 'build-owned', 'generateBundledPluginEntries.ts'),
       '--root',
       rootDir,
       '--mode',

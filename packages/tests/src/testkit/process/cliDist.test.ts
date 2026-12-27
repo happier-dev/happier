@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { cp, mkdtemp, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { existsSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -22,6 +22,7 @@ import {
 import { CLI_SHARED_DEP_TEST_FIXTURE_PACKAGE_NAMES } from './workspacePackageResolution';
 import { sleep } from '../timing';
 import { runLoggedCommand } from './spawnProcess';
+import { repoRootDir } from '../paths';
 
 const createdDirs: string[] = [];
 
@@ -180,7 +181,7 @@ describe('ensureCliDistBuilt', () => {
 
   it('resolves caller-relative TSX configuration before checking bundled plugin projections from the repository root', async () => {
     const repoRoot = await createRepoRoot();
-    let invocation: { cwd: string; env?: NodeJS.ProcessEnv } | undefined;
+    let invocation: { args: string[]; cwd: string; env?: NodeJS.ProcessEnv } | undefined;
 
     await ensureCliBundledPluginProjectionsCurrent(
       {
@@ -197,6 +198,8 @@ describe('ensureCliDistBuilt', () => {
 
     expect(invocation).toMatchObject({ cwd: repoRoot });
     expect(invocation?.env?.TSX_TSCONFIG_PATH).toBe(resolve(process.cwd(), 'tsconfig.json'));
+    const generator = invocation?.args.find((arg) => arg.endsWith('generateBundledPluginEntries.ts'));
+    expect(existsSync(join(repoRootDir(), relative(repoRoot, generator ?? '')))).toBe(true);
   });
 
   it('does not rebuild when only src test files are newer than dist', async () => {
