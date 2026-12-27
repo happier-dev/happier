@@ -539,8 +539,11 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
             await expect(runner.waitForTerminal(scope, deletionOperation!.operationId)).resolves.toMatchObject({ state: 'succeeded' });
             expect(nativeContainers.has(nativeId)).toBe(false);
             for (const address of [operationAddress, { ...operationAddress, managed: { homeId: home.serverId, managedId: managed.id } }]) {
+                // The member still reads the work of their own computer, but not by the managing computer's address alone.
                 await expect(pressAsMember('action.operations.get', { ...address, operationId: deletionOperation!.operationId }))
-                    .resolves.toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+                    .resolves.toMatchObject('managed' in address
+                        ? { ok: true, result: { kind: 'found', operation: { operationId: deletionOperation!.operationId } } }
+                        : { ok: false, errorCode: 'machine_owner_share_required' });
             }
         } else if (scenario in failurePresets) {
             await expect(journey).rejects.toThrow('S0 acquisition failed');

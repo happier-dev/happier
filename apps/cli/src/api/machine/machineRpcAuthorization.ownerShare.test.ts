@@ -155,6 +155,12 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     });
     expect(await admitAction(undefined, stamp('guest', 'use', ['engineering']), RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW))
         .toMatchObject({ ok: false });
+    // A Team preset's start carries the computer owner's role. Use of that computer must not stop what a member without any share may do.
+    const acquireWithOwnerRole = (delegation?: true, method?: string) => admitAction('manage', stamp('guest', 'use', ['engineering']), method,
+        undefined, undefined, undefined, undefined, { actionId: MANAGED_ACQUIRE_ACTION_ID_V1, delegation });
+    expect(await acquireWithOwnerRole(true)).toEqual({ ok: true, ownerShareUnlisted: true });
+    expect(await acquireWithOwnerRole()).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+    expect(await acquireWithOwnerRole(true, RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW)).toMatchObject({ ok: false });
     expect(await change()).toBe('applied');
     applyPushedMetadata();
     expect(await admit('guest', 'use', ['engineering'])).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });

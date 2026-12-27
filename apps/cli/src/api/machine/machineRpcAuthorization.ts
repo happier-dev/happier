@@ -1639,22 +1639,24 @@ export async function authorizeMachineRpcRequest(
       const role = machineOwnerShareRoleV1(record, actor, teams ?? []);
       const lower = role && (role === 'use' || homeRole === 'use' || physical.role === 'use'
         || original?.machineId === machine.machineId && original.role === 'use' ? 'use' : 'manage');
+      // The operation or preset owner decides from the exact request after opening it.
+      const ownsOperation = root && isRequesterOperationActionIdV1(root.actionId)
+        && (root.requesterOperationRead === true || root.managedAdmission?.actionId === root.actionId);
+      const delegatedPreset = root?.managedAcquireDelegation === true && root.actionId === MANAGED_ACQUIRE_ACTION_ID_V1;
+      const creatorLifecycle = root?.managedAdmission?.actionId === root?.actionId && root?.managedAdmission
+        && isManagedCreatorLifecycleInvocationV1(root.managedAdmission);
+      const decidedByRequestOwner = source === 'authenticated_home_socket' && method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1
+        && (ownsOperation || delegatedPreset || creatorLifecycle);
       if (!lower) {
         const pending = storage.metadataVersion !== undefined && physical.metadataVersion !== undefined
           && storage.metadataVersion < physical.metadataVersion;
-        // The operation or preset owner decides from the exact request after opening it.
-        const ownsOperation = root && isRequesterOperationActionIdV1(root.actionId)
-          && (root.requesterOperationRead === true || root.managedAdmission?.actionId === root.actionId);
-        const delegatedPreset = root?.managedAcquireDelegation === true && root.actionId === MANAGED_ACQUIRE_ACTION_ID_V1;
-        const creatorLifecycle = root?.managedAdmission?.actionId === root?.actionId && root?.managedAdmission
-          && isManagedCreatorLifecycleInvocationV1(root.managedAdmission);
-        if (!pending && source === 'authenticated_home_socket' && method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1
-          && (ownsOperation || delegatedPreset || creatorLifecycle)) return { ok: true, ownerShareUnlisted: true };
+        if (!pending && decidedByRequestOwner) return { ok: true, ownerShareUnlisted: true };
         return ownerShareRefusal(pending ? 'pending' : 'unlisted');
       }
       // The signed role is consumed by downstream Action handlers. Refuse an
-      // Action whose binding would expand the local admission.
-      if (root && homeRole !== lower) return ownerShareRefusal('role_changed');
+      // Action whose binding would expand the local admission. A request its own owner decides carries
+      // the computer owner's role, so a person with Use gets the same check as one without any share.
+      if (root && homeRole !== lower) return decidedByRequestOwner ? { ok: true, ownerShareUnlisted: true } : ownerShareRefusal('role_changed');
       if (!root && original?.machineId !== machine.machineId && physical.role !== lower) {
         return { ok: false, errorCode: 'machine_manage_required',
           error: 'This action needs Manage access to this computer.', admissionPredicate: 'machine_admission' };
