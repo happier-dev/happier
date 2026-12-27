@@ -8,6 +8,7 @@ import {
   resolveDesignRepoActionMedia, type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
 } from '../actions/designRepoContracts.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
+import { isDesignRepoPlaceId, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
 import { readableDesignMessage } from './designMessages.js';
@@ -77,8 +78,30 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
   }));
 }
 
-/** Apply the recovered draft's changes to the checkout Studio opened during Refresh. */
-export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1): DesignWorkV1 {
+/**
+ * True while each layer named after its place in the file is still the one the draft was written for: it is unchanged, or
+ * it changed where it stands, with no layer added or removed around it and its old content not found in another place.
+ */
+function placesHold(previous: DesignLayerTreeV1, refreshed: DesignLayerTreeV1): boolean {
+  const samePlaces = (before: readonly string[], after: readonly string[]) =>
+    pluginJsonValuesEqual(before.filter(isDesignRepoPlaceId), after.filter(isDesignRepoPlaceId));
+  return Object.entries(previous.nodes).every(([id, node]) => {
+    const current = refreshed.nodes[id];
+    if (node.kind === 'element' && current?.kind === 'element' && !samePlaces(node.children, current.children)) return false;
+    if (!isDesignRepoPlaceId(id) || pluginJsonValuesEqual(node, current)) return true;
+    return current?.kind === node.kind && samePlaces(previous.roots, refreshed.roots)
+      && !Object.entries(refreshed.nodes).some(([place, other]) => isDesignRepoPlaceId(place)
+        && pluginJsonValuesEqual(other, node) && !pluginJsonValuesEqual(previous.nodes[place], node));
+  });
+}
+
+/** Apply the recovered draft's changes, and those the next edit makes to `editedFrameId`, to the checkout Studio opened during Refresh. */
+export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1, editedFrameId?: string): DesignWorkV1 {
+  for (const [id, { layerTree }] of Object.entries(previous.frames)) {
+    const current = refreshed.frames[id]?.layerTree;
+    if (current && (id === editedFrameId || !pluginJsonValuesEqual(layerTree, draft.frames[id]?.layerTree))
+      && !placesHold(layerTree, current)) checkoutDraftOverlap();
+  }
   const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, refreshed));
   if (!merged.success) checkoutDraftOverlap();
   return merged.data;

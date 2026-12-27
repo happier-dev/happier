@@ -22,7 +22,7 @@ import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../
 import * as design from '../manifest.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
-import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
+import { mergeCheckoutDraft, readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema } from './designRepoContracts.js';
 import { copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
@@ -251,6 +251,51 @@ it('reopens text moved into a container and refuses a move inside a repository p
         await account.dispose();
         await daemon.dispose();
     }
+});
+
+const rewrite = (value: DesignWorkV1, text: string, next: string) => {
+    const { layerTree, frameRevision } = value.frames.Frame!;
+    const nodeId = Object.keys(layerTree.nodes).find(id => {
+        const node = layerTree.nodes[id]!;
+        return node.kind === 'text' && node.text === text;
+    })!;
+    return editDesignWorkLayers(value, 'Frame', [{ op: 'set_text', nodeId, text: next }], frameRevision).work;
+};
+
+it.each([
+    ['without layer IDs', '<p>AAA</p><p>BBB</p>', '<p>XXX</p><p>AAA</p><p>BBB</p>'],
+    ['with layer IDs', '<p data-node-id="one">AAA</p>', '<p data-node-id="new">XXX</p><p data-node-id="one">AAA</p>'],
+    ['with the same words in front', '<p data-node-id="one">AAA</p>', '<p data-node-id="new">AAA</p><p data-node-id="one">AAA</p>'],
+    ['also edited', '<p>AAA</p><p>BBB</p>', '<p>XXX</p><p>AAA, changed</p><p>BBB</p>'],
+    ['swapped with its neighbour', '<p>AAA</p><p>BBB</p>', '<p>BBB</p><p>AAA</p>'],
+    ['inside a container', '<div><p>AAA</p></div>', '<div><p>XXX</p><p>AAA</p></div>'],
+] as const)('refuses a recovered draft once a hand-written layer has moved on (%s)', async (_name, source, external) => {
+    const { port } = await checkout();
+    const framePath = join(root, folder, (await seed(port)).frames.Frame!.file);
+    await writeFile(framePath, source);
+    const { work: previous } = await openDesignRepoWork(port, ref);
+    await writeFile(framePath, external);
+    const { work: refreshed } = await openDesignRepoWork(port, ref);
+    const refusal = expect.objectContaining({ code: 'design_invalid_edit' });
+    expect(() => mergeCheckoutDraft(previous, rewrite(previous, 'AAA', 'LOCAL'), refreshed)).toThrow(refusal);
+    // The next edit names a layer of the draft on the screen, also in a frame the draft left alone.
+    expect(() => mergeCheckoutDraft(previous, previous, refreshed, 'Frame')).toThrow(refusal);
+    expect(mergeCheckoutDraft(previous, previous, refreshed)).toEqual(refreshed);
+});
+
+it.each([
+    ['added a paragraph after them', '<p>AAA</p><p>BBB</p><p>XXX</p>', ['LOCAL', 'BBB', 'XXX']],
+    ['changed the other paragraph', '<p>AAA</p><p>CCC</p>', ['LOCAL', 'CCC']],
+] as const)('saves a recovered draft of hand-written paragraphs when somebody else %s', async (_name, external, expected) => {
+    const { port } = await checkout();
+    const framePath = join(root, folder, (await seed(port)).frames.Frame!.file);
+    await writeFile(framePath, '<p>AAA</p><p>BBB</p>');
+    const opened = await openDesignRepoWork(port, ref);
+    await writeFile(framePath, external);
+    const refreshed = await openDesignRepoWork(port, ref);
+    await saveDesignRepoWork(port, { ref, repoSaveBasis: refreshed.repoSaveBasis, before: refreshed.work,
+        work: mergeCheckoutDraft(opened.work, rewrite(opened.work, 'AAA', 'LOCAL'), refreshed.work) });
+    expect(decode.decode(await readFile(framePath)).match(/AAA|LOCAL|BBB|CCC|XXX/gu)).toEqual(expected);
 });
 
 it('opens hand-authored HTML without node IDs, saves an edit, and reopens without rewriting a sibling frame', async () => {

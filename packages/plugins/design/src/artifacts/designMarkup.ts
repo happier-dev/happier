@@ -355,6 +355,9 @@ type RepoImport = Readonly<{
     frameStyles: (styles: DesignStylesV1) => void;
 }>;
 
+/** The importer names an unmarked layer after its place in the file, so after a change in front of it the name means another layer. */
+export const isDesignRepoPlaceId = (id: string) => /^repo-[0-9a-f]{64}(?:-\d+)?$/u.test(id);
+
 /** HTML entity decoding without HTML's implied-close tree repair. */
 class DesignRepoTokenizer extends Tokenizer {
     constructor(options: ConstructorParameters<typeof Tokenizer>[0], callbacks: TokenizerCallbacks) {

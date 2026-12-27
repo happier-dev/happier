@@ -3102,7 +3102,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   ) {
     const pendingDraft = restoredCheckoutDraft();
     if (!pendingDraft || !committed) return false;
-    const recovered = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed);
+    const recovered = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed, edit?.frameId);
     const applied = edit && editLinkedDesignLayers(recovered, repoTokenModes, edit.frameId, edit.operations, edit.revision);
     const merged = applied?.work ?? recovered;
     const existing = new Set(committed.assets);

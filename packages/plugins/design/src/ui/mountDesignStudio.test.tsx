@@ -1117,7 +1117,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
-it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'a paragraph put in front of a hand-written one', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
@@ -1146,6 +1146,8 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'open
   const manifestBytes = await readFile(manifestPath);
   const manifest = decodeDesignRepoManifest(manifestBytes).value;
   const framePath = join(dirname(manifestPath), manifest.frames[FRAME]!.file);
+  const handWritten = recovery === 'a paragraph put in front of a hand-written one';
+  if (handWritten) await writeFile(framePath, '<p>AAA</p><p>BBB</p>');
   const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
     worktreeEnvironment: {
       readDotenv: async () => undefined,
@@ -1232,6 +1234,27 @@ it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'open
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+  if (handWritten) {
+    holdReceipt = false;
+    const external = '<p>XXX</p><p>AAA</p><p>BBB</p>';
+    await writeFile(framePath, external);
+    await setRepoHeadline(studio.root, 'LOCAL');
+    await act(async () => { await expect(pending).rejects.toMatchObject({ code: 'version_mismatch' }); });
+    const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = refreshed.resolve;
+    await act(async () => {
+      button(studio.root, 'Refresh').click();
+      await (await refreshed.promise).result;
+    });
+    expect(repoHeadline(studio.root).textContent).toBe('XXX');
+    await act(async () => button(studio.root, 'Undo').click());
+    expect(repoHeadline(studio.root).textContent).toBe('LOCAL');
+    await act(async () => button(studio.root, 'Save draft').click());
+    expect(await readFile(framePath, 'utf8')).toBe(external);
+    expect(repoHeadline(studio.root).textContent).toBe('LOCAL');
+    expect(button(studio.root, 'Save copy to Happier Home').disabled).toBe(false);
+    return;
+  }
   expect(repoHeadline(studio.root).textContent).toBe('From Git');
   const checkoutStatus = () => studio.root.querySelector('.dce-checkout-group [role="status"]');
   const openedHash = computeSha256HexDigest(Uint8Array.from(manifestBytes)).slice(0, 7);
