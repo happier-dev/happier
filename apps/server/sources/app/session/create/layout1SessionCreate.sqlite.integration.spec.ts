@@ -527,7 +527,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const rejectEarlyWrite = async (): Promise<never> => { throw new Error("Initial Automations must be committed with Session birth"); };
         const workflows = createAccountWorkflowTriggerActions({
             resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
-            randomBytes: length => new Uint8Array(length).fill(3), newId: randomUUID,
+            randomBytes: length => new Uint8Array(length).fill(3), newId: () => randomUUID(),
             resolveWorkflow: rejectEarlyWrite,
             automations: { list: rejectEarlyWrite, listDetails: rejectEarlyWrite, get: rejectEarlyWrite, create: rejectEarlyWrite,
                 reconcile: rejectEarlyWrite, delete: rejectEarlyWrite },
