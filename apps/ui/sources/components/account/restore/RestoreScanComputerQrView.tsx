@@ -19,7 +19,7 @@ import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { generateAuthKeyPair, authQRStart } from '@/auth/flows/qrStart';
 import { NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE } from '@/sync/encryption/nativeCryptoWorker/types';
 import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { authQRWait, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
+import { authQRWait, waitForQrPollOrVisibilityChange, type AuthQrWaitOptions } from '@/auth/flows/qrWait';
 import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { openTerminalConnectApproval } from '@/auth/terminal/terminalConnectContinuation';
@@ -41,7 +41,7 @@ import {
     type HomeQrInviteV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import type { HomeQrEnrollmentTarget } from '@/auth/flows/qrStart';
+import type { HomeQrEnrollmentTarget, QRAuthKeyPair } from '@/auth/flows/qrStart';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { Text } from '@/components/ui/text/Text';
@@ -80,7 +80,7 @@ import {
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { cancelHomeClientCertificateAttempt, commitVerifiedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
-import type { HomeClientCertificateFailure, HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeCertificateConnectionFailure, type HomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { readActiveHomeTransport } from '@/sync/domains/server/serverRuntime';
 import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFeaturesProbeRetryability';
@@ -650,16 +650,26 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         }
     }, [beginEnrollmentAttempt, finishEnrolledHome, holdWebArrival, isCurrentAttempt]);
 
+    type AcceptedQrWait = Readonly<{
+        keypair: QRAuthKeyPair;
+        context: NonNullable<AuthQrWaitOptions['v2Context']>;
+        destination: HomeQrEnrollmentTarget['authenticatedCredentialDestination'];
+    }>;
+
     const processHomeQrInvite = React.useCallback(
-        async function processInvite(link: RequesterApproval | Readonly<{
-            invite: Extract<HomeQrInviteV2, { direction: 'trusted_home_displays' }>;
-        }>, retry = false, selected?: Readonly<{ address: string; attempt: HomeCertificateAttempt }>) {
+        async function processInvite(
+            link: RequesterApproval | Readonly<{ invite: Extract<HomeQrInviteV2, { direction: 'trusted_home_displays' }> }>,
+            retry = false,
+            selected?: Readonly<{ address: string; attempt: HomeCertificateAttempt }>,
+            resumeWait?: AcceptedQrWait,
+        ) {
             const attempt = beginEnrollmentAttempt(link.invite);
             if (!attempt) return;
 
             let target: HomeQrEnrollmentTarget | null = null;
             let terminalResult: HomeEnrollmentScannerResult | null = null;
             let releaseArrival: (() => void) | undefined;
+            let acceptedWait = resumeWait;
             const publishTerminalResult = (result: HomeEnrollmentScannerResult) => {
                 terminalResult = result;
                 setEnrollmentResult(result);
@@ -670,7 +680,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 setContactRetry({
                     attemptId: attempt.id,
                     async run() {
-                        if (nextAttemptIdRef.current === attempt.id) await processInvite(link, true);
+                        if (nextAttemptIdRef.current === attempt.id) await processInvite(link, true, undefined, acceptedWait);
                     },
                 });
             };
@@ -685,7 +695,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                             const origin = resolveHomeClientCertificateOrigin(repair.address);
                             if (!origin || !readHomeCertificateAttempt(candidate, origin)) return;
                             if (!signal.aborted && nextAttemptIdRef.current === attempt.id && !activeAttemptRef.current) {
-                                await processInvite(link, true, { address: repair.address, attempt: candidate });
+                                await processInvite(link, true, { address: repair.address, attempt: candidate }, acceptedWait);
                             }
                         } finally {
                             await cancelHomeClientCertificateAttempt(repair.address, candidate).catch(() => {
@@ -951,6 +961,15 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     }
                 }
 
+                if (acceptedWait && (
+                    acceptedWait.destination?.kind !== 'https'
+                    || target.authenticatedCredentialDestination?.kind !== 'https'
+                    || acceptedWait.destination.applicationUrl !== target.authenticatedCredentialDestination.applicationUrl
+                )) {
+                    publishTerminalResult('wrong_target');
+                    return;
+                }
+
                 let featureProbeFailureCount = 0;
                 let observedHomeDescriptor: HomeQrInviteV2['home'] | null = null;
                 while (true) {
@@ -1013,114 +1032,131 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 }
 
                 if (!await saveSelectedCertificate(target)) return;
-                const keypair = await generateAuthKeyPair();
-                if (!isCurrentAttempt(attempt.id)) return;
-                const qrSecret = decodeBase64(link.invite.qrSecretBase64Url, 'base64url');
-                const bindingProof = computeHomeQrBindingProofV2({
-                    direction: link.invite.direction,
-                    qrSecret,
-                    pairId: link.invite.pairId,
-                    homeServerIdentityId: link.invite.home.homeServerIdentityId,
-                    requesterPublicKey: keypair.publicKey,
-                    expiresAtMs: link.invite.expiresAtMs,
-                });
-                const v2RequestContext = {
-                    pairId: link.invite.pairId,
-                    homeServerIdentityId: link.invite.home.homeServerIdentityId,
-                    expiresAtMs: link.invite.expiresAtMs,
-                    bindingProof,
-                };
-                let startFailureCount = 0;
-                while (true) {
-                    const startResult = await authQRStart(keypair, target, { signal: attempt.controller.signal });
+                if (!acceptedWait) {
+                    const keypair = await generateAuthKeyPair();
                     if (!isCurrentAttempt(attempt.id)) return;
-                    if (startResult.ok) break;
-                    if (startResult.reason === 'cancelled') return;
-                    if (startResult.reason === 'client_certificate' && repairAtTarget(target, startResult.failure)) return;
-                    if (startResult.reason !== 'transient') {
-                        publishTerminalResult('invalid_request');
-                        return;
-                    }
-                    startFailureCount += 1;
-                    trackAuthEnrollmentTransientRetry();
-                    const shouldRetry = await waitForEnrollmentRetry({
-                        expiresAtMs: link.invite.expiresAtMs,
-                        failureCount: startFailureCount,
-                        signal: attempt.controller.signal,
-                    });
-                    if (!shouldRetry) {
-                        if (isCurrentAttempt(attempt.id)) {
-                            publishTerminalResult('expired');
-                        }
-                        return;
-                    }
-                }
-
-                // V2 joins derive the rendezvous secret from QR-only material; V1 links
-                // keep their released reader semantics.
-                const rendezvousSecret = encodeBase64(deriveHomeQrRendezvousSecretV2(qrSecret), 'base64url');
-
-                // Submitting the bound request is the direct-QR authorization boundary.
-                // From here, the trusted Home may complete automatically, so local Cancel
-                // must not claim the enrollment was revoked.
-                attempt.cancellable = false;
-                setNavigationLocked(true);
-                setPhase('securing');
-                const pairingParams = {
-                    pairId: link.invite.pairId,
-                    secret: rendezvousSecret,
-                    publicKey: encodeBase64(keypair.publicKey),
-                    deviceLabel: resolveDeviceLabel() ?? undefined,
-                    homeServerIdentityId: v2RequestContext.homeServerIdentityId,
-                    expiresAtMs: v2RequestContext.expiresAtMs,
-                    bindingProof: v2RequestContext.bindingProof,
-                };
-                let pairingFailureCount = 0;
-                let pairingRes: PairingRequestResult;
-                while (true) {
-                    pairingRes = await pairingRequest(pairingParams, target, { signal: attempt.controller.signal });
-                    if (!isCurrentAttempt(attempt.id)) return;
-                    if (pairingRes.ok) break;
-                    if (pairingRes.reason !== 'http_error' || !isTransientEnrollmentStatus(pairingRes.status)) break;
-                    pairingFailureCount += 1;
-                    trackAuthEnrollmentTransientRetry();
-                    const shouldRetry = await waitForEnrollmentRetry({
-                        expiresAtMs: link.invite.expiresAtMs,
-                        failureCount: pairingFailureCount,
-                        signal: attempt.controller.signal,
-                    });
-                    if (!shouldRetry) {
-                        if (isCurrentAttempt(attempt.id)) {
-                            publishTerminalResult('expired');
-                        }
-                        return;
-                    }
-                }
-
-                if (!pairingRes.ok) {
-                    if (pairingRes.reason === 'not_found') {
-                        publishTerminalResult('expired');
-                    } else if (pairingRes.reason === 'already_requested') {
-                        publishTerminalResult('already_requested');
-                    } else {
-                        publishTerminalResult('retryable_error');
-                    }
-                    return;
-                }
-
-                const result = await authQRWait(keypair, target, {
-                    shouldCancel: () => !isCurrentAttempt(attempt.id),
-                    signal: attempt.controller.signal,
-                    expiresAtMs: link.invite.expiresAtMs,
-                    v2Context: {
+                    const qrSecret = decodeBase64(link.invite.qrSecretBase64Url, 'base64url');
+                    const bindingProof = computeHomeQrBindingProofV2({
                         direction: link.invite.direction,
+                        qrSecret,
                         pairId: link.invite.pairId,
                         homeServerIdentityId: link.invite.home.homeServerIdentityId,
-                        qrSecret,
-                        bindingProof,
-                        issuedAtMs: link.invite.issuedAtMs,
+                        requesterPublicKey: keypair.publicKey,
                         expiresAtMs: link.invite.expiresAtMs,
-                    },
+                    });
+                    const v2RequestContext = {
+                        pairId: link.invite.pairId,
+                        homeServerIdentityId: link.invite.home.homeServerIdentityId,
+                        expiresAtMs: link.invite.expiresAtMs,
+                        bindingProof,
+                    };
+                    let startFailureCount = 0;
+                    while (true) {
+                        const startResult = await authQRStart(keypair, target, { signal: attempt.controller.signal });
+                        if (!isCurrentAttempt(attempt.id)) return;
+                        if (startResult.ok) break;
+                        if (startResult.reason === 'cancelled') return;
+                        if (startResult.reason === 'client_certificate' && repairAtTarget(target, startResult.failure)) return;
+                        if (startResult.reason !== 'transient') {
+                            publishTerminalResult('invalid_request');
+                            return;
+                        }
+                        startFailureCount += 1;
+                        trackAuthEnrollmentTransientRetry();
+                        const shouldRetry = await waitForEnrollmentRetry({
+                            expiresAtMs: link.invite.expiresAtMs,
+                            failureCount: startFailureCount,
+                            signal: attempt.controller.signal,
+                        });
+                        if (!shouldRetry) {
+                            if (isCurrentAttempt(attempt.id)) {
+                                publishTerminalResult('expired');
+                            }
+                            return;
+                        }
+                    }
+
+                    // V2 joins derive the rendezvous secret from QR-only material; V1 links
+                    // keep their released reader semantics.
+                    const rendezvousSecret = encodeBase64(deriveHomeQrRendezvousSecretV2(qrSecret), 'base64url');
+
+                    // Submitting the bound request is the direct-QR authorization boundary.
+                    // From here, the trusted Home may complete automatically, so local Cancel
+                    // must not claim the enrollment was revoked.
+                    attempt.cancellable = false;
+                    setNavigationLocked(true);
+                    setPhase('securing');
+                    const pairingParams = {
+                        pairId: link.invite.pairId,
+                        secret: rendezvousSecret,
+                        publicKey: encodeBase64(keypair.publicKey),
+                        deviceLabel: resolveDeviceLabel() ?? undefined,
+                        homeServerIdentityId: v2RequestContext.homeServerIdentityId,
+                        expiresAtMs: v2RequestContext.expiresAtMs,
+                        bindingProof: v2RequestContext.bindingProof,
+                    };
+                    let pairingFailureCount = 0;
+                    let pairingRes: PairingRequestResult;
+                    while (true) {
+                        try {
+                            pairingRes = await pairingRequest(pairingParams, target, { signal });
+                        } catch (error) {
+                            if (!isCurrentAttempt(attempt.id)) return;
+                            if (repairAtTarget(target, readHomeCertificateConnectionFailure(error))) return;
+                            throw error;
+                        }
+                        if (!isCurrentAttempt(attempt.id)) return;
+                        if (pairingRes.ok) break;
+                        if (pairingRes.reason !== 'http_error' || !isTransientEnrollmentStatus(pairingRes.status)) break;
+                        pairingFailureCount += 1;
+                        trackAuthEnrollmentTransientRetry();
+                        const shouldRetry = await waitForEnrollmentRetry({
+                            expiresAtMs: link.invite.expiresAtMs,
+                            failureCount: pairingFailureCount,
+                            signal: attempt.controller.signal,
+                        });
+                        if (!shouldRetry) {
+                            if (isCurrentAttempt(attempt.id)) {
+                                publishTerminalResult('expired');
+                            }
+                            return;
+                        }
+                    }
+
+                    if (!pairingRes.ok) {
+                        if (pairingRes.reason === 'not_found') {
+                            publishTerminalResult('expired');
+                        } else if (pairingRes.reason === 'already_requested') {
+                            publishTerminalResult('already_requested');
+                        } else {
+                            publishTerminalResult('retryable_error');
+                        }
+                        return;
+                    }
+
+                    acceptedWait = {
+                        destination: target.authenticatedCredentialDestination,
+                        keypair,
+                        context: {
+                            direction: link.invite.direction,
+                            pairId: link.invite.pairId,
+                            homeServerIdentityId: link.invite.home.homeServerIdentityId,
+                            qrSecret,
+                            bindingProof,
+                            issuedAtMs: link.invite.issuedAtMs,
+                            expiresAtMs: link.invite.expiresAtMs,
+                        },
+                    };
+                } else {
+                    attempt.cancellable = false;
+                    setNavigationLocked(true);
+                    setPhase('securing');
+                }
+
+                const result = await authQRWait(acceptedWait.keypair, target, {
+                    shouldCancel: () => !isCurrentAttempt(attempt.id),
+                    signal,
+                    v2Context: acceptedWait.context,
                 });
 
                 if (!isCurrentAttempt(attempt.id)) return;

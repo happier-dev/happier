@@ -168,7 +168,12 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
         }
     });
 
-    it.each(['register', 'wait'] as const)('reports a late %s certificate refusal and finishes with a repaired certificate', async (refusedAt) => {
+    it.each([
+        { refusedAt: 'request', next: 'complete' },
+        { refusedAt: 'wait', next: 'complete' },
+        { refusedAt: 'wait', next: 'expired' },
+        { refusedAt: 'wait', next: 'changed' },
+    ] as const)('handles a certificate refusal at $refusedAt when the invitation then is $next', async ({ refusedAt, next }) => {
         const address = 'https://late-certificate-restore.example.test:8443';
         const protectedLoopback = 'http://127.0.0.1:49189';
         savedCertificate.address = address;
@@ -181,7 +186,8 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             home: homeDescriptor, qrSecretBase64Url: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
             issuedAtMs: Date.now() - 1_000, expiresAtMs: Date.now() + 60_000,
         } satisfies HomeQrInviteV2;
-        const newInvite = { ...invite, pairId: 'pair_new' };
+        const changedInvite = { ...invite, pairId: 'pair_changed' };
+        const requests: string[] = [];
         let refusals = 0;
         const boundPairs: string[] = [];
         setRuntimeFetch(async (input, init) => {
@@ -200,20 +206,27 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             const body = JSON.parse(String(init?.body)) as { pairId?: string; publicKey: string };
             if (url.pathname === '/v1/auth/pairing/request') {
                 const pairId = body.pairId!;
-                if (boundPairs.includes(pairId)) return Response.json({ error: 'already_requested' }, { status: 409 });
+                requests.push(pairId);
+                if (!savedCertificate.replaced && refusedAt === 'request') {
+                    refusals += 1;
+                    return new Response(null, { status: 502, headers: {
+                        'x-happier-home-client-certificate-failure': 'client_certificate_rejected',
+                    } });
+                }
+                if (pairId === changedInvite.pairId || boundPairs.includes(pairId)) return Response.json({ error: 'already_requested' }, { status: 409 });
                 boundPairs.push(pairId);
                 return Response.json({ state: 'requested' });
             }
             if (url.pathname === '/v2/auth/account/request') {
-                if (!savedCertificate.replaced && (body.pairId ? refusedAt === 'wait' : refusedAt === 'register')) {
+                if (!savedCertificate.replaced && body.pairId && refusedAt === 'wait') {
                     refusals += 1;
                     return new Response(null, { status: 502, headers: {
                         'x-happier-home-client-certificate-failure': 'client_certificate_rejected',
                     } });
                 }
                 if (!body.pairId) return Response.json({});
-                const requestedInvite = body.pairId === newInvite.pairId ? newInvite : invite;
-                return Response.json(await makeAuthorizedHomeQrResponseForTests(requestedInvite, body.publicKey, 'late-qr-fixture-token'));
+                if (next === 'expired') return new Response(null, { status: 410 });
+                return Response.json(await makeAuthorizedHomeQrResponseForTests(invite, body.publicKey, 'late-qr-fixture-token'));
             }
             return new Response(null, { status: 404 });
         });
@@ -229,12 +242,17 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
         try {
             await vi.waitFor(() => expect(refusals).toBeGreaterThan(0));
             await vi.waitFor(() => expect(captureRepair).toHaveBeenCalledWith(expect.objectContaining({
-                address, failure: { code: 'client_certificate_rejected' },
+                address, failure: expect.objectContaining({ code: 'client_certificate_rejected' }),
             })));
             expect(refusals).toBe(1);
             expect(onCredentials).not.toHaveBeenCalled();
             const repair = captureRepair.mock.lastCall?.[0];
             if (!repair) throw new Error('Expected retained certificate repair');
+            if (next === 'changed') {
+                await screen.update(view(changedInvite));
+                await vi.waitFor(() => expect(screen.findByTestId('restore-enrollment-scan-new')).not.toBeNull());
+                expect(screen.getTextContent()).toContain('connect.pairingAlreadyRequestedBody');
+            }
             const selection = createHomeClientCertificateSelection({
                 origin: address, native: certificateNative, nextAttemptId: () => 'late-qr-trial', mode: 'connect',
             });
@@ -242,16 +260,21 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             const candidate = selection.takeCertificateAttempt();
             if (!candidate) throw new Error('Expected selected trial');
             await act(async () => { await repair.retryWithCertificate(candidate); });
-            if (refusedAt === 'wait') {
-                await vi.waitFor(() => expect(screen.findByTestId('restore-enrollment-scan-new')).not.toBeNull());
-                await screen.pressByTestIdAsync('restore-enrollment-scan-new');
-                await screen.update(view(newInvite));
+            if (next === 'complete') {
+                await vi.waitFor(() => expect(onCredentials).toHaveBeenCalledWith({
+                    homeServerIdentityId: homeDescriptor.homeServerIdentityId, credentials: { token: 'late-qr-fixture-token' },
+                }));
+                expect(onCredentials).toHaveBeenCalledTimes(1);
+            } else {
+                expect(screen.findByTestId('restore-enrollment-scan-new')).not.toBeNull();
+                expect(onCredentials).not.toHaveBeenCalled();
             }
-            await vi.waitFor(() => expect(onCredentials).toHaveBeenCalledWith({
-                homeServerIdentityId: homeDescriptor.homeServerIdentityId, credentials: { token: 'late-qr-fixture-token' },
-            }));
-            expect(onCredentials).toHaveBeenCalledTimes(1);
-            expect(boundPairs).toEqual(refusedAt === 'wait' ? [invite.pairId, newInvite.pairId] : [invite.pairId]);
+            expect(boundPairs).toEqual([invite.pairId]);
+            expect(requests).toEqual([
+                invite.pairId,
+                ...(refusedAt === 'request' ? [invite.pairId] : []),
+                ...(next === 'changed' ? [changedInvite.pairId] : []),
+            ]);
         } finally {
             await screen.unmount();
         }
