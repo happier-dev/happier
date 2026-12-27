@@ -321,6 +321,28 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
     expect(attachedElsewhere.freshness).toBe('unknown');
   });
 
+  it('keeps an interrupted turn in history without reporting work or permission from its stopped host', () => {
+    const interrupted = input({
+      lifecycle: { latestTurnStatus: 'in_progress' },
+      runtime: {
+        presence: 'unknown', active: false, thinking: true, activityActiveCount: 0,
+        lastObservedAtMs: NOW - 180_000,
+      },
+      pending: { hasPendingPermissionRequests: true },
+    });
+    const detached = projectSessionAwarenessV1(interrupted);
+    expect(detached).toMatchObject({
+      lifecycle: 'active', runtime: 'offline',
+      operational: { primary: 'none', reasons: ['runtime_offline'] },
+    });
+    expect(readSessionAwarenessWorkStatusV1({ awareness: detached }).bucket).toBe('offline');
+
+    const attached = projectSessionAwarenessV1({
+      ...interrupted, runtime: { ...interrupted.runtime, active: true }, pending: {},
+    });
+    expect(attached.operational.primary).toBe('working');
+  });
+
   it('reports a runtime that claims to be online but stopped reporting as stale', () => {
     const projection = projectSessionAwarenessV1(input({
       runtime: {

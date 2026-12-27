@@ -21,7 +21,7 @@ describe('projectUiSessionRuntimeAwareness', () => {
         expect(result).toMatchObject({ runtime: 'unknown', freshness: 'unknown' });
     });
 
-    it('treats a fresh in-progress turn projection as working without legacy presence evidence', () => {
+    it('retains the in-progress turn while displaying its detached runtime as offline', () => {
         const nowMs = 1_000_000;
         const runtimeState = projectUiSessionRuntimeAwareness({
             nowMs,
@@ -36,8 +36,9 @@ describe('projectUiSessionRuntimeAwareness', () => {
 
         expect(runtimeState.projectedTurnInProgress).toBe(true);
         expect(runtimeState.freshThinking).toBe(false);
-        expect(runtimeState.working).toBe(true);
-        expect(runtimeState.operational.primary).toBe('working');
+        expect(runtimeState.working).toBe(false);
+        expect(runtimeState.runtime).toBe('offline');
+        expect(runtimeState.operational.primary).toBe('none');
     });
 
     it('falls back to fresh legacy thinking when no turn projection is available', () => {

@@ -241,6 +241,8 @@ export function projectSessionAwarenessRuntimeV1(
   const terminalStatus = hasTerminalPrimaryTurnProjection ? lifecycle.latestTurnStatus ?? null : null;
   const unservable = runtime.controlServiceability === 'recoverable_unservable';
   const live = !unservable && isLiveSessionRuntimeV1(runtime, archived);
+  // An HTTP reader can observe an attached runtime without its own presence channel.
+  const potentiallyLive = !unservable && isSessionRuntimeRunningV1(runtime, archived);
 
   const queuedInput = normalizeAwarenessCountV1(pending.queuedInputCount) > 0;
   const blockedInput = normalizeAwarenessCountV1(pending.blockedInputCount) > 0;
@@ -266,7 +268,7 @@ export function projectSessionAwarenessRuntimeV1(
   // Session is ordinary, and it must not repaint that row as an active turn.
   const resuming = !archived && normalizeAwarenessTimestampV1(runtime.resumingAtMs) !== null;
 
-  const working = projectedTurnInProgress
+  const working = (projectedTurnInProgress && potentiallyLive)
     || freshThinking
     || freshOptimisticPendingInput
     || (resuming && !hasTerminalPrimaryTurnProjection && !waitingForAction);
@@ -277,11 +279,6 @@ export function projectSessionAwarenessRuntimeV1(
     && (reportedActiveCount > 0 || (input.managedWorkingCount ?? 0) > 0
       || hasPendingSessionRuntimeScheduledWake(runtime.scheduledWake, nowMs));
 
-  // Pending facts and runtime reachability are orthogonal. A host can observe the runtime's
-  // active projection without owning a presence channel (the CLI V2 row is the concrete case).
-  // Preserve actionable pending evidence unless reachability is known offline; unavailable
-  // runtime evidence has already been replaced above and therefore cannot satisfy `active`.
-  const potentiallyLive = !unservable && isSessionRuntimeRunningV1(runtime, archived);
   // Keep an outstanding request visible until its count clears or its owning runtime is no
   // longer live. The request timestamp need not advance while it waits, so age is not settlement
   // evidence. Updated CLIs retain and retry settlement intents; older producers can leave an
