@@ -501,7 +501,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<typeof TEAM_BILLING_CANCEL_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamBillingCancellationV1Schema>,
   ActionSpec<typeof TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, typeof TeamSeatRequestDecisionInputV1Schema, typeof TeamSeatRequestDecisionResultV1Schema>,
   ActionSpec<typeof TEAM_USAGE_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamUsageResponseV1Schema>,
-  ActionSpec<typeof TEAM_USAGE_SHARING_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamUsageSharingV1Schema>,
+  ActionSpec<typeof TEAM_USAGE_SHARING_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamOwnUsageSharingV1Schema>,
   ActionSpec<typeof TEAM_USAGE_SHARING_SET_ACTION_ID_V1, typeof TeamUsageSharingSetInputV1Schema, typeof TeamUsageSharingV1Schema>,
   ActionSpec<typeof TEAM_SHARED_USAGE_GET_ACTION_ID_V1, typeof TeamSharedUsageInputV1Schema, typeof TeamSharedUsageResponseV1Schema>,
   ActionSpec<typeof TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, typeof TeamSharedResourcesSummaryInputV1Schema, typeof TeamSharedResourcesSummaryV1Schema>,

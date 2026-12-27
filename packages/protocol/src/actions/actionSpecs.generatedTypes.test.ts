@@ -1,5 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod/mini';
+import { TEAM_USAGE_SHARING_GET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
+import type { TeamOwnUsageSharingV1 } from '../teams/teamUsageSharingV1.js';
 import {
   WORKFLOW_READ_ACTION_IDS as readActionIds,
   WORKFLOW_DANGER_ACTION_IDS as dangerActionIds,
@@ -66,6 +68,10 @@ import { ROLE_ACTION_IDS_V1 } from '../prompts/roles/roleActionIdsV1.js';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '../prompts/roles/roleActionsV1.js';
 import { normalizeSessionListFilterV1 } from '../sessions/listFilter/sessionListFilterV1.js';
 import type { SessionTargetV1 } from './sessionTargetV1.js';
+
+it('types the member’s own sharing result with its optional monthly budget', () => {
+  expectTypeOf<PublicActionResultById[typeof TEAM_USAGE_SHARING_GET_ACTION_ID_V1]>().toEqualTypeOf<TeamOwnUsageSharingV1>();
+});
 
 type BrowserNavigateCommandV1 = z.infer<typeof BrowserNavigateCommandV1Schema>;
 
