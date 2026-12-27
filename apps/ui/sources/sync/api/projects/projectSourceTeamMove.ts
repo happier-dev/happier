@@ -199,18 +199,12 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     const contentEncryptionMode = await account.resolveAccountMode(context.signal);
                     const labelClient = createPrivateLabelClientForActionAccountContext(account);
                     const readPolicy = { kind: 'account-owned' as const, contentEncryptionMode };
-                    // Create root tokens before their children so reissued children link to the new parent,
-                    // and reveal every replacement before revoking any incumbent token.
-                    const orderedTokens = [...inventory.ciTokens].sort(
-                        (left, right) => (left.parentTokenId ? 1 : 0) - (right.parentTokenId ? 1 : 0),
-                    );
-                    const needsEncryptionAccess = orderedTokens.some(token => token.hasEncryptionAccess);
+                    const needsEncryptionAccess = inventory.ciTokens.some(token => token.hasEncryptionAccess);
                     const encryptionCurrentness = needsEncryptionAccess
                         ? await account.readBorrowedAccountEncryptionCurrentness(context.signal)
                         : null;
                     const reissuedTokenIds = new Map<string, string>();
-                    const revealedOldTokenIds: string[] = [];
-                    for (const token of orderedTokens) {
+                    for (const token of inventory.ciTokens) {
                         const openedLabel = await labelClient.open({
                             binding: accountApiTokenLabelBindingV1(token.tokenId),
                             label: token.label,
@@ -289,10 +283,9 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                             replacedTokenId: token.tokenId,
                         }, context).catch(() => false);
                         if (!revealed) throw new MoveStopped('held');
-                        revealedOldTokenIds.push(token.tokenId);
                     }
-                    // Revoke children before roots so revoking a root never cascades an un-revealed child.
-                    for (const oldTokenId of [...revealedOldTokenIds].reverse()) {
+                    // The reviewed retirement plan is child-first. Every replacement has been revealed.
+                    for (const oldTokenId of inventory.retiringCiTokenIds) {
                         AccountApiTokensRevokeActionOutputV1Schema.parse(await invoke('account.apiTokens.revoke', role('token-revoke', oldTokenId), {
                             tokenId: oldTokenId,
                         }));

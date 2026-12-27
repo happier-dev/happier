@@ -26,50 +26,31 @@ const deployGrant = (environments: string[]): ApiTokenGrantV1 => ({ ...API_TOKEN
 });
 
 describe('Move to Team API-token inventory', () => {
-    it('lists exact Environment and unrestricted deploy grants from the current Account without reading token secrets', async () => {
-        const own = token(1, deployGrant(['environment-a']));
-        const broad = token(2, API_TOKEN_FULL_GRANT_V1);
-        const foreign = token(3, deployGrant(['environment-b']));
-        const machinesOnly = token(4, { ...deployGrant([]), targets: { sessions: [], machines: ['controller'] } });
-        let requests = 0;
-        const account = port(async (path, init) => {
-            requests++;
-            expect(path).toBe(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1);
-            expect(JSON.parse(String(init?.body))).toEqual({ includeChildren: true });
-            return Response.json({ tokens: [own, broad, foreign, machinesOnly] });
-        });
-        expect(await readProjectSourceTeamApiTokens({ account, environmentIds: ['environment-a'], context: {} }))
-            .toEqual({ kind: 'ready', tokens: [own, broad] });
-        expect(requests).toBe(1);
-    });
-
-    it('includes delegated deploy credentials alongside their root in the complete Move inventory', async () => {
+    it('returns delegated credentials for both Projects alongside their shared root', async () => {
         const root = token(1, deployGrant(['environment-a', 'environment-b']));
         const child = { ...token(2, deployGrant(['environment-a'])), parentTokenId: root.tokenId,
             expiresAt: new Date(Date.now() + 3_600_000).toISOString(), activeChildCount: 0 };
+        const neighboringChild = { ...token(3, deployGrant(['environment-b'])), parentTokenId: root.tokenId,
+            expiresAt: child.expiresAt, activeChildCount: 0 };
         const account = port(async (path, init) => {
             expect(path).toBe(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1);
-            const input: unknown = JSON.parse(String(init?.body));
-            // The token-management HTTP owner exposes delegated summaries only
-            // for an explicitly complete inventory; roots remain its default.
-            const includeChildren = Boolean(input && typeof input === 'object'
-                && 'includeChildren' in input && input.includeChildren === true);
-            return Response.json({ tokens: includeChildren ? [root, child] : [root] });
+            expect(JSON.parse(String(init?.body))).toEqual({ includeChildren: true });
+            return Response.json({ tokens: [root, child, neighboringChild] });
         });
-        expect(await readProjectSourceTeamApiTokens({ account, environmentIds: ['environment-a'], context: {} }))
-            .toEqual({ kind: 'ready', tokens: [root, child] });
+        expect(await readProjectSourceTeamApiTokens({ account, context: {} }))
+            .toEqual({ kind: 'ready', tokens: [root, child, neighboringChild] });
     });
 
     it('does not turn an unsupported or malformed inventory into an empty ready list', async () => {
         for (const response of [Response.json({}, { status: 404 }), Response.json({ tokens: [{}] })]) {
             const result = await readProjectSourceTeamApiTokens({ account: port(async () => response),
-                environmentIds: ['environment-a'], context: {} });
+                context: {} });
             expect(result).toMatchObject({ ok: false });
             expect(result).not.toHaveProperty('tokens');
         }
         expect(await readProjectSourceTeamApiTokens({
             account: port(async () => Response.json({ error: 'present_user_required' }, { status: 403 })),
-            environmentIds: ['environment-a'], context: {},
+            context: {},
         })).toEqual({ ok: false, errorCode: 'present_user_required', error: 'present_user_required' });
     });
 
@@ -84,11 +65,11 @@ describe('Move to Team API-token inventory', () => {
             current = false;
             return Response.json({ tokens: [token(1, API_TOKEN_FULL_GRANT_V1)] });
         }, assertCurrent);
-        expect(await readProjectSourceTeamApiTokens({ account, environmentIds: ['environment-a'],
+        expect(await readProjectSourceTeamApiTokens({ account,
             context: { signal: controller.signal } })).toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
         controller.abort();
         expect(await readProjectSourceTeamApiTokens({ account: port(async () => { throw new Error('must not issue'); }),
-            environmentIds: ['environment-a'], context: { signal: controller.signal } }))
+            context: { signal: controller.signal } }))
             .toMatchObject({ ok: false, errorCode: 'cancelled' });
         const bodyLifetime = new AbortController();
         const duringBody = port(async () => {
@@ -98,7 +79,7 @@ describe('Move to Team API-token inventory', () => {
             response.text = async () => { bodyLifetime.abort(); return text(); };
             return response;
         });
-        expect(await readProjectSourceTeamApiTokens({ account: duringBody, environmentIds: ['environment-a'],
+        expect(await readProjectSourceTeamApiTokens({ account: duringBody,
             context: { signal: bodyLifetime.signal } })).toMatchObject({ ok: false, errorCode: 'cancelled' });
     });
 });
