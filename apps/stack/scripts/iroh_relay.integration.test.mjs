@@ -586,7 +586,8 @@ fs.copyFileSync(${JSON.stringify(initialEnv.HAPPIER_STACK_IROH_RELAY_BIN)}, path
   assert.equal(first.relay.exposure, 'public', 'placed preparation forwards the explicit opt-in');
   assert.equal(new URL(first.relay.httpsUrl).hostname, 'relay-test.example.ts.net');
   assert.equal(first.env.HAPPIER_IROH_RELAY_URLS, first.relay.httpsUrl);
-  assert.equal((await inspectHostRelay({ env })).status, 'ready', 'the relay survives worker custody cleanup');
+  const survivor = await inspectHostRelay({ env });
+  assert.equal(survivor.status, 'ready', `the relay survives worker custody cleanup: ${survivor.reason}`);
   assert.equal((await readStackRuntimeStateFile(join(env.HAPPIER_STACK_HOME_DIR, 'iroh-relay', 'stack.runtime.json'))).relayFunnel.stack,
     'placed-relay-owner');
   const second = await prepareStackRelay({ ...options, env: { ...controllerEnv,

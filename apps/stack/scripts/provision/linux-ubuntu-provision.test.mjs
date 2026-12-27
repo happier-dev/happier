@@ -244,7 +244,9 @@ test('linux provision consumes its companion Bun pin and installs browser tools 
   const bashEnvPath = join(root, 'test-bash-env');
   await writeFile(
     bashEnvPath,
-    `bun() { if [[ -x ${JSON.stringify(join(binDir, 'bun'))} ]]; then ${JSON.stringify(join(binDir, 'bun'))} "$@"; else echo 0.0.0; fi; }\n`,
+    `bun() { if [[ -x ${JSON.stringify(join(binDir, 'bun'))} ]]; then ${JSON.stringify(join(binDir, 'bun'))} "$@"; else echo 0.0.0; fi; }\n`
+      // The script puts /usr/local/bin first; this computer's own Node and npm must stay behind the stand-ins.
+      + `export() { builtin export "$@"; PATH=${JSON.stringify(binDir)}:"$PATH"; }\n`,
     'utf8',
   );
 

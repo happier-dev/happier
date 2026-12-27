@@ -117,7 +117,7 @@ function git(repoDir, args, { allowMissingRepository = false, ...options } = {})
   const result = spawnSync('git', ['-C', repoDir, ...args], { maxBuffer: 1 << 30, windowsHide: true, ...options,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } });
   if (allowMissingRepository && (result.error?.code === 'ENOENT'
-    || (result.status === 128 && String(result.stderr).includes('not a git repository')))) return null;
+    || (result.status === 128 && /not a git repository|not point to a valid repository/u.test(String(result.stderr))))) return null;
   if (result.status !== 0) {
     throw new Error(`[tooling-pin] git ${args[0]} failed (${result.status}): ${String(result.stderr ?? '').trim()}`);
   }
