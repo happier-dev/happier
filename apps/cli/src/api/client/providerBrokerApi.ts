@@ -46,17 +46,26 @@ export async function openTeamCredentialProviderBroker(input: Readonly<{
     ? await input.authorizeRequest({ method: 'POST', path: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, body }, input.signal)
     : undefined;
   if (input.authorizeRequest && !signedHeaders) throw new Error('Signed Session broker authority is required');
-  const response = await axios.post(
-    `${serverBaseUrl}${PROVIDER_BROKER_OPEN_HTTP_PATH_V1}`,
-    body,
-    {
-      headers: { ...(signedHeaders ?? (action ? input.requestHeaders : { Authorization: `Bearer ${input.token}`,
-        ...(publisherProof ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherProof } : {}) })), 'Content-Type': 'application/json' },
-      ...(watcher || signedHeaders ? { maxRedirects: 0 } : {}),
-      ...(input.signal ? { signal: input.signal } : {}),
-    },
-  );
-  if (watcherRefresh) return ProviderBrokerWatcherRefreshResponseV1Schema.parse(response.data);
-  if (watcher) return ProviderBrokerWatcherOpenResponseV1Schema.parse(response.data);
-  return action ? ProviderBrokerActionOpenResponseV3Schema.parse(response.data) : ProviderBrokerOpenResponseV1Schema.parse(response.data);
+  const responseSchema = watcherRefresh ? ProviderBrokerWatcherRefreshResponseV1Schema
+    : watcher ? ProviderBrokerWatcherOpenResponseV1Schema
+    : action ? ProviderBrokerActionOpenResponseV3Schema : ProviderBrokerOpenResponseV1Schema;
+  try {
+    const response = await axios.post(
+      `${serverBaseUrl}${PROVIDER_BROKER_OPEN_HTTP_PATH_V1}`,
+      body,
+      {
+        headers: { ...(signedHeaders ?? (action ? input.requestHeaders : { Authorization: `Bearer ${input.token}`,
+          ...(publisherProof ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherProof } : {}) })), 'Content-Type': 'application/json' },
+        ...(watcher || signedHeaders ? { maxRedirects: 0 } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+      },
+    );
+    return responseSchema.parse(response.data);
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.status === 403) {
+      const refusal = responseSchema.safeParse(error.response.data);
+      if (refusal.success && !refusal.data.ok) return refusal.data;
+    }
+    throw error;
+  }
 }

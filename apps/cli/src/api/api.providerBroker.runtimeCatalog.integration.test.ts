@@ -78,7 +78,12 @@ describe('ApiClient Team credential Provider broker methods', () => {
     await expect(api.getTeamCredentialResource('resource-1')).resolves.toEqual(resource);
   });
 
-  it('opens a broker authority through the canonical typed endpoint', async () => {
+  it.each([
+    { status: 200, response: { ok: false, reasonCode: 'broker_unavailable' }, returnsRefusal: true },
+    { status: 403, response: { ok: false, reasonCode: 'team_seat_required' }, returnsRefusal: true },
+    { status: 403, response: { error: 'action_forbidden' }, returnsRefusal: false },
+    { status: 500, response: { ok: false, reasonCode: 'team_seat_required' }, returnsRefusal: false },
+  ])('opens a broker authority through the typed endpoint (HTTP $status, $response)', async ({ status, response, returnsRefusal }) => {
     const request = {
       v: 1 as const,
       resourceId: 'resource-1',
@@ -94,14 +99,15 @@ describe('ApiClient Team credential Provider broker methods', () => {
         protocol: 'openai-responses' as const,
       },
     };
-    const response = { ok: false as const, reasonCode: 'broker_unavailable' as const };
-    app.post(PROVIDER_BROKER_OPEN_HTTP_PATH_V1, async (incoming) => {
+    app.post(PROVIDER_BROKER_OPEN_HTTP_PATH_V1, async (incoming, reply) => {
       expect(incoming.body).toEqual(request);
       expect(incoming.headers.authorization).toBe('Bearer account-token');
-      return response;
+      return reply.code(status).send(response);
     });
 
-    await expect(api.openTeamCredentialProviderBroker(request)).resolves.toEqual(response);
+    const result = api.openTeamCredentialProviderBroker(request);
+    if (returnsRefusal) await expect(result).resolves.toEqual(response);
+    else await expect(result).rejects.toMatchObject({ response: { status } });
   });
 
   it.each([200, 400] as const)('preserves the typed Home admission result on HTTP %i', async status => {
