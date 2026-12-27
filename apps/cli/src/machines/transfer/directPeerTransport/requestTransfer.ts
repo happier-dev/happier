@@ -16,6 +16,7 @@ import { TransferChunkEnvelopeSchema, TransferEndpointCandidateSchema } from '@h
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 
 import {
+  DirectPeerTransferFailureSchema,
   DirectPeerTransferResponseSchema,
   DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER,
   extractDirectPeerRequestAuth,
@@ -73,8 +74,8 @@ export function isRetryableDirectPeerTransferRequestError(error: unknown): boole
   if (error.name === 'AbortError' || error.name === 'TimeoutError') {
     return true;
   }
-  if (error.message.includes('status 503')) {
-    return true;
+  if ('status' in error) {
+    return error.status === 503;
   }
   // Native fetch reports a connection closed during body consumption this way.
   if (error.cause instanceof Error && 'code' in error.cause && error.cause.code === 'UND_ERR_SOCKET') {
@@ -121,6 +122,31 @@ function isBase64TrimChar(code: number): boolean {
 function isJsonContentType(contentType: string | null): boolean {
   const normalized = String(contentType ?? '').trim().toLowerCase();
   return normalized.startsWith('application/json');
+}
+
+async function readDirectPeerTransferFailure(response: Response): Promise<Error> {
+  const message = `Direct peer request failed with status ${response.status}`;
+  const fallback = Object.assign(new Error(message), { status: response.status });
+  if (!isJsonContentType(response.headers.get('content-type'))) return fallback;
+
+  try {
+    const body = await readJsonResponseWithBodyLimit({
+      response,
+      maxBodyBytes: DIRECT_PEER_OPEN_RESPONSE_MAX_BYTES,
+      onInvalidJson: () => fallback,
+      onOverLimit: () => fallback,
+    });
+    const failure = DirectPeerTransferFailureSchema.safeParse(body);
+    if (failure.success) {
+      return Object.assign(new Error(`${message}: ${failure.data.error}`), {
+        status: response.status,
+        ...(failure.data.errorCode === undefined ? {} : { code: failure.data.errorCode }),
+      });
+    }
+  } catch {
+    // Keep the HTTP status when the peer's error body cannot be read.
+  }
+  return fallback;
 }
 
 export async function readJsonResponseWithBodyLimit(params: Readonly<{
@@ -623,7 +649,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
         }
         const openResponse = await fetchFn(`${auth.requestUrl}/open`, openRequestInit);
         if (!openResponse.ok) {
-          throw new Error(`Direct peer request failed with status ${openResponse.status}`);
+          throw await readDirectPeerTransferFailure(openResponse);
         }
         if (!isJsonContentType(openResponse.headers.get('content-type'))) {
           throw createInvalidDirectPeerTransferResponseError(params.transferId);
@@ -678,7 +704,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
             signal: params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal,
           });
           if (!chunkResponse.ok) {
-            throw new Error(`Direct peer request failed with status ${chunkResponse.status}`);
+            throw await readDirectPeerTransferFailure(chunkResponse);
           }
           if (!isJsonContentType(chunkResponse.headers.get('content-type'))) {
             throw createInvalidDirectPeerTransferResponseError(params.transferId);

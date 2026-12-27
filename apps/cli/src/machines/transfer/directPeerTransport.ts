@@ -40,6 +40,7 @@ import {
 import { IN_MEMORY_TRANSFER_SIZE_LIMIT_ERROR, resolveInMemoryTransferMaxBytes } from './inMemoryTransferSizeLimit';
 import { clampTransferChunkBytes } from '@happier-dev/transfers/node';
 import {
+  DirectPeerTransferFailureSchema,
   DirectPeerTransferResponseSchema,
   decodeDirectPeerTransferPathKey,
   DIRECT_PEER_AUTH_TOKEN_HARD_MAX_CHARS,
@@ -705,10 +706,6 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
 }
 
 
-const DirectPeerTransferFailureSchema = lazyZodSchema(() => z.strictObject({
-  ok: z.literal(false), error: z.string(), errorCode: z.optional(z.string()),
-}));
-
 const DirectTransferImportOpenResponseSchema = lazyZodSchema(() => z.strictObject({
     uploadId: z.string().check(z.minLength(1)),
     destDisplayPath: z.string().check(z.minLength(1)),
@@ -800,7 +797,8 @@ export function createDirectPeerTransferApp(params: Readonly<{
   const OPEN_FILE_HANDLE_CACHE_MAX_ENTRIES = 64;
   const openSizeBytesCache = new Map<string, Promise<number>>();
   const openManifestHashCache = new Map<string, Promise<string>>();
-  const openFileHandleCache = new Map<string, Promise<FileHandle>>();
+  type CachedFileHandle = { handle: Promise<FileHandle>; closing?: Promise<void> };
+  const openFileHandleCache = new Map<string, CachedFileHandle>();
   const importSessionManager = params.importSessionManager ?? createDirectTransferImportSessionManager({ admissionDrain: params.admissionDrain });
 
   const readOpenCacheKeyFromDigest = (transferId: string, transferTokenDigest: Buffer): string =>
@@ -845,15 +843,15 @@ export function createDirectPeerTransferApp(params: Readonly<{
     return !pinned || (admission.homeId === pinned.homeId && admission.accountId === pinned.accountId && admission.grantId === pinned.grantId);
   };
 
-  const closeCachedFileHandle = async (key: string, handlePromise: Promise<FileHandle>): Promise<void> => {
-    let handle: FileHandle;
-    try { handle = await handlePromise; }
-    catch {
-      if (openFileHandleCache.get(key) === handlePromise) openFileHandleCache.delete(key);
-      return; // Failed opens own no OS handle.
-    }
-    await handle.close();
-    if (openFileHandleCache.get(key) === handlePromise) openFileHandleCache.delete(key);
+  const closeCachedFileHandle = (key: string, entry: CachedFileHandle): Promise<void> => {
+    // Keep the entry visible to publication disposal until the close settles.
+    entry.closing ??= entry.handle.then(
+      (handle) => handle.close(),
+      () => undefined, // A failed open owns no OS handle.
+    ).finally(() => {
+      if (openFileHandleCache.get(key) === entry) openFileHandleCache.delete(key);
+    });
+    return entry.closing;
   };
 
   const releasePublishedTransferHandles = async (transferToken: string): Promise<void> => {
@@ -867,15 +865,8 @@ export function createDirectPeerTransferApp(params: Readonly<{
   };
   params.onPublishedTransferCacheReady?.(releasePublishedTransferHandles);
 
-  const cacheFileHandle = (key: string, filePath: string): Promise<FileHandle> => {
-    const cached = openFileHandleCache.get(key);
-    if (cached) {
-      return cached;
-    }
-
-    // Keep an evicted handle in the same cache until close completes. Publication
-    // disposal can then await it, including while its replacement is still opening.
-    const created = (async () => {
+  const cacheFileHandle = (key: string, filePath: string): CachedFileHandle => {
+    const handle = (async () => {
       while (openFileHandleCache.size >= OPEN_FILE_HANDLE_CACHE_MAX_ENTRIES) {
         const oldestKey = openFileHandleCache.keys().next().value;
         if (!oldestKey || oldestKey === key) break;
@@ -885,16 +876,30 @@ export function createDirectPeerTransferApp(params: Readonly<{
       }
       return await fsPromises.open(filePath, 'r');
     })();
-    openFileHandleCache.set(key, created);
+    const entry: CachedFileHandle = { handle };
+    openFileHandleCache.set(key, entry);
 
     // If open fails, don't pin a rejected promise indefinitely.
-    created.catch(() => {
-      if (openFileHandleCache.get(key) === created) {
+    handle.catch(() => {
+      if (openFileHandleCache.get(key) === entry && !entry.closing) {
         openFileHandleCache.delete(key);
       }
     });
 
-    return created;
+    return entry;
+  };
+
+  const readCachedFileChunk = (key: string, filePath: string, offset: number, length: number): Promise<Buffer> => {
+    const entry = openFileHandleCache.get(key) ?? cacheFileHandle(key, filePath);
+    if (entry.closing) return entry.closing.then(() => readCachedFileChunk(key, filePath, offset, length));
+
+    // Register the read before an eviction can register the close. FileHandle.close
+    // waits for reads that have started on the handle.
+    return entry.handle.then(async (handle) => {
+      const buffer = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      return buffer.subarray(0, bytesRead);
+    });
   };
 
   const readTransferPayloadChunkForRequest = async (input: Readonly<{
@@ -911,11 +916,8 @@ export function createDirectPeerTransferApp(params: Readonly<{
       });
     }
 
-    const handle = await cacheFileHandle(input.cacheKey, input.payloadSource.filePath);
     await input.payloadSource.assertCurrentAuthority?.();
-    const chunkBuffer = Buffer.allocUnsafe(input.length);
-    const { bytesRead } = await handle.read(chunkBuffer, 0, input.length, input.offset);
-    return chunkBuffer.subarray(0, bytesRead);
+    return await readCachedFileChunk(input.cacheKey, input.payloadSource.filePath, input.offset, input.length);
   };
 
   const app = fastify({

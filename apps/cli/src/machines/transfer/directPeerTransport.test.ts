@@ -82,17 +82,17 @@ async function requestAdmittedDirectPeer(target: Readonly<{ port: number; localC
 const carrierAdmission: FiniteCarrierAdmission = { homeId: 'admitted-home', accountId: 'admitted-account', grantId: 'admitted-grant' };
 const RECIPIENT_HEADER = 'x-happier-transfer-recipient-public-key';
 
-function bindAdmittedCarrier() {
-  const envelope = bindTransferEnvelope(carrierAdmission);
+function bindAdmittedCarrier(admission = carrierAdmission) {
+  const envelope = bindTransferEnvelope(admission);
   if (envelope.format === 'unavailable') throw new Error('Expected an admitted carrier');
   return envelope;
 }
 const admittedEnvelope = bindAdmittedCarrier();
 
 /** Reaches a real listener only through the admission its lifecycle gives an accepted Machine connection. */
-async function connectAdmittedCarrier(lifecycle: DirectTransferServerLifecycle) {
+async function connectAdmittedCarrier(lifecycle: DirectTransferServerLifecycle, admission = carrierAdmission) {
   const signal = new AbortController().signal;
-  const { grantId, homeId, accountId } = carrierAdmission;
+  const { grantId, homeId, accountId } = admission;
   const carrier = await startAdmittedTransferTcpProxy(() =>
     lifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, { homeId, accountId }));
   return {
@@ -106,10 +106,11 @@ async function connectAdmittedCarrier(lifecycle: DirectTransferServerLifecycle) 
   };
 }
 
-async function startAdmittedPeer(options: Pick<Parameters<typeof createDirectTransferServerLifecycle>[0], 'now' | 'accessPolicy'> = {}) {
+async function startAdmittedPeer(options: Pick<Parameters<typeof createDirectTransferServerLifecycle>[0], 'now' | 'accessPolicy'> = {},
+  admission = carrierAdmission) {
   const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'], ...options });
   await lifecycle.ensureListening();
-  const carrier = await connectAdmittedCarrier(lifecycle);
+  const carrier = await connectAdmittedCarrier(lifecycle, admission);
   return { lifecycle, carrier, stop: async () => { await carrier.close(); await lifecycle.stop(); } };
 }
 
@@ -1196,6 +1197,86 @@ describe('direct peer machine transfer', () => {
     } finally {
       await stop();
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it.each(['plain', 'encrypted'])('finishes a workspace blob while sibling files fill the handle cache (%s Account fixture)', async mode => {
+    process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_CHUNK_BYTES = '64';
+    const tmp = await mkdtemp(join(tmpdir(), 'happier-direct-peer-cache-pressure-'));
+    const admission = { ...carrierAdmission, accountId: `${mode}-account` };
+    const { lifecycle, carrier, stop } = await startAdmittedPeer({}, admission);
+    const controller = new AbortController();
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let download: Promise<unknown> | undefined;
+    try {
+      const read = async (transferId: string, payload: Buffer, assertCurrentAuthority?: () => Promise<void>, onProgress?: (bytes: number) => void) => {
+        const filePath = join(tmp, `${transferId}.source`);
+        const destinationPath = join(tmp, `${transferId}.target`);
+        const manifestHash = createTransferManifestHash(payload);
+        await writeFile(filePath, payload);
+        const publication = await lifecycle.publishTransferWhenReady({ transferId,
+          requesterAccountId: admission.accountId, payloadSource: {
+            ...createFileTransferPayloadSource({ filePath, sizeBytes: payload.length, manifestHash }),
+            ...(assertCurrentAuthority ? { assertCurrentAuthority } : {}),
+          },
+        });
+        await requestDirectPeerTransferToFile({ transferId, envelope: bindAdmittedCarrier(admission),
+          endpointCandidates: carrier.route(publication.endpointCandidates), destinationPath,
+          expectedSizeBytes: payload.length, expectedManifestHash: manifestHash,
+          signal: controller.signal, onProgress,
+        });
+        return await readFile(destinationPath);
+      };
+      const payload = Buffer.alloc(129, 42);
+      let firstChunkReceived = false;
+      let checksDuringNextChunk = 0;
+      download = read('workspace-blob', payload, async () => {
+        if (firstChunkReceived && ++checksDuringNextChunk === 2) {
+          paused.resolve();
+          await resume.promise;
+        }
+      }, bytes => { firstChunkReceived ||= bytes === 64; });
+      void download.catch(paused.reject);
+      await paused.promise;
+      // One slot is already occupied by the blob. The 64th sibling evicts its handle.
+      for (let index = 0; index < 64; index += 1) {
+        await read(`sibling-${index}`, Buffer.from([index]));
+      }
+      resume.resolve();
+      await expect(download).resolves.toEqual(payload);
+    } finally {
+      resume.resolve();
+      controller.abort();
+      await download?.catch(() => undefined);
+      await stop();
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('carries a typed source refusal after the first chunk through the real file receiver', async () => {
+    process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_CHUNK_BYTES = '64';
+    const tmp = await mkdtemp(join(tmpdir(), 'happier-direct-peer-source-refusal-'));
+    const { lifecycle, carrier, stop } = await startAdmittedPeer();
+    const transferId = 'refused-file';
+    const destinationPath = join(tmp, 'target');
+    let receivedFirstChunk = false;
+    try {
+      const source = createBufferTransferPayloadSource(Buffer.alloc(65, 42));
+      const code = 'filesystem_identity_custody_unavailable';
+      const publication = await lifecycle.publishTransferWhenReady({ transferId, payloadSource: { ...source,
+        assertCurrentAuthority: async () => {
+          if (receivedFirstChunk) throw Object.assign(new Error('Filesystem identity custody unavailable'), { code });
+        },
+      } });
+      await expect(requestDirectPeerTransferToFile({ transferId, envelope: admittedEnvelope,
+        endpointCandidates: carrier.route(publication.endpointCandidates), destinationPath,
+        onProgress: bytes => { receivedFirstChunk ||= bytes === 64; },
+      })).rejects.toMatchObject({ code, status: 401 });
+      await expect(readFile(destinationPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await stop();
+      await rm(tmp, { recursive: true, force: true });
     }
   });
 

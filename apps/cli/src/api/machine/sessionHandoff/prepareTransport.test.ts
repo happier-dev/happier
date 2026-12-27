@@ -14,7 +14,11 @@ import {
   buildSessionHandoffWorkspaceSeedTransferId,
 } from '@/session/handoff/agentBundle/transferPublication';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
+import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { prepareSessionHandoffFiniteSourceExport } from './prepareFiniteSourceExport';
+import { createSessionHandoffPrepareTargetResultGetActionHandler } from './prepareTargetResultGet';
+import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
+import { isTerminalHandoffStatus, readPersistedPrepareJob } from './prepareTargetState';
 import { acquireHandoffPayloadTransport } from './prepareTransport';
 
 
@@ -75,19 +79,28 @@ describe('handoff finite payload transport', () => {
     }
   });
 
-  it('serves and consumes finite manifests for the agent bundle and managed seed', async () => {
+  it.each(['bundle and seed', 'source refusal'] as const)('settles handoff with the real finite transfer for %s', async mode => {
     const listener = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-transport-result-'));
+    const code = 'filesystem_identity_custody_unavailable';
+    let openedBundle = false;
     const admission = { homeId: 'home', accountId: 'owner', grantId: 'admitted-handoff-grant' };
     const openManifests: unknown[] = [];
     const fetchHttp = globalThis.fetch;
     const httpBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
       const response = await fetchHttp(request, init);
-      if (response.ok && new URL(String(request)).pathname.endsWith('/open')) openManifests.push(await response.clone().json());
+      if (response.ok && new URL(String(request)).pathname.endsWith('/open')) {
+        openManifests.push(await response.clone().json());
+        openedBundle = true;
+      }
       return response;
     });
     let tunnel: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     try {
-      const publication = await listener.publishTransferWhenReady({ transferId: bundleId, payloadSource: bundle,
+      const payloadSource = mode === 'source refusal' ? { ...bundle, assertCurrentAuthority: async () => {
+        if (openedBundle) throw Object.assign(new Error('Filesystem identity custody unavailable'), { code });
+      } } : bundle;
+      const publication = await listener.publishTransferWhenReady({ transferId: bundleId, payloadSource,
         finiteCarrierGrantId: admission.grantId,
         onDemandScope: { maxResolvedTransfers: 1, allowTransferId: id => id === managedSeedId, resolvePayloadSourceOnOpen: async () => seed },
       });
@@ -109,6 +122,22 @@ describe('handoff finite payload transport', () => {
         },
       });
       expect(transport.strategy).toBe('direct_peer');
+      if (mode === 'source refusal') {
+        const jobId = 'prepare-finite-handoff';
+        const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+        await runSessionHandoffPrepareTargetJob({
+          activeServerDir, jobId, handoffId: request.handoffId, createdAtMs: 1, request,
+          actualTransportStrategy: transport.strategy,
+          pendingStatus: { handoffId: request.handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
+          prepareJobStore, sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
+          prepareTargetJobLeaseOwnerId: `test:${process.pid}`, acquirePayloadTransport: async () => transport,
+          importSessionBundle: async () => { throw new Error('The peer refused the bundle'); },
+        });
+        const readResult = createSessionHandoffPrepareTargetResultGetActionHandler({ prepareJobStore,
+          readPersistedPrepareJob, isTerminalHandoffStatus, invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
+        await expect(readResult({ handoffId: request.handoffId })).resolves.toMatchObject({ ok: false, errorCode: code });
+        return;
+      }
       await expectPayloads(transport);
       expect(openManifests).toHaveLength(2);
       for (const [manifest, transferId] of [[openManifests[0], bundleId], [openManifests[1], managedSeedId]] as const) {
@@ -119,6 +148,7 @@ describe('handoff finite payload transport', () => {
       httpBoundary.mockRestore();
       await tunnel?.close();
       await listener.stop();
+      await rm(activeServerDir, { recursive: true, force: true });
     }
   });
 

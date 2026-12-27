@@ -90,6 +90,7 @@ function resolveTypedImportFailureMessage(
 function resolvePrepareTargetFailureCode(error: unknown): string | undefined {
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
     && (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING || error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
+      || error.code === 'filesystem_identity_custody_unavailable'
       || MACHINES_UNREACHABLE_CODES.has(error.code)
       || error.code === SESSION_HANDOFF_GUEST_UNSUPPORTED || error.code === MACHINE_MANAGE_REQUIRED || error.code === 'transport_unavailable' || error.code === 'handoff_admission_mismatch')) {
     return error.code;

@@ -15,6 +15,10 @@ export const DirectPeerTransferResponseSchema = lazyZodSchema(() => z.strictObje
     name: z.optional(z.string().check(z.minLength(1))),
   }));
 
+export const DirectPeerTransferFailureSchema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false), error: z.string(), errorCode: z.optional(z.string()),
+}));
+
 export const DIRECT_PEER_AUTH_SCHEME = 'Bearer';
 export const DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER = 'x-happier-transfer-recipient-public-key';
 export const DIRECT_PEER_AUTH_TOKEN_HARD_MAX_CHARS = 256;
