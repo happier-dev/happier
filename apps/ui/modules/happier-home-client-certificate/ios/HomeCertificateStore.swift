@@ -7,13 +7,16 @@ struct HomeCertificateStoredBinding: Codable {
   let label: String
   let issuer: String?
   let expiresAt: Date
+  // The chain verified at this origin. Bindings of earlier builds read theirs from the Keychain.
+  let chain: [Data]?
 
-  init(_ identity: HomeCertificateIdentity) {
-    id = UUID().uuidString
+  init(_ identity: HomeCertificateIdentity, id: String = UUID().uuidString) {
+    self.id = id
     fingerprint = identity.fingerprint
     label = identity.label
     issuer = identity.issuer
     expiresAt = identity.expiresAt
+    chain = identity.chain
   }
 
   func display(_ status: String, managed: Bool = false, locked: Bool = false) -> [String: Any] {
@@ -49,17 +52,12 @@ struct HomeCertificateStore {
   }
 
   func chain(_ binding: HomeCertificateStoredBinding) throws -> [Data] {
+    if let chain = binding.chain { return chain }
     var result: CFTypeRef?
     let query = chainSelector(binding.fingerprint).merging([kSecReturnData as String: true]) { _, value in value }
     guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let encoded = result as? Data
     else { throw HomeCertificateFailure.unavailable }
     return try JSONDecoder().decode([Data].self, from: encoded)
-  }
-
-  func updateChain(_ chain: [Data], for binding: HomeCertificateStoredBinding) throws {
-    let attributes = [kSecValueData as String: try JSONEncoder().encode(chain)]
-    guard SecItemUpdate(chainSelector(binding.fingerprint) as CFDictionary, attributes as CFDictionary) == errSecSuccess
-    else { throw HomeCertificateFailure.unavailable }
   }
 
   func store(_ candidate: HomeCertificateIdentity, binding: HomeCertificateStoredBinding) throws -> Bool {
@@ -71,21 +69,7 @@ struct HomeCertificateStore {
     let status = SecItemAdd(identityQuery as CFDictionary, nil)
     if status == errSecDuplicateItem, identity(binding) != nil { return false }
     guard status == errSecSuccess else { throw HomeCertificateFailure.unavailable }
-
-    do {
-      let chain = try JSONEncoder().encode(candidate.chain)
-      let chainQuery = chainSelector(binding.fingerprint).merging([
-        kSecValueData as String: chain,
-        kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-      ]) { _, value in value }
-      guard SecItemAdd(chainQuery as CFDictionary, nil) == errSecSuccess else {
-        throw HomeCertificateFailure.unavailable
-      }
-      return true
-    } catch {
-      SecItemDelete(selector(binding.fingerprint) as CFDictionary)
-      throw error
-    }
+    return true
   }
 
   func remove(_ binding: HomeCertificateStoredBinding) throws {

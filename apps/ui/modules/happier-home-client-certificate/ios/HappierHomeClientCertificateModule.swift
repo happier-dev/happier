@@ -527,12 +527,14 @@ public final class HappierHomeClientCertificateModule: Module {
         trials.removeValue(forKey: attempt)
         return ["status": "committed", "binding": current.display("available"), "previousBindingId": NSNull()]
       }
-      try store.updateChain(trial.identity.chain, for: current)
+      let corrected = HomeCertificateStoredBinding(trial.identity, id: current.id)
+      entries[origin] = corrected
+      try store.save(entries)
       trials.removeValue(forKey: attempt)
       let cleanupFailed = retireBindingEndpoints(origin: origin, bindingId: current.id)
       sendEvent("bindingChanged", ["origin": origin])
       return [
-        "status": "committed", "binding": current.display("available"),
+        "status": "committed", "binding": corrected.display("available"),
         "previousBindingId": current.id, "cleanupFailed": cleanupFailed,
       ]
     }
