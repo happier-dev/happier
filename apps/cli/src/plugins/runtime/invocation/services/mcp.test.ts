@@ -64,7 +64,7 @@ function runtime(
 ): StablePluginMcpServerRegistration {
     const tool: PluginMcpTool = { name: 'echo', inputSchema: { type: 'object' } };
     const registration: StablePluginMcpServerRegistration = {
-        occurrenceId: 'occurrenceId-7', qualifiedId, isCurrent: () => true,
+        qualifiedId, isCurrent: () => true,
         listTools: async () => ({ items: [tool] }),
         callTool: async ({ name, input }) => ({ name, input }),
         listResources: async () => ({ items: [] }),
@@ -762,7 +762,7 @@ describe('stable plugin MCP host', () => {
                 activated = true;
                 demands.push(`${ref.pluginId}/${family}/${ref.localId}`);
                 registration = {
-                    occurrenceId: 'occurrenceId-7', qualifiedId: 'acme.one/detector', isCurrent: () => true,
+                    qualifiedId: 'acme.one/detector', isCurrent: () => true,
                     discover: async () => ({
                         items: [{
                             source: { pluginId: 'spoofed.plugin', localId: 'other' },
@@ -911,7 +911,7 @@ describe('stable plugin MCP host', () => {
                 callTool: async () => accessorResult as never,
             }),
             readDiscoverySource: () => ({
-                occurrenceId: 'occurrenceId-7', qualifiedId: 'acme.one/detector', isCurrent: () => true,
+                qualifiedId: 'acme.one/detector', isCurrent: () => true,
                 discover: async () => ({ items: [injectedDiscovery] }),
             }),
         });
@@ -949,7 +949,7 @@ describe('stable plugin MCP host', () => {
                 listTools: async () => accessorEnvelope as never,
             }),
             readDiscoverySource: () => ({
-                occurrenceId: 'occurrenceId-7', qualifiedId: 'acme.one/detector', isCurrent: () => true,
+                qualifiedId: 'acme.one/detector', isCurrent: () => true,
                 discover: async () => accessorEnvelope as never,
             }),
         });
@@ -987,7 +987,7 @@ describe('stable plugin MCP host', () => {
                 listTools: async () => ({ items: overLimitItems }) as never,
             }),
             readDiscoverySource: () => ({
-                occurrenceId: 'occurrenceId-7', qualifiedId: 'acme.one/detector', isCurrent: () => true,
+                qualifiedId: 'acme.one/detector', isCurrent: () => true,
                 discover: async () => ({ items: overLimitItems }) as never,
             }),
         });
@@ -1086,7 +1086,7 @@ describe('stable plugin MCP host', () => {
                 listTools: async () => ({ items: [tool], nextCursor: 'peer-tool-cursor' }),
             }),
             readDiscoverySource: () => ({
-                occurrenceId: 'occurrenceId-7', qualifiedId: 'acme.one/detector', isCurrent: () => true,
+                qualifiedId: 'acme.one/detector', isCurrent: () => true,
                 discover: async () => ({
                     items: [{
                         source: { pluginId: 'acme.one', localId: 'detector' },
@@ -1134,7 +1134,7 @@ describe('stable plugin MCP host', () => {
             servers: [], discoverySources: [discovery(source.pluginId, source.localId)],
             activateOnDemand: async () => {}, readServer: () => null,
             readDiscoverySource: () => ({
-                occurrenceId: 'occurrenceId-7', qualifiedId: 'acme.one/detector', isCurrent: () => true,
+                qualifiedId: 'acme.one/detector', isCurrent: () => true,
                 discover: async () => ({ items: items.map(item => ({ ...item, source })), nextCursor: 'x'.repeat(513) }),
             }),
         });

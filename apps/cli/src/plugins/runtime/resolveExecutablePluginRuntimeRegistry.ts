@@ -2910,6 +2910,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         definitions: Object.freeze([]),
         registerGrant() {},
     });
+    function isCurrentMcpRegistration(entry: (typeof activatedRegistry.targetRegistrations)[number]): boolean {
+        return isCurrentPluginOccurrence(entry.pluginId, entry.occurrenceId)
+            && activatedRegistry.targetRegistrations.includes(entry);
+    }
     function createMcpTargetContext(contextParams: Readonly<{
         ref: PluginMcpServerRef;
         family: 'mcp.servers' | 'mcp.discoverySources';
@@ -2928,9 +2932,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const immutableGenerationId = immutableGenerationIdsByPluginId.get(
             contextParams.ref.pluginId,
         );
-        const occurrenceId = readCurrentPluginOccurrenceId(contextParams.ref.pluginId);
+        const occurrenceId = contextParams.entry.occurrenceId;
         const sourceCustody = readCurrentPluginSourceCustody(contextParams.ref.pluginId);
-        if (!occurrenceId || !sourceCustody) {
+        if (!isCurrentMcpRegistration(contextParams.entry) || !sourceCustody) {
             throw new PluginError({
                 code: 'plugin_final_generation_retired',
                 message: 'Plugin runtime identity is unavailable',
@@ -2954,8 +2958,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
             isOccurrenceCurrent: () => (
                 contextParams.callerSeed.isOccurrenceCurrent()
-                && isCurrentPluginOccurrence(contextParams.ref.pluginId, occurrenceId)
-                && activatedRegistry.targetRegistrations.includes(contextParams.entry)
+                && isCurrentMcpRegistration(contextParams.entry)
             ),
         });
         const presentationOwner = runtimeSeed.session
@@ -3034,9 +3037,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!pluginVersion) return null;
             const runtime = entry.registration.value;
             return Object.freeze({
-                occurrenceId: entry.occurrenceId,
                 qualifiedId: `${ref.pluginId}/${ref.localId}`,
-                isCurrent: () => activatedRegistry.targetRegistrations.includes(entry),
+                isCurrent: () => isCurrentMcpRegistration(entry),
                 async listTools(request, callerSeed, options, projectResult) {
                     const { context, lifetime, redact } = createMcpTargetContext({
                         ref, family: 'mcp.servers', entry, pluginVersion, callerSeed,
@@ -3142,9 +3144,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!pluginVersion) return null;
             const discover = entry.registration.value;
             return Object.freeze({
-                occurrenceId: entry.occurrenceId,
                 qualifiedId: `${ref.pluginId}/${ref.localId}`,
-                isCurrent: () => activatedRegistry.targetRegistrations.includes(entry),
+                isCurrent: () => isCurrentMcpRegistration(entry),
                 async discover(query, callerSeed, options) {
                     const { context, lifetime } = createMcpTargetContext({
                         ref, family: 'mcp.discoverySources', entry, pluginVersion, callerSeed,
