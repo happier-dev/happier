@@ -5,6 +5,7 @@ import type { SessionInstrumentStripConnectionStatus } from '@/components/sessio
 import { newSessionBackgroundLaunches, readRouteSessionId, useNewSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { isRetryableNewSessionFirstTurn } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
+import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
@@ -24,10 +25,15 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
 }>): SessionInstrumentStripConnectionStatus | undefined {
     const { theme } = useUnistyles();
     const { starting, latest } = useNewSessionBackgroundLaunches();
-    const serverId = useActiveServerAccountScope()?.serverId;
-    const sessionId = (latest?.kind === 'started' && readRouteSessionId(latest.href)) || '';
-    const session = useSession(sessionId, serverId);
-    const waitsForPerson = useSessionOpenApproval(serverId, sessionId) !== null;
+    const href = latest?.kind === 'started' ? latest.href : null;
+    const receiptServerId = React.useMemo(() => href ? readSessionRouteServerId({
+        serverId: new URL(href, 'https://internal.invalid').searchParams.get('serverId'),
+    }) : null, [href]);
+    const serverId = useActiveServerAccountScope(undefined, receiptServerId === null)?.serverId;
+    const launchServerId = receiptServerId ?? serverId;
+    const sessionId = (href && readRouteSessionId(href)) || '';
+    const session = useSession(sessionId, launchServerId);
+    const waitsForPerson = useSessionOpenApproval(launchServerId, sessionId) !== null;
     const title = session ? readSessionDisplayTitleField(session).value : null;
     // The launch settles its first message failed with the typed reason: then the Session did not start,
     // and the row says why instead of a success it never had (R75), with the way back to its kept draft.
