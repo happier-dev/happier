@@ -140,7 +140,7 @@ describe('materializeProjectCheckout', () => {
     await expect(runWithRealGitScmRuntime(() => materializeProjectCheckout({
       selector: { provider: request.provider, repository: request.repository, protocol: request.protocol }, registry,
       materialization: { kind: 'clone', destinationParentPath: parent, destinationDirectoryName: 'refused' },
-    }))).rejects.toMatchObject({ code: 'REMOTE_AUTH_REQUIRED', failureCause, remediation });
+    }))).rejects.toMatchObject({ code: 'REMOTE_AUTH_REQUIRED', data: { failureCause, details: { checkout: { remediation } } } });
   });
 
   it.each(['commit', 'branch'] as const)('clones a selected %s through the real Git checkout owner without moving branch refs', async selection => {

@@ -116,14 +116,17 @@ function projectRefusal(code: string, error?: unknown): Extract<OpenProjectResul
   if (error && typeof error === 'object') {
     const failure = normalizeActionExecutorThrownError(error, 'projects.open');
     const details = failure.details;
+    const checkoutDetails = isPluginError(error) ? error.data.details : undefined;
+    const checkout = checkoutDetails && typeof checkoutDetails === 'object' && 'checkout' in checkoutDetails
+      && checkoutDetails.checkout && typeof checkoutDetails.checkout === 'object' ? checkoutDetails.checkout : error;
     const result = OpenProjectResultV1Schema.safeParse({ kind: 'refused', code,
       ...('details' in error && error.details && typeof error.details === 'object' && 'destinationReview' in error.details
         ? { destinationReview: error.details.destinationReview } : {}),
       failureCause: failure.failureCause,
       ...(details && typeof details === 'object' && 'kind' in details && details.kind === 'managedNative' && 'nativeCause' in details
         ? { nativeCause: details.nativeCause } : {}),
-      ...('retryNotBeforeMs' in error && error.retryNotBeforeMs !== undefined ? { retryNotBeforeMs: error.retryNotBeforeMs } : {}),
-      ...('remediation' in error && error.remediation !== undefined ? { remediation: error.remediation } : {}),
+      ...('retryNotBeforeMs' in checkout && checkout.retryNotBeforeMs !== undefined ? { retryNotBeforeMs: checkout.retryNotBeforeMs } : {}),
+      ...('remediation' in checkout && checkout.remediation !== undefined ? { remediation: checkout.remediation } : {}),
     });
     if (result.success && result.data.kind === 'refused') refusal = result.data;
   }

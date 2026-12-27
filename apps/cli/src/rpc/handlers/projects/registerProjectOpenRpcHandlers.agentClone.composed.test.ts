@@ -124,6 +124,8 @@ async function open(input: Readonly<{
   /** An account the start names, with a repository only that account can read. */
   choose?: 'owner' | 'guest';
   forgeAccepts?: string;
+  missingSubfolder?: true;
+  rateLimited?: true;
   byHand?: true;
   isolation?: HostAgentIsolationLaunchSnapshot;
 }>) {
@@ -134,7 +136,9 @@ async function open(input: Readonly<{
     ...(input.forgeAccepts ? { authorization: basic(input.forgeAccepts) } : {}), branch: BRANCH,
     handleRequest: (request, response) => {
       if (!request.url?.startsWith('/api/')) return false;
-      if (input.visibility === 'private' && !request.headers.authorization) {
+      if (input.rateLimited) {
+        response.writeHead(429, { 'retry-after': '60', 'content-type': 'application/json' }).end('{}');
+      } else if (input.visibility === 'private' && !request.headers.authorization) {
         response.writeHead(404).end();
       } else {
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
@@ -252,6 +256,7 @@ async function open(input: Readonly<{
   const result = await handlers.get(RPC_METHODS.PROJECTS_OPEN)!({ serverId: homeId, machineId: 'machine',
     source: { kind: 'repository', selector: { provider: { id: `${GITHUB.id}/github`, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'octocat/selected' }, protocol: 'https' } },
+    ...(input.missingSubfolder ? { subdir: 'missing-folder' } : {}),
     materialization: { kind: 'clone', initialCheckout: { branch: BRANCH },
       // Only a chosen account is demanded, as Session creation asks for it.
       ...(input.choose ? { authentication: 'connected_account' } : {}),
@@ -265,7 +270,7 @@ async function open(input: Readonly<{
   return { result, root, daemonFolder, reserved: join(ownFolder, RESERVED), used: [...new Set(used)], relayed: [...new Set(relayed)],
     /** Which user ran the Git commands that made the checkout. */
     madeBy: [...new Set([...runs.map(run => run.as), ...(memberGit.length ? ['member'] : [])])], runAsUsers,
-    forgeRequests: [...forge.requests],
+    forgeRequests: [...forge.requests], rows,
     everything: () => JSON.stringify([gitRuns, logged, result]) };
 }
 
@@ -290,6 +295,28 @@ describe.skipIf(process.platform !== 'linux')('the clone an Agent works in, wher
     ]));
     const kept = `${await readRemote(opened.reserved)}\n${opened.everything()}`;
     for (const secret of [TOKEN.owner, basic(TOKEN.owner)]) expect(kept).not.toContain(secret);
+  });
+
+  it('returns an editable refusal and retains the private clone when its selected folder is missing', async () => {
+    const opened = await open({ requester: 'owner', visibility: 'public', missingSubfolder: true });
+    expect(opened.madeBy).toEqual(['member']);
+    await expect(access(join(opened.reserved, '.git'))).resolves.toBeUndefined();
+    expect(opened.rows).toEqual([]);
+    expect(opened.result, opened.everything()).toMatchObject({
+      kind: 'refused', code: 'repository_subfolder_missing', effectAttempted: true,
+    });
+  });
+
+  it('carries Git provider rate-limit recovery from the private worker before cloning', async () => {
+    const opened = await open({ requester: 'owner', visibility: 'public', rateLimited: true });
+    expect(opened.madeBy).toEqual([]);
+    await expect(access(opened.reserved)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(opened.rows).toEqual([]);
+    expect(opened.result, opened.everything()).toMatchObject({
+      kind: 'refused', code: 'REMOTE_RATE_LIMITED', effectAttempted: false,
+      failureCause: { phase: 'scm.repository_rest', errorCode: expect.stringMatching(/^github_(?:secondary_)?rate_limited$/), httpStatus: 429 },
+      retryNotBeforeMs: expect.any(Number), remediation: { kind: 'retry' },
+    });
   });
 
   it('uses the account the start names', async () => {
