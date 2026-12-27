@@ -318,6 +318,52 @@ describe('browser recording daemon service', () => {
     expect(service.listRecordingsForView({ browserSessionId: 'browser_session_1', viewId: 'view_1' })[0].mediaRef).toEqual(safePrefix ? mediaRef : undefined);
   });
 
+  it.each(['saved', 'save_failed', 'save_failed_during_hold'] as const)('settles a recording with skewed clients when %s', async outcome => {
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const control = createSurfaceInputControl();
+    const saving = createDeferred<void>();
+    const finishSave = createDeferred<void>();
+    const cleanup = vi.fn(async () => {});
+    const persistRecording = vi.fn(async () => {
+      saving.resolve();
+      await finishSave.promise;
+      if (outcome !== 'saved') throw new Error('Storage unavailable');
+      return mediaRef;
+    });
+    let daemonTime = 10_000;
+    const service = createBrowserRecordingDaemonService({
+      now: () => daemonTime,
+      resolveInputControl: () => control,
+      captureAdapters: [{ captureKind: 'streamFrameCapture', start: async () => ({ status: 'started' }),
+        stop: async () => ({ durationMs: 2_000, byteSize: 800_000, frameCount: 24, fps: 12,
+          mimeType: 'video/webm', source: recordingArtifactSource, cleanup }), discard: async () => {} }],
+      mediaWriter: { persistRecording, discardRecording: async () => {} },
+    });
+    const started = await service.startRecording({ ...confidentialStartInput, startedAtMs: 30_000 });
+    expect(started).toMatchObject({ status: 'started', recording: { startedAtMs: 10_000 } });
+    if (started.status !== 'started') throw new Error('Recording did not start');
+    const query = { browserSessionId: started.recording.browserSessionId, viewId: started.recording.viewId };
+    const stopInput = { recordingId: started.recording.recordingId, stoppedAtMs: 2_000, navigationGenerationEnd: 7 };
+    daemonTime = 12_000;
+    const stopping = service.stopRecording(stopInput);
+    await saving.promise;
+    daemonTime = 14_000;
+    const hold = outcome === 'save_failed_during_hold' ? control.beginConfidentialityHold() : undefined;
+    finishSave.resolve();
+    const stopped = await stopping;
+    await hold;
+    const expected = outcome === 'saved' ? { status: 'finalized', recording: { mediaRef } }
+      : { status: 'failed', reason: outcome === 'save_failed' ? 'media_persistence_failed' : 'policy_revoked' };
+    expect(stopped).toMatchObject(expected);
+    expect(stopped).toMatchObject({ recording: { startedAtMs: 10_000, stoppedAtMs: 12_000,
+      ...(outcome === 'save_failed_during_hold' ? {} : { durationMs: 2_000 }) } });
+    expect(await service.stopRecording(stopInput)).toEqual(stopped);
+    expect(service.listRecordingsForView(query)).toEqual(['recording' in stopped ? stopped.recording : undefined]);
+    expect(service.getActiveRecordingForView(query)).toBeNull();
+    expect(persistRecording).toHaveBeenCalledOnce();
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
   it('finalizes the pre-private prefix while an unrelated view keeps recording', async () => {
     const { createBrowserRecordingDaemonService } = await import('./service');
     const control = createSurfaceInputControl();

@@ -542,8 +542,9 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           phase: artifact ? 'recording.media_persistence' : 'recording.capture_stop' }),
         ...(context?.actionRequestId ? { requestId: context.actionRequestId } : {}),
       };
+      const failedAtMs = stoppedAtMs ?? now();
       if (control?.hasConfidentialityHold()) {
-        const outcome = await finishDiscard(recording, adapter, 'policy_revoked', now());
+        const outcome = await finishDiscard(recording, adapter, 'policy_revoked', failedAtMs);
         if (outcome.status === 'unavailable') return outcome;
         const result = { status: 'failed' as const, recording: outcome.recording, reason: 'policy_revoked' as const, ...diagnostic };
         failedStopResults.set(recording.recordingId, result);
@@ -552,7 +553,6 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       // A stopped capture that could not be saved is not a capture failure; the writer names the failed step.
       const reason = artifact ? 'media_persistence_failed' as const : 'capture_failed' as const;
       const saveFailure = artifact && error instanceof RecordingSaveError ? error.saveFailure : undefined;
-      const failedAtMs = stoppedAtMs ?? now();
       const failed = parseRecordingSession({
         ...recording,
         status: 'failed',
