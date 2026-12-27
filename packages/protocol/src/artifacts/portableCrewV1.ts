@@ -30,14 +30,19 @@ type DeclaredAccountPurpose = Readonly<{ purpose: QualifiedConnectedAccountPurpo
  * A setup records an account only once somebody chooses one; every other purpose its Agent declares means each
  * person's own account, except the alternatives of a chosen one. `connectedAccounts: null` uses none.
  */
-export function readPortableCrewAccountPurposesV1({ crew, presets }: PortableCrewV1,
+export function readPortableCrewAccountPurposesV1({ crew, presets, roles }: PortableCrewV1,
   declaredBy: (agentTargetKey: string) => readonly DeclaredAccountPurpose[]): QualifiedConnectedAccountPurposeV1[] {
   const purposes = new Map<string, QualifiedConnectedAccountPurposeV1>();
   const rows = crew.lead ? [crew.lead, ...crew.members] : crew.members;
-  for (const setup of [...presets, ...rows.flatMap(row => row.setup?.kind === 'custom' ? [row.setup.setup] : [])]) {
-    if (setup.connectedAccounts === null) continue;
-    const chosen = new Map(setup.connectedAccounts?.map(({ purpose }) => [qualifiedPurposeKey(purpose), purpose]));
-    const declared = setup.preferredAgentTargetKey ? declaredBy(setup.preferredAgentTargetKey) : [];
+  const presetsById = new Map(presets.map(preset => [preset.id, preset]));
+  const rolesById = new Map(roles.map((role, index) => [roleKey(index), role]));
+  for (const { roleId, setup: rowSetup } of rows) {
+    const setup = rowSetup?.kind === 'custom' ? rowSetup.setup
+      : rowSetup?.kind === 'preset' ? presetsById.get(rowSetup.presetId) : undefined;
+    if (setup?.connectedAccounts === null) continue;
+    const chosen = new Map(setup?.connectedAccounts?.map(({ purpose }) => [qualifiedPurposeKey(purpose), purpose]));
+    const agentTargetKey = setup?.preferredAgentTargetKey ?? (roleId ? rolesById.get(roleId)?.engine?.agentTargetKey : undefined);
+    const declared = agentTargetKey ? declaredBy(agentTargetKey) : [];
     const used = withoutNamedConnectedAccountAlternatives(declared, entry => chosen.has(qualifiedPurposeKey(entry.purpose)));
     for (const purpose of [...chosen.values(), ...used.map(entry => entry.purpose)]) purposes.set(qualifiedPurposeKey(purpose), purpose);
   }

@@ -2,8 +2,10 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { projectPortableCrewV1, type PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -56,7 +58,8 @@ beforeEach(() => {
 });
 
 /** A Crew whose setup names Codex's sign-in, opened while the App already holds what Codex declares. */
-async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts'], setup: Pick<SessionSetupBodyV1, 'connectedAccounts'> = { connectedAccounts: OWN }) {
+async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts'], setup: Pick<SessionSetupBodyV1, 'connectedAccounts'> = { connectedAccounts: OWN },
+    portableCopy?: PortableCrewV1) {
     const scope = { serverId: runtime.serverId, accountId: 'account-a' };
     storage.setState({ profileScope: scope, settingsScope: scope, profile: AccountProfileSchema.parse({ id: scope.accountId }) });
     storage.getState().applyMachines([createMachineFixture({ id: 'm1', activeAt: Date.now() })], true, { sourceServerId: scope.serverId });
@@ -74,7 +77,7 @@ async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts'], s
     await vi.waitFor(() => expect(held.getCurrent().phase).toBe('ready'));
     machineRpc.mockClear();
     const crew = { crewId: 'crew-1', authoredNeeds: { software: [], mcpServers: [], connectedAccounts },
-        copy: { v: 1, roles: [], presets: [], crew: { members: [{ rowId: 'row-1', as: 'subagent', label: 'Reviewer', job: 'review',
+        copy: portableCopy ?? { v: 1, roles: [], presets: [], crew: { members: [{ rowId: 'row-1', as: 'subagent', label: 'Reviewer', job: 'review',
             setup: { kind: 'custom', setup: { preferredAgentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }),
                 ...setup } } }] } },
         mcpServerIds: ['own-mcp-server'], omissions: [] } as
@@ -85,6 +88,19 @@ async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts'], s
 }
 
 describe('what a published Crew works best with', () => {
+    it('proposes an account used by the Agent that a member names through its Role', async () => {
+        const role = { ...BUILT_IN_ROLES_V1.builder, engine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: consumer }) } };
+        const { copy } = await projectPortableCrewV1({ name: 'Release crew', members: [
+            { rowId: 'reviewer', as: 'session', roleId: 'release-reviewer', job: 'Review the release' },
+        ] }, { role: async () => role, preset: async () => null, crew: async () => null });
+        const { screen } = await openNeeds([], {}, copy);
+        await act(async () => { storage.setState({ profile: { ...storage.getState().profile,
+            connectedAccountsV4: [{ ref: { service, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: 'revision-1',
+                status: 'connected', kind: 'token', authenticationModeId: 'api-key', configurationReady: true, configurationRevision: null,
+                displayName: 'Work account', scopes: [] }] } }); });
+        await vi.waitFor(() => expect(screen.findByTestId(proposal)).not.toBeNull());
+    });
+
     it('proposes the account its setups use, and lists it only once the author adds it', async () => {
         const { screen, onSettled } = await openNeeds([]);
         await vi.waitFor(() => expect(screen.findByTestId(proposal)).not.toBeNull());
