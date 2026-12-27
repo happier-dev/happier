@@ -508,7 +508,8 @@ describe('the site surface', () => {
     expect(readComparison).toHaveBeenCalledOnce();
 
     const historyReads = readResource.mock.calls.length;
-    content = snapshot([{ ...deploy, pagesTotal: deploy.pagesTotal + 1 }, ...CRAWLS.slice(1)], NOW);
+    // An unrelated crawl changes nothing in final Search data, so the open comparison is not read again.
+    content = snapshot([{ ...deploy, crawlId: 'later-crawl', deploymentId: null, startedAt: deploy.startedAt + 1 }, ...CRAWLS], NOW);
     await act(async () => publish());
     expect(readResource).toHaveBeenCalledTimes(historyReads + 1);
     expect(readComparison).toHaveBeenCalledOnce();

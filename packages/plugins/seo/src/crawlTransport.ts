@@ -11,7 +11,8 @@ export type CrawlLookup = (hostname: string) => Promise<readonly LookupAddress[]
 type CrawlConnection = Readonly<{ hostname: string; addresses: readonly LookupAddress[]; startedAt: number }>;
 const lookupAllCrawlAddresses: CrawlLookup = hostname => dns.lookup(hostname, { all: true });
 
-export function createMachineCrawlLookup(lookup = lookupAllCrawlAddresses): CrawlLookup {
+/** One crawl asks for each host's addresses once. */
+export function createCrawlLookup(lookup = lookupAllCrawlAddresses): CrawlLookup {
     const resolved = new Map<string, readonly LookupAddress[]>();
     return async hostname => {
         const addresses = resolved.get(hostname);

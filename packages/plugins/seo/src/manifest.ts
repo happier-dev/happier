@@ -18,7 +18,8 @@ import { BING_ORIGIN, BING_PURPOSE, bingAccount } from './bing.js';
 import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, searchReportResult, searchSyncInput, syncBing } from './searchPerformance.js';
 import { CRUX_ORIGIN, PSI_ORIGIN, readCwv, runLab, syncCrux } from './cwv.js';
 import { cwvInput, cwvTargetFields, labInput } from './cwvHistory.js';
-import { INDEXNOW_ORIGIN, indexNowInput, indexNowReceiptsInput, readIndexNowReceipts, submitIndexNow } from './indexNow.js';
+import { INDEXNOW_ORIGIN, readIndexNowReceipts, submitIndexNow } from './indexNow.js';
+import { indexNowInput, indexNowReceiptsInput } from './indexNowHistory.js';
 import { auditKeywordTargets, removeKeywords, removeKeywordsInput } from './keywords.js';
 import { deployLearningInput, learnDeployImpact } from './deployLearning.js';
 import { composeSeoProjectContext } from './projectContext.js';
@@ -80,14 +81,16 @@ const actions = {
     [ids.cwvLabRunLocal]: { ...global, surfaces: ['plugin'] as const, dangerLevel: 'externalSideEffect' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null },
         title: 'Measure lab performance on the history Machine', inputSchema: labInput, hostAccess: ['psi-api'],
         run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context) => runLab(input, context, publish)) },
-    [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
+    [ids.redirectSuggestions]: accountDefinition.actions[ids.redirectSuggestions],
+    [ids.redirectSuggestionsLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Find redirect destinations on the history Machine',
         inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: trackMachineHistoryAction(suggestRedirects) },
-    [ids.indexNowSubmit]: { ...global, dangerLevel: 'externalSideEffect' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null },
-        title: { key: 'bundledPlugins.seo.text.submitPublicUrlsToIndexnow', fallback: 'Submit public URLs to IndexNow' }, inputSchema: indexNowInput, cli: { path: ['seo', 'indexnow', 'submit'] },
-        confirmation: { title: { key: 'bundledPlugins.seo.text.submitPublicUrls', fallback: 'Submit public URLs' }, body: { key: 'bundledPlugins.seo.text.notifyIndexnowAboutTheSelectedUrlsOr', fallback: 'Notify IndexNow about the selected URLs or the public URLs changed by this deployment.' } },
-        hostAccess: ['indexnow-api'], run: trackHistoryAction(submitIndexNow) },
-    [ids.indexNowReceipts]: { ...safe, title: { key: 'bundledPlugins.seo.text.readIndexnowSubmissionReceipts', fallback: 'Read IndexNow submission receipts' }, inputSchema: indexNowReceiptsInput,
-        cli: { path: ['seo', 'indexnow', 'receipts'] }, run: trackHistoryAction(readIndexNowReceipts) },
+    [ids.indexNowSubmit]: accountDefinition.actions[ids.indexNowSubmit],
+    [ids.indexNowSubmitLocal]: { ...global, surfaces: ['plugin'] as const, dangerLevel: 'externalSideEffect' as const,
+        confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null }, title: 'Submit public URLs to IndexNow on the history Machine',
+        inputSchema: indexNowInput, hostAccess: ['indexnow-api'], run: trackMachineHistoryAction(submitIndexNow) },
+    [ids.indexNowReceipts]: accountDefinition.actions[ids.indexNowReceipts],
+    [ids.indexNowReceiptsLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read IndexNow receipts on the history Machine',
+        inputSchema: indexNowReceiptsInput, run: trackMachineHistoryAction(readIndexNowReceipts) },
     [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, confirmationWhen: { presentUserUi: false as const }, title: { key: 'bundledPlugins.seo.text.writeDeployImpactTakeaways', fallback: 'Write deploy impact takeaways' }, inputSchema: deployLearningInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         confirmation: { title: { key: 'bundledPlugins.seo.text.saveDeployTakeaways', fallback: 'Save deploy takeaways' }, body: { key: 'bundledPlugins.seo.text.createAnEditableMarkdownArtifactInYour', fallback: 'Create an editable Markdown Artifact in your Account.' } },

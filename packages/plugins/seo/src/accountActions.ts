@@ -2,18 +2,19 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
-import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
+import { redirectSuggestionResult, seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import type { Finding } from './checks.js';
 import { listCloudCrawls, readCloudAuditSnapshot } from './crawlRepository.js';
 import { cwvInput, cwvTarget, labInput, readCloudLabSample, readPlacedCwv } from './cwvHistory.js';
 import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
-import { crawlSelection, diffCloudCrawl, listCloudPages, pagesInput } from './history.js';
+import { crawlSelection, diffCloudCrawl, listCloudPages, pagesInput, redirectSuggestionInput, suggestCloudRedirects } from './history.js';
+import { indexNowInput, indexNowReceiptsInput, readCloudIndexNowReceipts, retryCloudIndexNow } from './indexNowHistory.js';
 import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, readAttachedKeywordLists, saveKeywords, saveKeywordsInput } from './keywords.js';
 import { readPlacedSiteKeywordTracking, reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
-import { listSites, listSitesInput, readSite, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, type Site } from './sites.js';
+import { listSites, listSitesInput, readHistoryPlacement, readSite, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, type Site } from './sites.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -49,9 +50,9 @@ async function readSpeedPlacement(siteId: string, context: PluginAccountActionCo
 
 /** Home keeps a Cloud Site's crawls, so reading them needs no Machine. Other crawls stay on the Site's Machine. */
 async function readPlacedCrawls<T>(input: { siteId: string }, localId: string, context: PluginAccountActionContext,
-    readHome: (service: NonNullable<PluginAccountActionContext['services']['growthPlacement']>) => Promise<T>) {
+    readHome: (service: NonNullable<PluginAccountActionContext['services']['growthPlacement']>, site: Site) => Promise<T>) {
     const { site, service, placement } = await readSiteAndPlacement(input.siteId, context);
-    if (growthPlacementHasCloudHistory(placement)) return readHome(service);
+    if (growthPlacementHasCloudHistory(placement)) return readHome(service, site);
     const location = placement?.placement;
     if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId }, input, {
@@ -101,6 +102,32 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
 }
 
 const actions = {
+    [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
+        inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, execution,
+        async run(input: ReturnType<typeof redirectSuggestionInput.parse>, context: PluginAccountActionContext) {
+            return redirectSuggestionResult.parse(await readPlacedCrawls(input, ids.redirectSuggestionsLocal, context,
+                (service, site) => suggestCloudRedirects(input, site, service, context.signal)));
+        } },
+    [ids.indexNowReceipts]: { ...safe, title: { key: 'bundledPlugins.seo.text.readIndexnowSubmissionReceipts', fallback: 'Read IndexNow submission receipts' },
+        inputSchema: indexNowReceiptsInput, cli: { path: ['seo', 'indexnow', 'receipts'] }, execution,
+        run: (input: ReturnType<typeof indexNowReceiptsInput.parse>, context: PluginAccountActionContext) =>
+            readPlacedCrawls(input, ids.indexNowReceiptsLocal, context,
+                service => readCloudIndexNowReceipts(input, service, context.signal)) },
+    [ids.indexNowSubmit]: { ...global, dangerLevel: 'externalSideEffect' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null },
+        title: { key: 'bundledPlugins.seo.text.submitPublicUrlsToIndexnow', fallback: 'Submit public URLs to IndexNow' },
+        inputSchema: indexNowInput, cli: { path: ['seo', 'indexnow', 'submit'] }, execution: invokingUiExecution,
+        confirmation: { title: { key: 'bundledPlugins.seo.text.submitPublicUrls', fallback: 'Submit public URLs' }, body: { key: 'bundledPlugins.seo.text.notifyIndexnowAboutTheSelectedUrlsOr', fallback: 'Notify IndexNow about the selected URLs or the public URLs changed by this deployment.' } },
+        async run(input: ReturnType<typeof indexNowInput.parse>, context: PluginAccountActionContext) {
+            const { value: site } = await readSite(input.siteId, context);
+            if (!site.indexNowKey) return { status: 'disabled' as const };
+            const { service, placement } = await readHistoryPlacement(site.id, context);
+            const location = placement?.placement;
+            if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+            if (location?.kind === 'cloud') return retryCloudIndexNow(input, site, service, context.signal);
+            return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.indexNowSubmitLocal }, input, {
+                signal: context.signal, machineId: location?.machineId ?? site.homeMachineId,
+            });
+        } },
     [ids.crawlsList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listSeoCrawls', fallback: 'List SEO crawls' }, inputSchema: siteInput, execution,
         run: (input: ReturnType<typeof siteInput.parse>, context: PluginAccountActionContext) =>
             readPlacedCrawls(input, ids.crawlsListLocal, context, service => listCloudCrawls(service, input.siteId, context.signal)) },

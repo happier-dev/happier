@@ -7,6 +7,7 @@ import { useState, type ReactNode } from 'react';
 import {
   Button,
   Action,
+  ContentInset,
   Item,
   ItemGroup,
   Stack,
@@ -93,12 +94,14 @@ function AlwaysOnNote(
       description={text('plugins.seo.ui.runAReviewNowOn', 'Run a review now on {machine}, or schedule reviews in Cloud for a site stored there.', { machine: props.machineName })}
       testID="seo-learning-always-on"
     >
-      <Stack gap="xsmall">
-        <Text variant="meta" tone="secondary" value={offerLine} />
-        {hosted?.status === 'available' && props.seatLine ? (
-          <Text variant="meta" tone="secondary" value={props.seatLine} testID="seo-learning-seat-line" />
-        ) : null}
-      </Stack>
+      <ContentInset>
+        <Stack gap="xsmall">
+          <Text variant="meta" tone="secondary" value={offerLine} />
+          {hosted?.status === 'available' && props.seatLine ? (
+            <Text variant="meta" tone="secondary" value={props.seatLine} testID="seo-learning-seat-line" />
+          ) : null}
+        </Stack>
+      </ContentInset>
     </ItemGroup>
   );
 }
@@ -144,34 +147,38 @@ export function SeoLearning(props: SeoLearningProps) {
         description={text('plugins.seo.ui.pagesChanged14To28', 'Pages changed 14 to 28 days ago, compared over like-for-like windows.')}
         testID="seo-learning-result"
       >
-        {props.reviewAction}
-        {result.kind === 'none' ? (
-          props.takeaways ? null : <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noRunYet', 'No run yet.')} />
-        ) : result.kind === 'noEligibleDeploys' ? (
-          <Text
-            variant="meta"
-            tone="secondary"
-            value={text('plugins.seo.ui.noDeployIsOldEnough', 'No deploy is old enough to compare yet.')}
-          />
-        ) : (
-          <Stack gap="xsmall">
-            <Text
-              variant="label"
-              value={
-                result.insufficientSample
-                  ? text('plugins.seo.ui.tooFewSamplesYet', 'Too few samples yet')
-                  : text('plugins.seo.ui.changedPagesCompared', '{count} changed pages compared', { count: result.changedPages })
-              }
-            />
-            {result.insufficientSample ? (
+        <ContentInset>
+          <Stack gap="small">
+            {props.reviewAction}
+            {result.kind === 'none' ? (
+              props.takeaways ? null : <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noRunYet', 'No run yet.')} />
+            ) : result.kind === 'noEligibleDeploys' ? (
               <Text
                 variant="meta"
                 tone="secondary"
-                value={text('plugins.seo.ui.pagesChangedButTooFew', "{count} pages changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.", { count: result.changedPages })}
+                value={text('plugins.seo.ui.noDeployIsOldEnough', 'No deploy is old enough to compare yet.')}
               />
-            ) : null}
+            ) : (
+              <Stack gap="xsmall">
+                <Text
+                  variant="label"
+                  value={
+                    result.insufficientSample
+                      ? text('plugins.seo.ui.tooFewSamplesYet', 'Too few samples yet')
+                      : text('plugins.seo.ui.changedPagesCompared', '{count} changed pages compared', { count: result.changedPages })
+                  }
+                />
+                {result.insufficientSample ? (
+                  <Text
+                    variant="meta"
+                    tone="secondary"
+                    value={text('plugins.seo.ui.pagesChangedButTooFew', "{count} pages changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.", { count: result.changedPages })}
+                  />
+                ) : null}
+              </Stack>
+            )}
           </Stack>
-        )}
+        </ContentInset>
         {props.takeaways ? (
           <Item
             title={props.takeaways.title}

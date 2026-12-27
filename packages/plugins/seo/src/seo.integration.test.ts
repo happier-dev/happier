@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef } from '@happier-dev/seo-protocol/v1';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
@@ -21,6 +22,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
 import { growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscSyncStateRowId } from '../../../protocol/src/growth/gscRowsV1.js';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { createCaptureSqliteFixture } from '../../telemetry/src/testing/sqlite.js';
+import * as dataForSeoModule from '../../seo-dataforseo/src/manifest.js';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerRemoveRequestV1Schema } from '../../../protocol/src/workflows/triggers/workflowTriggerActionsV1.js';
 import { validateWorkflowDefinition } from '../../../protocol/src/workflows/workflowValidationV1.js';
 import { plugin } from './manifest.js';
@@ -29,8 +31,9 @@ import { activate as activateBing, bingAccount } from './bing.js';
 import { SEO_ACTION_IDS, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { crawlMemberPrefix, readAuditSnapshot, transferPrefix } from './crawlRepository.js';
 import { exportSiteHistoryPage } from './growthHistoryTransfer.js';
+import { hostedIndexNowReceiptRow } from './indexNowHistory.js';
 import { auditCrawl } from './audit.js';
-import { gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
+import { fetchHostedGscSync, gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
 import { diffCrawl, listPages } from './history.js';
 import { runCrawl } from './runCrawl.js';
 import { parseRobots } from './robots.js';
@@ -346,8 +349,9 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
         notifications, siteReads, siteWrites, readSitePageCount: () => sitePageReads, triggers, fail, asked, auditContributors, auditCalls, placementState };
 }
 
-async function createSeoTestHost(services: PluginTestServicesFixture) {
-    const host = await createPluginTestkit({ manifest: plugin.manifest, services, module: {
+async function createSeoTestHost(services: PluginTestServicesFixture, hasMachine = true) {
+    const host = await createPluginTestkit({ manifest: plugin.manifest, services,
+        ...(hasMachine ? {} : { resolveCurrentPluginMaterializationRef: () => null }), module: {
         activate: plugin.activate,
         activateAccount(api, target) {
             const bing = bingAccount.declaration.authentication.account;
@@ -381,7 +385,8 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                 && (ref.localId === 'gsc/local-report' || ref.localId === SEO_ACTION_IDS.searchReportLocal
                     || ref.localId === SEO_ACTION_IDS.auditLocal || ref.localId === SEO_ACTION_IDS.cwvReadLocal
                     || ref.localId === SEO_ACTION_IDS.crawlsListLocal || ref.localId === SEO_ACTION_IDS.crawlDiffLocal
-                    || ref.localId === SEO_ACTION_IDS.pagesListLocal
+                    || ref.localId === SEO_ACTION_IDS.pagesListLocal || ref.localId === SEO_ACTION_IDS.redirectSuggestionsLocal
+                    || ref.localId === SEO_ACTION_IDS.indexNowSubmitLocal || ref.localId === SEO_ACTION_IDS.indexNowReceiptsLocal
                     || ref.localId === SEO_ACTION_IDS.cwvSyncLocal || ref.localId === SEO_ACTION_IDS.cwvLabRunLocal
                     || ref.localId === SEO_ACTION_IDS.siteSave || ref.localId === SEO_ACTION_IDS.siteTriggersRebind
                     || ref.localId === SEO_ACTION_IDS.siteRemoveLocal
@@ -1639,7 +1644,7 @@ it('adds attached keywords and the current takeaways to the matching Project Ses
     await expect(resolveFor('other-project')).resolves.toEqual({});
 });
 
-it('forwards the selected receipt revision through the registered Cloud IndexNow retry', async () => {
+it('reads the receipt and forwards its selected revision through IndexNow retry without a Machine', async () => {
     const baseUrl = 'https://cloud-retry.example';
     const retryIndexNow = vi.fn<NonNullable<GrowthPlacementService['retryIndexNow']>>()
         .mockResolvedValue({ status: 'crawl_unavailable' });
@@ -1647,7 +1652,7 @@ it('forwards the selected receipt revision through the registered Cloud IndexNow
         async read() { return { revision: 1, placement: { kind: 'cloud' as const } }; },
         retryIndexNow,
     } satisfies Pick<GrowthPlacementService, 'read' | 'retryIndexNow'>;
-    const { action, site, triggers } = await hostFixture(baseUrl, {
+    const { host: testHost, site, triggers } = await hostFixture(baseUrl, {
         growthPlacementService: growthPlacement as GrowthPlacementService,
         siteOptions: {
             serverId: 'srv_' + 'e'.repeat(32), environmentId: 'production', crawlAfterDeploy: true,
@@ -1658,9 +1663,24 @@ it('forwards the selected receipt revision through the registered Cloud IndexNow
     const deploymentId = 'published-site';
     const receiptRevision = 7;
     const host = new URL(baseUrl).host;
-    await expect(action(SEO_ACTION_IDS.indexNowSubmit, {
+    const receipt = { deploymentId, receiptRevision, host, status: 'unconfirmed' as const, submitted: 0, total: 1 };
+    const offline = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' }, services: {
+        growthPlacement: { ...growthPlacement, async listSiteRows() {
+            return [hostedIndexNowReceiptRow(site.id, deploymentId, host, receipt)];
+        } },
+    } as PluginTestServicesFixture };
+    for (const id of [SEO_ACTION_IDS.indexNowReceipts, SEO_ACTION_IDS.indexNowSubmit]) {
+        expect.soft(plugin.manifest.contributes.actions.find(entry => entry.id === id)?.execution.target).toBe('account');
+    }
+    await expect(testHost.invokeAction(SEO_ACTION_IDS.indexNowReceipts, {
+        siteId: site.id, deploymentId,
+    }, offline)).resolves.toMatchObject({ placement: 'cloud', items: [receipt] });
+    await expect(testHost.invokeAction(SEO_ACTION_IDS.indexNowSubmit, {
+        siteId: site.id, deploymentId, urls: [baseUrl],
+    }, offline)).rejects.toMatchObject({ code: 'seo_indexnow_cloud_retry_required' });
+    await expect(testHost.invokeAction(SEO_ACTION_IDS.indexNowSubmit, {
         siteId: site.id, deploymentId, receiptRevision, host, retry: true,
-    })).resolves.toEqual({ status: 'crawl_unavailable' });
+    }, offline)).resolves.toEqual({ status: 'crawl_unavailable' });
     expect(retryIndexNow).toHaveBeenCalledExactlyOnceWith(site.id, {
         automationId: [...triggers.keys()][0], deploymentId, receiptRevision, host,
     }, { signal: expect.any(AbortSignal) });
@@ -1983,7 +2003,7 @@ describe('crawler network boundaries and sitemap limits', () => {
         });
     });
 
-    it('suggests a unique live redirect from crawl evidence without fetching again', async () => {
+    it('suggests redirects for one DataForSEO purchase with Cloud history and no Machine', async () => {
         vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
         const pages = ['/', '/old/topic', '/new/topic', '/ambiguous-1/guide', '/ambiguous-2/guide'];
         const request = vi.fn<HttpService['request']>(async ({ url }) => {
@@ -1993,15 +2013,51 @@ describe('crawler network boundaries and sitemap limits', () => {
             return pathname === '/old/topic' || pathname === '/llms.txt'
                 ? webResponse(url, '', 404) : webResponse(url, '<html><body>Guide</body></html>');
         });
-        const { site, action } = await hostFixture(fixtureOrigin, { request });
-        await action('crawls/run', { siteId: site.id });
+        const cloudRows: GrowthRow[] = [];
+        const { site, action, hostServices } = await hostFixture(fixtureOrigin, { request });
+        await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id });
         const requests = request.mock.calls.length;
-        await expect(action('redirects/suggest', { siteId: site.id,
-            urls: ['/old/topic', '/old/guide'].map(path => fixtureOrigin + path),
-        })).resolves.toMatchObject({ suggestions: [
+        const input = { siteId: site.id, urls: ['/old/topic', '/old/guide'].map(path => fixtureOrigin + path) };
+        const suggestions = [
             { source: fixtureOrigin + '/old/topic', destination: fixtureOrigin + '/new/topic' },
             { source: fixtureOrigin + '/old/guide', destination: null },
-        ] });
+        ];
+        await expect(action(SEO_ACTION_IDS.redirectSuggestions, input)).resolves.toEqual({ suggestions });
+        for (const table of ['crawls', 'crawl_pages']) {
+            const { rows } = await action(SEO_ACTION_IDS.historyExport,
+                { siteId: site.id, expectedMachineId: 'history', table, after: null }) as { rows: GrowthRow[] };
+            cloudRows.push(...rows);
+        }
+        const cloud = await createSeoTestHost({ ...hostServices, growthPlacement: {
+            ...hostServices.growthPlacement!,
+            async read() { return { revision: 1, placement: { kind: 'cloud' } }; },
+            async listSiteRows(_siteId, kind, page) {
+                return cloudRows.filter(row => row.kind === kind && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)));
+            },
+        } }, false);
+        const referringUrl = 'https://ref.test/source';
+        const purchase = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, JSON.stringify({
+            status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: input.urls.map(destination => ({
+                url_from: referringUrl, url_to: destination, url_to_status_code: 404,
+            })) }] }],
+        })));
+        const dataForSeo = await createPluginTestkit({ manifest: dataForSeoModule.PLUGIN_MANIFEST, module: dataForSeoModule,
+            actionTargets: [cloud], services: {
+                http: { request: purchase },
+                connectedAccounts: { ...hostServices.connectedAccounts,
+                    async materialize() { return { kind: 'httpHeaders', headers: { authorization: 'Basic fixture' } }; },
+                },
+            },
+        });
+        disposals.push(() => dataForSeo.dispose());
+        await expect(dataForSeo.invokeAction(dataForSeoBrokenBacklinksRef.localId, {
+            credentialRef: { service: dataForSeoAccountRef, accountId: 'research-account' },
+            target: new URL(fixtureOrigin).hostname, siteId: site.id,
+        }, { requesterAccount: { accountId: 'requester' } })).resolves.toEqual({
+            redirectEvidenceError: null,
+            redirects: suggestions.map(suggestion => ({ ...suggestion, statusCode: 301, referringUrls: [referringUrl] })),
+        });
+        expect(purchase).toHaveBeenCalledOnce();
         expect(request).toHaveBeenCalledTimes(requests);
     });
 
@@ -2533,6 +2589,48 @@ describe('SEO backend with SQLite and HTTP', () => {
             });
             expect(searchRequests).toEqual([]);
         }
+    });
+
+    it('keeps the daily rows and the other comparison when one deploy comparison cannot be read', async () => {
+        const signal = new AbortController().signal;
+        const http = { async request({ url, body }: Parameters<HttpService['request']>[0]) {
+            const input = JSON.parse(new TextDecoder().decode(body as Uint8Array)) as { dimensions: string[]; startDate: string; endDate: string };
+            if (input.dimensions[0] === 'page' && input.endDate === '2026-11-19') return webResponse(url, '{}', 503);
+            return webResponse(url, JSON.stringify({ rows: [{ keys: input.dimensions.map(name => name === 'date' ? '2026-12-05' : 'https://example.com/'),
+                clicks: 1, impressions: 2, ctr: 0.5, position: 3 }] }));
+        } } as Pick<HttpService, 'request'>;
+        const result = await fetchHostedGscSync({ gscProperty: 'https://example.com/', accessToken: 'token', http, signal,
+            deployDays: ['2026-11-20'] });
+        expect(result.daily).toHaveLength(1);
+        expect(result.deployPages).toEqual([expect.objectContaining({ windowStart: '2026-11-20', windowEnd: '2026-11-26' })]);
+    });
+
+    it('names the last Search sync of a Cloud site and compares deploys across days without observations', async () => {
+        const property = 'https://quiet.example.test';
+        const day = (date: string, impressions: number): GrowthRow => ({ kind: 'gscDay', id: `${property}:${date}`,
+            value: { property, date, clicks: 1, impressions, ctr: 0.1, position: 5 } });
+        const deploy = (id: string, at: string): GrowthRow => ({ kind: 'crawl', id, value: { header: { trigger: 'manual', deploymentId: id,
+            servingUrl: property, startedAt: Date.parse(at), deploymentObservedAt: Date.parse(at), finishedAt: Date.parse(at) + 1 },
+            summary: { state: 'succeeded', truncated: false, pagesTotal: 0 } } });
+        const { host, site } = await hostFixture(property, { cloudPlacement: true, cloudRows: [
+            { kind: 'site', id: growthGscSyncStateRowId(property), value: { property, latestFinalDate: '2026-12-05',
+                windowStart: '2026-11-08', windowEnd: '2026-12-05', syncedAt: 456 } },
+            // Search Console leaves a day out when nobody saw the site: no row for 15 and 22 November.
+            day('2026-11-10', 5), day('2026-11-13', 20), day('2026-11-19', 20), day('2026-11-20', 20), day('2026-12-05', 1),
+            deploy('compared', '2026-11-20T20:00:00Z'), deploy('before-history', '2026-11-14T20:00:00Z'),
+        ] });
+        const ui = { surface: 'ui', requesterAccount: { accountId: 'requester' } } as const;
+        await expect(host.invokeAction(SEO_ACTION_IDS.crawlsList, { siteId: site.id }, ui)).resolves.toMatchObject({ searchSyncedAt: 456 });
+        const change = async (range: { startDate?: string; endDate?: string }) => {
+            const report = await host.invokeAction(SEO_ACTION_IDS.gscReport, { siteId: site.id, ...range }, ui) as {
+                daily: { date: string }[]; deploys: { crawlId: string; impressionsChange: number | null }[] };
+            return { days: report.daily.map(row => row.date),
+                changes: Object.fromEntries(report.deploys.map(row => [row.crawlId, row.impressionsChange])) };
+        };
+        const changes = { compared: -50, 'before-history': null };
+        await expect(change({})).resolves.toMatchObject({ changes });
+        await expect(change({ startDate: '2026-11-19', endDate: '2026-11-20' })).resolves
+            .toEqual({ days: ['2026-11-19', '2026-11-20'], changes });
     });
 
     it('pages Cloud crawl details and diffs from the requested cursor', async () => {
@@ -3082,6 +3180,24 @@ describe('SEO daemon Actions', () => {
         ]) });
         expect(searchRequests).toHaveLength(calls);
         expect(await action('gsc/report', { siteId: site.id })).toMatchObject({ daily: [expect.objectContaining({ impressions: 50 })] });
+    });
+
+    it('retains the joint Search Console rows for attached keywords during ordinary sync', async () => {
+        const web = await siteFixture();
+        const { site, action, searchRequests } = await hostFixture(web.baseUrl);
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        await action(SEO_ACTION_IDS.keywordsSave, { siteId: site.id, name: 'Search',
+            terms: [{ id: 'growth', keyword: 'growth', priority: 1, source: 'manual' }],
+            targets: [{ termId: 'growth', targetUrl: '/' }] });
+        await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id });
+        await action(SEO_ACTION_IDS.gscSync, { siteId: site.id, connectedAccount });
+        expect.soft(searchRequests.map(input => input.dimensions)).toEqual([['date'], ['query'], ['page'], ['query', 'page']]);
+        await expect(action(SEO_ACTION_IDS.audit, { siteId: site.id })).resolves.toMatchObject({
+            findings: expect.arrayContaining([expect.objectContaining({
+                code: 'gsc_keyword_cannibalization', urls: [web.baseUrl + '/', web.baseUrl + '/article'],
+            })]),
+        });
+        expect(searchRequests).toHaveLength(4);
     });
 
     it('sends one Search Console decay notice per final downturn and re-arms after recovery', async () => {

@@ -110,14 +110,14 @@ const indexNowNotes = (text: PluginTranslate): Readonly<Record<string, string>> 
   no_changes: text('plugins.seo.ui.noPublicPagesChangedIn', 'No public pages changed in that deploy, so nothing was sent.'),
 });
 
-function DeploySearchImpact({ crawlId, read, reportRevision }: Readonly<{
+function DeploySearchImpact({ crawlId, read, syncedAt }: Readonly<{
   crawlId: string;
-  reportRevision: number;
+  syncedAt: number | null;
   read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport['deployComparison']>;
 }>) {
   const words = useSeoWords();
   const { text } = words;
-  const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId, reportRevision]);
+  const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId, syncedAt]);
   if (comparison.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingSearchImpact', 'Reading Search impact')} />;
   if (comparison.kind === 'failed') return <Action.Failure layout="centered" execution={comparison.failure} title={text('plugins.seo.ui.searchImpactCouldNotBe', 'Search impact could not be read')} onRetry={retry} />;
   const value = comparison.value;
@@ -686,7 +686,7 @@ export function SeoSiteSurface(
                 key={JSON.stringify([crawlId, device, searchAccountId])}
                 crawlId={crawlId}
                 read={readDeployImpact}
-                reportRevision={historyBaseline.reportRevision}
+                syncedAt={syncedAt}
               />
             ),
           } : {})}

@@ -1,7 +1,8 @@
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { cloudCrawlHeaders, readCloudCrawlPageRows, readPage, type CloudHistoryReader } from './crawlRepository.js';
 import { indexableDeployChanges, readHostedDeployComparison, type HostedDeployComparison } from './history.js';
-import { settleIndexNowHost, verifyPublishedIndexNowKey, type HostReceipt, type IndexNowReceiptStore } from './indexNow.js';
+import { settleIndexNowHost, verifyPublishedIndexNowKey, type IndexNowReceiptStore } from './indexNow.js';
+import type { HostReceipt } from './indexNowHistory.js';
 
 export async function submitHostedDeployIndexNow(input: {
     siteId: string;

@@ -21,7 +21,7 @@ export function crawlSite(input: { baseUrl: string; maxPages: number; noSitemapP
 }
 
 export { cloudCrawlRows, createCrawlRecord } from './crawlRepository.js';
-export { hostedIndexNowReceiptId, hostedIndexNowReceiptRow, readHostedIndexNowReceipt } from './indexNow.js';
+export { hostedIndexNowReceiptId, hostedIndexNowReceiptRow, readHostedIndexNowReceipt } from './indexNowHistory.js';
 export { submitHostedDeployIndexNow } from './hostedIndexNow.js';
 export { projectHostedCriticalRegressionNotice, readHostedDeployComparison, type HostedDeployComparison } from './history.js';
 

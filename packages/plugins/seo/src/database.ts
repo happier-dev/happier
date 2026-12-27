@@ -102,7 +102,7 @@ export const seoDatabase = {
         const previous = header?.previousId ?? '';
         await readJsonPage(tx, DIFF_PAGE_SQL, [previous, crawl, '', crawl, previous, ''], 'url', signal);
         await tx.query(GSC_LATEST_FINAL_SQL, [site, ''], { signal });
-        await readJsonPage(tx, GSC_DAILY_SQL, [site, '', null, null, null, null, null, null], 'date DESC', signal);
+        await readJsonPage(tx, GSC_DAILY_SQL, [site, '', null, null], 'date DESC', signal);
         await readJsonPage(tx, GSC_DIMENSION_SQL, [site, '', 'query', null, null, null], 'key', signal);
         await readJsonPage(tx, GSC_UNOBSERVED_SQL, [site, '', null, null, ''], 'url', signal);
         await readJsonPage(tx, GSC_DEPLOYS_SQL, [site, null, null, null], 'started_at, id', signal);
@@ -262,7 +262,7 @@ export const GSC_DIMENSION_SQL = `
 `;
 export const GSC_DAILY_SQL = `
     SELECT date, json_object('date', date, ${jsonMetrics}) AS value FROM search_daily WHERE site_id=? AND source='gsc' AND property=?
-    AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) AND (? IS NULL OR date<?)
+    AND (? IS NULL OR date<?)
 `;
 export const GSC_UNOBSERVED_SQL = `
     WITH current_window AS (

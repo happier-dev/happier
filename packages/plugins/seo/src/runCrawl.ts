@@ -1,7 +1,6 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { createCrawlRecord, persistMachineCrawl } from './crawlRepository.js';
-import { createMachineCrawlLookup } from './crawlTransport.js';
 import type { crawlSite } from './crawler.js';
 import { openSeoDatabase } from './database.js';
 import { notifyCriticalRegression } from './history.js';
@@ -60,7 +59,7 @@ export async function runCrawl(
         servingUrl: site.baseUrl, startedAt, finishedAt: null,
     };
     context.operation?.update({ phase: 'crawling', label: 'Crawling site' });
-    const result = await crawlSite(site, undefined, signal, undefined, { lookup: createMachineCrawlLookup(), allowPrivateSite: true });
+    const result = await crawlSite(site, undefined, signal, undefined, { allowPrivateSite: true });
     await writeSiteHistory(site.id, context, () => persistMachineCrawl(db, site.id,
         createCrawlRecord(crawlId, { ...header, finishedAt: Date.now() }, result), signal));
     publish(site.id);

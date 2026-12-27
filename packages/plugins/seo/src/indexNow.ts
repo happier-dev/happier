@@ -1,71 +1,18 @@
 import { createHash } from 'node:crypto';
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject,
-    type GrowthIndexNowHostReceipt, type GrowthIndexNowResult, type GrowthRow, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
+import type { GrowthIndexNowResult } from '@happier-dev/plugin-sdk/protocol';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { seoHistoryRowId, transferPrefix } from './crawlRepository.js';
 import { publicCrawlConnection, requestPinnedPage } from './crawlTransport.js';
 import { openSeoDatabase, readJsonPage } from './database.js';
 import { getDeployCrawl, readDeployChanges } from './history.js';
-import { httpUrl, integer, readHistoryPlacement, readSite, text, writeSiteHistory } from './sites.js';
+import type { HostReceipt, indexNowInput, indexNowReceiptsInput } from './indexNowHistory.js';
+import { httpUrl, readSite, writeSiteHistory } from './sites.js';
 
 export const INDEXNOW_ORIGIN = 'https://api.indexnow.org';
-const closed = { policy: 'closed' } as const;
-export const indexNowInput = defineProtocolObject({
-    siteId: text, deploymentId: text.optional(), receiptRevision: integer.optional(),
-    urls: defineProtocolArray(text).optional(),
-    retry: defineProtocolLiteral(true).optional(), host: text.optional(),
-}, closed);
-const receiptCursor = defineProtocolObject({ key: text, host: text }, closed);
-export const indexNowReceiptsInput = defineProtocolObject({
-    siteId: text, deploymentId: text.optional(), after: receiptCursor.optional(),
-}, closed);
-export type HostReceipt = GrowthIndexNowHostReceipt;
 type HostResult = Omit<HostReceipt, 'deploymentId' | 'receiptRevision'>;
 
-export const hostedIndexNowReceiptId = (siteId: string, deploymentId: string, host: string) =>
-    seoHistoryRowId('indexnow_results', siteId, deploymentId, host);
-
-export function hostedIndexNowReceiptRow(siteId: string, deploymentId: string, host: string, result: HostReceipt): Extract<GrowthRow, { kind: 'seoHistory' }> {
-    return { kind: 'seoHistory', id: hostedIndexNowReceiptId(siteId, deploymentId, host),
-        value: { table: 'indexnow_results', row: { site_id: siteId, deployment_id: deploymentId, host,
-            result: JSON.stringify(result) } } };
-}
-
-function decodeHostedIndexNowReceipt(row: GrowthRow | null) {
-    if (row?.kind !== 'seoHistory' || row.value.table !== 'indexnow_results') return undefined;
-    const raw = row.value.row;
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)
-        || typeof raw.result !== 'string' || typeof raw.deployment_id !== 'string') return undefined;
-    const result = JSON.parse(raw.result) as HostReceipt;
-    return { key: raw.deployment_id, result };
-}
-
-export function readHostedIndexNowReceipt(row: GrowthRow | null): HostReceipt | undefined {
-    return decodeHostedIndexNowReceipt(row)?.result;
-}
-
 export async function readIndexNowReceipts(input: ReturnType<typeof indexNowReceiptsInput.parse>, context: PluginInvocationContext) {
-    const { value: site } = await readSite(input.siteId, context);
-    const { service, placement } = await readHistoryPlacement(site.id, context);
-    if (growthPlacementHasCloudHistory(placement)) {
-        const idPrefix = transferPrefix('indexnow_results', site.id);
-        const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-        const afterId = input.after ? hostedIndexNowReceiptId(site.id, input.after.key, input.after.host) : undefined;
-        const page = await service.listSiteRows(site.id, 'seoHistory', { afterId, idPrefix, take }, { signal: context.signal });
-        const receipts = page.flatMap(row => {
-            const decoded = decodeHostedIndexNowReceipt(row);
-            return decoded ? [{ ...decoded.result, key: decoded.key, deploymentId: decoded.result.deploymentId ?? decoded.key }] : [];
-        });
-        const last = receipts.at(-1);
-        return { placement: 'cloud' as const, items: input.deploymentId ? receipts.filter(row => row.deploymentId === input.deploymentId) : receipts,
-            nextCursor: page.length === take && last ? { key: last.key, host: last.host } : null };
-    }
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
-    if (context.chosenMachine?.machineId !== site.homeMachineId) {
-        throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: site.homeMachineId } });
-    }
+    await readSite(input.siteId, context, true);
     const db = await openSeoDatabase(context);
     const page = await readJsonPage<HostResult & { key: string; deploymentId: string | null }>(db, `
         SELECT deployment_id,host,json_set(result,'$.key',deployment_id,'$.deploymentId',
@@ -177,23 +124,10 @@ export async function settleIndexNowHost(input: {
 }
 
 export async function submitIndexNow(input: ReturnType<typeof indexNowInput.parse>, context: PluginInvocationContext): Promise<IndexNowResult> {
-    const { value: site } = await readSite(input.siteId, context);
+    const { value: site } = await readSite(input.siteId, context, true);
     const key = site.indexNowKey;
     if (!key) return { status: 'disabled' as const };
     const { signal } = context;
-    const { service, placement } = await readHistoryPlacement(site.id, context);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
-    if (placement?.placement.kind === 'cloud') {
-        const automationId = site.workflowTriggers?.deploy?.automationId;
-        if (!automationId || !service.retryIndexNow) throw new PluginError({ code: 'seo_indexnow_cloud_unavailable' });
-        if (!input.retry || !input.deploymentId || input.urls) throw new PluginError({ code: 'seo_indexnow_cloud_retry_required' });
-        return service.retryIndexNow(site.id, {
-            automationId, deploymentId: input.deploymentId, host: input.host, receiptRevision: input.receiptRevision,
-        }, { signal });
-    }
-    if (context.chosenMachine?.machineId !== site.homeMachineId) {
-        throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: site.homeMachineId } });
-    }
     const db = await openSeoDatabase(context);
     if (!input.deploymentId && !input.urls) throw new PluginError({ code: 'seo_indexnow_selection_required' });
     const crawl = input.deploymentId ? await getDeployCrawl(site.id, input.deploymentId, input.receiptRevision, db, signal) : undefined;

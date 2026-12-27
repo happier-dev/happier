@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import {
-  Button, Action, FlowSheet, Item, ItemGroup, ModalCardFooterActions, Select, Stack, Text, TextField,
+  Button, Action, ContentInset, FlowSheet, Item, ItemGroup, ModalCardFooterActions, Select, Stack, Text, TextField,
   useExecutePluginAction, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -103,10 +103,16 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
         {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
         {keywords?.length ? (
           <ItemGroup title={text('plugins.seo.ui.keywordOpportunities', 'Keyword opportunities')}>
-            {lists.length > 1 ? <Select label={text('plugins.seo.ui.addToKeywordList', 'Add to keyword list')} presentation="field"
-              options={lists.map(list => ({ value: list.id, label: list.name }))}
-              value={selected?.id ?? ''} disabled={busy} onChange={value => setListId(String(value))} /> : null}
-            {!selected ? <Text value={text('plugins.seo.ui.attachAKeywordListTo', 'Attach a keyword list to add these terms.')} tone="secondary" /> : null}
+            {lists.length > 1 || !selected ? (
+              <ContentInset>
+                <Stack gap="small">
+                  {lists.length > 1 ? <Select label={text('plugins.seo.ui.addToKeywordList', 'Add to keyword list')} presentation="field"
+                    options={lists.map(list => ({ value: list.id, label: list.name }))}
+                    value={selected?.id ?? ''} disabled={busy} onChange={value => setListId(String(value))} /> : null}
+                  {!selected ? <Text value={text('plugins.seo.ui.attachAKeywordListTo', 'Attach a keyword list to add these terms.')} tone="secondary" /> : null}
+                </Stack>
+              </ContentInset>
+            ) : null}
             {keywords.map(({ keyword, searchVolume }) => (
               <Item key={keyword} title={keyword}
                 subtitle={searchVolume === null ? undefined : text('plugins.seo.ui.monthlySearches', '{count} monthly searches', { count: searchVolume })}

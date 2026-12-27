@@ -62,59 +62,63 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
       description={text('plugins.seo.ui.yourAgentSearchesClustersAnd', 'Your agent searches, clusters and adds to {name}. You review each term before it stays.', { name: props.list.name })}
       testID="seo-keywords-ai"
     >
-      <TextField
-        label={text('plugins.seo.ui.whatToLookFor', 'What to look for')}
-        value={props.prompt}
-        onChange={props.onPromptChange}
-        placeholder={text('plugins.seo.ui.findLowDifficultyTermsFor', 'Find low-difficulty terms for /pricing')}
-      />
-      <Text
-        variant="meta"
-        tone="secondary"
-        testID="seo-keywords-ai-cost"
-        value={
-          research.kind === 'ready'
-            ? research.estimate
-              ? text('plugins.seo.ui.aboutASearchFromThe', 'About {price} a search from the selected DataForSEO account. Happier asks you before it runs.', { price: research.estimate })
-              : text('plugins.seo.ui.eachSearchUsesCreditsFrom', 'Each search uses credits from the selected DataForSEO account. Happier asks you before it runs.')
-            : research.kind === 'checking'
-              ? text('plugins.seo.ui.checkingDataforseoAvailability', 'Checking DataForSEO availability…')
-              : text('plugins.seo.ui.searchConsoleAndBingTerms', 'Search Console and Bing terms are free. Volume and difficulty need your DataForSEO account.')
-        }
-      />
-      <Row gap="small" align="center">
-        {research.kind === 'missing' ? (
-          <DataForSeoAccountPicker accountId={null} disabled={false} onSelect={props.onResearchConnected} onFailure={setFailure} />
-        ) : null}
-        <Stack grow />
-        <Button
-          title={text('plugins.seo.ui.searchAdd', 'Search & add')}
-          disabled={!props.prompt.trim()}
-          onPress={props.onSearch}
-          testID="seo-keywords-ai-search"
-        />
-      </Row>
-      {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
-      {props.added ? (
-        <Row gap="medium" align="center" testID="seo-keywords-ai-result">
-          <Stack grow gap="none">
-            <Text variant="label" value={aiAdditionLine(props.added)} />
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={text('plugins.seo.ui.savedToAsAgentSourced', 'Saved to {name} as Agent-sourced. Undo removes exactly these.', { name: props.list.name })}
-            />
-          </Stack>
-          <Button
-            title={text('plugins.seo.ui.undo', 'Undo')}
-            variant="secondary"
-            size="small"
-            busy={props.undoing}
-            disabled={props.added.length === 0}
-            onPress={props.onUndo}
+      <ContentInset>
+        <Stack gap="medium">
+          <TextField
+            label={text('plugins.seo.ui.whatToLookFor', 'What to look for')}
+            value={props.prompt}
+            onChange={props.onPromptChange}
+            placeholder={text('plugins.seo.ui.findLowDifficultyTermsFor', 'Find low-difficulty terms for /pricing')}
           />
-        </Row>
-      ) : null}
+          <Text
+            variant="meta"
+            tone="secondary"
+            testID="seo-keywords-ai-cost"
+            value={
+              research.kind === 'ready'
+                ? research.estimate
+                  ? text('plugins.seo.ui.aboutASearchFromThe', 'About {price} a search from the selected DataForSEO account. Happier asks you before it runs.', { price: research.estimate })
+                  : text('plugins.seo.ui.eachSearchUsesCreditsFrom', 'Each search uses credits from the selected DataForSEO account. Happier asks you before it runs.')
+                : research.kind === 'checking'
+                  ? text('plugins.seo.ui.checkingDataforseoAvailability', 'Checking DataForSEO availability…')
+                  : text('plugins.seo.ui.searchConsoleAndBingTerms', 'Search Console and Bing terms are free. Volume and difficulty need your DataForSEO account.')
+            }
+          />
+          <Row gap="small" align="center">
+            {research.kind === 'missing' ? (
+              <DataForSeoAccountPicker accountId={null} disabled={false} onSelect={props.onResearchConnected} onFailure={setFailure} />
+            ) : null}
+            <Stack grow />
+            <Button
+              title={text('plugins.seo.ui.searchAdd', 'Search & add')}
+              disabled={!props.prompt.trim()}
+              onPress={props.onSearch}
+              testID="seo-keywords-ai-search"
+            />
+          </Row>
+          {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
+          {props.added ? (
+            <Row gap="medium" align="center" testID="seo-keywords-ai-result">
+              <Stack grow gap="none">
+                <Text variant="label" value={aiAdditionLine(props.added)} />
+                <Text
+                  variant="meta"
+                  tone="secondary"
+                  value={text('plugins.seo.ui.savedToAsAgentSourced', 'Saved to {name} as Agent-sourced. Undo removes exactly these.', { name: props.list.name })}
+                />
+              </Stack>
+              <Button
+                title={text('plugins.seo.ui.undo', 'Undo')}
+                variant="secondary"
+                size="small"
+                busy={props.undoing}
+                disabled={props.added.length === 0}
+                onPress={props.onUndo}
+              />
+            </Row>
+          ) : null}
+        </Stack>
+      </ContentInset>
     </ItemGroup>
   );
 }

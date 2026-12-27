@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Action, ErrorState, FlowSheet, Item, ItemGroup, ModalCardFooterActions, Stack, Text,
+import { Button, Action, ContentInset, ErrorState, FlowSheet, Item, ItemGroup, ModalCardFooterActions, Stack, Text,
   useExecutePluginAction, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -64,8 +64,12 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
             {review.redirects.map(row => (
               <Stack key={row.source} gap="small">
                 <Item title={row.source} subtitle={row.destination ?? text('plugins.seo.ui.noDestinationSuggested', 'No destination suggested')} />
-                <Text value={text('plugins.seo.ui.referringPages', 'Referring pages')} tone="secondary" />
-                {row.referringUrls.map(url => <Text key={url} value={url} />)}
+                <ContentInset>
+                  <Stack gap="small">
+                    <Text value={text('plugins.seo.ui.referringPages', 'Referring pages')} tone="secondary" />
+                    {row.referringUrls.map(url => <Text key={url} value={url} />)}
+                  </Stack>
+                </ContentInset>
               </Stack>
             ))}
           </ItemGroup>

@@ -110,6 +110,17 @@ it('reserves the page allowance for content pages while reading discovery docume
     expect(request).toHaveBeenCalledTimes(4);
 });
 
+it('resolves each host once for a whole crawl', async () => {
+    const home = `<html><body>${[1, 2, 3].map(page => `<a href="/${page}">${page}</a>`).join('')}</body></html>`;
+    const request = vi.fn<HttpService['request']>(async ({ url }) => url === 'https://example.com/'
+        ? { ...reply(url), body: new TextEncoder().encode(home) } : reply(url, url.endsWith('.txt') ? 404 : 200));
+    const lookup = vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]);
+    const result = await crawlSite({ ...site, baseUrl: 'https://example.com/' }, { request },
+        new AbortController().signal, undefined, { lookup, minHostDelayMs: 0 });
+    expect(result.pages).toHaveLength(4);
+    expect(lookup).toHaveBeenCalledOnce();
+});
+
 it('reports a partial crawl when the homepage redirect reaches the page allowance', async () => {
     const destination = 'https://www.example.com/';
     const request = vi.fn<HttpService['request']>(async ({ url }) => url === 'https://example.com/'

@@ -236,7 +236,9 @@ export function projectSearchDecayNotice(siteId: string, decay: SearchDecay | nu
 }
 
 async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number,
-    signal: AbortSignal, deployDays: readonly string[] = [], coveredDeployPageStarts: readonly string[] = []): Promise<HostedGscSyncSnapshot> {
+    signal: AbortSignal, { deployDays = [], coveredDeployPageStarts = [], includeQueryPages = false }: {
+        deployDays?: readonly string[]; coveredDeployPageStarts?: readonly string[]; includeQueryPages?: boolean;
+    } = {}): Promise<HostedGscSyncSnapshot & { queryPages?: SearchRow[] }> {
     const endDate = californiaDate(now);
     const startDate = latest ? offset(latest, 1) : backfillStart(endDate);
     const daily = startDate <= endDate ? await search(['date'], { startDate, endDate }) : [];
@@ -246,16 +248,23 @@ async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, la
     const window = { startDate: windowStart, endDate: windowEnd };
     const covered = new Set(coveredDeployPageStarts);
     const windows = deployPageWindows(deployDays, latestFinalDate).filter(period => !covered.has(period.startDate));
-    const [queries, pages, decay, deployPages] = await Promise.all([
+    const [queries, pages, queryPages, decay, deployPages] = await Promise.all([
         search(['query'], window),
         search(['page'], window),
+        includeQueryPages ? search(['query', 'page'], window) : undefined,
         latest && latestFinalDate > latest ? readSearchDecay(search, latest, latestFinalDate, signal) : null,
-        Promise.all(windows.map(async ({ startDate, endDate }) => ({
-            windowStart: startDate, windowEnd: endDate, pages: await search(['page'], { startDate, endDate }),
-        }))),
+        // A period left out here is read again by the next sync.
+        Promise.all(windows.map(async ({ startDate, endDate }) => {
+            try {
+                return [{ windowStart: startDate, windowEnd: endDate, pages: await search(['page'], { startDate, endDate }) }];
+            } catch {
+                signal.throwIfAborted();
+                return [];
+            }
+        })).then(periods => periods.flat()),
     ]);
     return { daily, queries, pages, latestFinalDate: latestFinalDate || null, windowStart, windowEnd, decay,
-        ...(deployPages.length ? { deployPages } : {}) };
+        ...(deployPages.length ? { deployPages } : {}), ...(queryPages ? { queryPages } : {}) };
 }
 
 export async function readHostedGscDeployDays(history: CloudHistoryReader, siteId: string, now: number, signal: AbortSignal) {
@@ -305,7 +314,7 @@ export function fetchHostedGscSync(input: {
         throw new PluginError({ code: 'invalid_input' });
     }
     return fetchSearchRows(createSearchClient(gscProperty, { authorization: `Bearer ${accessToken}` }, http, signal),
-        latestFinalDate ?? null, Date.now(), signal, deployDays, coveredDeployPageStarts);
+        latestFinalDate ?? null, Date.now(), signal, { deployDays, coveredDeployPageStarts });
 }
 
 export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void): Promise<JsonValue> {
@@ -321,15 +330,17 @@ export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, c
     const latest = storageProperty === property ? await getLatestFinalDate(db, site.id, property, signal) : null;
     const now = Date.now();
     const search = await searchClient(site, input.connectedAccount, context);
-    const { daily, queries, pages, latestFinalDate, windowStart, windowEnd, decay } = await fetchSearchRows(search, latest, now, signal);
+    const { daily, queries, pages, queryPages, latestFinalDate, windowStart, windowEnd, decay } =
+        await fetchSearchRows(search, latest, now, signal, { includeQueryPages: Boolean(site.keywordAttachments?.length) });
     await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
         const scope = { siteId: site.id, source: 'gsc' as const, property };
-        await replaceSearchWindow(tx, scope, ['query', 'page'], windowStart, windowEnd, signal);
-        await storeSearchRows(tx, scope,
-            daily.map(({ keys: [date], ...row }) => ({ date, ...row })),
-            [queries, pages].flatMap((values, i) => values.map(({ keys: [key], ...row }) =>
-                ({ ...row, dimension: i === 0 ? 'query' : 'page', key, windowStart, windowEnd,
-                    incomplete: values.length === SEARCH_ANALYTICS_ROW_LIMIT }))), signal);
+        await replaceSearchWindow(tx, scope, queryPages ? ['query', 'page', 'query_page'] : ['query', 'page'], windowStart, windowEnd, signal);
+        await storeSearchRows(tx, scope, daily.map(({ keys: [date], ...row }) => ({ date, ...row })), [
+            ...[queries, pages].flatMap((values, i) => values.map(({ keys: [key], ...row }) =>
+                ({ ...row, dimension: i === 0 ? 'query' as const : 'page' as const, key, windowStart, windowEnd,
+                    incomplete: values.length === SEARCH_ANALYTICS_ROW_LIMIT }))),
+            ...queryPageDimensions(queryPages ?? [], windowStart, windowEnd),
+        ], signal);
     }, { signal }));
     publish(site.id);
     const notice = projectSearchDecayNotice(site.id, decay);
@@ -372,18 +383,16 @@ function deployPageWindows(deployDays: readonly string[], latest: string | null)
     return [...periods.values()];
 }
 
-function deployImpressions(deploy: DeployRow, daily: ReadonlyMap<string, number>, latest: string | null) {
+function deployImpressions(deploy: DeployRow, daily: ReadonlyMap<string, number>, earliest: string | undefined, latest: string | null) {
     const windows = finalizedDeployWindows(deployDay(deploy), latest);
-    if (!windows) return null;
+    if (!windows || earliest === undefined || windows.before.startDate < earliest) return null;
     const { before, after } = windows;
     let beforeTotal = 0;
     let afterTotal = 0;
     for (let day = 0; day < 7; day++) {
-        const previous = daily.get(offset(before.startDate, day));
-        const current = daily.get(offset(after.startDate, day));
-        if (previous === undefined || current === undefined) return null;
-        beforeTotal += previous;
-        afterTotal += current;
+        // Search Console leaves out a final day on which nobody saw the site.
+        beforeTotal += daily.get(offset(before.startDate, day)) ?? 0;
+        afterTotal += daily.get(offset(after.startDate, day)) ?? 0;
     }
     return beforeTotal ? Math.round((afterTotal - beforeTotal) * 100 / beforeTotal) : null;
 }
@@ -489,6 +498,14 @@ function readDimension(db: DaemonDatabase, siteId: string, property: string, dim
         [siteId, property, dimension, window?.windowStart ?? null, window?.windowEnd ?? null, last?.key ?? null], 'key', signal));
 }
 
+/** Deploy changes need the days around each deploy, so one read covers them and the chosen range is cut from it. */
+function dailyWindow(start: string | null, end: string | null, latestFinalDate: string | null): Window {
+    const latest = latestFinalDate ?? californiaDate(Date.now());
+    const endDate = end && end > latest ? end : latest;
+    const earliest = backfillStart(endDate);
+    return { startDate: start && start < earliest ? start : earliest, endDate };
+}
+
 function reportFilters(deviceInput: string | undefined, countryInput: string | undefined): SearchFilter[] {
     const device = deviceInput?.toUpperCase();
     const country = countryInput?.toLowerCase();
@@ -499,6 +516,11 @@ function reportFilters(deviceInput: string | undefined, countryInput: string | u
         ...(device ? [{ dimension: 'device', operator: 'equals', expression: device } as const] : []),
         ...(country ? [{ dimension: 'country', operator: 'equals', expression: country } as const] : []),
     ];
+}
+
+function queryPageDimensions(rows: readonly SearchRow[], windowStart: string, windowEnd: string) {
+    return rows.map(({ keys, ...row }) => ({ ...row, dimension: 'query_page' as const,
+        key: JSON.stringify(keys), windowStart, windowEnd, incomplete: rows.length === SEARCH_ANALYTICS_ROW_LIMIT }));
 }
 
 export async function auditSearch(input: ReturnType<typeof gscAuditInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site) {
@@ -513,9 +535,7 @@ export async function auditSearch(input: ReturnType<typeof gscAuditInput.parse>,
     await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
         const scope = { siteId: site.id, source: 'gsc' as const, property };
         await replaceSearchWindow(tx, scope, ['query_page'], windowStart, endDate, signal);
-        await storeSearchRows(tx, scope, [], rows.map(({ keys, ...row }) =>
-            ({ ...row, dimension: 'query_page', key: JSON.stringify(keys), windowStart, windowEnd: endDate,
-                incomplete: rows.length === SEARCH_ANALYTICS_ROW_LIMIT })), signal);
+        await storeSearchRows(tx, scope, [], queryPageDimensions(rows, windowStart, endDate), signal);
     }, { signal }));
     return keywordCannibalization(rows.map(({ keys: [keyword, url], impressions }) => ({ keyword, url, impressions })), tracked);
 }
@@ -673,18 +693,14 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
     ]);
     const latestFinalDate = history.daily.at(-1)?.date ?? null;
     const crawls = cloudSearchCrawls(crawlHeaders);
-    const allDaily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
     const latest = crawlHeaders.find(({ row }) => row.state === 'succeeded');
     const latestPages = latest ? await readCloudCrawlPageRows(service, site.id, latest, context.signal) : [];
     let daily: DailyRow[];
     if (filters.length) {
-        const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());
-        const startDate = start ?? backfillStart(endDate);
-        if (startDate > endDate) throw new PluginError({ code: 'gsc_invalid_date' });
-        daily = (await search(['date'], { startDate, endDate }))
+        daily = (await search(['date'], dailyWindow(start, end, latestFinalDate)))
             .map(({ keys: [date], clicks, impressions, ctr, position }) => ({ date, clicks, impressions, ctr, position }));
     } else {
-        daily = allDaily.filter(row => (!start || row.date >= start) && (!end || row.date <= end));
+        daily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
     }
     const window = history.window ?? (latestFinalDate ? growthGscWindowEndingAt(latestFinalDate) : null);
     const projectDimension = (dimension: 'query' | 'page'): DimensionRow[] => {
@@ -727,13 +743,10 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
         [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
     let dailyPromise: Promise<DailyRow[]>;
     if (filters.length) {
-        const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());
-        const startDate = start ?? backfillStart(endDate);
-        if (startDate > endDate) throw new PluginError({ code: 'gsc_invalid_date' });
-        dailyPromise = search(['date'], { startDate, endDate })
+        dailyPromise = search(['date'], dailyWindow(start, end, latestFinalDate))
             .then(rows => rows.map(({ keys: [date], clicks, impressions, ctr, position }) => ({ date, clicks, impressions, ctr, position })));
     } else {
-        dailyPromise = collectPages<DailyRow>(last => readJsonPage(db, GSC_DAILY_SQL, [site.id, property, start, start, end, end, last?.date ?? null, last?.date ?? null], 'date DESC', signal));
+        dailyPromise = collectPages<DailyRow>(last => readJsonPage(db, GSC_DAILY_SQL, [site.id, property, last?.date ?? null, last?.date ?? null], 'date DESC', signal));
     }
     const window = latestFinalDate ? growthGscWindowEndingAt(latestFinalDate) : null;
     const [daily, queries, pages, unobserved, deploys] = await Promise.all([
@@ -776,8 +789,9 @@ async function projectSearchReport(input: ReturnType<typeof gscReportInput.parse
         ? await projectDeployComparison(deploys.find(row => row.crawlId === input.compareDeployCrawlId), latestFinalDate, search)
         : null;
     const impressionsByDate = new Map(daily.map(row => [row.date, row.impressions]));
-    return { daily, latestFinalDate, queries, pages,
-        deploys: deploys.map(deploy => ({ ...deploy, impressionsChange: deployImpressions(deploy, impressionsByDate, latestFinalDate) })),
+    return { daily: daily.filter(({ date }) => (!input.startDate || date >= input.startDate) && (!input.endDate || date <= input.endDate)),
+        latestFinalDate, queries, pages,
+        deploys: deploys.map(deploy => ({ ...deploy, impressionsChange: deployImpressions(deploy, impressionsByDate, daily[0]?.date, latestFinalDate) })),
         opportunities, deployComparison };
 }
 

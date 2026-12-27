@@ -409,6 +409,17 @@ export async function suggestRedirects(input: ReturnType<typeof redirectSuggesti
     const [crawl] = await db.query<{ id: string }>(
         "SELECT id FROM crawls WHERE site_id=? AND state='succeeded' ORDER BY started_at DESC,id DESC LIMIT 1", [site.id], { signal });
     const pages = crawl ? await collectPages<PageRow>(last => readCrawlPages(db, site.id, crawl.id, last?.url ?? '', signal)) : [];
+    return matchRedirects(site, input.urls, pages);
+}
+
+export async function suggestCloudRedirects(input: ReturnType<typeof redirectSuggestionInput.parse>, site: Site,
+    service: CloudHistoryReader, signal: AbortSignal) {
+    const crawl = (await cloudCrawlHeaders(service, site.id, signal)).find(({ row }) => row.state === 'succeeded');
+    const pages = crawl ? await readCloudCrawlPageRows(service, site.id, crawl, signal) : [];
+    return matchRedirects(site, input.urls, pages);
+}
+
+function matchRedirects(site: Site, urls: readonly string[], pages: readonly PageRow[]) {
     const siteOrigin = new URL(site.baseUrl).origin;
     const byUrl = new Map(pages.map(page => [page.url, page]));
     const uniqueSlug = new Map<string, string | null>();
@@ -420,7 +431,7 @@ export async function suggestRedirects(input: ReturnType<typeof redirectSuggesti
         const key = slug(url);
         if (key) uniqueSlug.set(key, uniqueSlug.has(key) ? null : row.url);
     }
-    return { suggestions: input.urls.map(source => {
+    return { suggestions: urls.map(source => {
         const url = httpUrl(source);
         const row = url && byUrl.get(url.href);
         const key = url?.origin === siteOrigin && slug(url);

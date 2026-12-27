@@ -297,9 +297,15 @@ export async function cloudCrawlHeaders(service: CloudHistoryReader, siteId: str
 }
 
 export async function listCloudCrawls(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {
-    const headers = await cloudCrawlHeaders(service, siteId, signal);
+    const [headers, siteRows] = await Promise.all([
+        cloudCrawlHeaders(service, siteId, signal),
+        listCloudHistory(service, siteId, 'site', signal),
+    ]);
+    // Home keeps one Search sync observation for each property.
+    const syncTimes = siteRows.flatMap(({ value }) =>
+        value !== null && typeof value === 'object' && 'syncedAt' in value && typeof value.syncedAt === 'number' ? [value.syncedAt] : []);
     return { items: headers.map(({ row }) => projectCrawl(row)),
-        searchSyncedAt: null };
+        searchSyncedAt: syncTimes.length ? Math.max(...syncTimes) : null };
 }
 
 export type DeployCrawlHeader = Pick<Crawl,

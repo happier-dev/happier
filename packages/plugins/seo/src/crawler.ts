@@ -6,7 +6,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { parsePage } from './html.js';
 import { CRAWLER_AGENT, parseRobots } from './robots.js';
 import { httpUrl, type Site } from './sites.js';
-import { isCrawlRedirect, publicCrawlConnection, requestPinnedPage, type CrawlLookup } from './crawlTransport.js';
+import { isCrawlRedirect, publicCrawlConnection, requestPinnedPage, createCrawlLookup, type CrawlLookup } from './crawlTransport.js';
 
 type ParsedPage = ReturnType<typeof parsePage>;
 type PageAnalysis = Omit<ParsedPage['analysis'], 'edges'> & Partial<Pick<ParsedPage['analysis'], 'edges'>> & { edgesTruncated?: true };
@@ -51,6 +51,7 @@ export async function crawlSite(
 ) {
     let base = new URL(site.baseUrl);
     const privateHost = options.allowPrivateSite ? base.host : null;
+    const lookupHost = createCrawlLookup(options.lookup);
     const statuses = new Map<string, number | null>();
     const lastScheduledAt = new Map<string, number>();
     const hostDelayMs = new Map<string, number>();
@@ -88,7 +89,7 @@ export async function crawlSite(
                 signal.throwIfAborted();
                 deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
                 const requestSignal = AbortSignal.any([signal, deadline]);
-                const lookup = publicCrawlConnection(target, options.lookup, target.host === privateHost);
+                const lookup = publicCrawlConnection(target, lookupHost, target.host === privateHost);
                 const connection = await Promise.race([lookup, aborted(requestSignal, lookup).then(() => { throw requestSignal.reason; })]);
                 requestSignal.throwIfAborted();
                 const response = http ? { ...await http.request(input, { signal: requestSignal }), ttfbMs: null }
