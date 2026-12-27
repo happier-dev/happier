@@ -74,6 +74,7 @@ const { SessionListSessionItem } = await import('./sessionListSessionItem');
 const { LeavingSessionsProvider } = await import('@/components/sessions/keepOrLetGo/leavingSessionsView');
 const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { resetLeavingSessionsResourceForTests } = await import('@/sync/domains/session/retention/leavingSessionsResource');
+const { invalidateAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
 const { resetRuntimeFetch, setRuntimeFetch } = await import('@/sync/http/client');
 const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { buildRenderableFromRowAndCache } = await import('@/sync/engine/sessions/sessionSnapshot');
@@ -197,13 +198,15 @@ const listRowProps = {
 };
 
 describe('SessionItem outer row accessible semantics', () => {
-    it('shows a deadline on an ordinary row beyond the Leaving page without opening that page', async () => {
+    it.each(['truncated', 'complete'] as const)('uses the %s Leaving page for row deadlines and withdraws a swept row label', async (pageKind) => {
         vi.useRealTimers();
         const now = Date.now();
         const retentionDays = 30;
         const firstDeadline = now + 3 * 86_400_000;
         const latestDeadline = now + 5 * 86_400_000;
         let homeDeadline = firstDeadline;
+        const truncated = pageKind === 'truncated';
+        let upgraded = false;
         const listed = createCompactSessionListRowFixture(createPlainV2SessionRecordFixture({
             id: 'leaving-tail', active: false,
         }));
@@ -229,43 +232,57 @@ describe('SessionItem outer row accessible semantics', () => {
             }
             if (url.pathname !== '/v2/sessions/leaving') return Response.json({}, { status: 404 });
             requested.push(url.pathname + url.search);
+            const sessions = Array.from({ length: truncated ? 200 : 1 }, (_, index) => ({ id: 'head-' + index, leavesAt: latestDeadline }));
+            if (!truncated && !upgraded) sessions.push({ id: 'leaving-tail', leavesAt: firstDeadline });
             return Response.json({
-                rule: { retentionDays, noticeDays: 7, floorAt: latestDeadline },
-                count: 201,
+                rule: { retentionDays: upgraded ? 365 : retentionDays, noticeDays: 7, floorAt: latestDeadline },
+                count: truncated ? 201 : sessions.length,
                 newestLeavesAt: latestDeadline,
-                sessions: Array.from({ length: 200 }, (_, index) => ({ id: 'head-' + index, leavesAt: latestDeadline })),
-                nextCursor: 'tail',
+                sessions,
+                nextCursor: truncated ? 'tail' : null,
             });
         });
         try {
             await upsertAndActivateServer({ serverUrl: 'http://leaving-tail.example.test' });
             const { serverId } = getActiveServerSnapshot();
             await getServerFeaturesSnapshot({ serverId, force: true });
-            const listElement = (session: Awaited<ReturnType<typeof readOrdinaryRow>>, oneLine = false) => <LeavingSessionsProvider enabled>
-                <SessionListSessionItem {...listRowProps} compact={oneLine} compactMinimal={oneLine}
+            const row = (session: Awaited<ReturnType<typeof readOrdinaryRow>>, oneLine = false) =>
+                <SessionListSessionItem key={session.id} {...listRowProps} compact={oneLine} compactMinimal={oneLine}
                     rowViewModel={createSessionItemRowViewModel({ session, serverId })}
                     item={{ type: 'session', serverId, sessionId: session.id, occurrenceRole: 'base' }}
                     treeRowId={treeRowId.session(serverId, session.id, undefined, 'base')}
                     nativeContextMenuOpen={false}
                     onNativeContextMenuOpenChangeSessionKey={null}
                 />
-            </LeavingSessionsProvider>;
+            const listElement = (session: Awaited<ReturnType<typeof readOrdinaryRow>>, oneLine = false, swept = false) =>
+                <LeavingSessionsProvider enabled>
+                    {row({ ...session, id: 'head-0', cloudCopyLeavesAt: undefined,
+                        currentStorageState: swept ? 'machine_only' : 'hosted' })}
+                    {row(session, oneLine)}
+                </LeavingSessionsProvider>;
             const screen = await renderScreen(listElement(await readOrdinaryRow(serverId)));
             try {
                 const firstLabel = formatLeavingRowLabel(firstDeadline, now);
                 await act(async () => {});
-                expect(screen.getTextContent()).toContain(firstLabel);
-                expect(requested).toEqual(['/v2/sessions/leaving?limit=200&projection=ids']);
-                const occurrenceId = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: 'leaving-tail' });
-                expect(readOuterRow(screen, occurrenceId).props.accessibilityLabel).toContain(firstLabel);
+                const rowLabel = (sessionId: string) => readOuterRow(screen,
+                    buildSessionListIndexNodeId({ type: 'session', serverId, sessionId })).props.accessibilityLabel;
+                const latestLabel = formatLeavingRowLabel(latestDeadline, now);
+                expect(rowLabel('head-0')).toContain(latestLabel);
+                expect(rowLabel('leaving-tail')).toContain(firstLabel);
+                if (!truncated) {
+                    upgraded = true;
+                    await act(async () => { invalidateAccountPlan(serverId); });
+                    expect(rowLabel('head-0')).toContain(latestLabel);
+                    expect.soft(rowLabel('leaving-tail')).not.toContain(firstLabel);
+                }
 
                 homeDeadline = latestDeadline;
                 const refreshed = await readOrdinaryRow(serverId);
-                await screen.update(listElement(refreshed, true));
-                const latestLabel = formatLeavingRowLabel(latestDeadline, now);
-                expect(screen.getTextContent()).toContain(latestLabel);
-                expect(readOuterRow(screen, occurrenceId).props.accessibilityLabel).toContain(latestLabel);
-                expect(requested).toEqual(['/v2/sessions/leaving?limit=200&projection=ids']);
+                await screen.update(listElement(refreshed, true, true));
+                expect.soft(rowLabel('head-0')).not.toContain(latestLabel);
+                if (truncated) expect(rowLabel('leaving-tail')).toContain(latestLabel);
+                else expect.soft(rowLabel('leaving-tail')).not.toContain(latestLabel);
+                expect(requested).toEqual(Array(truncated ? 1 : 2).fill('/v2/sessions/leaving?limit=200&projection=ids'));
             } finally {
                 await screen.unmount();
             }

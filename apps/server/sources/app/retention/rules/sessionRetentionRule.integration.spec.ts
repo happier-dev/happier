@@ -45,7 +45,10 @@ describe('sessionRetentionRule', () => {
             () => db.accountChange.deleteMany(),
             () => db.usageReport.deleteMany(),
             () => db.sessionMessage.deleteMany(),
-            () => db.simpleCache.deleteMany({ where: { key: { startsWith: 'retention.session-notice.v1:' } } }),
+            () => db.simpleCache.deleteMany({ where: { OR: [
+                { key: { startsWith: 'retention.session-notice.v1:' } },
+                { key: 'retention.scan.v1:sessions' },
+            ] } }),
             () => db.session.deleteMany(),
             () => db.account.deleteMany(),
         ]);
@@ -79,6 +82,78 @@ describe('sessionRetentionRule', () => {
         await runRetentionSweep({ policy, env, now: new Date('2026-08-14T00:00:00.000Z') });
         expect(await db.session.findUnique({ where: { id: 'noticed' } })).toBeNull();
         expect(await db.session.findUnique({ where: { id: 'pinned' } })).not.toBeNull();
+    });
+
+    it('leaves a 366-day Session during plan grace despite its elapsed Plus notice', async () => {
+        const day = 86_400_000;
+        const now = new Date('2026-07-11T00:00:00Z');
+        const planEndsAt = new Date(now.getTime() - 10 * day);
+        const startsAt = now.getTime() - 60 * day;
+        const env = {
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true', HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '60',
+            HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(startsAt).toISOString(),
+            HAPPIER_SERVER_RETENTION__NOTICE_DAYS: '30',
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, teams: null, supporter: null,
+                plans: [{
+                    id: 'plus', name: 'Plus',
+                    limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, pinnedSessions: 500,
+                        toolOutputRetentionDays: null, artifactStorageBytes: null },
+                    prices: [{ interval: 'month', amountMinor: 699, currency: 'usd' }],
+                }],
+            }),
+        };
+        const sweep = (at: Date) => runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), env, now: at });
+        const activity = new Date(now.getTime() - 366 * day);
+        await db.account.create({ data: { id: 'owner', plan: 'plus', planEndsAt } });
+        await db.session.create({ data: {
+            id: 's1', tag: 's1', accountId: 'owner', metadata: '{}', updatedAt: activity, lastActiveAt: activity,
+        } });
+        const notice = { mode: 'delete_inactive' as const, startsAt, noticeDays: 30, retentionDays: 365 };
+        await recordDeliveredSessionRetentionNotice(notice, 'owner', new Date(now.getTime() - 31 * day));
+        expect((await sweep(now)).byRule.sessions).toBe(0);
+        expect(await db.session.findUnique({ where: { id: 's1' } })).not.toBeNull();
+
+        const graceEndsAt = planEndsAt.getTime() + 90 * day;
+        await recordDeliveredSessionRetentionNotice({ ...notice, retentionDays: 60 }, 'owner', new Date(graceEndsAt - 30 * day));
+        expect((await sweep(new Date(graceEndsAt + 1))).byRule.sessions).toBe(1);
+        expect(await db.session.findUnique({ where: { id: 's1' } })).toBeNull();
+    });
+
+    it('checkpoints the last examined candidate when the sweep deadline expires inside a batch', async () => {
+        const env = {
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true', HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30',
+            HAPPIER_SERVER_RETENTION__STARTS_AT: '2026-07-01T00:00:00Z',
+            HAPPIER_SERVER_RETENTION__NOTICE_DAYS: '30',
+        };
+        const policy = readRetentionPolicyFromEnv(env);
+        const now = new Date('2026-08-15T00:00:00Z');
+        const activity = new Date('2026-04-01T00:00:00Z');
+        await db.account.create({ data: { id: 'owner' } });
+        await db.session.createMany({ data: ['s1', 's2'].map(id => ({
+            id, tag: id, accountId: 'owner', metadata: '{}', updatedAt: activity, lastActiveAt: activity,
+        })) });
+        await recordDeliveredSessionRetentionNotice({
+            mode: 'delete_inactive', startsAt: Date.parse(env.HAPPIER_SERVER_RETENTION__STARTS_AT),
+            noticeDays: 30, retentionDays: 30,
+        }, 'owner', new Date('2026-07-01T00:00:00Z'));
+
+        let expired = false;
+        emitUpdate.mockImplementation(({ payload }) => {
+            if (payload.body.t === 'delete-session') expired = true;
+        });
+        expect((await runRetentionSweep({
+            policy, now, readClockMs: () => expired ? policy.sweepTimeBudgetMs! : 0,
+        })).details.sessions).toMatchObject({ deleted: 1, candidatesExamined: 1, stopReason: 'time_budget' });
+        expect(await db.simpleCache.findUnique({ where: { key: 'retention.scan.v1:sessions' } }))
+            .toMatchObject({ value: expect.stringContaining('"legacy":"s1"') });
+        expect(await db.session.findUnique({ where: { id: 's2' } })).not.toBeNull();
+        expect((await runRetentionSweep({ policy, now })).byRule.sessions).toBe(1);
+        expect(await db.session.findUnique({ where: { id: 's2' } })).toBeNull();
     });
 
     it('restarts the window when the retention policy changes', async () => {
@@ -192,7 +267,32 @@ describe('sessionRetentionRule', () => {
             data: { sessionId: 's1', createdByUserId: 'owner', tokenHash: new Uint8Array(32), encryptedDataKey: null },
         });
 
+        await db.session.create({ data: {
+            id: 'other', tag: 'other', accountId: 'owner', metadata: '{}', currentStorageState: 'hosted', active: true,
+        } });
+        await db.accountApiToken.create({ data: {
+            id: 'embed', accountId: 'owner', displayPrefix: 'fixture', secretDigest: 'fixture', label: 'fixture',
+        } });
+        for (const sessionId of ['s1', 'other']) {
+            const source = {
+                sessionId, accountId: 'owner', pluginId: 'test-plugin', contributionId: 'test',
+                sourceCustodyKind: 'session', sourceCustodyId: sessionId, custodyKey: 'test-custody',
+            };
+            await db.sessionSubagentCustody.create({ data: {
+                ...source, subagentId: 'subagent', subagentKey: 'subagent', status: 'completed', content: {},
+            } });
+            await db.sessionSubagentCustodyReceipt.create({ data: {
+                ...source, operationId: 'operation', requestDigest: 'fixture', resultSubagentId: 'subagent',
+                resultStatus: 'completed', resultRevision: 0, resultUpdatedAt: new Date(0), expiresAt: new Date('2027-03-01'),
+            } });
+            await db.sessionEmbedDataKeyEnvelope.create({ data: { sessionId, embedTokenId: 'embed', encryptedDataKey: new Uint8Array([1]) } });
+        }
+        await db.sessionDataKeyEnvelope.create({ data: {
+            sessionId: 's1', recipientAccountId: 'owner', encryptedDataKey: new Uint8Array([2]),
+        } });
+
         const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
+        const now = new Date('2027-02-02');
         await recordDeliveredSessionRetentionNotice(
             { mode: 'remove_cloud_copy', startsAt: 1, noticeDays: 7, retentionDays: 30 },
             'owner', new Date('2026-01-01T00:00:00.000Z'),
@@ -203,6 +303,7 @@ describe('sessionRetentionRule', () => {
             cutoff: new Date('2027-02-01T00:00:00.000Z'),
             batchSize: 10,
             dryRun: false,
+            now,
         });
 
         expect(result.deleted).toBe(1);
@@ -230,7 +331,18 @@ describe('sessionRetentionRule', () => {
                 },
             },
         })).toBeTruthy();
-        expect(emitUpdate).toHaveBeenCalledTimes(2);
+        expect.soft(await db.sessionSubagentCustody.findMany({ select: { sessionId: true } })).toEqual([{ sessionId: 'other' }]);
+        expect.soft(await db.sessionSubagentCustodyReceipt.findMany({ select: { sessionId: true } })).toEqual([{ sessionId: 'other' }]);
+        expect.soft(await db.sessionEmbedDataKeyEnvelope.findMany({ select: { sessionId: true } })).toEqual([{ sessionId: 'other' }]);
+        expect(await db.sessionDataKeyEnvelope.findUnique({
+            where: { sessionId_recipientAccountId: { sessionId: 's1', recipientAccountId: 'owner' } },
+        })).toMatchObject({ encryptedDataKey: new Uint8Array([2]) });
+        expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
+            userId: 'owner',
+            payload: expect.objectContaining({ body: expect.objectContaining({
+                t: 'update-session', id: 's1', currentStorageState: 'machine_only', cloudCopyLeftAt: now.getTime(),
+            }) }),
+        }));
     });
 
     it('skips sessions that are currently observed as active by the runtime cache', async () => {

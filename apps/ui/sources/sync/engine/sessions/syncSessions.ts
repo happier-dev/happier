@@ -582,6 +582,7 @@ export function buildUpdatedSessionProjectionFromSocketUpdate(params: {
         viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, session.viewer),
         encryptionMode,
         currentStorageState: readExternalSessionStorageState(updateBody.currentStorageState) ?? session.currentStorageState,
+        cloudCopyLeftAt: typeof updateBody.cloudCopyLeftAt === 'number' ? updateBody.cloudCopyLeftAt : session.cloudCopyLeftAt,
         active: projectedActive,
         activeAt: projectedActiveAt,
         ...clearStoppedRuntimePresence(session, projectedActive),

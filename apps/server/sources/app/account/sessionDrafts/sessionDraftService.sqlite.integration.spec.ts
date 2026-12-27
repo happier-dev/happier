@@ -18,6 +18,13 @@ import {
 import { ACCOUNT_OWNED_DRAFT_ADDRESS_KINDS_V2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+import { makeExternalSessionHistoricalImportBatchIdV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
+
+import { pruneInactiveSessionsOnce } from '@/app/retention/rules/sessionRetentionRule';
+import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
+import { putSessionAccessGrantInTx } from '@/app/session/access/sessionAccessGrantService';
+import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
+import { executeExternalSessionHistoricalImportCommand } from '@/app/session/externalSessionHistoricalImportCommand';
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
@@ -863,6 +870,66 @@ describe('sessionDraftService (SQLite integration)', () => {
             type: 'all-interested-in-session',
             sessionId: session.id,
         });
+    });
+
+    it('hides a sharee draft when the cloud copy leaves, restores it after Convert and reshare, and removes it on Session deletion', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const [owner, sharee] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain' },
+        })));
+        const activity = new Date('2026-04-01T00:00:00Z');
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            currentStorageState: 'hosted', updatedAt: activity, lastActiveAt: activity,
+        } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: sharee.id, status: 'friend' } });
+        const share = () => inTx(tx => putSessionAccessGrantInTx(tx, {
+            actorAccountId: owner.id, sessionId: session.id, subject: { kind: 'account', accountId: sharee.id },
+            grant: { accessLevel: 'view', canApprovePermissions: false }, authentication: defaultAuthentication,
+        }));
+        await expect(share()).resolves.toMatchObject({ ok: true });
+        const address = { kind: 'session' as const, sessionId: session.id };
+        const content = plainContent(address);
+        const read = () => readSessionDraft({ accountId: sharee.id, address });
+        await expect(mutateSessionDraft({ accountId: sharee.id, address, expectedRevision: 'absent', content }))
+            .resolves.toMatchObject({ status: 'updated' });
+
+        const notice = { mode: 'remove_cloud_copy' as const, startsAt: 1, noticeDays: 7, retentionDays: 30 };
+        await recordDeliveredSessionRetentionNotice(notice, owner.id, new Date('2026-06-01T00:00:00Z'));
+        await expect(pruneInactiveSessionsOnce({
+            mode: 'remove_cloud_copy', notice, now: new Date('2026-08-01T00:00:00Z'),
+            cutoff: new Date('2026-07-01T00:00:00Z'), batchSize: 10, dryRun: false,
+        })).resolves.toMatchObject({ deleted: 1 });
+        await expect(read()).resolves.toEqual({ status: 'absent' });
+
+        const claim = { sessionId: session.id, operationId: randomUUID(), operationClaimId: randomUUID() };
+        const execute = (command: unknown) => executeExternalSessionHistoricalImportCommand({
+            actorUserId: owner.id, transportMachineId: 'native-history-fixture', command,
+            limits: { maxItems: 100, maxSerializedBytes: 1_000_000 },
+        });
+        await expect(execute({ v: 1, kind: 'begin', claim, expectedRevision: 0,
+            expectedPriorStableStorage: { state: 'machine_only' },
+        })).resolves.toMatchObject({ kind: 'ready' });
+        const localId = 'local-message';
+        const appended = await execute({ v: 1, kind: 'batch', claim, expectedRevision: 0,
+            batchId: makeExternalSessionHistoricalImportBatchIdV1([localId]),
+            items: [{ localId, sidechainId: null, messageRole: 'user', sourceCreatedAtMs: activity.getTime(),
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Native history' } } } }],
+        });
+        if (appended.kind !== 'batch_accepted') throw new Error('Expected native history to be accepted');
+        await expect(execute({ v: 1, kind: 'finalize', claim, expectedRevision: 0,
+            expectedAcceptedThroughServerSeq: appended.acceptedThroughServerSeq,
+        })).resolves.toMatchObject({ kind: 'finalized' });
+        await expect(read()).resolves.toEqual({ status: 'absent' });
+        await expect(share()).resolves.toMatchObject({ ok: true });
+        await expect.soft(read()).resolves.toMatchObject({ status: 'present', record: { content } });
+
+        await expect(deleteOwnedSession({ sessionId: session.id, ownerAccountId: owner.id, reason: 'user_request' }))
+            .resolves.toEqual({ ok: true });
+        await expect(read()).resolves.toEqual({ status: 'absent' });
+        const key = sessionDraftPhysicalKey(address)!;
+        expect(await db.userKVStore.findUnique({ where: { accountId_key: { accountId: sharee.id, key } } }))
+            .not.toMatchObject({ value: expect.anything() });
     });
 
     it.each(['team', 'group'] as const)('uses current %s access for private V2 drafts and rejects revoked membership', async (grantKind) => {

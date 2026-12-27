@@ -199,7 +199,7 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
         expect(changes).toHaveLength(16);
     });
 
-    it('sweeps sharee session drafts in one batched UserKVStore read during removeSessionCloudCopyInTx across 12 sharees', async () => {
+    it('does not scan sharee drafts when removing the cloud copy across 12 sharees', async () => {
         const owner = await db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: 'plain' },
             select: { id: true },
@@ -238,7 +238,7 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
 
         const kvSelects = countTableVerb(summary!, 'SELECT', 'UserKVStore');
         const diag = `cloudCopy sharees=12 kvSel=${kvSelects} totalSql=${summary!.sqlCount}`;
-        expect(kvSelects, diag).toBeLessThanOrEqual(2);
+        expect(kvSelects, diag).toBe(0);
     });
 
     it('deletes a public session share without a pre-read SELECT of tokenHash/encryptedDataKey blobs', async () => {

@@ -300,6 +300,7 @@ export function buildUpdateSessionUpdate(
         runtimeActivityRevision?: number;
         meaningfulActivityAt?: number;
         currentStorageState?: "machine_only";
+        cloudCopyLeftAt?: number;
         archivedAt?: number | null;
     },
 ): UpdatePayload {
@@ -316,6 +317,7 @@ export function buildUpdateSessionUpdate(
     body.agentState = agentState;
     if (projection) {
         if (projection.currentStorageState) body.currentStorageState = projection.currentStorageState;
+        if (typeof projection.cloudCopyLeftAt === "number") body.cloudCopyLeftAt = projection.cloudCopyLeftAt;
         if ("active" in projection) body.active = projection.active;
         if (typeof projection.activeAt === "number") body.activeAt = projection.activeAt;
         if (typeof projection.lastViewedSessionSeq === 'number') body.lastViewedSessionSeq = projection.lastViewedSessionSeq;

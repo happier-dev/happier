@@ -64,18 +64,19 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
         return domain.mode === 'keep_forever' ? null : domain.inactivityDays;
     }, ({ days, sessionWhere }) => {
         let afterSessionId: string | undefined;
-        return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, scanCursor, now }) => {
+        return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, scanCursor, shouldContinue, now }) => {
             const { mode } = policy.domains.sessions;
             if (mode === 'keep_forever') return { id: 'sessions', deleted: 0 };
             const cutoff = new Date(now.getTime() - days * 86_400_000);
             const result = await runSessionRetentionRule({
                 cutoff, batchSize: Math.min(batchSize, maxCandidatesPerRulePerRun ?? batchSize),
                 mode, dryRun: dryRun || !isSessionRetentionEnforcing(policy, now),
-                afterSessionId: scanCursor ?? afterSessionId, maxDeletesPerRulePerRun, sessionWhere, now,
+                afterSessionId: scanCursor ?? afterSessionId, maxDeletesPerRulePerRun, sessionWhere, shouldContinue, now,
+                limitTable: table?.ok ? table : undefined,
                 notice: resolveSessionRetentionNoticeIdentity(policy, days),
             });
-            afterSessionId = result.nextSessionId ?? undefined;
-            return { id: 'sessions', ...result, nextScanCursor: afterSessionId };
+            if (result.nextSessionId !== null) afterSessionId = result.nextSessionId;
+            return { id: 'sessions', ...result, nextScanCursor: result.nextSessionId ?? undefined };
         };
     }, ({ dryRun, policy, now }) => !dryRun && isSessionRetentionEnforcing(policy, now)),
     sessionSidechainMessages: (table?: LimitTable): RetentionRule => retainByAccountTier('sessionSidechainMessages', 'subagentRetentionDays', table, policy => {

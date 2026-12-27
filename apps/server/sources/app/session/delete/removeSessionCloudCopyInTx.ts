@@ -1,7 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 
-import { tombstoneSessionDraftsForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import { deleteAutomationTx } from '@/app/automations/automationCrudService';
 import { markAccountChanged, markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { eventRouter, buildUpdateSessionUpdate } from '@/app/events/eventRouter';
@@ -75,6 +74,9 @@ export async function removeSessionCloudCopyInTx(tx: Tx, params: {
     await tx.sessionTurnMutationReceipt.deleteMany({ where: child });
     await tx.sessionSystemRecord.deleteMany({ where: child });
     await tx.sessionPendingMessage.deleteMany({ where: child });
+    await tx.sessionSubagentCustody.deleteMany({ where: child });
+    await tx.sessionSubagentCustodyReceipt.deleteMany({ where: child });
+    await tx.sessionEmbedDataKeyEnvelope.deleteMany({ where: child });
     await tx.sessionGrant.deleteMany({ where: child });
     await tx.sessionDataKeyEnvelope.deleteMany({ where: { sessionId, recipientAccountId: { not: row.accountId } } });
     await tx.publicSessionShare.deleteMany({ where: child });
@@ -94,7 +96,6 @@ export async function removeSessionCloudCopyInTx(tx: Tx, params: {
 
     const owner = await markAccountChanged(tx, { accountId: row.accountId, kind: 'session', entityId: sessionId });
     const sharees = accountIds.filter(accountId => accountId !== row.accountId);
-    await tombstoneSessionDraftsForLifecycleInTx(tx, { accountIds: sharees, sessionId });
     const deleted = await markAccountsChanged(tx, {
         accountIds: sharees, kind: 'session', entityId: sessionId,
         hint: SessionDeletedChangeHintV1Schema.parse({ v: 1, lifecycle: 'deleted' }),
@@ -108,7 +109,7 @@ export async function removeSessionCloudCopyInTx(tx: Tx, params: {
                 userId: row.accountId,
                 payload: buildUpdateSessionUpdate(sessionId, owner.resolveCursor(), randomKeyNaked(12), undefined, {
                     value: null, version: row.agentStateVersion + 1,
-                }, { ...projection, currentStorageState: 'machine_only' }),
+                }, { ...projection, currentStorageState: 'machine_only', cloudCopyLeftAt: now.getTime() }),
                 recipientFilter: { type: 'user-scoped-only' },
             });
             await Promise.all(deleted.map(publication => emitSessionDeletedUpdate({

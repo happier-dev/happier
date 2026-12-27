@@ -66,10 +66,10 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
   it('applies the storage state published after cloud retention', async () => {
     const session = createSessionFixture({ encryptionMode: 'plain', currentStorageState: 'hosted' });
     const update = await buildUpdatedSessionFromSocketUpdate({
-      session, updateBody: { currentStorageState: 'machine_only' }, updateSeq: 2, updateCreatedAt: 2,
+      session, updateBody: { currentStorageState: 'machine_only', cloudCopyLeftAt: 123 }, updateSeq: 2, updateCreatedAt: 2,
       sessionEncryption: null,
     });
-    expect(update.nextSession.currentStorageState).toBe('machine_only');
+    expect(update.nextSession).toMatchObject({ currentStorageState: 'machine_only', cloudCopyLeftAt: 123 });
   });
 
   it('applies a key-only publication to locked list rows without opening metadata or reopening the Session', async () => {

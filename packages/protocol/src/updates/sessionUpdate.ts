@@ -48,6 +48,7 @@ export const SessionUpdateBodySchema = lazyZodSchema(() => {
     runtimeActivityObservedAt: z.optional(z.nullable(timestamp())),
     runtimeActivityRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
     meaningfulActivityAt: z.optional(timestamp()),
+    cloudCopyLeftAt: z.optional(timestamp()),
     archivedAt: z.optional(z.nullable(timestamp())),
   });
   return z.discriminatedUnion('metadataDocument', [

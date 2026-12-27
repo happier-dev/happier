@@ -5,10 +5,12 @@ import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { removeSessionCloudCopyInTx } from '@/app/session/delete/removeSessionCloudCopyInTx';
 import { retentionEligibleSessionWhere } from '@/app/retention/retentionEligibleSessionWhere';
 import type { InactiveSessionRetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import type { LimitTable } from '@/app/plans/accountLimits';
+import { readAccountPlanEntitlementsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readElapsedSessionRetentionNoticeAccounts, type SessionRetentionNoticeIdentity } from '@/app/retention/sessionRetentionNoticeDelivery';
 
-export async function pruneInactiveSessionsOnce(params: {
+type SessionRetentionBatch = {
     mode: InactiveSessionRetentionPolicy['mode'];
     cutoff: Date;
     batchSize: number;
@@ -17,7 +19,11 @@ export async function pruneInactiveSessionsOnce(params: {
     sessionWhere?: Prisma.SessionWhereInput;
     now?: Date;
     notice: SessionRetentionNoticeIdentity | null;
-}): Promise<{
+    limitTable?: Extract<LimitTable, { ok: true }>;
+    shouldContinue?: () => boolean;
+};
+
+export async function pruneInactiveSessionsOnce(params: SessionRetentionBatch): Promise<{
     deleted: number;
     candidatesExamined: number;
     hasMore: boolean;
@@ -47,18 +53,32 @@ export async function pruneInactiveSessionsOnce(params: {
         };
     }
 
+    const now = params.now ?? new Date();
     const elapsedNoticeAccounts = params.notice
-        ? await readElapsedSessionRetentionNoticeAccounts(params.notice, [...new Set(candidates.map(candidate => candidate.accountId))], params.now ?? new Date())
+        ? await readElapsedSessionRetentionNoticeAccounts(params.notice, [...new Set(candidates.map(candidate => candidate.accountId))], now)
         : new Set<string>();
+    const { limitTable } = params;
+    const entitlements = limitTable && elapsedNoticeAccounts.size > 0
+        ? await inReadSnapshot(tx => readAccountPlanEntitlementsInTx(
+            tx, [...elapsedNoticeAccounts], limitTable, now, { includeVoiceBilling: false },
+        ))
+        : null;
+
     let deleted = 0;
+    let candidatesExamined = 0;
+    let nextSessionId: string | null = null;
     for (const candidate of candidates) {
+        if (params.shouldContinue?.() === false) break;
+        candidatesExamined++;
+        nextSessionId = candidate.id;
         if (!elapsedNoticeAccounts.has(candidate.accountId)) continue;
+        if (entitlements && entitlements.get(candidate.accountId)?.resolved.graceEndsAt !== null) continue;
         if (activityCache.isSessionObservedActive(candidate.id)) {
             continue;
         }
         const removed = params.mode === 'remove_cloud_copy'
             ? await inTx(tx => removeSessionCloudCopyInTx(tx, {
-                sessionId: candidate.id, eligible, now: params.now ?? new Date(),
+                sessionId: candidate.id, eligible, now,
             }), { isolationLevel: 'ReadCommitted', transactionClass: 'session-cloud-copy-retention' })
             : (await deleteOwnedSession({
                 sessionId: candidate.id, reason: 'retention_policy', sessionWhereGuard: eligible,
@@ -69,37 +89,16 @@ export async function pruneInactiveSessionsOnce(params: {
     }
     return {
         deleted,
-        candidatesExamined: candidates.length,
-        hasMore: candidates.length === limit,
-        nextSessionId: candidates[candidates.length - 1]?.id ?? null,
+        candidatesExamined,
+        hasMore: candidatesExamined < candidates.length || candidates.length === limit,
+        nextSessionId,
     };
 }
 
-export async function runSessionRetentionRule(params: {
-    mode: InactiveSessionRetentionPolicy['mode'];
-    cutoff: Date;
-    batchSize: number;
-    dryRun: boolean;
-    afterSessionId?: string;
+export async function runSessionRetentionRule(params: SessionRetentionBatch & {
     maxDeletesPerRulePerRun: number;
-    sessionWhere?: Prisma.SessionWhereInput;
-    now?: Date;
-    notice: SessionRetentionNoticeIdentity | null;
-}): Promise<{
-    deleted: number;
-    candidatesExamined: number;
-    hasMore: boolean;
-    nextSessionId: string | null;
-}> {
-    const limit = Math.max(1, Math.min(params.batchSize, params.maxDeletesPerRulePerRun));
-    return await pruneInactiveSessionsOnce({
-        mode: params.mode,
-        cutoff: params.cutoff,
-        batchSize: limit,
-        dryRun: params.dryRun,
-        afterSessionId: params.afterSessionId,
-        sessionWhere: params.sessionWhere,
-        now: params.now,
-        notice: params.notice,
-    });
+}) {
+    const { maxDeletesPerRulePerRun, ...batch } = params;
+    const batchSize = Math.max(1, Math.min(batch.batchSize, maxDeletesPerRulePerRun));
+    return await pruneInactiveSessionsOnce({ ...batch, batchSize });
 }

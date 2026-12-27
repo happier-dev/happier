@@ -75,6 +75,7 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
     // The row uses the published deadline without reading the Home independently.
     const leavingLabel = useLeavingSessionRowLabel(
         props.item.sessionId, props.item.serverId, rowViewModel?.session?.cloudCopyLeavesAt, rowViewModel?.pinned,
+        rowViewModel?.session?.currentStorageState,
     );
     if (!rowViewModel) {
         return null;

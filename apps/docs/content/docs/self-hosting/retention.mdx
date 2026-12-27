@@ -37,7 +37,7 @@ Set `HAPPIER_SERVER_RETENTION__SESSIONS__MODE` to choose what happens to eligibl
 
 - `keep_forever` is the default on a self-hosted server. The inactivity rule keeps sessions and their content.
 - `delete_inactive` permanently deletes the session and its stored content from the server. The session disappears from the owner's list. This includes eligible rows kept by earlier cloud-copy removal.
-- `remove_cloud_copy` is available in 0.3 and is the default with the Happier Cloud plan catalog (`HAPPIER_PLANS__CONFIG=cloud`). It removes the cloud transcript, turns, and shares, and leaves the session in the owner's list as machine-only. A session with an external transcript link can still open from its originating machine while the machine and local transcript are available.
+- `remove_cloud_copy` is available in 0.3 and is the default with the Happier Cloud plan catalog (`HAPPIER_PLANS__CONFIG=cloud`). It removes the cloud transcript, turns, and shares, and leaves the session in the owner's list as machine-only. A sharee's unsent draft becomes visible again if the session returns to the server and is shared with them again. Permanently deleting the session also removes its drafts. A session with an external transcript link can still open from its originating machine while the machine and local transcript are available.
 
 A stored Home `delete_inactive` setting without a retention policy contract version is read as `remove_cloud_copy`. Editing the duration preserves cloud-copy removal. To permanently delete eligible Sessions, explicitly choose **Delete sessions** in Home administration → Data. Saving that mode starts a new notice window.
 
@@ -48,6 +48,7 @@ Cloud-copy removal applies to hosted sessions with a cloud copy. For both finite
 - the persisted session `active` flag is `false`
 - the runtime does not currently observe the session as active in memory
 - the session is not pinned
+- the Account is outside its plan grace period
 
 This means the server does not need to inspect or decrypt stored transcript content to apply the current session rule.
 
@@ -177,8 +178,8 @@ The retention worker reads these values at server startup, runs one sweep immedi
 on the configured interval. Restart the server after changing retention configuration. Within a
 sweep it gives each enabled domain one bounded database page in registry order, then starts another
 round for domains that still have work. It stops when the data is exhausted or a row, candidate, or
-wall-time budget is reached. The next scheduled sweep resumes sidechain discovery from a persisted
-cursor. Successful runs log per-rule delete counts, candidates examined, database pages, stop reasons,
+wall-time budget is reached. The next scheduled sweep resumes Session and sidechain discovery from persisted
+cursors. Successful runs log per-rule delete counts, candidates examined, database pages, stop reasons,
 and whether the run was a dry run.
 
 The one-hour default keeps expiry reasonably current and gives a backlogged server up to 24 bounded
@@ -240,10 +241,11 @@ Start conservatively:
 4. Review the server logs to confirm the expected records would be deleted.
 5. Set `STARTS_AT` to preview eligible sessions in Keep or let go. Set `DRY_RUN=false` after the dry-run output matches your intended policy. Session deletion waits for each Account's notice window.
 
-For many self-hosted setups, a good first production policy is:
+For many self-hosted setups, this is a good first production policy. Replace the example timestamp with your rollout start.
 
 ```bash
 HAPPIER_SERVER_RETENTION__ENABLED=1
+HAPPIER_SERVER_RETENTION__STARTS_AT=2027-01-01T00:00:00Z
 HAPPIER_SERVER_RETENTION__INTERVAL_MS=3600000
 HAPPIER_SERVER_RETENTION__BATCH_SIZE=500
 HAPPIER_SERVER_RETENTION__MAX_DELETES_PER_RULE_PER_RUN=100000

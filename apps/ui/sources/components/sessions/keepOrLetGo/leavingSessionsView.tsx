@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { useBooleanSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { SessionLeavingRule } from '@/sync/api/session/apiSessionLeaving';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import {
@@ -35,6 +36,7 @@ export type LeavingSessionsView = Readonly<{
     leavesAtById: ReadonlyMap<string, number>;
     /** Server count less the sessions pinned since the read. */
     count: number;
+    truncated: boolean;
     soonestLeavesAt: number | null;
     newestLeavesAt: number;
     batchId?: string;
@@ -70,6 +72,7 @@ export function projectLeavingSessionsView(
     const pinnedIds = new Set(pinnedKey.split('\n').filter(Boolean));
     const sessions = pinnedIds.size === 0 ? data.sessions : data.sessions.filter((session) => !pinnedIds.has(session.id));
     const count = Math.max(sessions.length, data.count - (data.sessions.length - sessions.length));
+    const truncated = data.sessions.length < data.count;
     const newestLeavesAt = data.newestLeavesAt ?? sessions.at(-1)?.leavesAt;
     if (count === 0 || newestLeavesAt === undefined) return null;
     return {
@@ -80,7 +83,8 @@ export function projectLeavingSessionsView(
             ? data.leavesAtById
             : new Map(sessions.map((session) => [session.id, session.leavesAt])),
         count,
-        soonestLeavesAt: data.sessions.length >= data.count ? sessions[0]?.leavesAt ?? null : null,
+        truncated,
+        soonestLeavesAt: truncated ? null : sessions[0]?.leavesAt ?? null,
         newestLeavesAt,
         batchId: data.batchId ?? undefined,
     };
@@ -132,10 +136,11 @@ export function useLeavingSessionRowLabel(
     serverId: string | null | undefined,
     listDeadline: number | undefined,
     pinned: boolean | undefined,
+    currentStorageState: SessionListRenderableSession['currentStorageState'],
 ): string | null {
     const view = React.useContext(LeavingSessionsViewContext);
-    if (!view || pinned) return null;
+    if (!view || pinned || currentStorageState === 'machine_only') return null;
     if (serverId && serverId !== view.serverId) return null;
-    const leavesAt = view.leavesAtById.get(sessionId) ?? listDeadline;
+    const leavesAt = view.leavesAtById.get(sessionId) ?? (view.truncated ? listDeadline : undefined);
     return leavesAt === undefined ? null : formatLeavingRowLabel(leavesAt, Date.now());
 }

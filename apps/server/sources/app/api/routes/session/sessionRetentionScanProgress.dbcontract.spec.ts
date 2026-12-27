@@ -3,20 +3,26 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
-import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
+import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { registerSessionLeavingRoutes } from './registerSessionLeavingRoutes';
 
 describe('Session retention scan progression', () => {
     let close: (() => Promise<void>) | undefined;
+    let sqlite = true;
     let refuseCheckpointWrite = false;
     let refusedCheckpointWrite = false;
     beforeAll(async () => {
-        const postgresUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
-        if (postgresUrl) {
-            if (process.env.DATABASE_URL !== postgresUrl) throw new Error('Use the disposable PostgreSQL database URL');
-            initDbPostgres();
+        const provider = process.env.HAPPIER_DB_PROVIDER;
+        if (provider === 'postgres' || provider === 'mysql') {
+            const testUrl = provider === 'postgres'
+                ? process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
+                : process.env.HAPPIER_TEST_MYSQL_DATABASE_URL;
+            if (!testUrl || process.env.DATABASE_URL !== testUrl) throw new Error('Use the disposable database URL');
+            if (provider === 'postgres') initDbPostgres();
+            else await initDbMysql();
+            sqlite = false;
             close = shutdownDbClient;
             await db.$connect();
         } else {
@@ -73,6 +79,26 @@ describe('Session retention scan progression', () => {
             sessionId, seq: 1, content: { t: 'plain', v: { type: 'tool-result', callId: 'prefix-fixture' } },
             createdAt, updatedAt: createdAt, toolOutputBytes: new TextEncoder().encode('{"t":"plain","v":"fixture"}'),
         } });
+        const embedToken = await db.accountApiToken.create({ data: {
+            id: 'retention-fixture-token', accountId: accounts.notified, displayPrefix: 'fixture', secretDigest: 'retention-fixture', label: 'fixture',
+        } });
+        for (const sessionId of [due, pinnedDue]) {
+            const source = {
+                sessionId, accountId: accounts.notified, pluginId: 'fixture', contributionId: 'fixture',
+                sourceCustodyKind: 'session', sourceCustodyId: sessionId, custodyKey: 'fixture',
+            };
+            await db.sessionSubagentCustody.create({ data: {
+                ...source, subagentId: 'subagent', subagentKey: 'subagent', status: 'completed', content: {},
+            } });
+            await db.sessionSubagentCustodyReceipt.create({ data: {
+                ...source, operationId: 'fixture', requestDigest: 'fixture', resultSubagentId: 'subagent',
+                resultStatus: 'completed', resultRevision: 0, resultUpdatedAt: old,
+                expiresAt: new Date(now + 7 * dayMs),
+            } });
+            await db.sessionEmbedDataKeyEnvelope.create({ data: {
+                sessionId, embedTokenId: embedToken.id, encryptedDataKey: new Uint8Array([1]),
+            } });
+        }
         const heldOutput = await appendOldTool(prefix, old);
         const dueOutput = await appendOldTool(pinnedDue, new Date(old.getTime() + 1));
         const app = createAuthenticatedTestApp();
@@ -102,13 +128,18 @@ describe('Session retention scan progression', () => {
             expect(await readSession(due)).toEqual({ currentStorageState: 'hosted' });
             expect(await readOutput(dueOutput.id)).toEqual({ toolOutputExpiredAfterDays: null });
             await sweep(false);
-            const sqlite = !process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
             refuseCheckpointWrite = sqlite;
             const elapsed = await sweep(false).catch(error => ({ checkpointError: String(error) }));
             if (sqlite) expect(refusedCheckpointWrite).toBe(true);
             expect(elapsed).toMatchObject({ byRule: { sessions: 1, toolOutputs: 1 } });
 
             expect(await readSession(due)).toEqual({ currentStorageState: 'machine_only' });
+            for (const [sessionId, count] of [[due, 0], [pinnedDue, 1]] as const) {
+                const where = { sessionId };
+                expect(await db.sessionSubagentCustody.count({ where })).toBe(count);
+                expect(await db.sessionSubagentCustodyReceipt.count({ where })).toBe(count);
+                expect(await db.sessionEmbedDataKeyEnvelope.count({ where })).toBe(count);
+            }
             expect(await readOutput(dueOutput.id)).toEqual({ toolOutputExpiredAfterDays: 30 });
             expect(await readSession(prefix)).toEqual({ currentStorageState: 'hosted' });
             expect(await readSession(pinnedDue)).toEqual({ currentStorageState: 'hosted' });
