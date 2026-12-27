@@ -1,11 +1,9 @@
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { buildNewSessionUpdate, eventRouter } from "@/app/events/eventRouter";
 import { projectSessionMetadataForRecipient } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from "@/app/session/personal/discussionFacts";
-import { createSessionPersonalProjectionSelect, projectSessionViewer, type SessionPersonalProjectionRow } from "@/app/session/personal/projection";
+import { projectSessionViewer, type SessionPersonalProjectionRow } from "@/app/session/personal/projection";
 import {
-    createSessionDataKeyEnvelopeViewerSelect,
     projectViewerSessionDataKey,
 } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import { afterTx, type Tx } from "@/storage/inTx";
@@ -71,7 +69,7 @@ export async function publishSessionCreationInTx(
         session: CreatedSessionRow;
         ownerAccountMode: "e2ee" | "plain";
         /** Newborn row facts already written in this transaction; avoids re-reading 8 empty relations. */
-        newborn?: NewbornSessionPublication;
+        newborn: NewbornSessionPublication;
     }>,
 ): Promise<string | null> {
     const { session, ownerAccountMode } = params;
@@ -79,15 +77,7 @@ export async function publishSessionCreationInTx(
         session,
         recipient: { type: "owner", accountId: session.accountId, accountMode: ownerAccountMode },
     });
-    const personalRow = params.newborn
-        ? buildNewbornSessionPersonalRow(session, params.newborn)
-        : await tx.session.findUniqueOrThrow({
-            where: { id: session.id },
-            select: withSessionContentSelect({
-                ...createSessionPersonalProjectionSelect(session.accountId),
-                ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: session.accountId }),
-            }),
-        }).then(decodeSessionStoredContent);
+    const personalRow = buildNewbornSessionPersonalRow(session, params.newborn);
     const viewer = projectSessionViewer({
         row: personalRow,
         latestFailureSeq: null,
