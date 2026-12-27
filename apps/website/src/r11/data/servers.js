@@ -1,34 +1,30 @@
-// Round 11 · Servers v10 (locked Copy Sheet v2 r11/copy/servers.md, applied verbatim; inventory r11/briefs/servers-complete-inventory.md).
-// Composition, in the sheet's order: centred capability-first hero over one large reviewed Machine Setup → an open 48px dotted
-// brand wall (r11/marks.js; nine marks on one balanced row) → the sixteen-row `gets` index, each row a jump link → the
-// multi-server fleet as a living diagram (#fleet) → the per-Action, per-machine approval switcher (`custom`, #approval-sim) →
-// the checked-recipe diagram (#recipe) → the "Describe your app" stepper (`custom`, #ship; Production waits for approval) → five alternating spotlights (#provision, #harden, #databases, #services-logs,
-// #fleet-ops) → a five-tab showcase (`tabs`, #ops; one whole frame at a time) → twelve linked `extras` (#more) → a five-row technical ledger → FAQ (JSON-LD
-// mirrored in /features/servers) → the dusk.
+// Servers: all your servers in one place, created, secured, updated and watched, with agents doing the work and you holding the keys.
+// A live scene opens each chapter (../scenes/servers); the real screenshots, the demos and the facts follow it. How apps, previews
+// and databases work is the story of Deployments; #ship is the one step they share.
 //
-// Every sheet headline, lede, card title and caption is used verbatim. Sections the sheet gives no heading for (#spotlights)
-// carry none; #ops carries the sheet’s §8 head and its five tabs. Railway has no dotted mark in marks.js, so it is named in copy, never drawn.
-//
-// Every spotlight and card frame is shown whole (`fitted` / `fit: 'contain'`). Crops are in source px (2880-wide lab frames):
+// Crops are in source px (2880-wide lab frames):
 //   setup-review     content column x 752–2408; Changes rows x 1077–2373 from y 1186; preset card x 752–2408, y 336–1164
-//   add-createAgent  approval card x 1040–2448 / bottom 1536
 //   services-bad     drawer x 1744–2864 from y 244; log box ends 1527
 //   storage-over     content column x 752–2408; "Easy to get back" ends 1668
 //   updates / add-ready / approvals  content column x 972–2604
-//   newapp-describe  modal x 1148–2428, y 208–1754 · newapp-building conversation + browser x 727–2750, ends above "publish" line 1436
-//   agent-live       "It's live" + live card x 1030–2460, y 778–1447 (above it: a retired "Publish" row, kept out of the crop)
-//   d5d-pr           PR detail x 1166–2606, y 230–1195 · d2d-history Environments + History x 727–2722, y 274–1584
-//   inbox-item       right pane (service health) x 1807–2830, y 122–1137 (left list carries a retired "publish" row)
-//   inv-rolled       findings + rollback card x 1030–2456, y 778–1570 · dbAccess-sheet modal x 1224–2426, y 187–1743
+//   monB-b1          the whole window; the Machines list starts at y 1620
+//   d5d-pr           PR detail x 1166–2606, y 230–1195
+//   inv-rolled       findings + rollback card x 1030–2456, y 778–1570
 //   machines-settings.hero (r4 real, 2880×1800 addressed) Guard pane x 1444–2240, y 1080–1566
-//   r11 media/servers/database-workbench (database-workbench ?c=dbEnv&v=ownServer, 2x) tables + billing-db detail x 782–2864, y 78–1650
-//   r11 media/servers/home-server (home-console ?c=hcServer&v=A, 2x) settings window x 238–2642, y 118–1762
+//   database-workbench (2x) tables + billing-db detail x 782–2864, y 78–1650 · home-server (2x) settings window x 238–2642, y 118–1762
 
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { journeyHTML, mountJourney, journeyShot, SHIP_STOPS } from '../engines/ship-journey.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as doors from '../scenes/servers/doors.js';
+import * as fleetScene from '../scenes/servers/fleet.js';
+import * as key from '../scenes/servers/key.js';
+import * as rise from '../scenes/servers/rise.js';
+import * as space from '../scenes/servers/space.js';
+import * as tunnel from '../scenes/servers/tunnel.js';
+import * as wave from '../scenes/servers/wave.js';
 
 const SETUP = { lab: 'servers/setup-review', size: [2880, 3162] };
 const CREATE = { lab: 'servers/add-createAgent', size: [2880, 1880] };
@@ -49,6 +45,7 @@ const HOMESRV = { r11: 'servers/home-server', size: [2880, 1880] };
 const FLEET_MON = { lab: 'monitoring/monB-b1', size: [2880, 2276] };
 
 const FEATURE = (slug) => `/features/${slug}`;
+const more = (...links) => `<p class="ed-more">${links.map(([href, text]) => `<a href="${href}">${text} <span aria-hidden="true">→</span></a>`).join('')}</p>`;
 
 /* ── The fleet, as a living diagram (r10/explore/diagram engine). Your devices and your agent reach four servers through one
       end-to-end encrypted private path; each server carries its own workload to its right. Board 1000 × 600; the phone board
@@ -549,26 +546,19 @@ const RC_READ = {
   done: 'Done, inside Happier. The full diff stays in the server’s activity, and you can save this as a Machine Preset for the next box.',
 };
 
-const recipeHTML = `<div class="sv-rc sv-sheet" data-rc>
-  <article class="sv-rc__box sv-glass" data-side="before">
-    <p class="sv-k">Fresh VPS</p>
-    <div class="sv-rc__host">${svMark('hetzner', 24)}<span><b>vps-1</b><small>Hetzner CX32 · Ubuntu 24.04 · just created</small></span></div>
-    <ul class="sv-rc__list">${RECIPES.map((r) => `<li data-before="${r.id}">${svIco('warn')}<span>${esc(r.before)}</span></li>`).join('')}</ul>
-  </article>
-  <div class="sv-rc__mid">
-    ${stepRailHTML({ id: 'rc', label: 'How Happier applies recipes', stops: RC_STEPS, selected: -1, progress: true })}
-    <fieldset class="sv-rc__recipes sv-glass">
-      <legend class="sv-k">Checked recipes</legend>
-      ${RECIPES.map((r) => `<label class="sv-rc__r" data-recipe="${r.id}"><input type="checkbox" value="${r.id}" checked><span class="sv-rc__box2" aria-hidden="true">${SV_SVG.check}</span><span class="sv-rc__rt"><b>${esc(r.title)}</b><small>${esc(r.text)}</small></span><i class="sv-rc__bar" aria-hidden="true"></i></label>`).join('')}
-    </fieldset>
-    <div class="sv-rc__acts"><button type="button" class="sv-btn" data-rc-go>Review &amp; apply 5 recipes</button><button type="button" class="sv-btn sv-btn--ghost" data-rc-reset>Reset</button></div>
+// One row per recipe: what the fresh server has, the recipe, and what it has after Apply.
+const recipeHTML = `<div class="sv-rc" data-rc>
+  ${stepRailHTML({ id: 'rc', label: 'How Happier applies recipes', stops: RC_STEPS, selected: -1, progress: true })}
+  <div class="sv-rc__hosts">
+    <div class="sv-rc__host">${svMark('hetzner', 34)}<span><b>Fresh VPS</b><small>vps-1 · Hetzner CX32 · Ubuntu 24.04 · just created</small></span></div>
+    <div class="sv-rc__host sv-rc__host--after"><span class="sv-rc__shield">${SV_SVG.shield}</span><span><b>Production-ready</b><small>vps-1 · <span data-rc-sub>Waiting for Apply</span></small></span></div>
   </div>
-  <article class="sv-rc__box sv-glass" data-side="after">
-    <p class="sv-k">Production-ready</p>
-    <div class="sv-rc__host"><span class="sv-rc__shield">${SV_SVG.shield}</span><span><b>vps-1</b><small data-rc-sub>Waiting for Apply</small></span></div>
-    <ul class="sv-rc__list">${RECIPES.map((r) => `<li data-after="${r.id}" data-state="">${svIco('check')}<span>${esc(r.after)}</span></li>`).join('')}</ul>
-  </article>
+  <fieldset class="sv-rc__recipes">
+    <legend>Checked recipes</legend>
+    ${RECIPES.map((r) => `<label class="sv-rc__r" data-recipe="${r.id}"><input type="checkbox" value="${r.id}" checked><span class="sv-rc__was" data-before="${r.id}">${svIco('warn')}<span>${esc(r.before)}</span></span><span class="sv-rc__box2" aria-hidden="true">${SV_SVG.check}</span><span class="sv-rc__rt"><b>${esc(r.title)}</b><small>${esc(r.text)}</small></span><span class="sv-rc__is" data-after="${r.id}" data-state="">${svIco('check')}<span>${esc(r.after)}</span></span><i class="sv-rc__bar" aria-hidden="true"></i></label>`).join('')}
+  </fieldset>
   <p class="sv-rc__read ed-reserve"><span role="status" aria-live="polite" data-rc-read>${esc(RC_READ.pick)}</span>${reserveHTML([RC_READ.pick, RC_READ.inspect, RC_READ.diff(RECIPES.length), ...RECIPES.map((r) => RC_READ.apply(r.title)), RC_READ.done].map(esc))}</p>
+  <div class="sv-rc__acts"><button type="button" class="sv-btn" data-rc-go>Review &amp; apply 5 recipes</button><button type="button" class="sv-btn sv-btn--ghost" data-rc-reset>Reset</button></div>
 </div>`;
 
 function mountRecipe(sec) {
@@ -673,13 +663,16 @@ const mountServerStory = (sec) => mountJourney(sec, SERVER_STOPS, { end: 'A secu
 export default {
   docs:'https://docs.happier.dev/self-hosting/home-administration',
 
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'Your whole server fleet, provisioned, secured and watched.',
-    lede: 'See every server, app and health check in one place: what is down, what is slow, and which machine is short on memory. Spin up Hetzner or DigitalOcean servers, harden them from checked recipes, and let agents fix problems behind your approval.',
-    desk: { ...FLEET_MON, crop: [590, 140, 1800, 1910], alt: 'Monitoring: 1 down, 1 slow, 5 passing, 1 Machine short on memory and 1 offline. Needs you lists n8n.acme.dev answering 502, a slow staging site and vps-ams at 86% memory; below, every check with its last 30 results and uptime, and each Machine with live CPU, memory and free disk.' },
-    cap: 'Monitoring: what needs you, every health check, and each Machine’s CPU, memory and disk in one view.',
-    disc: '0.5,0.1,1.2',
+    title: 'Agents run your servers.<br>You hold the keys.',
+    lede: 'Create a server, secure it, keep it updated and see what’s wrong, all in one place. Rent one at Hetzner or DigitalOcean, or bring any Linux computer you have.',
+    scene: fleetScene.html,
+    mount: fleetScene.mount,
   },
 
   sections: [
@@ -687,7 +680,8 @@ export default {
       type: 'ecosystem',
       style: 'wall',
       id: 'servers-wall',
-      label: 'Works with your clouds, tunnels, apps, and databases',
+      title: 'Bring the servers you have.',
+      lede: 'Rented or your own. It works with your clouds, tunnels, apps and databases.',
       items: [
         { mark: 'hetzner', label: 'Hetzner' },
         { mark: 'digitalocean', label: 'DigitalOcean' },
@@ -702,136 +696,26 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'gets',
-      eyebrow: 'WHAT YOU CAN DO',
-      title: 'Everything you need to provision, secure, and operate your servers.',
-      items: [
-        { icon: 'server', href: '#fleet', title: 'Multi-server fleet hosting', text: 'Apps, databases, agent sessions and your own Home, each on its own server, over one end-to-end encrypted path.' },
-        { icon: 'cloud', href: '#provision', title: 'Provision on Hetzner or DigitalOcean, or over SSH', text: 'Size, region and the price your cloud quotes come before Create, or enroll any Linux box over SSH once.' },
-        { icon: 'review', href: '#recipe', title: 'Checked hardening recipes', text: 'Packages, firewall rules, open ports and every script line, before a command runs.' },
-        { icon: 'check', href: '/features/deployments#railpack-grade', title: 'A security grade for every server', text: 'A plain grade from A to F built from what Happier checks on the server, with each fix one review away.' },
-        { icon: 'cube', href: '#ops', title: 'Reusable Machine Presets', text: 'Bundle recipes into a preset, or save any server as one, and reuse it on the next box.' },
-        { icon: 'chat', href: '#ship', title: 'Deploy apps by describing them', text: 'Describe the app, pick one of three checked setups, and an agent builds it. Production waits for your approval.' },
-        { icon: 'apps', href: '/features/deployments#app-catalog', title: 'Self-hosted app catalog', text: 'Uptime Kuma, Plausible, n8n, Postgres and hundreds of community templates, reviewed before they start on your server.' },
-        { icon: 'database', href: '#databases', title: 'Deploy &amp; manage databases', text: 'Database Workbench, query insights, index advice and backups you can restore.' },
-        { icon: 'branch', href: '#databases', title: 'Internal networking between servers', text: 'Apps reach their databases over a private address, never the public internet.' },
-        { icon: 'pulse', href: '#services-logs', title: 'Live health &amp; secret-redacted logs', text: 'One Inbox item per outage, and logs with tokens redacted before an agent reads them.' },
-        { icon: 'gauge', href: '#services-logs', title: 'Processes view &amp; cleanup', text: 'See what Happier started, and clean up what ended sessions left behind as one reviewed set.' },
-        { icon: 'key', href: '#approval-sim', title: 'Per-machine agent approval rules', text: 'Ask first or Allowed per Action, overridden per server, with administrator access you choose.' },
-        { icon: 'lock', href: '#fleet-ops', title: 'Private access with no public SSH', text: 'Reach each server through Happier, Tailscale or Cloudflare Tunnel, with no inbound ports.' },
-        { icon: 'heart', href: '#ops', title: 'Disk cleanup &amp; Guard RAM protection', text: 'Reviewed cleanups with a way back, and Guard for idle work under memory pressure.' },
-        { icon: 'rocket', href: '#fleet-ops', title: 'Zero-downtime fleet updates', text: 'Roll out Happier updates while Caddy, containers and tunnels keep serving.' },
-        { icon: 'homes', href: '#ops', title: 'Self-hosted Personal Home', text: 'Run your own Happier Home on a server you control, and back it up from your laptop.' },
-        { icon: 'team', href: '#ops', title: 'Team delegation without sharing cloud keys', text: 'Members create servers from an approved Team preset without seeing your cloud tokens.' },
-        { icon: 'terminal', href: '#under-hood', title: 'CLI &amp; Organization Policy', text: 'Enroll, deploy and run any Action from a terminal; set defaults for every managed machine.' },
-      ],
-    },
-
-    {
-      type: 'diagram',
-      id: 'fleet',
-      eyebrow: 'YOUR WHOLE FLEET',
-      title: 'Host apps, databases, agent sessions, and your own Home.',
-      lede: 'Connect as many servers as you need over one private, end-to-end encrypted path. Switch between letting agents act automatically and asking your phone first.',
-      model: fleet,
-    },
-
-    {
-      type: 'custom',
-      id: 'server-story',
-      eyebrow: 'PROVISION, HARDEN, RUN',
-      title: 'Set up a secure, production-ready server without leaving Happier.',
-      lede: 'Create it, harden it, install what it needs, watch it and keep it updated, all from Happier, with no other tools. Every step shows exactly what will change before it does.',
-      html: serverStoryHTML,
-      mount: mountServerStory,
-    },
-
-    {
-      type: 'custom',
-      id: 'recipe',
-      eyebrow: 'CHECKED RECIPES',
-      title: 'Try it: turn a fresh server into a hardened one.',
-      lede: 'Pick checked recipes for SSH, the firewall, Docker and Caddy, security updates and monitoring. Happier inspects the server first, shows every change, then applies them.',
-      html: recipeHTML,
-      mount: mountRecipe,
-    },
-
-    {
-      type: 'custom',
-      id: 'approval-sim',
-      eyebrow: 'YOU DECIDE WHAT AGENTS MAY DO',
-      title: 'Agents fix staging on their own, and ask you before they touch production.',
-      lede: 'For each server and each action, choose what agents may run on their own, what needs your approval on your phone, and what stays blocked. Agents never keep administrator access between jobs.',
-      html: simHTML,
-      mount: mountSim,
-    },
-
-    {
-      type: 'custom',
-      id: 'ship',
-      eyebrow: 'DEPLOY AN APP',
-      title: 'Describe your app. Review the plan. Ship with one tap.',
-      lede: 'Tell Happier what you want to deploy, to your own VPS, Vercel, Cloudflare or Railway, and review domains, secrets, pull-request previews and the Production step before anything goes live.',
-      html: shipHTML,
-      mount: mountShip,
-    },
-
-    {
       type: 'spotlights',
-      id: 'spotlights',
-      label: 'Provision, harden, databases, monitoring and day-two operations',
+      id: 'watch-more',
+      label: 'See every server at once',
       items: [
         {
-          id: 'provision',
-          eyebrow: 'PROVISION & ENROLL',
-          title: 'Create cloud servers in plain English.',
-          text: 'Ask for a Hetzner or DigitalOcean box and review the exact size, region, and monthly cloud cost before Create, or enroll any existing Linux VPS over SSH once with no standing root keys.',
+          id: 'watching',
+          wide: true,
+          title: 'See every server at once.',
+          text: 'Every server, app and health check is in one place: what is down, what is slow, and which machine is short on memory. Agents can fix the problem, behind your approval.',
           points: [
-            'Review exact cloud size, region, preset, and quoted monthly price before approving Create',
-            'Enroll any existing Linux VPS over SSH once with automatic detection of running services',
-            'Run agent sessions as the unprivileged happier-agent user with no standing root keys',
+            '<strong>What needs you comes first</strong>: the site that answers 502, the slow one, the machine that runs out of memory.',
+            '<strong>Every health check</strong>, with its last 30 results, its answer time and its uptime over 30 days.',
+            '<strong>Every machine</strong>, with live CPU, memory and free disk, at home or rented.',
           ],
-          marks: [{ mark: 'hetzner', label: 'Hetzner' }, { mark: 'digitalocean', label: 'DigitalOcean' }, { mark: 'linux', label: 'Any Linux VPS' }],
-          pic: { ...CREATE_IN_SESSION, alt: 'An agent proposes a Hetzner CX32 in Falkenstein with a monthly price, using the Secure web host preset, running agents as happier-agent without administrator power, and waits for Create.' },
-          cap: 'Review the exact Hetzner size, region, and preset before approving Create.',
-          disc: '0.42,0.2,1.05',
-        },
-        {
-          id: 'harden',
-          eyebrow: 'HARDEN & INSTALL',
-          title: 'Review every firewall and package diff first.',
-          text: 'Happier inspects your server first, detects running services and occupied ports, and shows the exact SSH hardening, nftables firewall, fail2ban, Docker, and Caddy diff before running a single command.',
-          points: [
-            'Inspect occupied ports and running services first so existing nginx or apps are never overwritten',
-            'Review every package, SSH hardening rule, fail2ban config, and nftables firewall line before Apply',
-            'Filter Docker-published ports cleanly under one root-owned firewall table',
-          ],
-          marks: [{ mark: 'docker', label: 'Docker' }, { mark: 'caddy', label: 'Caddy' }, { mark: 'tailscale', label: 'Tailscale' }],
-          pic: { ...SETUP, crop: [1033, 1142, 1386, 1284], alt: 'Machine Setup changes for vps-1: packages, files, happier joining the docker group while agents stay out, only ports 22, 80 and 443 open from outside, the three-line setup script, administrator access set to Ask each time, no downtime, and Apply 3 recipes.' },
-          cap: 'Every package, port, and service conflict surfaced before Machine Setup runs.',
-          disc: '0.58,0.2,1.05',
-        },
-        {
-          id: 'databases',
-          eyebrow: 'DATABASES & WORKBENCH',
-          title: 'Deploy, optimize, and back up databases.',
-          text: 'Deploy PostgreSQL 17 (+ PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0 or Redis 7 on your own servers, wire them to your hosted apps over private internal networking, inspect PostgreSQL 14–18, MySQL 8.0/8.4 and SQLite in the Database Workbench (including native iOS and Android Console), and schedule verified restic backups.',
-          points: [
-            'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis and connect them over private internal networking',
-            'Inspect paginated Tables, Statements, Activity locks, and HypoPG index advice in Database Workbench',
-            'Enforce Team editors, Guest Link read with receipt history, and Agent Read with typed write refusals',
-          ],
-          fact: `<a href="${FEATURE('databases')}">Explore the full Database Workbench →</a>`,
-          palette: 'lagoon',
-          pic: { ...DBW, crop: [782, 78, 2082, 1572], alt: 'billing-db, PostgreSQL 16.4 on hetzner-fsn1 in Production: last good backup at 03:02, verified, with 14 restore points; apps reach it at postgres:5432 internally and over the private network, it is not published; beside it the Database Workbench lists Overview, Console, Insights and every table.' },
-          cap: 'Manage deployed databases, inspect query performance, and verify backups in one view.',
-          disc: '0.42,0.2,1.05',
+          pic: { ...FLEET_MON, crop: [0, 0, 2880, 1590], mcrop: [590, 140, 1220, 900], alt: 'Monitoring: 1 down, 1 slow, 5 passing, 1 Machine short on memory and 1 offline. Needs you lists n8n.acme.dev answering 502, a slow staging site and vps-ams at 86% memory; below, every check with its last 30 results and uptime.' },
         },
         {
           id: 'services-logs',
-          eyebrow: 'MONITORING & TROUBLESHOOTING',
-          title: 'Jump from a 502 straight to redacted logs.',
+          flip: true,
+          title: 'From a 502 straight to the logs.',
           text: 'Watch live CPU, RAM, disk, systemd and Docker health, alerts, and active processes in real time. Tokens and secrets are redacted before an agent reads a single log line.',
           points: [
             'Monitor live CPU, RAM, disk, systemd units, Docker containers, and active processes',
@@ -844,11 +728,123 @@ export default {
           cap: 'Inspect failing health checks, read redacted logs, or let an agent diagnose the outage.',
           disc: '0.58,0.2,1.05',
         },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'create',
+      title: 'A server from one sentence.',
+      lede: 'Say what you need. You see the size, the place and the price first, and nothing exists until you say yes.',
+      html: rise.html,
+      mount: rise.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'create-more',
+      label: 'Create or enroll a server',
+      items: [
+        {
+          id: 'provision',
+          flip: false,
+          title: 'Ask in plain English.<br>Read the bill first.',
+          text: 'Create cloud servers the way you would ask a colleague. Ask for a Hetzner or DigitalOcean box and review the exact size, region, and monthly cloud cost before Create, or enroll any existing Linux VPS over SSH once with no standing root keys.',
+          points: [
+            'Review exact cloud size, region, preset, and quoted monthly price before approving Create',
+            'Enroll any existing Linux VPS over SSH once with automatic detection of running services',
+            'Run agent sessions as the unprivileged happier-agent user with no standing root keys',
+          ],
+          marks: [{ mark: 'hetzner', label: 'Hetzner' }, { mark: 'digitalocean', label: 'DigitalOcean' }, { mark: 'linux', label: 'Any Linux VPS' }],
+          pic: { ...CREATE_IN_SESSION, alt: 'An agent proposes a Hetzner CX32 in Falkenstein with a monthly price, using the Secure web host preset, running agents as happier-agent without administrator power, and waits for Create.' },
+          cap: 'Review the exact Hetzner size, region, and preset before approving Create.',
+          disc: '0.42,0.2,1.05',
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'secure',
+      title: 'Shut the doors nobody needs.',
+      lede: 'A fresh server is open on all sides. Happier checks yours, gives it a grade from A to F, and shows you every change before it closes a door.',
+      html: `${doors.html}${more(['/features/deployments#railpack-grade', 'Fix a grade yourself'])}`,
+      mount: doors.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'spotlights',
+      label: 'Harden and install',
+      items: [
+        {
+          id: 'harden',
+          flip: true,
+          title: 'Read every line before it runs.',
+          text: 'Review the firewall and every package first. Happier inspects your server first, detects running services and occupied ports, and shows the exact SSH hardening, nftables firewall, fail2ban, Docker, and Caddy diff before running a single command.',
+          points: [
+            'Inspect occupied ports and running services first so existing nginx or apps are never overwritten',
+            'Review every package, SSH hardening rule, fail2ban config, and nftables firewall line before Apply',
+            'Filter Docker-published ports cleanly under one root-owned firewall table',
+          ],
+          marks: [{ mark: 'docker', label: 'Docker' }, { mark: 'caddy', label: 'Caddy' }, { mark: 'tailscale', label: 'Tailscale' }],
+          pic: { ...SETUP, crop: [1033, 1142, 1386, 1284], alt: 'Machine Setup changes for vps-1: packages, files, happier joining the docker group while agents stay out, only ports 22, 80 and 443 open from outside, the three-line setup script, administrator access set to Ask each time, no downtime, and Apply 3 recipes.' },
+          cap: 'Every package, port, and service conflict surfaced before Machine Setup runs.',
+          disc: '0.58,0.2,1.05',
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'recipe',
+      title: 'Turn a fresh server into a hardened one.',
+      lede: 'Try it. Pick checked recipes for SSH, the firewall, Docker and Caddy, security updates and monitoring. Happier inspects the server first, shows every change, then applies them.',
+      html: recipeHTML,
+      mount: mountRecipe,
+    },
+
+    {
+      type: 'custom',
+      id: 'permission',
+      title: 'One key. One job.<br>Then it’s gone.',
+      lede: 'Set a server to ask each time. When a job needs administrator rights, the agent asks Happier, and Happier asks you. Your yes is good for that one job.',
+      html: `${key.html}${more(['/features/secrets', 'More on Secrets'])}`,
+      mount: key.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'approval-sim',
+      title: 'Free in staging.<br>Asks before production.',
+      lede: 'Agents fix staging on their own, and ask you before they touch production. For each server and each action, choose what agents may run on their own, what needs your approval on your phone, and what stays blocked. Agents never keep administrator access between jobs.',
+      html: simHTML,
+      mount: mountSim,
+    },
+
+    {
+      type: 'custom',
+      id: 'updates',
+      title: 'Update them all.<br>Your shop stays open.',
+      lede: 'One server after another. Only Happier’s own service restarts, so your apps keep serving. For updates of the system itself, you see first what will restart.',
+      html: wave.html,
+      mount: wave.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'updates-more',
+      label: 'Updates across your fleet',
+      items: [
         {
           id: 'fleet-ops',
-          eyebrow: 'DAY-TWO OPERATIONS',
-          title: 'Close public SSH and keep your fleet healthy.',
-          text: 'Reach every server privately through Happier, Tailscale, or Cloudflare Tunnel. Reclaim disk space safely, protect RAM with Guard, and roll out OS and Happier updates with clear restart warnings before anything restarts.',
+          flip: false,
+          title: 'Know what restarts, before it does.',
+          text: 'Close public SSH and keep your fleet healthy. Reach every server privately through Happier, Tailscale, or Cloudflare Tunnel. Reclaim disk space safely, protect RAM with Guard, and roll out OS and Happier updates with clear restart warnings before anything restarts.',
           points: [
             'Close public port 22 and reach servers outbound through Happier, Tailscale, or Cloudflare Tunnel',
             'Roll out Happier daemon updates while Caddy, containers, and databases keep serving',
@@ -865,19 +861,69 @@ export default {
     {
       type: 'custom',
       id: 'look-after',
-      eyebrow: 'LOOKED AFTER',
-      title: 'Look after your servers',
-      lede: 'Enrolled SSH remote hosts and managed servers keep maintenance separate from cloud compute provisioning: set a maintenance window and what may run in it, and choose when an agent steps in to diagnose a failure.',
+      title: 'Look after your servers.<br>Even while you sleep.',
+      lede: 'Set a maintenance window, say what may run in it, and choose when an agent steps in to diagnose a failure. It works for managed servers and for the ones you enrolled over SSH, apart from where you rent them.',
       html: lookAfterHTML,
       mount: mountLookAfter,
     },
 
     {
+      type: 'custom',
+      id: 'private',
+      title: 'Closed to the world.<br>Open to each other.',
+      lede: 'Your servers talk over private paths, through Happier, Tailscale or Cloudflare Tunnel. No port has to be open, and nobody can find what doesn’t answer.',
+      html: tunnel.html,
+      mount: tunnel.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'private-more',
+      label: 'Databases on private paths',
+      items: [
+        {
+          id: 'databases',
+          flip: true,
+          title: 'Databases only your apps can reach.',
+          text: 'Deploy, optimize and back up databases where nobody else can knock. Deploy PostgreSQL 17 (+ PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0 or Redis 7 on your own servers, wire them to your hosted apps over private internal networking, inspect PostgreSQL 14–18, MySQL 8.0/8.4 and SQLite in the Database Workbench (including native iOS and Android Console), and schedule verified restic backups.',
+          points: [
+            'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis and connect them over private internal networking',
+            'Inspect paginated Tables, Statements, Activity locks, and HypoPG index advice in Database Workbench',
+            'Enforce Team editors, Guest Link read with receipt history, and Agent Read with typed write refusals',
+          ],
+          fact: `<a href="${FEATURE('databases')}">Explore the full Database Workbench →</a>`,
+          palette: 'lagoon',
+          pic: { ...DBW, crop: [782, 78, 2082, 1572], alt: 'billing-db, PostgreSQL 16.4 on hetzner-fsn1 in Production: last good backup at 03:02, verified, with 14 restore points; apps reach it at postgres:5432 internally and over the private network, it is not published; beside it the Database Workbench lists Overview, Console, Insights and every table.' },
+          cap: 'Manage deployed databases, inspect query performance, and verify backups in one view.',
+          disc: '0.42,0.2,1.05',
+        },
+      ],
+    },
+
+    {
+      type: 'diagram',
+      id: 'fleet',
+      title: 'Give every server its own job.',
+      lede: 'Host apps, databases, agent sessions and your own Home, on as many servers as you need, over one private, end-to-end encrypted path. Let agents act on their own, or have them ask your phone first.',
+      model: fleet,
+    },
+
+    {
+      type: 'custom',
+      id: 'space',
+      title: 'Make room.<br>Keep what counts.',
+      lede: 'See what fills each disk and what can go. You review it once. Your data always stays.',
+      html: space.html,
+      mount: space.mount,
+      bleed: true,
+    },
+
+    {
       type: 'tabs',
       id: 'ops',
-      eyebrow: 'BUILT FOR REAL FLEETS',
-      title: 'Presets, cleanup, deploys, and your own Home.',
-      lede: 'Explore how Happier standardizes server setup, protects disk and memory, deploys full-stack apps, and runs your own private Home.',
+      title: 'Set it up once.<br>Use it on the next one.',
+      lede: 'Presets, cleanup, deploys and your own Home: one setup for every server, less waste on disk and in memory, and full-stack apps on machines you control.',
       items: [
         {
           id: 'presets', label: 'Machine Presets', icon: 'cube',
@@ -938,9 +984,53 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'server-story',
+      title: 'From empty to production-ready.',
+      lede: 'The whole way in five steps: create it, harden it, install what it needs, watch it and keep it updated, without leaving Happier. Every step shows exactly what will change before it does.',
+      html: serverStoryHTML,
+      mount: mountServerStory,
+    },
+
+    {
+      type: 'custom',
+      id: 'ship',
+      title: 'Then tell it what to build.',
+      lede: 'Describe your app, review the plan and ship with one tap. Deploy to your own VPS, Vercel, Cloudflare or Railway, and review domains, secrets, pull-request previews and the Production step before anything goes live.',
+      html: `${shipHTML}${more(['/features/deployments', 'How apps, previews and rollbacks work in Deployments'])}`,
+      mount: mountShip,
+    },
+
+    {
+      type: 'gets',
+      id: 'gets',
+      title: 'Everything in Servers.',
+      lede: 'Provision, secure and operate your servers. Pick one to jump to how it works.',
+      items: [
+        { icon: 'server', href: '#fleet', title: 'Multi-server fleet hosting', text: 'Apps, databases, agent sessions and your own Home, each on its own server, over one end-to-end encrypted path.' },
+        { icon: 'cloud', href: '#provision', title: 'Provision on Hetzner or DigitalOcean, or over SSH', text: 'Size, region and the price your cloud quotes come before Create, or enroll any Linux box over SSH once.' },
+        { icon: 'review', href: '#recipe', title: 'Checked hardening recipes', text: 'Packages, firewall rules, open ports and every script line, before a command runs.' },
+        { icon: 'check', href: '#secure', title: 'A security grade for every server', text: 'A plain grade from A to F built from what Happier checks on the server, with each fix one review away.' },
+        { icon: 'cube', href: '#ops', title: 'Reusable Machine Presets', text: 'Bundle recipes into a preset, or save any server as one, and reuse it on the next box.' },
+        { icon: 'chat', href: '#ship', title: 'Deploy apps by describing them', text: 'Describe the app, pick one of three checked setups, and an agent builds it. Production waits for your approval.' },
+        { icon: 'apps', href: '/features/deployments#app-catalog', title: 'Self-hosted app catalog', text: 'Uptime Kuma, Plausible, n8n, Postgres and hundreds of community templates, reviewed before they start on your server.' },
+        { icon: 'database', href: '#databases', title: 'Deploy &amp; manage databases', text: 'Database Workbench, query insights, index advice and backups you can restore.' },
+        { icon: 'branch', href: '#databases', title: 'Internal networking between servers', text: 'Apps reach their databases over a private address, never the public internet.' },
+        { icon: 'pulse', href: '#services-logs', title: 'Live health &amp; secret-redacted logs', text: 'One Inbox item per outage, and logs with tokens redacted before an agent reads them.' },
+        { icon: 'gauge', href: '#services-logs', title: 'Processes view &amp; cleanup', text: 'See what Happier started, and clean up what ended sessions left behind as one reviewed set.' },
+        { icon: 'key', href: '#approval-sim', title: 'Per-machine agent approval rules', text: 'Ask first or Allowed per Action, overridden per server, with administrator access you choose.' },
+        { icon: 'lock', href: '#fleet-ops', title: 'Private access with no public SSH', text: 'Reach each server through Happier, Tailscale or Cloudflare Tunnel, with no inbound ports.' },
+        { icon: 'heart', href: '#space', title: 'Disk cleanup &amp; Guard RAM protection', text: 'Reviewed cleanups with a way back, and Guard for idle work under memory pressure.' },
+        { icon: 'rocket', href: '#updates', title: 'Zero-downtime fleet updates', text: 'Roll out Happier updates while Caddy, containers and tunnels keep serving.' },
+        { icon: 'homes', href: '#ops', title: 'Self-hosted Personal Home', text: 'Run your own Happier Home on a server you control, and back it up from your laptop.' },
+        { icon: 'team', href: '#ops', title: 'Team delegation without sharing cloud keys', text: 'Members create servers from an approved Team preset without seeing your cloud tokens.' },
+        { icon: 'terminal', href: '#under-hood', title: 'CLI &amp; Organization Policy', text: 'Enroll, deploy and run any Action from a terminal; set defaults for every managed machine.' },
+      ],
+    },
+
+    {
       type: 'extras',
       id: 'more',
-      eyebrow: 'WORKS WITH THE REST OF HAPPIER',
       title: 'Everything else connected to your servers.',
       items: [
         { icon: 'database', href: FEATURE('databases'), title: 'Databases', text: 'PostgreSQL, MySQL, MariaDB, MongoDB and Redis on your server, plus Neon, Supabase, Railway and SQLite in Workbench.' },
@@ -962,8 +1052,7 @@ export default {
     {
       type: 'ledger',
       id: 'under-hood',
-      eyebrow: 'UNDER THE HOOD',
-      title: 'Explicit access. Real CLI. One policy file.',
+      title: 'Explicit access. A real CLI.<br>One policy file.',
       rows: [
         {
           title: 'Admin access model',
@@ -1100,8 +1189,8 @@ export default {
   ],
 
   close: {
-    title: 'Your servers, hardened and under your control.',
-    text: 'Join the 0.3 alpha waitlist for early access to Servers, deploys, Machine Presets and Guard, and Discord access in <span style="white-space:nowrap">#0-3-alpha</span>.',
+    title: 'Agents do the work.<br>The servers stay yours.',
+    text: 'Hardened and under your control. Join the 0.3 alpha waitlist for early access to Servers, deploys, Machine Presets and Guard, and Discord access in <span style="white-space:nowrap">#0-3-alpha</span>.',
     gaTitle: 'Connect your first server in two minutes.',
     gaText: 'Built for infrastructure you own: enroll a box, review the diff, approve from your phone.',
   },

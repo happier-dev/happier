@@ -1,27 +1,24 @@
-// Round 11 · Reviews v10 (locked Copy Sheet v2 r11/copy/reviews.md, applied verbatim; accuracy fixes from
-// r11/briefs/reviews-complete-inventory.md §1; COMPONENT-CATALOG §3). Centred hero over one verified blocker → the dotted
-// wall (6 reviewers, 4 engines, 4 forges) → the five-step review
-// loop (#loop) → four bespoke blocks: #build-a-review (the Start a review sheet beside its CLI twin), #decide-fix (findings,
-// decisions, reviewer questions, Explain, fix destinations), #walkthrough-tour (a PR read as ordered stops vs Files A–Z;
-// plan 2026-10-02-changes-walkthrough), #rounds
-// (Round 1 / Round 2 marks, coverage, a person-only verdict, Activity) → three spotlights (#fixes line comments on the phone,
-// #publish the private PR preview, #codebase-scans the Clawpatch/DeepSec Hunt) → #cards as a three-tab showcase (one whole lab
-// capture per tab) → fourteen #more extras (every linked tile is a whole-tile href) → a four-row ledger → ten FAQ → dusk.
+// Reviews: agents that didn't write the code check it, check each other, and you decide. Live scenes (../scenes/reviews) open the
+// chapters; four working demos are the heart of the page: #build-a-review (choose who reads), #decide-fix (question a finding, send the
+// fixes), #walkthrough-tour (a pull request as ordered stops) and #rounds (round 1 and round 2 on one record).
 //
-// Accuracy (brief §1): no reproduction test promised for every blocker (the Double-check is read-only and re-checks findings;
-// reproduction evidence is Clawpatch's), Round 2 marks findings exactly and you decide what is fixed, the external-author
-// approval hold (not "fork PRs"), no local `act` runs and no Checks drill-down (forge CI program paused), CLI cards built only
-// from verified Action paths (`session review start`, `reviews list`, `review get`, `review verdict submit`), engines named
-// RoboRev and Clawpatch, "Claude found it · Codex agrees", line notes that "stay anchored when lines shift", no "Each commit"
-// trigger, author-kind rules GitHub-only. Antigravity stands in the reviewer row (the Agents page retires the old Google CLI).
-// The bespoke blocks reuse real UI copy (reviewWalkthroughTranslations, runPage translations); styles live in /features/reviews
-// (.rv-*). Frames: r10 lab exports of the reviews lab (2880 wide), R11's own hunts export, and the r4 phone capture.
+// What the page may say: only fresh reviewers are read-only; reproduction steps come only from Clawpatch; a Double-check suggests and
+// you decide; Round 2 marks findings and you decide what is fixed; outside authors wait for approval; author-kind rules are GitHub's;
+// the commands shown exist (session review start, reviews list, review get, review verdict submit).
+// The demos reuse the app's own words (reviewWalkthroughTranslations, runPage translations). Styles: /features/reviews.
 import { theme } from '../engines/runtime.ts';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
 
 import { REVIEW_FINDINGS as FINDINGS, REVIEW_FINDINGS_PHONE as FINDINGS_PHONE, FINDING_PHONE } from '../shared/reviewCaptures.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as hunt from '../scenes/reviews/hunt.js';
+import * as lamps from '../scenes/reviews/lamps.js';
+import { TOUR, TOUR_DELTA, TOUR_FILES } from '../scenes/reviews/pull-request.js';
+import * as quiet from '../scenes/reviews/quiet.js';
+import * as read from '../scenes/reviews/read.js';
+import { who } from '../scenes/reviews/read.js';
+import * as shelf from '../scenes/reviews/shelf.js';
 import { head as auiHead, row as auiRow, group as auiGroup, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
 const START = { lab: 'reviews/start-sheet', size: [2880, 3640] };
 const ROUND2 = { lab: 'reviews/detail-round2', size: [2880, 3406] };
@@ -64,12 +61,11 @@ const tick = '<i class="rv-tick">' + CHECK + '</i>';
 const diffHTML = (lines) => lines.map((l) => (l[0] === '+' ? `<ins>${esc(l)}</ins>` : l[0] === '-' ? `<del>${esc('−' + l.slice(1))}</del>` : `<span>${esc(l)}</span>`)).join('');
 const radio = (attr, value, label, on) => `<button type="button" role="radio" ${attr}="${value}" aria-checked="${on}">${label}</button>`;
 
-/* ── Build a review (#build-a-review) ───────────────────────────────────────────────────────────────────────────────
-   The Start a review sheet: a subject, Step 1 reviewers (filter chips All · Sessions · Bots · People · Engines), an optional
-   Step 2 Double-check, the transcript / walkthrough / Then options and a Focus line. The panel beside it writes the same
-   review as a `happier session review start` command, only from verified flags (--engines, --base-branch, --instructions,
-   --json); anything the command line can't carry is named as an app or --input-json choice. Engines that can't take the
-   subject say why, in the product's own words. */
+/* ── Choose who reads it (#build-a-review) ──────────────────────────────────────────────────────────────────────────────
+   The app's Start a review flow with room around it: what to review, everybody who can review it as a tile, an optional Double-check
+   step, the options, who lands in the Review and the same review as a `happier session review start` command. The command is written
+   only from flags that exist (--engines, --base-branch, --instructions, --json); what the command line can't carry is named as an app or
+   --input-json choice. An engine that can't take the subject says why, in the product's own words. */
 const SUBJECTS = {
   pending: { label: 'Pending changes', line: 'Pending changes · fix-settings-modal · 9 files' },
   staged: { label: 'Staged', name: 'Staged changes', line: 'Staged changes · fix-settings-modal · 4 files' },
@@ -125,8 +121,8 @@ const rbCommand = (S, focusText) => {
 const RB_KIND = { sessions: 'Agent', bots: 'Bot', people: 'Teammate', engines: 'Engine' };
 const RB_GIVES = { sessions: 'Findings', bots: 'Findings', people: 'Line comments and a verdict', engines: 'Its own result' };
 const rbSel = (S) => REVIEWERS_B.filter((r) => S.on.has(r.id) && rbUsable(r, S));
-const rbConvHTML = (S) => rbSel(S).map((r) => `<li class="rp-in">${r.person ? rpAv(r.person, 20) : r.mark ? dotMark(r.mark, 18) : dotIcon(r.icon, 18)}<span><b>${esc(r.name)}</b><small>${RB_KIND[r.kind]} · ${RB_GIVES[r.kind]}</small></span></li>`).join('')
-  + (S.dc ? `<li class="rp-in">${dotMark('claude', 18)}<span><b>Double-check</b><small>Step 2 · re-checks every finding, read-only</small></span></li>` : '');
+const rbConvHTML = (S) => rbSel(S).map((r) => `<li class="rp-in">${r.person ? rpAv(r.person, 22) : r.mark ? who(r.mark) : dotIcon(r.icon, 22)}<span><b>${esc(r.name)}</b><small>${RB_KIND[r.kind]} · ${RB_GIVES[r.kind]}</small></span></li>`).join('')
+  + (S.dc ? `<li class="rp-in">${who('claude')}<span><b>Double-check</b><small>Step 2 · re-checks every finding, read-only</small></span></li>` : '');
 const rbConvN = (S) => { const n = rbSel(S).length; return `${n} reviewer${n === 1 ? '' : 's'}${S.dc ? ' + double-check' : ''}`; };
 const rbSay = (S) => {
   const sel = rbSel(S), deep = S.on.has('deepsec'), subjName = SUBJECTS[S.subj].name || SUBJECTS[S.subj].label;
@@ -145,43 +141,32 @@ const RB_SAYS = [
 ];
 
 const buildHTML = () => `<div class="rv rv-b" data-rb>
-    <div class="rv-top" data-quiet>
+    <div class="rv-b__top">
       <div class="rv-seg" role="radiogroup" aria-label="What to review">${Object.entries(SUBJECTS).map(([k, s], i) => radio('data-rb-subj', k, s.label, i === 0)).join('')}</div>
-      <p class="rv-hint">Press reviewers to add or remove them.</p>
+      <p class="rv-hint ed-reserve"><span data-rb-line>${SUBJECTS.pending.line}</span>${reserveHTML(Object.values(SUBJECTS).map((s) => s.line))}</p>
     </div>
-    <div class="ed-plate rv-stage rv-b__stage" data-palette="indigo" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <figure class="rv-win" aria-label="The Start a review sheet">
-        <div class="rv-win__bar"><b>Start a review</b><small class="ed-reserve"><span data-rb-line>${SUBJECTS.pending.line}</span>${reserveHTML(Object.values(SUBJECTS).map((s) => s.line))}</small></div>
-        <div class="rv-b__body">
-          <section class="rv-step" aria-label="Step 1">
-            <header><span class="rv-step__n">Step 1</span><b>Who reviews</b><small>Reviews the same changes</small></header>
-            <div class="rv-filt" role="group" aria-label="Show reviewers">${FILTERS.map(([k, l], i) => `<button type="button" data-rb-filt="${k}" aria-pressed="${i === 0}">${l}</button>`).join('')}</div>
-            <ul class="rv-chips">${REVIEWERS_B.map((r) => `<li data-kind="${r.kind}"><button type="button" class="rv-chip" data-rb-r="${r.id}" aria-pressed="${!!r.on}">${r.person ? rpAv(r.person, 22) : r.mark ? dotMark(r.mark, 22) : dotIcon(r.icon, 22)}<span><b>${esc(r.name)}</b><small data-rb-sub>${esc(rbSub(r, RB_START))}</small></span>${tick}</button></li>`).join('')}</ul>
-            <div class="rv-cost" data-rb-cost${RB_START.on.has('deepsec') ? '' : ' hidden'}>
-              <label class="rv-opt"><input type="checkbox" data-rb-accept><span class="rv-opt__t" aria-hidden="true"></span><span><b>Acknowledge paid DeepSec run</b><small>Billed to your own account, not to Happier. Happier does not calculate an estimate or save consent; asked on every paid start.</small></span></label>
-            </div>
-            <p class="rv-ready">2 more agents aren’t set up on mac-studio.</p>
-          </section>
-          <section class="rv-step rv-step--dc" data-rb-dc hidden aria-label="Step 2">
-            <header><span class="rv-step__n">Step 2</span><b>Double-check</b><small>Checks the findings from step 1 · read-only</small><button type="button" class="rv-btn rv-btn--ghost" data-rb-rm>Remove</button></header>
-            <ul class="rv-chips"><li><span class="rv-chip" aria-pressed="true">${dotMark('claude', 22)}<span><b>Claude Code</b><small>Opus 5.5 · can’t edit code</small></span>${tick}</span></li></ul>
-          </section>
-          <button type="button" class="rv-btn" data-rb-add>+ Add a step</button>
-          <div class="rv-opts">
-            <label class="rv-opt"><input type="checkbox" data-rb-opt="transcript"><span class="rv-opt__t" aria-hidden="true"></span><span><b>Include the session’s transcript</b><small>Reviewers read the conversation as well as the code</small></span></label>
-            <label class="rv-opt"><input type="checkbox" data-rb-opt="walk"><span class="rv-opt__t" aria-hidden="true"></span><span><b>Walk me through it</b><small>One narrator writes a walkthrough from all the findings</small></span></label>
-            <div class="rv-then"><b id="rb-then">Then</b><div class="rv-seg rv-seg--sm" role="radiogroup" aria-labelledby="rb-then">${radio('data-rb-then', 'report', 'Report only', true)}${radio('data-rb-then', 'fix', 'Fix in this session', false)}</div></div>
-            <label class="rv-focus"><b>Focus</b><input type="text" data-rb-focus value="${RB_FOCUS}" maxlength="80" aria-label="Anything the reviewers should look at first"></label>
-          </div>
+    <section aria-label="Step 1: who reviews">
+      <div class="rv-filt" role="group" aria-label="Show reviewers">${FILTERS.map(([k, l], i) => `<button type="button" data-rb-filt="${k}" aria-pressed="${i === 0}">${l}</button>`).join('')}</div>
+      <ul class="rv-who">${REVIEWERS_B.map((r) => `<li data-kind="${r.kind}"><button type="button" class="rv-chip" data-rb-r="${r.id}" aria-pressed="${!!r.on}">${r.person ? rpAv(r.person, 38) : r.mark ? who(r.mark) : dotIcon(r.icon, 38)}<b>${esc(r.name)}</b><small data-rb-sub>${esc(rbSub(r, RB_START))}</small>${tick}</button></li>`).join('')}</ul>
+      <div class="rv-b__note"><p class="rv-ready" data-rb-ready>2 more agents aren’t set up on mac-studio.</p>
+        <label class="rv-opt rv-cost" data-rb-cost data-away><input type="checkbox" data-rb-accept><span class="rv-opt__t" aria-hidden="true"></span><span><b>Acknowledge paid DeepSec run</b><small>Billed to your own account, not to Happier. Happier does not calculate an estimate or save consent; asked on every paid start.</small></span></label></div>
+    </section>
+    <div class="rv-b__more">
+      <section class="rv-b__opts" aria-label="Steps and options">
+        <div class="rv-b__step">
+          <button type="button" class="rv-btn" data-rb-add><b>+ Add a step</b><small>Double-check what they find</small></button>
+          <div class="rv-dc" data-rb-dc data-away role="group" aria-label="Step 2: Double-check">${who('claude')}<span><b>Step 2 · Double-check</b><small>Claude Code · Opus 5.5 · checks the findings from step 1, can’t edit code</small></span><button type="button" class="rv-btn rv-btn--ghost" data-rb-rm>Remove</button></div>
         </div>
-      </figure>
-      <aside class="rv-b__side" aria-label="Who lands in the Review, and the same review from a terminal">
-        <section class="rv-b__conv" aria-label="Everyone lands in one Review"><header><b>One Review, one round</b><small data-rb-conv-n>${rbConvN(RB_START)}</small></header><ul data-rb-conv>${rbConvHTML(RB_START)}</ul><p>Agents and engines bring findings. People bring line comments and a verdict. Everything lands on one record.</p></section>
-        <div class="ed-code"><div class="ed-code__bar"><span>Terminal · the same review</span><button type="button" data-rb-copy aria-label="Copy the command"><span class="label">Copy</span></button></div><pre><code data-rb-cmd>${rbCommand(RB_START, RB_FOCUS).html}</code></pre></div>
-        <button type="button" class="rv-btn" data-rb-save aria-pressed="false">Save as workflow</button>
-      </aside>
+        <label class="rv-opt"><input type="checkbox" data-rb-opt="transcript"><span class="rv-opt__t" aria-hidden="true"></span><span><b>Include the session’s transcript</b><small>Reviewers read the conversation as well as the code</small></span></label>
+        <label class="rv-opt"><input type="checkbox" data-rb-opt="walk"><span class="rv-opt__t" aria-hidden="true"></span><span><b>Walk me through it</b><small>One narrator writes a walkthrough from all the findings</small></span></label>
+        <div class="rv-then"><b id="rb-then">Then</b><div class="rv-seg" role="radiogroup" aria-labelledby="rb-then">${radio('data-rb-then', 'report', 'Report only', true)}${radio('data-rb-then', 'fix', 'Fix in this session', false)}</div></div>
+        <label class="rv-focus"><b>Focus</b><input type="text" data-rb-focus value="${RB_FOCUS}" maxlength="80" aria-label="Anything the reviewers should look at first"></label>
+      </section>
+      <section class="rv-b__conv" aria-label="Everyone lands in one Review"><header><b>One Review, one round</b><small data-rb-conv-n>${rbConvN(RB_START)}</small></header><ul data-rb-conv>${rbConvHTML(RB_START)}</ul><p>Agents and engines bring findings. People get the request in their Inbox, read the change in Happier, and bring line comments and a verdict: Approve, Request changes or Comment. Everything lands on one record.</p></section>
+      <aside class="rv-b__cli" aria-label="The same review from a terminal"><div class="ed-code"><div class="ed-code__bar"><span>Terminal · the same review</span><button type="button" data-rb-copy aria-label="Copy the command"><span class="label">Copy</span></button></div><pre><code data-rb-cmd>${rbCommand(RB_START, RB_FOCUS).html}</code></pre></div>
+        <button type="button" class="rv-btn" data-rb-save aria-pressed="false">Save as workflow</button></aside>
     </div>
-    <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rb-status>${esc(rbSay(RB_START))}</span>${reserveHTML(RB_SAYS.map(esc))}</p></div>
+    <p class="rv-status ed-reserve"><span aria-live="polite" data-rb-status>${esc(rbSay(RB_START))}</span>${reserveHTML(RB_SAYS.map(esc))}</p>
   </div>`;
 
 function mountBuild(sec) {
@@ -191,13 +176,15 @@ function mountBuild(sec) {
   let lastCopy = '';
   const usable = (r) => rbUsable(r, S);
   const why = (r) => rbWhy(r, S);
+  /** Two things share one place, so choosing never moves the page. */
+  const swap = (a, b, on) => { a.toggleAttribute('data-away', !on); a.inert = !on; b.toggleAttribute('data-away', on); b.inert = on; };
   const command = () => rbCommand(S, q('[data-rb-focus]').value);
   const render = () => {
     root.dataset.subj = S.subj;
     q('[data-rb-line]').textContent = SUBJECTS[S.subj].line;
     qa('[data-rb-subj]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.rbSubj === S.subj)));
     qa('[data-rb-filt]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.rbFilt === S.filt)));
-    qa('.rv-chips li[data-kind]').forEach((li) => { li.hidden = S.filt !== 'all' && li.dataset.kind !== S.filt; });
+    qa('.rv-who li').forEach((li) => { const off = S.filt !== 'all' && li.dataset.kind !== S.filt; li.toggleAttribute('data-off', off); li.inert = off; });
     REVIEWERS_B.forEach((r) => {
       const b = q(`[data-rb-r="${r.id}"]`), ok = usable(r);
       b.setAttribute('aria-pressed', String(ok && S.on.has(r.id)));
@@ -205,10 +192,9 @@ function mountBuild(sec) {
       b.querySelector('[data-rb-sub]').textContent = rbSub(r, S);
     });
     const deep = S.on.has('deepsec');
-    q('[data-rb-cost]').hidden = !deep;
+    swap(q('[data-rb-cost]'), q('[data-rb-ready]'), deep);
     q('[data-rb-accept]').checked = S.accept;
-    q('[data-rb-dc]').hidden = !S.dc;
-    q('[data-rb-add]').hidden = S.dc;
+    swap(q('[data-rb-dc]'), q('[data-rb-add]'), S.dc);
     qa('[data-rb-then]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.rbThen === S.then)));
     const cmd = command(); lastCopy = cmd.copy;
     q('[data-rb-cmd]').innerHTML = cmd.html;
@@ -286,7 +272,6 @@ const rpWho = (ids) => (ids.length === 1 ? (PEOPLE[ids[0]]?.name || AGENT_NAME[i
 const rpCode = (file, lines, { fix = true, note = null } = {}) => `<div class="rp-code"><div class="rp-code__bar">${RI.file}<span>${esc(file)}</span>${fix ? `<small>Suggested fix</small><button type="button" data-rp-copy>${RI.copy}Copy</button>` : ''}</div><pre>${lines
   .map(([n, d, t]) => `<span data-d="${d}"><i>${n}</i><em>${d === ' ' ? '' : d === '-' ? '−' : '+'}</em>${esc(t)}</span>${note && note.after === n ? `<div class="rp-lc">${rpAv(note.who, 22)}<div><p><b>${esc(PEOPLE[note.who].name)}</b><small>Line comment · 14:10</small></p><p>${esc(note.text)}</p></div></div>` : ''}`)
   .join('')}</pre></div>`;
-const rpTitlebar = (tabs) => `<div class="rp-tb"><span class="rp-tb__lights" aria-hidden="true"><i></i><i></i><i></i></span>${tabs.map(([ic, t, on]) => `<span class="rp-tb__tab"${on ? ' data-on' : ''}>${RI[ic]}${esc(t)}</span>`).join('')}</div>`;
 /** One round step: its status, title and qualifier, its state on the right, and every participant with what they did. */
 const rpStep = (s, i) => `<div class="rp-step"><span class="rp-step__ic" data-s="${s.st}">${s.st === 'done' ? RI.tick : s.st === 'wait' ? i + 1 : ''}</span><p class="rp-step__t"><b>Step ${i + 1} · ${esc(s.t)}</b><small>${esc(s.q)}</small></p><p class="rp-step__aside"${s.tone ? ` data-tone="${s.tone}"` : ''}>${s.aside}</p>
   <ul class="rp-parts">${s.parts.map((p) => `<li>${rpMark(p.id, 14)}<b>${esc(p.n || PEOPLE[p.id]?.name || AGENT_NAME[p.id])}</b>${p.s.map(([t, tone]) => `<span${tone ? ` data-tone="${tone}"` : ''}>${t}</span>`).join('<span aria-hidden="true">·</span>')}</li>`).join('')}</ul></div>`;
@@ -350,7 +335,7 @@ const rdPillsHTML = (F, filter) => {
   const counts = {}; F.forEach((f) => { const k = rdFilterOf(f); counts[k] = (counts[k] || 0) + 1; });
   return RD_PILL.filter(([k]) => k === 'all' || k === 'pending' || counts[k]).map(([k, l]) => `<button type="button" role="radio" class="rp-pill" aria-checked="${filter === k}" data-rd-pill="${k}">${l}${(k === 'all' ? F.length : counts[k]) ? ` <small>${k === 'all' ? F.length : counts[k]}</small>` : ''}</button>`).join('');
 };
-const rdFixesLine = (n) => [n === 1 ? '1 fix to implement' : `${n} fixes to implement`, n === 1 ? 'Implement 1 fix' : `Implement ${n} fixes`];
+const rdFixesLine = (n) => (!n ? ['Nothing chosen', 'Implement fixes'] : [n === 1 ? '1 fix to implement' : `${n} fixes to implement`, n === 1 ? 'Implement 1 fix' : `Implement ${n} fixes`]);
 const rdGlance = (F, sent, answered) => {
   const fixed = F.filter((f) => f.state === 'fixed').length, blockers = F.filter((f) => f.sev === 'Blocker').length;
   return { calm: fixed > 0 && F.filter((f) => f.sev === 'Blocker' && f.state !== 'fixed').length === 0, text: `${blockers} blockers found · ${fixed ? `${fixed} fixed` : sent ? 'fixes in progress' : answered ? '3 pending' : 'Codex has a question'}` };
@@ -385,23 +370,18 @@ const decideHTML = () => `<div class="rv rp" data-rd>
     <div class="rv-top" data-quiet><p class="rv-hint">Open a finding, ask the reviewer, decide, then implement the fixes you chose.</p><button type="button" class="ed-bars__replay" data-rd-reset>${AGAIN}<span>Reset</span></button></div>
     <div class="ed-plate rv-stage" data-palette="indigo" data-disc="0.42,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
       <figure class="rp-win" aria-label="A Review in Happier: three agents, a double-check and two teammates in one round">
-        ${rpTitlebar([['chat', 'Fix settings modal remount', false], ['list', 'Review · Fix settings modal remount', true]])}
         <div class="rp-page">
           <header class="rp-h"><span class="rp-h__mk">${RI.chat}</span><div><h4>Fix settings modal remount</h4><p class="rp-h__meta"><span>${RI.chat}This session</span><i>·</i><span>9 files, +118 −21</span><i>·</i><code>4f2a91c</code><i>·</i><span>${dotMark('claude', 13)}${dotMark('codex', 13)}${dotMark('antigravity', 13)}${rpAv('maya', 16)}</span></p></div>
-            <div class="rp-h__acts"><div class="rp-menu"><button type="button" class="rp-icon" data-rd-more aria-haspopup="menu" aria-expanded="false" aria-label="More">${RI.dots}</button><div class="rp-pop" role="menu" data-rd-more-pop hidden><button type="button" role="menuitem" data-rd-explain>Explain the findings</button><button type="button" role="menuitem" data-rd-link>Copy link</button></div></div><button type="button" class="rp-primary" data-rd-submit-open>Submit review</button></div></header>
-          <p class="rp-glance" data-rd-glance${rdGlance(RD_START, false, false).calm ? ' data-calm' : ''}><i></i><span>${rdGlance(RD_START, false, false).text}</span></p>
-          <p class="rp-notice" data-rd-notice hidden></p>
-          <div class="rp-explain" data-rd-explain-p hidden><small>Explanation · not a verdict</small><b>Both blockers come from one change:</b> the sheet is keyed by the active tab, so every switch remounts it and drops an unsaved draft with it. Maya’s line comment is the same pattern one file over. The High finding is unconfirmed, and the nit is style only.</div>
+            <div class="rp-h__acts"><div class="rp-menu"><button type="button" class="rp-icon" data-rd-more aria-haspopup="menu" aria-expanded="false" aria-label="More">${RI.dots}</button><div class="rp-pop" role="menu" data-rd-more-pop hidden><button type="button" role="menuitem" data-rd-explain>Explain the findings</button><button type="button" role="menuitem" data-rd-link>Copy link</button></div></div><button type="button" class="rp-primary" data-rd-submit-open>Submit review</button><div class="rp-explain" data-rd-explain-p tabindex="-1" hidden><small>Explanation · not a verdict</small><b>Both blockers come from one change:</b> the sheet is keyed by the active tab, so every switch remounts it and drops an unsaved draft with it. Maya’s line comment is the same pattern one file over. The High finding is unconfirmed, and the nit is style only.</div><div class="rp-sheet rp-submit" data-rd-submit hidden><p class="rp-submit__t">Submit your review · round 1</p><div class="rp-submit__row"><div class="rp-seg" role="radiogroup" aria-label="Your verdict">${RD_VERDICT.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 1}" data-rd-v="${k}">${l}</button>`).join('')}</div><textarea rows="1" aria-label="Summary" placeholder="Add a summary (optional)"></textarea><button type="button" class="rp-primary" data-rd-submit-go>Submit review</button></div></div></div></header>
+          <div class="rd-line"><p class="rp-glance" data-rd-glance${rdGlance(RD_START, false, false).calm ? ' data-calm' : ''}><i></i><span>${rdGlance(RD_START, false, false).text}</span></p><p class="rp-notice" data-rd-notice hidden></p></div>
           <div class="rp-sheet rp-steps">${RD_STEPS.map(rpStep).join('')}</div>
-          <div class="rp-sheet rp-submit" data-rd-submit hidden><p class="rp-submit__t">Submit your review · round 1</p><div class="rp-submit__row"><div class="rp-seg" role="radiogroup" aria-label="Your verdict">${RD_VERDICT.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 1}" data-rd-v="${k}">${l}</button>`).join('')}</div><textarea rows="1" aria-label="Summary" placeholder="Add a summary (optional)"></textarea><button type="button" class="rp-primary" data-rd-submit-go>Submit review</button></div></div>
-          <nav class="rp-tabs" aria-label="Review sections"><span class="rp-tab" data-on>Findings <small data-rd-count>5</small></span><span class="rp-tab">Changes <small>9</small></span><span class="rp-tab rp-tab--wide">Walkthrough</span><span class="rp-tab">Runs <small>4</small></span><span class="rp-tab rp-tab--wide">Activity</span></nav>
-          <div class="rp-pills" role="radiogroup" aria-label="Findings" data-rd-pills>${rdPillsHTML(RD_START, 'all')}</div>
+          <div class="rd-bar"><nav class="rp-tabs" aria-label="Review sections"><span class="rp-tab" data-on>Findings <small data-rd-count>5</small></span><span class="rp-tab">Changes <small>9</small></span><span class="rp-tab rp-tab--wide">Walkthrough</span><span class="rp-tab">Runs <small>4</small></span><span class="rp-tab rp-tab--wide">Activity</span></nav><div class="rp-pills" role="radiogroup" aria-label="Findings" data-rd-pills>${rdPillsHTML(RD_START, 'all')}</div></div>
+          <div class="rd-split"><div data-rd-groups>${['Blockers', 'Should fix', 'Nits'].map((g) => { const n = RD_FIND.filter((f) => SEV_GROUP[f.sev] === g).length; return `<section data-rd-group="${g}"${n ? '' : ' hidden'}><h5 class="rp-gt">${g} <small data-rd-gn>${n}</small></h5><ul class="rp-sheet">${RD_FIND.map((f, i) => (SEV_GROUP[f.sev] === g ? rdRow(f, i) : '')).join('')}</ul></section>`; }).join('')}</div></div>
           <div data-rd-qwrap><h5 class="rp-gt">Questions from reviewer <small>1</small></h5>
             <div class="rp-sheet" data-rd-q><div class="rp-q"><p class="rp-q__who">${dotMark('codex', 13)}<b>Codex asks</b><span>· choose one</span></p><p class="rp-q__t">Should drafts survive closing the app, or only closing the modal?</p>
               <div class="rp-q__opts" role="radiogroup" aria-label="Your answer">${RD_Q.map(([k, l, s], i) => `<button type="button" role="radio" class="rp-q__opt" aria-checked="${i === 0}" data-rd-qa="${k}"><i aria-hidden="true"></i><b>${l}</b><small>${s}</small></button>`).join('')}</div>
               <div class="rp-q__foot"><span>Answering continues the review.</span><button type="button" class="rp-btn" data-rd-answer>Answer</button></div></div></div></div>
-          <div data-rd-groups>${['Blockers', 'Should fix', 'Nits'].map((g) => { const n = RD_FIND.filter((f) => SEV_GROUP[f.sev] === g).length; return `<section data-rd-group="${g}"${n ? '' : ' hidden'}><h5 class="rp-gt">${g} <small data-rd-gn>${n}</small></h5><ul class="rp-sheet">${RD_FIND.map((f, i) => (SEV_GROUP[f.sev] === g ? rdRow(f, i) : '')).join('')}</ul></section>`; }).join('')}</div>
-          <div class="rp-dock" data-rd-dock${RD_START.some((f) => f.state === 'accept') ? '' : ' hidden'}><p class="rp-dock__t"><b data-rd-dock-n>${rdFixesLine(RD_START.filter((f) => f.state === 'accept').length)[0]}</b><small>Only the findings you select are sent</small></p>
+          <div class="rp-dock" data-rd-dock><p class="rp-dock__t"><b data-rd-dock-n>${rdFixesLine(RD_START.filter((f) => f.state === 'accept').length)[0]}</b><small>Only the findings you select are sent</small></p>
             <div class="rp-menu"><button type="button" class="rp-btn" data-rd-dest-btn aria-haspopup="menu" aria-expanded="false"><span data-rd-dest-l>Fix in this session</span>${RI.chev}</button><div class="rp-pop rp-pop--up" role="menu" data-rd-dest-pop hidden>${RD_DEST.map(([k, l], i) => `<button type="button" role="menuitemradio" aria-checked="${i === 0}" data-rd-dest="${k}">${l}</button>`).join('')}</div></div>
             <button type="button" class="rp-btn" data-rd-copy>Copy fix prompt</button><button type="button" class="rp-primary" data-rd-impl>${rdFixesLine(RD_START.filter((f) => f.state === 'accept').length)[1]}</button></div>
         </div>
@@ -434,18 +414,23 @@ function mountDecide(sec) {
       g.hidden = !n; g.querySelector('[data-rd-gn]').textContent = n;
     });
     const n = chosen().length;
-    q('[data-rd-dock]').hidden = !n;
+    q('[data-rd-dock]').querySelectorAll('button').forEach((b) => { b.disabled = !n; });
     [q('[data-rd-dock-n]').textContent, q('[data-rd-impl]').textContent] = rdFixesLine(n);
     const g = q('[data-rd-glance]'), gl = rdGlance(F, sent, answered);
     g.toggleAttribute('data-calm', gl.calm);
     g.querySelector('span').textContent = gl.text;
   };
+  /** Beside the list, one finding is always open; under its row (narrow screens) it can close again. */
+  const beside = matchMedia('(min-width: 1080px)');
   const setOpen = (i) => {
-    const prev = open; open = open === i ? -1 : i;
+    const prev = open; open = open === i && !beside.matches ? -1 : i;
     qa('.rp-f').forEach((li) => { const k = +li.dataset.f, on = k === open; li.querySelector('.rp-f__head').setAttribute('aria-expanded', String(on)); li.querySelector('.rp-f__body').hidden = !on; });
     if (prev >= 0) paintRow(prev); if (open >= 0) paintRow(open);
   };
   const closePops = (except) => qa('.rp-pop').forEach((p) => { if (p !== except) { p.hidden = true; p.previousElementSibling?.setAttribute('aria-expanded', 'false'); } });
+  /** The verdict and the explanation open over the page, one at a time. */
+  const panels = ['[data-rd-submit]', '[data-rd-explain-p]'];
+  const showPanel = (sel) => { panels.forEach((x) => { q(x).hidden = x !== sel || !q(x).hidden; }); const open = !!sel && !q(sel).hidden; if (open) (q(`${sel} [aria-checked="true"]`) || q(sel)).focus({ preventScroll: true }); return open; };
   const reset = () => {
     timers.forEach(clearTimeout); timers = [];
     F = RD_FIND.map((f) => ({ ...f, state: f.d })); dest = 'this'; open = -1; filter = 'all'; answered = false; sent = false;
@@ -468,13 +453,13 @@ function mountDecide(sec) {
     const i = +li.dataset.f, f = F[i], th = li.querySelector('[data-rd-thread]');
     li.querySelector('[data-rd-sugg]').hidden = true; li.querySelector('[data-rd-ask] input').value = '';
     th.insertAdjacentHTML('beforeend', `<div class="rp-msg rp-in" data-me>${rpAv('you', 18)}<div><p><b>You</b><small>now</small></p><p>${esc(text)}</p></div></div><div class="rp-msg rp-in" data-rd-wait>${rpMark(f.ansBy, 14)}<div><p><b>${esc(AGENT_NAME[f.ansBy] || PEOPLE[f.ansBy].name)}</b><small>${f.reply ? 'gets it in her Inbox' : 'answering'}</small></p><p><span class="rp-typing" aria-label="Answering"><i></i><i></i><i></i></span></p></div></div>`);
-    paintAll(th);
+    paintAll(th); const body = li.querySelector('.rp-f__body'); body.scrollTop = body.scrollHeight;
     say(f.reply ? `Your reply went to ${PEOPLE[f.person].short}. People and agents share one thread per finding.` : `Asked ${AGENT_NAME[f.ansBy]} in this finding’s own thread.`);
     later(f.reply ? 1600 : 1100, () => {
       const w = th.querySelector('[data-rd-wait]'); if (!w) return;
       w.removeAttribute('data-rd-wait');
       w.querySelector('small').textContent = 'now';
-      w.querySelector('p:last-child').textContent = f.ans; w.classList.remove('rp-in'); void w.offsetWidth; w.classList.add('rp-in');
+      w.querySelector('p:last-child').textContent = f.ans; w.classList.remove('rp-in'); void w.offsetWidth; w.classList.add('rp-in'); body.scrollTop = body.scrollHeight;
       say(f.reply ? `${PEOPLE[f.person].short} replied in the same thread.` : `${AGENT_NAME[f.ansBy]} answered with the review’s context. You still decide.`);
     });
   };
@@ -506,20 +491,21 @@ function mountDecide(sec) {
   root.addEventListener('click', (e) => {
     const t = e.target;
     if (!t.closest('.rp-menu')) closePops();
+    if (!t.closest(`.rp-menu, [data-rd-submit-open], ${panels}`)) showPanel('');
     const head = t.closest('.rp-f__head'); if (head) { setOpen(+head.closest('[data-f]').dataset.f); return; }
     const d = t.closest('[data-rd-d]');
     if (d) { const i = +d.closest('[data-f]').dataset.f; F[i].state = d.dataset.rdD; paintRow(i); paintList(); say(rdSayDecided(F[i])); return; }
     const sg = t.closest('[data-rd-sug]'); if (sg) { ask(sg.closest('[data-f]'), sg.textContent); return; }
-    const pill = t.closest('[data-rd-pill]'); if (pill) { filter = pill.dataset.rdPill; paintList(); return; }
+    const pill = t.closest('[data-rd-pill]'); if (pill) { filter = pill.dataset.rdPill; paintList(); const first = root.querySelector('.rp-f:not([hidden])'); if (beside.matches && first && q(`[data-f="${open}"]`)?.hidden) setOpen(+first.dataset.f); return; }
     const qa1 = t.closest('[data-rd-qa]'); if (qa1) { qa('[data-rd-qa]').forEach((b) => b.setAttribute('aria-checked', String(b === qa1))); return; }
     if (t.closest('[data-rd-answer]')) {
-      const a = q('[data-rd-qa][aria-checked="true"] b').textContent; answered = true;
-      q('[data-rd-q]').innerHTML = `<p class="rp-q__done rp-in">${RI.tick}<span>You answered “${esc(a)}”. Codex continues the review with your answer.</span></p>`; paintList();
+      const a = q('[data-rd-qa][aria-checked="true"] b').textContent; answered = true; const ask = q('[data-rd-q]'); ask.style.minHeight = `${ask.offsetHeight}px`;
+      ask.innerHTML = `<p class="rp-q__done rp-in">${RI.tick}<span>You answered “${esc(a)}”. Codex continues the review with your answer.</span></p>`; paintList();
       say('Answered. The reviewer carries on with your answer instead of guessing.'); return;
     }
     const pop = (btnSel, popSel) => { const b = t.closest(btnSel); if (!b) return false; const p = b.parentElement.querySelector(popSel); const show = p.hidden; closePops(p); p.hidden = !show; b.setAttribute('aria-expanded', String(show)); return true; };
     if (pop('[data-rd-more]', '[data-rd-more-pop]') || pop('[data-rd-dest-btn]', '[data-rd-dest-pop]') || pop('[data-rd-row-more]', '[data-rd-row-pop]')) return;
-    if (t.closest('[data-rd-explain]')) { closePops(); const p = q('[data-rd-explain-p]'); p.hidden = !p.hidden; if (!p.hidden) say(RD_SAY_EXPLAIN); return; }
+    if (t.closest('[data-rd-explain]')) { closePops(); if (showPanel('[data-rd-explain-p]')) say(RD_SAY_EXPLAIN); return; }
     if (t.closest('[data-rd-link]')) { closePops(); say('Copied a link to this Review. Anyone it is shared with opens the same record.'); return; }
     if (t.closest('[data-rd-task]')) { closePops(); say(rdSayTask(F[open])); return; }
     const ds = t.closest('[data-rd-dest]');
@@ -528,7 +514,7 @@ function mountDecide(sec) {
     if (t.closest('[data-rp-copy]')) { say('Copied the suggested fix.'); return; }
     if (t.closest('[data-rd-impl]')) { implement(); return; }
     if (t.closest('[data-rd-open]')) { say('The session opens in its own tab, beside this Review.'); return; }
-    if (t.closest('[data-rd-submit-open]')) { const p = q('[data-rd-submit]'); p.hidden = !p.hidden; if (!p.hidden) say(RD_SAY_VERDICT); return; }
+    if (t.closest('[data-rd-submit-open]')) { if (showPanel('[data-rd-submit]')) say(RD_SAY_VERDICT); return; }
     const v = t.closest('[data-rd-v]'); if (v) { qa('[data-rd-v]').forEach((b) => b.setAttribute('aria-checked', String(b === v))); return; }
     if (t.closest('[data-rd-submit-go]')) {
       const l = q('[data-rd-v][aria-checked="true"]').textContent; q('[data-rd-submit]').hidden = true;
@@ -540,7 +526,7 @@ function mountDecide(sec) {
   });
   root.addEventListener('submit', (e) => { e.preventDefault(); const f = e.target.closest('[data-rd-ask]'); const v = f?.querySelector('input').value.trim(); if (v) ask(f.closest('[data-f]'), v); });
   root.addEventListener('input', (e) => { const f = e.target.closest('[data-rd-ask]'); if (f) f.querySelector('button').disabled = !e.target.value.trim(); });
-  root.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePops(); });
+  root.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closePops(); showPanel(''); } });
   reset();
 }
 
@@ -624,7 +610,6 @@ const roundsHTML = () => `<div class="rv rp" data-rr>
     <div class="rv-top" data-quiet><p class="rv-hint">Switch rounds in the steps, then open Activity to see every step on one record.</p></div>
     <div class="ed-plate rv-stage" data-rr-stage data-palette="indigo" data-disc="0.5,0.18,1.05"><canvas class="art" aria-hidden="true"></canvas>
       <figure class="rp-win" aria-label="One Review across two rounds, with its Activity">
-        ${rpTitlebar([['chat', 'Fix settings modal remount', false], ['list', 'Review · Fix settings modal remount', true]])}
         <div class="rp-page">
           <header class="rp-h"><span class="rp-h__mk">${RI.chat}</span><div><h4>Fix settings modal remount</h4><p class="rp-h__meta"><span>${RI.chat}This session</span><i>·</i><code data-rr-sha>4f2a91c</code><i>·</i><span data-rr-sub>Round 1 · 3 steps</span></p></div>
             <div class="rp-h__acts rr-acts"><button type="button" class="rp-primary" data-rr-submit-open hidden>Submit review</button>${RR_SUBMIT}</div></header>
@@ -710,23 +695,6 @@ function mountRounds(sec) {
    Walkthrough reads the same change as ordered stops, prose beside the exact hunk, with Previous/Next (J/K) and the
    lockfile kept as labelled evidence under Other changes. AI prose carries "Generated · <agent>". Each file in Files
    names the stop it belongs to, so the jump from alphabetical to logical order is visible. */
-const TOUR = [
-  { k: 'A', t: 'Start here: what a 409 means', files: ['src/stripe/errors.ts', 'src/stripe/client.ts'],
-    say: 'Stripe answers 409 when two confirms race on one payment intent. The client now recognises that as a conflict instead of a generic failure, which the rest of the change builds on.',
-    diff: [' export function classify(err: StripeError) {', '+  if (err.statusCode === 409) return \'conflict\';', '   if (err.statusCode >= 500) return \'retryable\';', '   return \'fatal\';', ' }'] },
-  { k: 'B', t: 'Retry once, with the same key', files: ['src/stripe/retryPolicy.ts', 'src/stripe/confirmIntent.ts'],
-    say: 'This is the heart of the PR. A conflict is retried exactly once with the original idempotency key, and an intent that already succeeded counts as success.',
-    diff: [' if (kind === \'conflict\') {', '-  throw err;', '+  const again = await confirm(intent.id, {', '+    idempotencyKey: intent.idempotencyKey,', '+  });', '+  if (again.status === \'succeeded\') return again;', ' }'] },
-  { k: 'C', t: 'Checkout stops asking twice', files: ['src/api/checkout.ts'],
-    say: 'Checkout used to show an error and let the person press Pay again, which could charge twice. It now waits for the single retry and shows its result.',
-    diff: ['-  const res = await confirm(intent.id);', '-  if (res.error) return showError(res.error);', '+  const res = await confirmWithRetry(intent);', '+  if (res.status !== \'succeeded\') return showError(res);'] },
-  { k: 'D', t: 'Tests that prove it', files: ['src/stripe/confirmIntent.test.ts', 'src/stripe/retry.test.ts', '.github/workflows/ci.yml'],
-    say: 'Two confirms race in a test and exactly one charge lands. CI now runs these tests on Node 22, the version production uses.',
-    diff: ['+it(\'charges once when two confirms race\', async () => {', '+  await Promise.all([pay(), pay()]);', '+  expect(charges()).toHaveLength(1);', '+});'] },
-];
-const TOUR_FILES = [...TOUR.flatMap((s) => s.files.map((f) => ({ f, k: s.k }))), { f: 'pnpm-lock.yaml', k: null }]
-  .sort((a, b) => a.f.localeCompare(b.f));
-const TOUR_DELTA = { 'src/stripe/errors.ts': '+6 −1', 'src/stripe/client.ts': '+9 −3', 'src/stripe/retryPolicy.ts': '+48 −4', 'src/stripe/confirmIntent.ts': '+31 −12', 'src/api/checkout.ts': '+14 −9', 'src/stripe/confirmIntent.test.ts': '+52', 'src/stripe/retry.test.ts': '+38', '.github/workflows/ci.yml': '+2 −2', 'pnpm-lock.yaml': '+14 −6' };
 /** Each file's own diff, so picking a file in Files opens that file right there instead of leaving the Files view. */
 const FILE_DIFF = {
   'src/stripe/errors.ts': TOUR[0].diff,
@@ -755,9 +723,9 @@ const tourHTML = () => `<div class="rv rv-t" data-rt data-view="tour">
           <div class="rv-t__side">
             <ol class="rv-t__route" aria-label="Stops in reading order" data-rt-route>${TOUR.map((s, i) => `<li><button type="button" data-rt-stop="${i}"${i === 0 ? ' aria-current="step"' : ''}><i class="rv-t__k">${s.k}</i><span><b>${esc(s.t)}</b><small>${s.files.length} file${s.files.length > 1 ? 's' : ''}</small></span></button></li>`).join('')}
               <li class="rv-t__other"><span><i class="rv-t__k">+</i><span><b>Other changes</b><small>pnpm-lock.yaml · Lockfile</small></span></span></li></ol>
-            <ul class="rv-t__files" aria-label="Changed files, A to Z" data-rt-files>${TOUR_FILES.map((x) => `<li><button type="button" data-rt-file="${esc(x.f)}"${x.k ? '' : ' data-lock'}><span class="rv-t__fn">${esc(x.f)}</span><small>${TOUR_DELTA[x.f]}</small>${x.k ? `<i class="rv-t__k" title="Stop ${x.k}">${x.k}</i>` : '<em class="rv-pill rv-pill--mute">Lockfile</em>'}</button></li>`).join('')}</ul>
+            <ul class="rv-t__files" aria-label="Changed files, A to Z" data-rt-files data-away>${TOUR_FILES.map((x) => `<li><button type="button" data-rt-file="${esc(x.f)}"${x.k ? '' : ' data-lock'}><span class="rv-t__fn">${esc(x.f)}</span><small>${TOUR_DELTA[x.f]}</small>${x.k ? `<i class="rv-t__k" title="Stop ${x.k}">${x.k}</i>` : '<em class="rv-pill rv-pill--mute">Lockfile</em>'}</button></li>`).join('')}</ul>
           </div>
-          <div class="rv-t__main" data-rt-main>${TOUR.map((s, i) => `<section class="rv-t__stop" data-rt-p="${i}"${i ? ' hidden' : ''} aria-label="Stop ${s.k}">
+          <div class="rv-t__main" data-rt-main>${TOUR.map((s, i) => `<section class="rv-t__stop" data-rt-p="${i}"${i ? ' data-away' : ''} aria-label="Stop ${s.k}">
               <p class="rv-t__n"><span>Stop ${s.k} of ${TOUR.length}</span><em class="rv-pill rv-pill--sun">Generated · Claude Code</em></p>
               <h3>${esc(s.t)}</h3>
               <p class="rv-t__say">${esc(s.say)}</p>
@@ -765,13 +733,13 @@ const tourHTML = () => `<div class="rv rv-t" data-rt data-view="tour">
               <pre class="rv-diff">${diffHTML(s.diff)}</pre>
               ${i < TOUR.length - 1 ? `<p class="rv-t__up">Next · <b>${TOUR[i + 1].k}</b> ${esc(TOUR[i + 1].t)}</p>` : '<p class="rv-t__up">Then · Other changes: the lockfile, collapsed and labelled.</p>'}
             </section>`).join('')}
-            <section class="rv-t__az" data-rt-az hidden aria-label="Files view">
+            <section class="rv-t__az" data-rt-az data-away aria-label="Files view">
               <p class="rv-t__n"><span>Files · alphabetical</span></p>
               <h3>The same 9 files, in the order a file tree gives you.</h3>
               <p class="rv-t__say">It opens on the CI config and the lockfile, puts the caller before its cause, and mixes tests in between. The letters show where each file falls in the walkthrough; pick a file to read its diff here.</p>
               <p class="rv-t__seq" aria-hidden="true">${TOUR_FILES.map((x) => `<i class="rv-t__k"${x.k ? '' : ' data-lock'}>${x.k || '·'}</i>`).join('')}</p>
             </section>
-            <section class="rv-t__fp" data-rt-fp hidden aria-label="File preview" aria-live="polite">
+            <section class="rv-t__fp" data-rt-fp data-away aria-label="File preview" aria-live="polite">
               <p class="rv-t__n"><span data-rt-fp-n></span><span class="rv-t__fpd" data-rt-fp-d></span></p>
               <h3 class="rv-t__fph" data-rt-fp-h></h3>
               <pre class="rv-diff" data-rt-fp-diff></pre>
@@ -790,14 +758,16 @@ function mountTour(sec) {
   const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
   let cur = 0, played = false, timer = 0, file = null;
   const say = (t) => { q('[data-rt-status]').textContent = t; };
+  /** Out of sight, but its place stays: the window never changes height. */
+  const away = (sel, on) => q(sel).toggleAttribute('data-away', on);
   const setView = (v) => {
     root.dataset.view = v;
     qa('[data-rt-view]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.rtView === v)));
-    q('[data-rt-route]').hidden = v !== 'tour'; q('[data-rt-files]').hidden = v !== 'files';
-    q('[data-rt-az]').hidden = v !== 'files' || !!file;
-    q('[data-rt-fp]').hidden = v !== 'files' || !file;
+    away('[data-rt-route]', v !== 'tour'); away('[data-rt-files]', v !== 'files');
+    away('[data-rt-az]', v !== 'files' || !!file);
+    away('[data-rt-fp]', v !== 'files' || !file);
     qa('[data-rt-file]').forEach((b) => { if (v === 'files' && b.dataset.rtFile === file) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
-    qa('[data-rt-p]').forEach((p, k) => { p.hidden = v !== 'tour' || k !== cur; });
+    qa('[data-rt-p]').forEach((p, k) => { p.toggleAttribute('data-away', v !== 'tour' || k !== cur); });
     // Files view keeps the walkthrough's Previous/Next line in place (invisible, inert), so the window never changes height.
     const nav = q('.rv-t__nav'); nav.style.visibility = v === 'tour' ? '' : 'hidden'; nav.inert = v !== 'tour';
   };
@@ -885,97 +855,92 @@ const secondOpinionHTML = `<div class="aui aui--sheet" role="img" aria-label="A 
 export default {
   docs: 'https://docs.happier.dev/code/reviews',
 
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'Review, verify, and fix AI code before you&nbsp;push.',
-    lede: 'Run Claude, Codex, Antigravity, specialist engines, and teammates on the same diff privately. Catch real bugs early, send approved fixes straight back to your session, and confirm them in Round 2.',
-    desk: { ...FINDINGS, crop: BLOCKER, alt: 'A verified blocker in Happier Reviews: the settings modal remounts on every tab switch, found by Claude with Codex agreeing, with its suggested fix and how it was verified.' },
-    narrow: { ...FINDINGS, crop: [756, 1596, 1304, 734], alt: 'A verified blocker: the settings modal remounts on every tab switch, with its suggested fix.' },
-    cap: 'Independent reviewers inspect the same diff, verify blockers, and surface only what needs your decision.',
-    disc: '0.5,0.12,1.15',
+    title: 'Checked by agents.<br>Decided by you.',
+    lede: 'Several agents review the same code before you push, then check each other’s findings. You choose what gets fixed, and your agent fixes it.',
+    scene: read.html,
+    mount: read.mount,
   },
 
   sections: [
     {
       type: 'ecosystem',
-      style: 'wall',
       id: 'reviews-wall',
-      label: 'Review with any coding agent, specialist engine, teammate, or Git forge',
-      items: [
-        { mark: 'claude', label: 'Claude Code' },
-        { mark: 'codex', label: 'Codex' },
-        { mark: 'antigravity', label: 'Antigravity' },
-        { mark: 'opencode', label: 'OpenCode' },
-        { icon: 'bot', label: 'Bots' },
-        { icon: 'team', label: 'Teammates' },
-        { mark: 'coderabbit', label: 'CodeRabbit', note: 'engine' },
-        { mark: 'deepsec', label: 'DeepSec', note: 'security' },
-        { mark: 'roborev', label: 'RoboRev', note: 'panels' },
-        { mark: 'clawpatch', label: 'Clawpatch', note: 'codebase scans' },
-        { mark: 'github', label: 'GitHub' },
-        { mark: 'gitlab', label: 'GitLab' },
-        { mark: 'bitbucket', label: 'Bitbucket' },
-        { mark: 'azure', label: 'Azure DevOps' },
+      title: 'Agents, specialists and people.',
+      lede: 'Review with the coding agents you already use, with tools that look for one kind of problem, and with your team. Publish to the Git host your code lives on.',
+      groups: [
+        {
+          label: 'Agents and people',
+          items: [
+            { mark: 'claude', label: 'Claude Code' },
+            { mark: 'codex', label: 'Codex' },
+            { mark: 'antigravity', label: 'Antigravity' },
+            { mark: 'opencode', label: 'OpenCode' },
+            { icon: 'bot', label: 'Bots' },
+            { icon: 'team', label: 'Teammates' },
+          ],
+        },
+        {
+          label: 'Specialist review engines',
+          items: [
+            { mark: 'coderabbit', label: 'CodeRabbit', note: 'every change' },
+            { mark: 'deepsec', label: 'DeepSec', note: 'security' },
+            { mark: 'roborev', label: 'RoboRev', note: 'panels' },
+            { mark: 'clawpatch', label: 'Clawpatch', note: 'codebase scans' },
+          ],
+        },
+        {
+          label: 'Git hosts',
+          items: [
+            { mark: 'github', label: 'GitHub' },
+            { mark: 'gitlab', label: 'GitLab' },
+            { mark: 'bitbucket', label: 'Bitbucket' },
+            { mark: 'azure', label: 'Azure DevOps' },
+          ],
+        },
       ],
     },
 
     {
       type: 'walk',
       id: 'loop',
-      eyebrow: 'END-TO-END REVIEW FLOW',
-      title: 'From unreviewed AI diff to verified fix in five steps.',
-      lede: 'Every finding stays private on your machine until you approve a fix or choose to publish it to a pull request.',
+      title: 'From a change nobody read<br>to a fix you trust.',
+      lede: 'One review, from start to finish. Everything stays private on your machine until you send a fix or publish it to a pull request.',
       beats: [
         {
-          time: '14:04', station: 'Unreviewed',
-          title: 'Green tests don’t mean reviewed code.',
-          text: 'Claude edited 9 files and all 48 tests pass, yet nobody has read the diff. Happier flags it so you can review in one press.',
+          time: '14:04', station: 'Not reviewed',
+          title: 'All tests pass. Nobody read it.',
+          text: 'Claude changed 9 files and all 48 tests are green. Happier tells you nobody has looked at the change, and one press starts a review.',
           pic: { lab: 'reviews/session-finished', size: [2880, 1880], crop: [1020, 84, 1468, 726], alt: 'A finished session: 9 files edited, 48 tests passed, and an offer to review the 9 changed files or review after each turn.' },
         },
         {
           time: '14:05', station: 'Reviewers',
-          title: 'Independent eyes read it in parallel.',
-          text: 'Pick fresh read-only Claude or Codex sessions, an existing session (which keeps its current workspace permissions), a Bot, teammates, or engines like CodeRabbit (which checks live-checkout diffs). A Double-check step re-checks their findings before you see them.',
+          title: 'Several read it at once.',
+          text: 'Fresh Claude and Codex sessions read on their own, so they don’t copy each other. You can add a session you already have, a Bot, a teammate or an engine like CodeRabbit.',
           pic: { ...START, crop: REVIEWERS, alt: 'Start a review: Claude and Codex as new read-only sessions, an existing session, a Bot, a teammate and CodeRabbit, then a Step 2 Double-check.' },
         },
         {
           time: '14:12', station: 'Double-check',
-          title: 'See what each reviewer suggests.',
-          text: 'Double-check adds a reasoned suggestion to each finding. A finding stays open until you decide. A rate-limited engine is named, with Retry.',
+          title: 'Then they check each other.',
+          text: 'In the Double-check, another agent looks at every finding and says what it would do, and why. The finding stays open until you decide. If a reviewer hit a rate limit, you see that too, with Retry.',
           pic: { ...FINDINGS, crop: SUMMARY_TIGHT, mcrop: FINDING_PHONE, alt: 'The review summary: 2 blockers, 4 of 6 verified by the double-check, CodeRabbit’s rate limit reported with a retry, and Codex asking a question mid-run.' },
         },
         {
           time: '14:18', station: 'Fixes sent',
-          title: 'You decide. The session makes the edits.',
-          text: 'Mark blockers Implement fix, ignore the nit, and send the fixes to this session, another one, or a new draft. Each fix links to its commit.',
+          title: 'You choose. Your agent fixes.',
+          text: 'Mark what matters with Implement fix and ignore the rest. The fixes go to this session, another one or a new draft, and each one links to its commit.',
           pic: { ...FIXED, crop: [756, 80, 2003, 1572], alt: 'Two fixes sent to the coding session: 1 of 2 fixed and checked by the session, which marks each finding Fixed with its commit.' },
         },
         {
           time: '14:31', station: 'Round 2',
-          title: 'Nothing marks itself fixed.',
-          text: 'Round 2 marks each finding New, Still there or Not found, on the same Review. You decide what’s fixed.',
+          title: 'Everybody looks again.',
+          text: 'Round 2 marks each finding New, Still there or Not found, in the same Review. You decide what’s fixed.',
           pic: { ...ROUND2, crop: ROUND_TWO, alt: 'Round 2: 2 findings not found in round 2, 1 new finding, and three steps: engines and Bots, the agents’ double-check, and required people.' },
-        },
-      ],
-    },
-
-    {
-      type: 'spotlights',
-      id: 'second-opinion',
-      label: 'Read-only second opinion',
-      items: [
-        {
-          flip: false,
-          eyebrow: 'SECOND OPINION',
-          title: 'Ask for a read&#8209;only second&nbsp;opinion',
-          text: 'From Work, ask another agent one question about a diff or a plan. It reads without editing and answers with a verdict, its evidence and what it could not check.',
-          points: [
-            '<b>Read-only by default.</b> The Second opinion role can read files and run read-only commands; it never edits.',
-            '<b>Uncertainty stays visible.</b> What it could not verify is listed apart from what it did.',
-          ],
-          link: { href: '/features/agents#orchestrate', label: 'Roles and Work in Agents →' },
-          pic: { html: secondOpinionHTML, ar: 1, w: 460 },
-          cap: 'One question, one verdict, its evidence and one open point.',
         },
       ],
     },
@@ -983,39 +948,113 @@ export default {
     {
       type: 'custom',
       id: 'build-a-review',
-      eyebrow: 'CUSTOM REVIEWER ROSTER',
-      title: 'Agents, engines, Bots and teammates review the same change.',
-      lede: 'Ask a teammate the way you add an agent. They get the request in their Inbox, read the change in Happier, comment on lines and submit Approve, Request changes or Comment. Their verdict lands in the same round as every agent’s findings. Save the roster as a workflow to reuse it.',
+      title: 'Choose who reads it.',
+      lede: 'Pick what to review, then press everybody you want. Asking a teammate works the same way as adding an agent.',
       html: buildHTML(),
       mount: mountBuild,
     },
 
     {
+      type: 'spotlights',
+      id: 'second-opinion',
+      label: 'A second opinion, without a full review',
+      items: [
+        {
+          flip: false,
+          title: 'Not sure? Ask another agent.',
+          text: 'Get a second opinion on one question, about a change or a plan, without starting a full review. From Work, the agent you ask reads your files, answers, and shows what the answer is based on.',
+          points: [
+            '<b>It only reads.</b> The Second opinion role can open files and run read-only commands. It never edits.',
+            '<b>It says what it doesn’t know.</b> Whatever it could not check is listed apart from what it did.',
+          ],
+          link: { href: '/features/agents#orchestrate', label: 'Roles and Work in Agents →' },
+          pic: { html: secondOpinionHTML, ar: 1, w: 460 },
+        },
+      ],
+    },
+
+    {
+      type: 'spotlights',
+      id: 'proof',
+      label: 'See what’s wrong, and why',
+      items: [
+        {
+          id: 'finding',
+          wide: true,
+          title: 'See what’s wrong, and why.',
+          text: 'What happens to the person using it, the line that causes it, who found it, how it was checked, and a fix you can take or leave. All on one screen.',
+          points: [
+            '<b>Found twice, shown once.</b> When two reviewers find the same bug, it becomes one finding: “Claude found it · Codex agrees”.',
+            '<b>Agents ask, too.</b> A reviewer that isn’t sure asks you a question while it reads, and goes on with your answer.',
+            '<b>Not everything is your fault.</b> A problem that was there before your change says so, when the evidence shows it.',
+          ],
+          pic: { ...FINDINGS, crop: BLOCKER, mcrop: FINDING_PHONE, alt: 'A verified blocker in Happier Reviews: the settings modal remounts on every tab switch, found by Claude with Codex agreeing, with its suggested fix and how it was verified.' },
+        },
+      ],
+    },
+
+    {
       type: 'custom',
       id: 'decide-fix',
-      eyebrow: 'CONVERSATIONAL FINDINGS',
-      title: 'Question any finding, then send the fixes you approve.',
-      lede: 'Agents, the double-check and your teammates land in the same round. Ask a reviewer why a finding matters, answer its questions, reply to a teammate’s line comment, then send the fixes you chose to this session, another one or a new draft.',
+      title: 'Ask why.<br>Then choose what gets fixed.',
+      lede: 'Question the agent that found it, reply to a teammate, answer what a reviewer wants to know. Your agent only gets the fixes you picked.',
       html: decideHTML(),
       mount: mountDecide,
     },
 
     {
+      type: 'spotlights',
+      id: 'line-comments',
+      label: 'Comment on a line, from your phone',
+      items: [
+        {
+          id: 'fixes',
+          title: 'Comment on a line, from your phone.',
+          text: 'Tap any line of a diff to leave a note, like you would on a pull request. When you’re done, your coding agent gets all of them at once.',
+          points: [
+            '<b>Wherever you are.</b> It works the same on iOS, Android and desktop.',
+            '<b>Notes stay with their line</b>, even when the code around it moves.',
+            '<b>Long change?</b> Mark files as Viewed and carry on later.',
+          ],
+          pic: { phone: 'review.detail-phone', alt: 'Happier mobile Review diff view showing SessionMobileHeader.tsx with two line-anchored draft comments ready to send to the coding session.' },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'reading-order',
+      title: 'Nobody reads a book<br>from A to Z.',
+      lede: 'So why read a pull request that way? Happier puts the files in the order that makes sense: the cause, the fix, then the tests.',
+      html: shelf.html,
+      mount: shelf.mount,
+      bleed: true,
+    },
+
+    {
       type: 'custom',
       id: 'walkthrough-tour',
-      eyebrow: 'GUIDED CHANGES WALKTHROUGH',
-      title: 'Read a pull request in the order it makes&nbsp;sense.',
-      lede: 'Skip the alphabetical file list. Open a pull request at Stop A and follow it from cause to fix to tests, with a one-line gist beside every hunk. Mark each stop reviewed from your desk or phone, and see one quality score from all reviewers.',
+      title: 'A guided tour of the change.',
+      lede: 'Start at Stop A and press Next. Every stop says what the code does, right beside it. Mark stops as reviewed on your desk or phone, and see one quality score from all reviewers.',
       html: tourHTML(),
       mount: mountTour,
     },
 
     {
       type: 'custom',
+      id: 'after-the-fix',
+      title: 'Nothing marks itself fixed.',
+      lede: 'After the fixes, everybody reads the code again. A warning only goes out when nobody can find the problem any more.',
+      html: lamps.html,
+      mount: lamps.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'rounds',
-      eyebrow: 'MULTI-ROUND VERIFICATION',
-      title: 'Confirm every fix in round two without losing history.',
-      lede: 'Start round two on the fix commit and each finding is matched against round one: not found, still there or new. Agents continue their sessions, engines start fresh, teammates are asked again, and Activity keeps every step on one record.',
+      title: 'Every round, in one place.',
+      lede: 'Each finding is matched with the round before: not found, still there or new. Agents continue their sessions, engines start fresh, and teammates are asked again. Activity keeps every step.',
       html: roundsHTML(),
       mount: mountRounds,
     },
@@ -1023,100 +1062,83 @@ export default {
     {
       type: 'spotlights',
       id: 'spotlights',
-      label: 'Reviews highlights',
+      label: 'Reviews and pull requests',
       items: [
         {
-          id: 'fixes',
-          eyebrow: 'REVIEW FROM ANYWHERE',
-          title: 'Comment on exact lines from desk or phone.',
-          text: 'Tap any line in a diff to leave a note that stays anchored even as code shifts. Review on the go and hand the entire batch of notes to your coding agent in a single turn.',
-          points: [
-            'Tap any diff line on iOS, Android, or desktop to leave a comment that stays anchored as code shifts',
-            'Track Viewed marks across long diffs from your phone',
-            'Send your entire batch of line notes to the coding session in a single turn',
-          ],
-          pic: { phone: 'review.detail-phone', alt: 'Happier mobile Review diff view showing SessionMobileHeader.tsx with two line-anchored draft comments ready to send to the coding session.' },
-          cap: 'Line-anchored diff comments stay attached to the code and batch cleanly into one fix prompt.',
-        },
-        {
           id: 'publish',
-          eyebrow: 'PRIVATE BY DEFAULT',
-          title: 'Preview pull-request comments before they hit GitHub.',
-          text: 'AI reviews stay completely private inside Happier, with no noisy bot comments on your team\'s PRs. Pick your verdict and choose the exact findings you want to publish to GitHub, GitLab, Bitbucket, or Azure DevOps.',
+          flip: true,
+          title: 'Nobody sees it until you publish.',
+          text: 'AI reviews stay private inside Happier, so no bot fills your team’s pull requests with comments. When something is worth sharing, you choose the exact findings and see every comment before it is posted.',
           points: [
-            'Keep multi-model AI reviews private on your machine with zero noisy PR bot comments',
-            'Edit the summary, pick Comment, Approve, or Request changes, and select exact findings to post',
-            'Publish cleanly to GitHub, GitLab, Bitbucket, or Azure DevOps only when you press Publish',
+            '<b>As yourself.</b> Edit the summary, then pick Comment, Approve or Request changes.',
+            '<b>On your Git host.</b> Publish to GitHub, GitLab, Bitbucket or Azure DevOps.',
+            '<b>Only when you press Publish.</b> Until then, nothing is posted.',
           ],
           pic: { lab: 'reviews/pr-publish', size: [2880, 1880], crop: PUBLISH, alt: 'Publish to #2481 preview modal: choose Comment, Approve, or Request changes, edit the summary, and pick which findings to publish.' },
-          cap: 'Choose your PR verdict and pick the exact findings to post before publishing to your Git forge.',
         },
         {
           id: 'incoming-pr',
-          eyebrow: 'ON ARRIVAL',
-          title: 'Review pull requests as they arrive',
-          text: 'Connect a GitHub repository to the built-in Pull Request Review starter. When a matching pull request opens, your Quick or Standard reviewers check the captured head commit and save the findings in your private Reviews list.',
+          flip: false,
+          title: 'Pull requests, reviewed on arrival.',
+          text: 'Connect a GitHub repository to the built-in Pull Request Review starter. When a matching pull request opens, your Quick or Standard reviewers check the exact commit it arrived with, and the findings wait in your private Reviews list.',
           points: [
-            '<b>Repository rules decide what runs.</b> Filter by base branch, draft state, author kind, and ignored paths in <code>.happier/review-rules.json</code>, or press <b>Review anyway</b> on a skipped PR.',
-            '<b>Approval for fork and outside contributions.</b> Fork heads and pull requests from outside or unknown authors wait for approval of the captured commit before workspace setup. A new head needs its own approval.',
-            '<b>Your account, your verdict.</b> Pick Comment, Approve, or Request changes and select exact findings to post from your connected GitHub account.',
+            '<b>Your rules decide which ones.</b> Filter by base branch, draft state, kind of author and ignored paths in <code>.happier/review-rules.json</code>. Skipped one you care about? Press <b>Review anyway</b>.',
+            '<b>Strangers wait at the door.</b> Forks and pull requests from outside or unknown authors need your approval before a workspace is set up. A new commit needs its own approval.',
+            '<b>Your account, your verdict.</b> What you publish comes from your own connected GitHub account.',
           ],
           link: { href: '/features/always-on', label: 'Review them while your laptop sleeps →' },
           pic: { html: INCOMING_PR, ar: 1.05, w: 460 },
-        },
-        {
-          id: 'codebase-scans',
-          eyebrow: 'WHOLE-REPO AUDITS',
-          title: 'Scan your entire codebase for bugs and security flaws.',
-          text: 'Run slice-by-slice codebase audits with Clawpatch and DeepSec to uncover hidden bugs, security vulnerabilities, and missing tests across repositories too large for a single prompt.',
-          points: [
-            'Run slice-by-slice Clawpatch hunts with reproduction steps and test-gap findings',
-            'Run DeepSec repository audits and retry interrupted Review workflows, with cost confirmation each time',
-            'Link recurring issues with “Seen before” across scheduled or on-demand sweeps',
-          ],
-          pic: { r11: 'reviews/hunts-running', size: [2880, 1880], crop: [800, 670, 1340, 650], alt: 'A whole-repository Security sweep running DeepSec and Claude: 5 findings so far, 2 verified, with Seen before links to prior sweeps.' },
-          cap: 'Slice-by-slice codebase audits track progress and findings across large repositories.',
         },
       ],
     },
 
     {
+      type: 'custom',
+      id: 'quiet',
+      title: 'A clean review<br>never interrupts you.',
+      lede: 'Let Happier review every change as your agents finish it. You hear about the one that needs you.',
+      html: quiet.html,
+      mount: quiet.mount,
+      bleed: true,
+    },
+
+    {
       type: 'tabs',
       id: 'cards',
-      eyebrow: 'AUTOMATION & TEAM STANDARDS',
-      title: 'Panels, automatic reviews, and one quiet inbox.',
-      lede: 'See how Happier runs specialist panels, checks every turn automatically, and notifies you only when a decision is needed.',
+      title: 'It runs by itself.',
+      lede: 'Review after every turn, bring in specialists for the risky changes, and keep everything in one list.',
+      railLabel: 'Reviews that run by themselves',
       items: [
         {
-          id: 'panels', label: 'Specialist panels',
-          title: 'Run specialist review panels on high-risk changes.',
-          text: 'Combine CodeRabbit, DeepSec, and RoboRev panels on auth, billing, or infrastructure diffs so each specialist keeps its own independent verdict.',
+          id: 'habits', icon: 'clock', label: 'After every turn',
+          title: 'Every turn, checked as it ends.',
+          text: 'A fresh, read-only reviewer reads the change the moment your coding agent stops, while the session still knows why it wrote it that way.',
           points: [
-            'Pair CodeRabbit, DeepSec, RoboRev panels, Bots, and fresh read-only agents on one diff',
-            'Keep every engine’s independent result visible alongside a read-only Double-check',
-            'Surface rate limits or timeouts honestly as coverage gaps with one-click per-engine Retry',
-          ],
-          pic: { ...ROUND2, crop: PANELS, alt: 'Review steps: CodeRabbit didn’t finish, DeepSec found 2 findings and a Bot found 1, then Claude, Codex and the session each report their own double-check results.' },
-        },
-        {
-          id: 'habits', label: 'Automatic reviews',
-          title: 'Automatically review code after every agent turn.',
-          text: 'Turn on automatic post-turn reviews so a fresh read-only model checks your coding agent\'s diff the moment it finishes editing.',
-          points: [
-            'Trigger a fresh read-only reviewer automatically after every turn that edits files',
-            'Catch regressions immediately while the coding session still has full context',
-            'Start a review from a finished turn, or review automatically for all presets or one you choose',
+            'Starts by itself after every turn that edits files',
+            'Finds regressions while they are still easy to fix',
+            'Turn it on for all your presets or for one you choose, or press <b>Review them</b> on a finished turn',
           ],
           pic: { lab: 'reviews/session-finished', size: [2880, 1880], crop: AFTER_TURN, alt: 'A finished turn: 9 changed files haven’t been reviewed, with Review them and Review after each turn.' },
         },
         {
-          id: 'inbox', label: 'Needs your decision',
-          title: 'One Reviews inbox that stays quiet until a decision is needed.',
-          text: 'Track every manual and automatic review in one searchable list. Clean reviews never interrupt you; only blockers and decisions surface in Needs your decision.',
+          id: 'panels', icon: 'team', label: 'Specialist panels',
+          title: 'Send in the specialists.',
+          text: 'For sign-in, billing, infrastructure or anything else that worries you, add engines that each look for one kind of problem. Every one gives its own answer.',
           points: [
-            'Collect manual, post-turn, and PR reviews in one searchable Reviews list',
-            'Stay quiet on clean passes; only blockers and open questions raise Needs your decision',
-            'Sort reviews into private smart or manual spaces synced across your devices',
+            'CodeRabbit, DeepSec, RoboRev panels, Bots and fresh read-only agents on one diff',
+            'You see what each one said, beside a read-only Double-check',
+            'If one hits a rate limit or a timeout, that gap has a name and its own Retry',
+          ],
+          pic: { ...ROUND2, crop: PANELS, alt: 'Review steps: CodeRabbit didn’t finish, DeepSec found 2 findings and a Bot found 1, then Claude, Codex and the session each report their own double-check results.' },
+        },
+        {
+          id: 'inbox', icon: 'bell', label: 'Needs your decision',
+          title: 'No news is good news.',
+          text: 'Every review, manual or automatic, is in one list you can search. Only blockers and open questions show up under Needs your decision.',
+          points: [
+            'Reviews you started, reviews after a turn and pull request reviews, together',
+            'A clean result stays quiet',
+            'Sort them into your own private spaces, smart or manual, on every device',
           ],
           pic: { lab: 'reviews/session-card', size: [2880, 1880], crop: INBOX, alt: 'A Review card in the session marked Needs decision: 2 blockers found, both verified, with 4 more findings and 1 question behind Show and an Open review link.' },
         },
@@ -1124,34 +1146,86 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'whole-codebase',
+      title: 'Your change is three files.<br>What about the rest?',
+      lede: 'A Hunt goes through your whole codebase, slice by slice, and looks for bugs, security problems and missing tests. Run one whenever you like, or every Sunday night.',
+      html: hunt.html,
+      mount: hunt.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'hunts',
+      label: 'Scan your whole codebase',
+      items: [
+        {
+          id: 'codebase-scans',
+          flip: false,
+          title: 'Too big for one prompt? No problem.',
+          text: 'Codebase scans with Clawpatch and DeepSec work through repositories that no agent could read in one go. You follow along, and stop or retry whenever you like.',
+          points: [
+            '<b>Bugs and missing tests.</b> Clawpatch shows how to reproduce what it finds, and where a test is missing.',
+            '<b>Security.</b> DeepSec audits the repository or one folder. It asks you to accept the cost each time, and an interrupted scan can be retried.',
+            '<b>Known problems stay known.</b> A finding from an earlier sweep is linked with “Seen before”, on a schedule or on demand.',
+          ],
+          pic: { r11: 'reviews/hunts-running', size: [2880, 1880], crop: [800, 670, 1340, 650], alt: 'A whole-repository Security sweep running DeepSec and Claude: 5 findings so far, 2 verified, with Seen before links to prior sweeps.' },
+        },
+      ],
+    },
+
+    {
+      type: 'gets',
+      id: 'capabilities',
+      title: 'Everything in Reviews.',
+      lede: 'Pick one to jump to how it works.',
+      items: [
+        { icon: 'agent', href: '#build-a-review', title: 'Several reviewers on one diff', text: 'Agents, sessions, Bots, teammates and engines read the same change.' },
+        { icon: 'check', href: '#loop', title: 'A Double-check of every finding', text: 'Another agent reads each finding again and suggests what to do. It can’t edit code.' },
+        { icon: 'chat', href: '#decide-fix', title: 'Ask the reviewer', text: 'Every finding has its own conversation, with agents and with people.' },
+        { icon: 'rocket', href: '#decide-fix', title: 'Send the fixes you picked', text: 'To this session, another one, a new draft, or as a prompt you copy.' },
+        { icon: 'phone', href: '#fixes', title: 'Line comments from your phone', text: 'Leave notes on exact lines and send them to your agent together.' },
+        { icon: 'file', href: '#walkthrough-tour', title: 'Guided walkthroughs', text: 'Read a pull request as ordered stops, with one line beside every hunk.' },
+        { icon: 'clock', href: '#rounds', title: 'Rounds', text: 'Review again after the fixes and see what is gone, still there or new.' },
+        { icon: 'search', href: '#second-opinion', title: 'A second opinion', text: 'One question, one answer, with its evidence and what it could not check.' },
+        { icon: 'review', href: '#publish', title: 'Publish to a pull request', text: 'Preview every comment, choose which ones to post, and give your verdict.' },
+        { icon: 'branch', href: '#incoming-pr', title: 'Reviews for incoming pull requests', text: 'Rules in your repository decide which ones are reviewed.' },
+        { icon: 'workflow', href: '#cards', title: 'A review after every turn', text: 'A fresh read-only reviewer starts when your coding agent stops.' },
+        { icon: 'bell', href: '#cards', title: 'Only what needs you', text: 'Clean reviews stay quiet. Blockers and questions wait at the top of the list.' },
+        { icon: 'folder', href: '#codebase-scans', title: 'Hunts through the whole codebase', text: 'Look for bugs, security problems and missing tests, once or on a schedule.' },
+        { icon: 'terminal', href: '#trust', title: 'Reviews from the command line', text: 'Start one, list what needs you and read the result in your shell.' },
+      ],
+    },
+
+    {
       type: 'extras',
       id: 'more',
-      eyebrow: 'PART OF YOUR DAILY WORKFLOW',
-      title: 'Everything else connected to code reviews.',
+      title: 'And everything around it.',
       items: [
-        { icon: 'agent', href: '/features/agents', title: 'Any coding agent as a reviewer', text: 'Claude Code, Codex, Antigravity, OpenCode and every other agent you have installed.' },
-        { icon: 'issue', href: '/features/issues', title: 'PRs and issues in one inbox', text: 'Across GitHub, GitLab, Bitbucket and Azure DevOps, ready to give to an agent.' },
-        { icon: 'workflow', href: '/features/workflows', title: 'Review steps in any workflow', text: 'Put a review in a pipeline, or turn a review into a saved workflow.' },
-        { icon: 'bot', href: '/features/bots', title: 'A Bot as a reviewer', text: 'Your PR Reviewer Bot joins the roster like any agent.' },
-        { icon: 'machines', href: '/features/servers', title: 'Review engines on your own server', text: 'Install CodeRabbit, DeepSec, RoboRev and Clawpatch on a VPS from your phone; no Node needed.' },
-        { icon: 'markdown', href: '/features/files', title: 'A gist beside every hunk', text: 'Explain adds one sentence per hunk in Files, with Read in Walkthrough.' },
-        { icon: 'chat', href: '/features/discussions', title: 'Talk a change through', text: 'Discuss it with your team and your agents in one room; an agent answers when you address it.' },
-        { icon: 'team', href: '/features/teams', title: 'Share Reviews with your Team', text: 'View, Edit or Admin access, or a Team policy that shares Reviews by default.' },
-        { icon: 'check', href: '/features/app-testing', title: 'Have an agent try the change', text: 'Add a tester to the Review and open its app checks and recording beside the code findings for the same commit.' },
-        { icon: 'folder', title: 'Personal Review spaces', text: 'Smart or manual spaces to sort reviews your way, private to you.' },
-        { icon: 'clock', title: 'Before your change, or in it', text: 'Findings the evidence shows were already there say so; unknown stays unknown.' },
-        { icon: 'search', title: 'Start a review from anywhere', text: 'The composer, the session menu, the command palette, <code>/review</code> or the voice panel.' },
-        { icon: 'branch', title: 'Open a PR in its own worktree', text: 'Check out a PR or MR into a worktree session without touching your branch.' },
-        { icon: 'check', href: '/features/issues#merge-readiness', title: 'Get a pull request through CI', text: 'See why Merge is blocked, reproduce a failed check on your Machine, and open an investigation Run or watched session to fix it.' },
-        { icon: 'cube', href: 'https://docs.happier.dev/code/reviews', title: 'Plugin SDK for engines and forges', text: 'Build your own review engine or forge publisher.' },
+        { icon: 'agent', href: '/features/agents', title: 'Any coding agent can review', text: 'Claude Code, Codex, Antigravity, OpenCode and every other agent you have installed.' },
+        { icon: 'issue', href: '/features/issues', title: 'PRs and issues in one inbox', text: 'From GitHub, GitLab, Bitbucket and Azure DevOps, ready to give to an agent.' },
+        { icon: 'workflow', href: '/features/workflows', title: 'A review in any workflow', text: 'Add a review as a step, or save a review you like as a workflow and run it again.' },
+        { icon: 'bot', href: '/features/bots', title: 'Your Bot can review too', text: 'A PR Reviewer Bot joins the others like any agent.' },
+        { icon: 'machines', href: '/features/servers', title: 'Specialists on your own server', text: 'Install CodeRabbit, DeepSec, RoboRev and Clawpatch on a VPS from your phone. No Node needed.' },
+        { icon: 'markdown', href: '/features/files', title: 'Every change in one sentence', text: 'Explain adds a gist beside every hunk in Files, with Read in Walkthrough.' },
+        { icon: 'chat', href: '/features/discussions', title: 'Talk it through together', text: 'Discuss a change with your team and your agents in one room. An agent answers when you address it.' },
+        { icon: 'team', href: '/features/teams', title: 'Share it with your team', text: 'Give View, Edit or Admin access, or set a Team policy that shares Reviews by default.' },
+        { icon: 'check', href: '/features/app-testing', title: 'Let an agent try it out', text: 'Add a tester to the Review. Its app checks and recording open beside the findings for the same commit.' },
+        { icon: 'folder', title: 'Your own order', text: 'Sort reviews into smart or manual spaces that only you see.' },
+        { icon: 'clock', title: 'Before your change, or in it', text: 'A problem that was already there says so. If the evidence doesn’t tell, it stays unknown.' },
+        { icon: 'search', title: 'Start from anywhere', text: 'From the composer, the session menu, the command palette, by typing <code>/review</code>, or by voice.' },
+        { icon: 'branch', title: 'Open a pull request safely', text: 'Check out a PR or MR in its own worktree. Your branch stays as it is.' },
+        { icon: 'check', href: '/features/issues#merge-readiness', title: 'Get it ready to merge', text: 'See what blocks a merge, reproduce a failed CI check on your Machine, and let an agent investigate and fix it in a Run or a session you watch.' },
+        { icon: 'cube', href: 'https://docs.happier.dev/code/reviews', title: 'Bring your own tool', text: 'Build a review engine or a publisher for another forge with the Plugin SDK.' },
       ],
     },
 
     {
       type: 'ledger',
       id: 'trust',
-      eyebrow: 'UNDER THE HOOD',
-      title: 'Read-only by design. Ready for your CLI and CI.',
+      title: 'Read-only by design.',
+      lede: 'Ready for your CLI and CI. A fresh reviewer can read your code, but it can’t change it.',
       rows: [
         {
           title: 'Read-only isolation',
@@ -1243,9 +1317,9 @@ export default {
   ],
 
   close: {
-    title: 'Catch bugs privately before the pull request opens.',
+    title: 'Find the bug before<br>anybody else does.',
     text: 'Join the 0.3 alpha by email, or on Discord in #0-3-alpha.',
-    gaTitle: 'Catch bugs privately before the pull request opens.',
+    gaTitle: 'Find the bug before anybody else does.',
     gaText: 'An open-source app, running on the agents and machines you already use.',
   },
 };

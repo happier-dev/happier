@@ -167,7 +167,7 @@ function railpackGradeHTML() {
     </li>`).join('');
   // A fix's review opens in place of the list, and "Nothing to fix" takes the list's place once both are fixed: all of
   // them share one grid cell (deployments.css .dpl-rg__fixstack), so reviewing and fixing never change the panel's height.
-  const reviews = RG_FIXES.map((f) => `<div class="dpl-rg__review" id="rg-review-${f.id}" data-rg-reviewfor="${f.id}" hidden>
+  const reviews = RG_FIXES.map((f) => `<div class="dpl-rg__review" id="rg-review-${f.id}" data-rg-reviewfor="${f.id}" data-away>
         <p><b>${esc(f.review)}</b>${esc(f.reviewBody)}</p>
         <div class="dpl-rg__reviewbtns">
           <button type="button" class="dpl-rg__btn" data-rg-confirm>${esc(f.confirm)}</button>
@@ -219,7 +219,7 @@ function railpackGradeHTML() {
         <div class="dpl-rg__fixstack" data-rg-fixstack>
           <ul class="dpl-rg__fixes" data-rg-fixes>${fixes}</ul>
           ${reviews}
-          <p class="dpl-rg__done" data-rg-done hidden>Nothing to fix. ${RG_MACHINE} passes every check.</p>
+          <p class="dpl-rg__done" data-rg-done data-away>Nothing to fix. ${RG_MACHINE} passes every check.</p>
         </div>
       </section>
       <section class="dpl-rg__group" aria-labelledby="rg-pass-h">
@@ -228,7 +228,7 @@ function railpackGradeHTML() {
       </section>
       <div class="dpl-rg__foot">
         <p>A check Happier couldn’t read says “Not checked”, it never counts as a pass.</p>
-        <button type="button" class="dpl-rg__btn dpl-rg__btn--ghost" data-rg-reset hidden>Start over</button>
+        <button type="button" class="dpl-rg__btn dpl-rg__btn--ghost" data-rg-reset data-away>Start over</button>
       </div>
     </article>
   </div>`;
@@ -318,6 +318,8 @@ function mountRailpackGrade(sec) {
   const passCount = root.querySelector('[data-rg-passcount]');
   const resetBtn = root.querySelector('[data-rg-reset]');
   const fixed = new Set();
+  /** Out of sight, with its place kept (deployments.css). */
+  const away = (el, on) => el.toggleAttribute('data-away', on);
 
   const paintGrade = () => {
     const penalty = RG_FIXES.filter((f) => !fixed.has(f.id)).reduce((n, f) => n + f.weight, 0);
@@ -332,8 +334,8 @@ function mountRailpackGrade(sec) {
     }
     gradeLabel.textContent = `Grade ${band}`;
     gradeCount.textContent = left === 0 ? 'Nothing to fix' : left === 1 ? '1 thing to fix' : `${left} things to fix`;
-    done.hidden = left !== 0;
-    resetBtn.hidden = fixed.size === 0;
+    away(done, left !== 0);
+    away(resetBtn, fixed.size === 0);
     passCount.textContent = String(RG_PASSED.length + fixed.size);
   };
 
@@ -342,9 +344,9 @@ function mountRailpackGrade(sec) {
     const reviewBtn = row.querySelector('[data-rg-review]');
     const review = root.querySelector(`[data-rg-reviewfor="${fix.id}"]`);
     const detail = row.querySelector('[data-rg-fixdetail]');
-    const close = () => { review.hidden = true; fixStack.dataset.view = ''; reviewBtn.setAttribute('aria-expanded', 'false'); };
+    const close = () => { away(review, true); fixStack.dataset.view = ''; reviewBtn.setAttribute('aria-expanded', 'false'); };
     reviewBtn.addEventListener('click', () => {
-      review.hidden = false;
+      away(review, false);
       fixStack.dataset.view = 'review';
       reviewBtn.setAttribute('aria-expanded', 'true');
       review.querySelector('[data-rg-confirm]').focus({ preventScroll: true });
@@ -359,7 +361,7 @@ function mountRailpackGrade(sec) {
       if (row.dataset.state !== 'working') return;
       row.dataset.state = 'gone';
       await wait(260);
-      row.hidden = true;
+      away(row, true);
       const li = document.createElement('li');
       li.className = 'is-new';
       li.dataset.rgFixed = fix.id;
@@ -375,7 +377,7 @@ function mountRailpackGrade(sec) {
     passedList.querySelectorAll('[data-rg-fixed]').forEach((li) => li.remove());
     fixRows.forEach((row) => {
       const fix = RG_FIXES.find((f) => f.id === row.dataset.rgFix);
-      row.hidden = false;
+      away(row, false);
       row.dataset.state = 'open';
       row.querySelector('[data-rg-review]').disabled = false;
       row.querySelector('[data-rg-fixdetail]').textContent = fix.detail;
