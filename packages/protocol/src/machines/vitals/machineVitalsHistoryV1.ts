@@ -29,6 +29,10 @@ export const MachineVitalsMinuteRecordV1Schema = lazyZodSchema(() => z.strictObj
   swp: z.nullable(z.number().check(z.nonnegative())),
   rx: z.nullable(z.number().check(z.nonnegative())),
   tx: z.nullable(z.number().check(z.nonnegative())),
+  observedNetworkBytes: z.optional(z.strictObject({
+    rx: z.number().check(z.nonnegative()),
+    tx: z.number().check(z.nonnegative()),
+  })),
   services: z.optional(z.array(MachineServiceUsageV1Schema)),
 }));
 export type MachineVitalsMinuteRecordV1 = z.infer<typeof MachineVitalsMinuteRecordV1Schema>;
@@ -45,7 +49,7 @@ export type MachineVitalsAlertEpisodeV1 = z.infer<typeof MachineVitalsAlertEpiso
 export const MachineVitalsAlertEpisodeV1StoredReadSchema = createStoredReadSchema(MachineVitalsAlertEpisodeV1Schema);
 
 /** Transient history projections carry measured traffic duration; service samples remain local to stored minutes. */
-export const MachineVitalsHistoryPointV1Schema = lazyZodSchema(() => z.extend(z.omit(MachineVitalsMinuteRecordV1Schema, { services: true }), {
+export const MachineVitalsHistoryPointV1Schema = lazyZodSchema(() => z.extend(z.omit(MachineVitalsMinuteRecordV1Schema, { services: true, observedNetworkBytes: true }), {
   rxObservedMs: z.optional(z.number().check(z.positive())),
   txObservedMs: z.optional(z.number().check(z.positive())),
 }));

@@ -971,6 +971,44 @@ describe('createMachineVitalsSampler', () => {
         } finally { await sampler.stop(); await fixture.cleanup(); }
     });
 
+    it('totals actual Today traffic when a minute read is three seconds late and sampling restarts', async () => {
+        const fixture = await createLinuxVitalsFixture();
+        const historyDirectory = join(directory, 'today-restart');
+        let lateness = 0;
+        const open = async () => createMachineVitalsSampler({
+            readers: createLinuxMachineVitalsReader({ root: fixture.root }),
+            historyStore: await createMinuteHistoryStore({ directory: historyDirectory, nowMs: Date.now }),
+            nowMs: () => Date.now() + lateness,
+            monotonicMs: () => Date.now() + lateness - initialTime,
+            readPolicy: policyAtInterval(60_000),
+        });
+        let sampler = await open();
+        try {
+            await sampler.start();
+            lateness = 3_000;
+            await fixture.put('/proc/net/dev', 'eth0: 64000 0 0 0 0 0 0 0 128000 0 0 0 0 0 0 0\n');
+            await vi.advanceTimersByTimeAsync(60_000);
+            await sampler.start();
+            const first = sampler.minutes(initialTime).at(-1)!;
+            expect(first).toMatchObject({ t: initialTime + 60_000 });
+            await sampler.stop();
+
+            lateness = 0;
+            await vi.advanceTimersByTimeAsync(60_000); // No traffic while the sampler is stopped.
+            sampler = await open();
+            await sampler.start();
+            await fixture.put('/proc/net/dev', 'eth0: 74000 0 0 0 0 0 0 0 148000 0 0 0 0 0 0 0\n');
+            await vi.advanceTimersByTimeAsync(60_000);
+            await sampler.start();
+            const history = MachineVitalsHistoryV1Schema.parse(sampler.history('1h'));
+            expect(history.points).toContainEqual(expect.objectContaining({ t: first.t, rx: first.rx, tx: first.tx }));
+            expect(history.today).toEqual({ rxBytes: 73_000, txBytes: 146_000 });
+        } finally {
+            await sampler.stop();
+            await fixture.cleanup();
+        }
+    });
+
     describe('sampling cadence', () => {
         const MINUTE = 60_000;
         // The fixture reader is real file I/O: settle each read before moving the clock on.

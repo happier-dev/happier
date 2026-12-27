@@ -176,6 +176,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         let cpu: number | null = null;
         let rx: number | null = null;
         let tx: number | null = null;
+        let observedNetworkBytes: MachineVitalsMinuteRecordV1['observedNetworkBytes'];
         if (validMinute) {
             if (cpuDelta && counters.containerCpu && counters.containerCpu.effectiveCores > 0) {
                 cpu = Math.min(100, cpuDelta.deltas[`usage:${counters.containerCpu.effectiveCores}`]
@@ -186,8 +187,9 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             if (networkDelta && counters.network) {
                 // History stores a minute's rate in byte units. A late boundary's
                 // actual counter span must not become an inflated per-minute rate.
-                rx = networkDelta.deltas[`rx:${networkIdentity}`] * MINUTE_MS / networkDelta.elapsedMs;
-                tx = networkDelta.deltas[`tx:${networkIdentity}`] * MINUTE_MS / networkDelta.elapsedMs;
+                observedNetworkBytes = { rx: networkDelta.deltas[`rx:${networkIdentity}`], tx: networkDelta.deltas[`tx:${networkIdentity}`] };
+                rx = observedNetworkBytes.rx * MINUTE_MS / networkDelta.elapsedMs;
+                tx = observedNetworkBytes.tx * MINUTE_MS / networkDelta.elapsedMs;
             }
         }
         boundaryAt = t;
@@ -203,6 +205,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             mem: memories.length ? memories.reduce((sum, memory) => sum + memory.usedBytes, 0) / memories.length : null,
             memMax: memories.length ? Math.max(...memories.map((memory) => memory.usedBytes)) : null,
             lvl, swp: swaps.length ? Math.max(...swaps) : null, rx, tx,
+            ...(observedNetworkBytes ? { observedNetworkBytes } : {}),
         };
     }
 
