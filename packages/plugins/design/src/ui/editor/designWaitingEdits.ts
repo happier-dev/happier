@@ -3,14 +3,15 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import { z } from 'zod/v4';
 
 import { DesignLayerEditV1Schema, type DesignLayerEditV1 } from '../../artifacts/designWorkV1.js';
+import { isDesignNetworkFailure } from '../designMessages.js';
 import type { DesignDraftDevice } from './designMarkupDrafts.js';
 
 const WaitingEditSchema = z.union([
   z.object({ id: z.string(), frameId: z.string(), frameRevision: z.number(), operations: DesignLayerEditV1Schema.array() }),
-  z.object({ id: z.string(), title: z.string() }),
+  z.object({ id: z.string(), title: z.string(), basis: z.object({ title: z.string(), headerVersion: z.number() }).optional() }),
 ]);
 export type DesignWaitingEdit = z.infer<typeof WaitingEditSchema>;
-type NewWaitingEdit = Readonly<{ frameId: string; frameRevision: number; operations: readonly DesignLayerEditV1[] } | { title: string }>;
+type NewWaitingEdit = Readonly<{ frameId: string; frameRevision: number; operations: readonly DesignLayerEditV1[] } | Omit<Extract<DesignWaitingEdit, { title: string }>, 'id'>>;
 
 const EMPTY = { edits: [] };
 /** The Home read the change and said no; keeping it would only repeat the same refusal. */
@@ -61,7 +62,7 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
         try {
           await send();
         } catch (error) {
-          if (!stopped() && (!isPluginError(error) || REFUSED.has(error.code))) answered(kept);
+          if (!stopped() && (isPluginError(error) ? REFUSED.has(error.code) : !isDesignNetworkFailure(error))) answered(kept);
           throw error;
         }
         if (!stopped()) answered(kept);

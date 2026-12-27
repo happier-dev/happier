@@ -110,7 +110,7 @@ import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEdi
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
-import { errorMessage, failureText, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
+import { errorMessage, failureText, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
@@ -133,6 +133,7 @@ export type DesignOperationProgressV1 = NonNullable<NonNullable<
 
 type LayerWriteOptions = DesignEditOptions & Readonly<{
   optimistic?: DesignWorkV1;
+  recordedDraftHistory?: boolean;
   asset?: DesignPackageAssetV1;
   existingCheckoutAsset?: boolean;
   pickedFile?: File;
@@ -377,6 +378,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let breakpointProjection = input.opened.breakpointProjection;
   let canEdit = input.opened.canEdit ?? input.canEdit ?? false;
   let title = input.opened.title;
+  let draftTitle: { value: string } | undefined;
   let projectKey = 'artifactId' in opened ? opened.projectKey : undefined;
   let copyingToRepo: 'editing' | 'saving' | undefined;
   let copyCheckout: CopyRepoCheckout | undefined;
@@ -397,9 +399,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   let root: Root | null = createRoot(input.element);
   type SaveWrite = ((snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>) & {
-    restoreHeader?: () => void;
+    restoreDraft?: () => void;
+    keepDraftHistory?: () => void;
   };
-  type SaveRefusal = Readonly<{ cause: unknown; retry?: { writes: { write: SaveWrite; savesRestoredDraft: boolean }[] } }>;
+  type SaveRetry = { offline: boolean; writes: { write: SaveWrite; savesRestoredDraft: boolean }[] };
+  type SaveRefusal = Readonly<{ cause: unknown; retry?: SaveRetry }>;
+  let offlineRetry: SaveRetry | undefined;
   type RefuseSave = (cause: unknown) => void;
   let pending = Promise.resolve<SaveRefusal | undefined>(undefined);
   let backgroundRemoval: Promise<SaveRefusal | undefined> | undefined;
@@ -2593,7 +2598,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           keepImproving={keepImproving}
           {...(input.onImplement ? { onImplement: implementFrame } : {})}
           {...(input.appearance ? { appearance: input.appearance } : {})}
-          title={title}
+          title={draftTitle?.value ?? title}
           {...(artifact && editable() ? { place: {
             projectKey,
             listProjects: (signal: AbortSignal) => listDesignProjects(input.executeAction, input.serverId, signal),
@@ -2680,7 +2685,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             onCopy={reportOperation(copyRepoToHome)}
           /> } : copyCheckout && copyingToRepo ? { notice: <CopyToRepoForm
             checkout={copyCheckout}
-            title={title}
+            title={draftTitle?.value ?? title}
             pending={copyingToRepo === 'saving'}
             onCancel={() => { copyingToRepo = undefined; render(); }}
             onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
@@ -3137,29 +3142,47 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */
-  function updateWork(patch: Readonly<{ title?: string; projectKey?: string | null; projectSourceId?: string }>, restoredId?: string) {
+  function updateWork(patch: Readonly<{ title?: string; projectKey?: string | null; projectSourceId?: string }>,
+    restored?: Extract<DesignWaitingEdit, { title: string }>) {
     if (!editable()) return;
     const previousTitle = title;
+    const titleBasis = restored?.basis ?? (patch.title !== undefined && artifact
+      ? { title: draftTitle?.value ?? title, headerVersion: artifact.revision.headerVersion } : undefined);
     const previousProjectKey = projectKey;
     const nextProjectKey = patch.projectKey ?? undefined;
-    if (patch.title !== undefined) title = patch.title;
+    const rename = artifact && patch.title !== undefined ? { value: patch.title } : undefined;
+    if (patch.title !== undefined) {
+      if (rename) draftTitle = rename;
+      else title = patch.title;
+    }
     if (patch.projectKey !== undefined) projectKey = nextProjectKey;
     render();
-    const kept = patch.title === undefined ? undefined : waitingEdits.keep({ title: patch.title }, restoredId);
+    const kept = patch.title === undefined ? undefined
+      : waitingEdits.keep({ title: patch.title, ...(titleBasis ? { basis: titleBasis } : {}) }, restored?.id);
     const send: SaveWrite = async (_snapshot, refuse, retrying) => {
-      const titleBeforeWrite = title;
       const projectBeforeWrite = projectKey;
-      const result = await input.executeAction(DESIGN_ACTION_IDS.update, { ...mutationBasis(), ...patch }, options);
-      if (awaitingApproval(result, 'design update', refuse)) return reopen();
-      await adoptMutation(result);
-      if (retrying) {
-        if (patch.title !== undefined && title === titleBeforeWrite) title = patch.title;
-        if (patch.projectKey !== undefined && projectKey === projectBeforeWrite) projectKey = nextProjectKey;
+      const basis = mutationBasis();
+      if (artifact && titleBasis && !retrying && titleBasis.title !== title) {
+        // A body edit can rebase and bring back a different saved title.
+        // Carry the rename's original header revision to the Action's conflict check.
+        basis.expectedRevision = { ...artifact.revision, headerVersion: titleBasis.headerVersion };
       }
+      const result = await input.executeAction(DESIGN_ACTION_IDS.update, { ...basis, ...patch }, options);
+      if (awaitingApproval(result, 'design update', refuse)) {
+        if (draftTitle === rename) draftTitle = undefined;
+        return reopen();
+      }
+      await adoptMutation(result);
+      if (patch.title !== undefined && (artifact || retrying)) {
+        title = patch.title;
+        if (draftTitle === rename) draftTitle = undefined;
+      }
+      if (retrying && patch.projectKey !== undefined && projectKey === projectBeforeWrite) projectKey = nextProjectKey;
     };
     const write: SaveWrite = kept ? (...args) => kept(() => send(...args), stopped) : send;
-    write.restoreHeader = () => {
-      if (patch.title !== undefined && title === patch.title) title = previousTitle;
+    write.restoreDraft = () => {
+      if (artifact) draftTitle = undefined;
+      else if (patch.title !== undefined && title === patch.title) title = previousTitle;
       if (patch.projectKey !== undefined && projectKey === nextProjectKey) projectKey = previousProjectKey;
       render();
     };
@@ -3201,6 +3224,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
+  async function retrySave(retry: SaveRetry): Promise<void> {
+    const current = pending;
+    const failure = await current;
+    if (stopped() || failure?.retry !== retry || !retry.writes.length) return;
+    if (current !== pending) return retrySave(retry);
+    const jobs = retry.writes.splice(0);
+    offlineRetry = undefined;
+    pending = Promise.resolve(undefined);
+    input.onStatus('');
+    await Promise.all(jobs.map(job => enqueue(job.write, job.savesRestoredDraft, undefined, !retry.offline)));
+  }
+
+  function retryWhenReachable() {
+    if (offlineRetry) void retrySave(offlineRetry);
+  }
+
   function enqueue(
     write?: SaveWrite,
     savesRestoredDraft = false,
@@ -3216,10 +3255,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     writes++;
     const settled = previous.then(async prior => {
       if (!root || input.signal.aborted) return;
-      if (ongoing && prior?.retry && write && !onFailure) {
+      if ((ongoing || prior?.retry?.offline) && prior?.retry && write && !onFailure) {
         // The waiting edit was made against the optimistic scene. Its frame number
         // can match the reopened scene even though the layers came from another writer.
         prior.retry.writes.push({ write, savesRestoredDraft });
+        if (prior.retry.offline) write.keepDraftHistory?.();
+        else write.restoreDraft?.();
         failure = prior;
         return;
       }
@@ -3231,15 +3272,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       refuse(error);
       if (onFailure) return onFailure(error);
       if (!repo) {
-        const reason = error instanceof Error && !isPluginError(error) ? error.message
-          : await failureText(error, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'), input.presentFailure, input.signal);
+        const offline = Boolean(write && !input.readOnly && !input.frozenPreview && isDesignNetworkFailure(error));
+        const cause = offline && !isPluginError(error) ? new PluginError({ code: 'network_error' }) : error;
+        const reason = cause instanceof Error && !isPluginError(cause) ? cause.message
+          : await failureText(cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'), input.presentFailure, input.signal);
         const message = write && isPluginError(error) && error.code === 'version_mismatch'
           && isRecord(error.details) && typeof error.details.frameRevision === 'number'
           ? `${reason} ${say('plugins.design.ui.retryReplacesTheOtherVersion', 'Retry replaces the other version, which stays in History.')}`
           : reason;
         if (!root || input.signal.aborted) return;
-        if (committed) {
+        if (offline) {
+          write?.keepDraftHistory?.();
+        } else if (committed) {
           const lastConfirmed = committed;
+          write?.restoreDraft?.();
           try {
             await reopen();
           } catch (cause) {
@@ -3247,22 +3293,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             // Keep the saved scene visible while Retry obtains a writable basis.
             work = lastConfirmed;
             committed = undefined;
-            write?.restoreHeader?.();
             if (!write) throw cause;
           }
         }
         if (!root || input.signal.aborted) return;
-        // An explicit Retry can reapply the original operations to the reopened Work.
-        const retryWrites = write && (isPluginError(error) || !committed) ? [{ write, savesRestoredDraft }] : undefined;
-        if (retryWrites) failure = { cause: error, retry: { writes: retryWrites } };
-        const retry = retryWrites ? { label: say('plugins.design.ui.retry', 'Retry'), run: async () => {
-          await pending;
-          if (!root || input.signal.aborted) return;
-          input.onStatus('');
-          await Promise.all(retryWrites.map(job => enqueue(job.write, job.savesRestoredDraft, undefined, true)));
-        } } : undefined;
-        if (retry) input.onStatus(message, retry);
-        else input.onStatus(message);
+        if (write && (offline || isPluginError(error) || !committed)) {
+          const retry: SaveRetry = { offline, writes: [{ write, savesRestoredDraft }] };
+          if (offline) offlineRetry = retry;
+          failure = { cause: error, retry };
+          input.onStatus(message, { label: say('plugins.design.ui.retry', 'Retry'), run: () => retrySave(retry) });
+        } else input.onStatus(message);
         return;
       }
       if (!root || input.signal.aborted) return;
@@ -3289,7 +3329,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }).finally(() => {
       writes--;
       if (writes > 0) return;
-      if (!repo?.failure && committed && !restoredCheckoutDraft()) {
+      if (!offlineRetry && !repo?.failure && committed && !restoredCheckoutDraft()) {
         work = committed;
         observeLibraries();
         if (artifact && (projectedWork !== work || projectedRevision !== artifact.revision)) {
@@ -3334,7 +3374,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         void refusalText(error, error.message).then(message => { if (root && !input.signal.aborted) input.onStatus(message); });
         return false;
       }
-      if (!repo) layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
+      if (!repo && !isDesignNetworkFailure(error)) layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
       throw error;
     }
   }
@@ -3391,6 +3431,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       else await reopen({ frameId, frameRevision });
       if (committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
     }
+    if (draft?.recordedDraftHistory) {
+      input.onStatus('');
+      return true;
+    }
     const inverse = DesignLayerEditV1Schema.array().safeParse(isRecord(result.result) ? result.result.inverse : undefined);
     if (inverse.success && inverse.data.length) {
       // Replaying a lock change uses the same Action confirmation, including the inverse of an initial lock.
@@ -3445,8 +3489,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
+  function advanceWaitingFrame(frameId: string, basis: DesignWorkV1['frames'][string] | undefined) {
+    // Following saves hold this frame. Advance their basis only with the adopted receipt.
+    const saved = committed?.frames[frameId];
+    if (artifact && basis && saved) basis.frameRevision = saved.frameRevision;
+  }
+
   function edit(frameId: string, operations: DesignLayerEditV1[], editOptions?: DesignEditOptions,
-    restored?: Readonly<{ id: string; frameRevision?: number }>) {
+    restored?: Readonly<{ id: string; frameRevision?: number }>, replaying?: LayerWriteOptions['replaying']) {
     const frame = work.frames[frameId];
     if (!frame || !editable()) return;
     const allowLocked = editOptions?.allowLocked === true;
@@ -3472,6 +3522,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } else {
       if (entry) repo?.pendingEdits.add(entry);
       const kept = local && !repo ? waitingEdits.keep({ frameId, frameRevision: frame.frameRevision, operations }, restored?.id) : undefined;
+      let recordedDraftHistory = false;
       const send: SaveWrite = async (snapshot, refuse, retrying) => {
         if (local && restoredCheckoutDraft()) {
           await saveRestoredCheckoutDraft(draftBasis, refuse, { frameId, operations, revision: draftVersion });
@@ -3483,15 +3534,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           throw new Error(repo ? say('plugins.design.ui.theSelectedFrameIsMissing', 'The selected frame is missing from the checkout.') : say('plugins.design.ui.thisFrameIsNoLongerIn', 'This frame is no longer in the design.'));
         }
         const optimistic = snapshot === draftBasis && (artifact?.revision.bodyVersion ?? previous.frameRevision) + 1 === draftVersion ? local?.work : undefined;
-        const saved = await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : restored?.frameRevision ?? frame.frameRevision, operations, refuse, { optimistic, allowLocked });
-        if (saved && !repo && local) {
-          // Waiting edits already hold this optimistic frame. Advance its basis only
-          // when the save owner adopted the matching receipt, including after a rebase.
-          local.work.frames[frameId]!.frameRevision = committed!.frames[frameId]!.frameRevision;
-        }
+        const saved = await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : restored?.frameRevision ?? frame.frameRevision,
+          operations, refuse, { optimistic, allowLocked, recordedDraftHistory, replaying });
+        if (saved) advanceWaitingFrame(frameId, local?.work.frames[frameId]);
         if (entry) repo?.pendingEdits.delete(entry);
       };
-      enqueue(kept ? (...args) => kept(() => send(...args), stopped) : send, Boolean(local));
+      const write: SaveWrite = kept ? (...args) => kept(() => send(...args), stopped) : send;
+      if (entry && artifact) {
+        write.keepDraftHistory = () => {
+          if (recordedDraftHistory) return;
+          layerHistory.record(entry, replaying);
+          recordedDraftHistory = true;
+        };
+        write.restoreDraft = () => {
+          if (!recordedDraftHistory) return;
+          layerHistory.invalidate(found => found === entry);
+          recordedDraftHistory = false;
+        };
+      }
+      enqueue(write, Boolean(local));
     }
     if (local) {
       work = local.work;
@@ -3505,8 +3566,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const continued = new Set<string>();
     for (const waiting of edits) {
       if ('title' in waiting) {
-        if (waiting.title === title) waitingEdits.drop(waiting.id);
-        else updateWork({ title: waiting.title }, waiting.id);
+        if (waiting.title === (draftTitle?.value ?? title)) waitingEdits.drop(waiting.id);
+        else updateWork({ title: waiting.title }, waiting);
         continue;
       }
       const { id, frameId, frameRevision, operations } = waiting;
@@ -3573,6 +3634,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         input.onStatus(errorMessage(error, say('plugins.design.ui.couldNotUndoThisDraft', 'Could not undo this draft change.')));
       }
       return;
+    }
+    if (offlineRetry) {
+      const steps = designHistorySteps(entry);
+      const step = steps[0];
+      if (steps.length === 1 && step && !step.allowLocked) {
+        return edit(step.frameId, step.inverse, undefined, undefined, { direction, entry });
+      }
     }
     return enqueue(async (snapshot, refuse) => {
       const entry = layerHistory.peek(direction);
@@ -3840,13 +3908,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const at = target?.at;
     const layers = [at && placedLayer?.kind === 'element' ? { ...layerTree, nodes: { ...layerTree.nodes, [placedId!]: { ...placedLayer,
       styles: { ...placedLayer.styles, position: 'absolute', left: `${Math.round(at.x)}px`, top: `${Math.round(at.y)}px` } } } } : layerTree, ...additionalLayers];
-    const operations: DesignLayerEditV1[] = replace && asset
-      ? [{ op: 'set_asset', nodeId: replace, assetId: asset.assetId }]
-      : layers.map(layerTree => ({ op: 'insert_layers', parentId: target?.parentId ?? null, layerTree }));
-    await enqueue(async (snapshot, refuse) => {
+    const frameBasis = work.frames[frameId];
+    await enqueue(async (snapshot, refuse, retrying) => {
       if (!editable()) return;
       const frame = snapshot.frames[frameId];
       if (!frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsMissing2', 'The selected frame is missing.'));
+      const operations: DesignLayerEditV1[] = replace && asset
+        ? [{ op: 'set_asset', nodeId: replace, assetId: asset.assetId }]
+        : layers.map(layerTree => ({ op: 'insert_layers', parentId: target?.parentId ?? null, layerTree }));
       if (replace) {
         const previous = frame.layerTree.nodes[replace];
         const next = layerTree.nodes[layerTree.roots[0]!];
@@ -3858,11 +3927,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
       const suppliedAsset = alreadyOpened ? undefined : asset;
       const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
-      if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, refuse, {
+      const expectedFrameRevision = repo || retrying ? frame.frameRevision : frameBasis?.frameRevision ?? frame.frameRevision;
+      if (await writeLayers(snapshot, frameId, expectedFrameRevision, operations, refuse, {
         asset: suppliedAsset,
         ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
         ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
       })) {
+        advanceWaitingFrame(frameId, frameBasis);
         inserted = replace ? [replace] : layers.flatMap(tree => tree.roots);
       }
     });
@@ -3896,12 +3967,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       render();
     }).catch(() => undefined);
   }
+  if (artifact && !input.readOnly && !input.frozenPreview) {
+    input.element.ownerDocument.defaultView?.addEventListener('online', retryWhenReachable, { signal: observationSignal });
+  }
   if (artifact && !input.frozenPreview && (!input.retainSavedRevision || input.refinement) && input.watchRevision) {
     void input.watchRevision(artifact.ref.artifactId, revision => {
       const behind = () => !observationSignal.aborted && revisionAhead(revision, artifact.revision);
       // This editor's own save reports its revision first.
       void pending.then(() => {
         if (!behind()) return;
+        if (offlineRetry) return retryWhenReachable();
         if (!input.retainSavedRevision) {
           void enqueue(async () => { if (behind()) await reopen(); }, false, async () => {});
           return;

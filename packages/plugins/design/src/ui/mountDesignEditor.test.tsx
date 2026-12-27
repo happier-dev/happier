@@ -4396,46 +4396,131 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith('');
     });
 
-    it('keeps the saved canvas and offers queued edits after repeated offline reopen failures', async () => {
-        const first = Promise.withResolvers<void>();
-        const started = vi.fn();
-        const f = await studio({ beforeEdit: async () => { if (started.mock.calls.length === 0) { started(); await first.promise; } } });
-        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+    const offline = () => new PluginError({ code: 'action_failed', message: 'Failed to fetch' });
+
+    it.each(['Retry', 'online', 'reopen'] as const)('keeps two moves and a rename waiting for %s', async recovery => {
+        const f = await studio({ device: true });
         const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
             .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
-        const startTyping = () => layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
-        const type = (text: string) => act(async () => {
-            startTyping();
-            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
-            layer().textContent = text;
-            layer().dispatchEvent(new FocusEvent('blur'));
-        });
-        const original = layer().textContent;
-        const read = f.reopen.getMockImplementation()!;
-        f.reopen.mockRejectedValue(new Error('Offline'));
-        try {
-            await type('Local A');
-            expect(started).toHaveBeenCalledOnce();
-            await type('Local B');
-        } finally {
-            await act(async () => first.reject(new PluginError({ code: 'action_failed' })));
-        }
-        expect(layer().textContent).toBe(original);
-        await act(async () => { startTyping(); });
-        expect(layer().getAttribute('contenteditable')).not.toBe('plaintext-only');
-        expect(f.persist).not.toHaveBeenCalled();
-
-        const retry = () => {
-            expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
-            return act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        const drag = () => {
+            const node = layer();
+            for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 30, 25], ['pointerup', 30, 25]] as const) {
+                node.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: x, clientY: y, altKey: true }));
+            }
         };
-        await retry();
+        const titleButton = (title: string) => f.host.querySelector<HTMLButtonElement>(`button[aria-label="${title}: rename or link to a Project"]`);
+        const retry = () => {
+            expect(f.status).toHaveBeenLastCalledWith('Your Home cannot be reached.', { label: 'Retry', run: expect.any(Function) });
+            return (f.status.mock.lastCall![1] as { run(): Promise<void> }).run;
+        };
+        const original = layer().style.translate;
+        const read = f.reopen.getMockImplementation()!;
+        f.reopen.mockRejectedValue(offline());
+        f.conflict(offline());
+        await act(async () => drag());
+        const first = layer().style.translate;
+        expect(first).not.toBe(original);
+        await act(async () => drag());
+        const second = layer().style.translate;
+        expect(second).not.toBe(first);
+        await act(async () => titleButton('Pricing')!.click());
+        const field = f.host.querySelector<HTMLInputElement>('[role="dialog"][aria-label="Name and Project"] input[name="title"]')!;
+        field.value = 'Pricing 2027';
+        await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        expect(titleButton('Pricing 2027')).not.toBeNull();
         expect(f.persist).not.toHaveBeenCalled();
+        expect(f.writes()).toHaveLength(1);
+        await act(async () => retry()());
+        expect(layer().style.translate).toBe(second);
+        expect(titleButton('Pricing 2027')).not.toBeNull();
+
+        if (recovery === 'reopen') {
+            await f.reload();
+            expect(layer().style.translate).toBe(second);
+            expect(titleButton('Pricing 2027')).not.toBeNull();
+        }
+        f.executeAction.mockClear();
         f.reopen.mockImplementation(read);
-        await retry();
-        expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
-        expect(layer().textContent).toBe('Local B');
+        f.recover();
+        await act(async () => {
+            if (recovery === 'online') window.dispatchEvent(new Event('online'));
+            else {
+                const run = retry();
+                await Promise.all([run(), run()]);
+            }
+        });
+        expect(f.executeAction.mock.calls.map(([id]) => id)).toEqual([
+            DESIGN_ACTION_IDS.edit, DESIGN_ACTION_IDS.edit, DESIGN_ACTION_IDS.update,
+        ]);
+        const sent = f.writes().map(([, request]) => (request as { operations: { styles: { translate: string } }[] }).operations[0]!.styles.translate);
+        const style = document.createElement('span').style;
+        expect(sent.map(translate => {
+            style.translate = translate;
+            return style.translate;
+        })).toEqual([first, second]);
+        expect(f.nodes()[f.layerId]).toMatchObject({ styles: { translate: sent[1] } });
+        expect(titleButton('Pricing 2027')).not.toBeNull();
         expect(f.status).toHaveBeenLastCalledWith('');
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.update)).toHaveLength(1);
+    });
+
+    it('asks before replaying a waiting move over a collaborator’s edit when the browser comes online', async () => {
+        const f = await studio({ device: true });
+        const read = f.reopen.getMockImplementation()!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const original = layer().style.translate;
+        f.reopen.mockRejectedValue(offline());
+        f.conflict(offline());
+        await act(async () => {
+            const node = layer();
+            for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 30, 25], ['pointerup', 30, 25]] as const) {
+                node.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: x, clientY: y, altKey: true }));
+            }
+        });
+        const moved = layer().style.translate;
+        expect(moved).not.toBe(original);
+        await f.editFromAnotherStudio([{ op: 'set_styles', nodeId: f.layerId, styles: { translate: '50px 40px' } }]);
+        f.reopen.mockImplementation(read);
+        f.recover();
+        await act(async () => window.dispatchEvent(new Event('online')));
+        expect(layer().style.translate).toBe('50px 40px');
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        expect(f.status).toHaveBeenLastCalledWith(expect.stringContaining('Retry replaces the other version'), {
+            label: 'Retry', run: expect.any(Function),
+        });
+        await act(async () => window.dispatchEvent(new Event('online')));
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(layer().style.translate).toBe(moved);
+    });
+
+    it('undoes and redoes a waiting edit while the Home is offline', async () => {
+        const f = await studio({ device: true });
+        const count = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .reduce((total, placement) => total + (placement.shadowRoot?.querySelectorAll('[data-sc-layer]').length ?? 0), 0);
+        const read = f.reopen.getMockImplementation()!;
+        f.reopen.mockRejectedValue(offline());
+        f.conflict(offline());
+        const original = count();
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        const duplicated = count();
+        expect(duplicated).toBeGreaterThan(original);
+        const band = (name: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${name}"]`)!;
+        await act(async () => band('Undo').click());
+        expect(count()).toBe(original);
+        await act(async () => band('Redo').click());
+        expect(count()).toBe(duplicated);
+        f.reopen.mockImplementation(read);
+        f.recover();
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.persist).toHaveBeenCalledTimes(3);
+        expect(count()).toBe(duplicated);
+        await act(async () => band('Undo').click());
+        expect(count()).toBe(original);
     });
 
     it('brings changes the Home never answered back after the page was closed', async () => {
@@ -4637,6 +4722,24 @@ describe('Studio editing commands', () => {
         await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
         expect(Object.values(f.nodes()).some(node => node.kind === 'element' && node.namespace === 'svg' && node.tag === 'rect')).toBe(true);
         expect(f.writes()).toHaveLength(2);
+    });
+
+    it('keeps an offline picture available to Retry before the following layer edit', async () => {
+        const f = await studio({ device: true });
+        f.conflict(offline());
+        const chooser = (await openInsertPanel(f.host, 'uploads')).querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+        Object.defineProperty(chooser, 'files', { configurable: true, value: [imageFile(png)] });
+        await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        expect(f.status).toHaveBeenLastCalledWith('Your Home cannot be reached.', { label: 'Retry', run: expect.any(Function) });
+        expect(f.media()).toBeUndefined();
+        await act(async () => { f.clipboard('paste', new Map([['text/html', '<section>Next edit</section>']])); });
+
+        f.recover();
+        await act(async () => retry.run());
+        expect([...f.media()!.assets.values()].map(asset => asset.bytes)).toEqual([png]);
+        expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({ kind: 'text', text: 'Next edit' }));
+        expect(f.persist).toHaveBeenCalledTimes(2);
     });
 
     it('inserts a chosen SVG File through the sanitizer and the layer edit Action', async () => {

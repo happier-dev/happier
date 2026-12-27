@@ -8,6 +8,12 @@ import { say } from './designText.js';
 /** What a browser says when a request never reached the Home. It isn't words for a person. */
 const BROWSER_NETWORK_FAILURE = /^(?:TypeError: )?(?:Failed to fetch|Load failed|fetch failed|Network request failed|NetworkError when attempting to fetch resource)\.?$/u;
 
+export function isDesignNetworkFailure(cause: unknown): boolean {
+    if (isPluginError(cause)) return cause.code === 'network_error' || (cause.code === 'action_failed'
+        && (cause.data.failureCause?.errorCode === 'network_error' || BROWSER_NETWORK_FAILURE.test(cause.data.message ?? '')));
+    return cause instanceof TypeError && BROWSER_NETWORK_FAILURE.test(cause.message);
+}
+
 /** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
 export function readableDesignMessage(message: string | undefined) {
     return message && !BROWSER_NETWORK_FAILURE.test(message) && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)*$/u.test(message) ? message : undefined;
@@ -40,7 +46,7 @@ export function presentDesignActionFailure(
         failure = {
             ok: false,
             // The generic code says nothing; the browser's own words do: the Home never answered.
-            errorCode: cause.code === 'action_failed' && BROWSER_NETWORK_FAILURE.test(cause.data.message ?? '') ? 'network_error' : cause.code,
+            errorCode: isDesignNetworkFailure(cause) ? 'network_error' : cause.code,
             ...(message === undefined ? {} : { message }),
             ...(requestId === undefined ? {} : { requestId }),
             ...(cause.details === undefined ? {} : { details: cause.details }),
