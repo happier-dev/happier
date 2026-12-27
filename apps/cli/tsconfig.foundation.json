@@ -739,7 +739,6 @@
     "src/utils/logs/pruneLogs.ts",
     "src/utils/path/physicalAncestorPath.ts",
     "src/utils/pinnedRunnerSnapshotPrune.ts",
-    "src/utils/platform/windows/ensureWindowsUtf8CodePage.ts",
     "src/utils/processEnv/environmentKeys.ts",
     "src/utils/processEnv/stripDaemonServiceInstallRequestEnv.ts",
     "src/utils/proxy/noProxy.ts",

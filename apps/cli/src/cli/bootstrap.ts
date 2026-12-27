@@ -102,18 +102,12 @@ export function ensureDefaultTlsCaCertificates(): void {
 export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
   try {
     if (process.platform === 'win32') {
-      const [{ joinCurrentWindowsSessionProcessCustody }, { ensureWindowsUtf8CodePage }] = await Promise.all([
-        import('@/subprocess/supervision/processCustody'),
-        import('@/utils/platform/windows/ensureWindowsUtf8CodePage'),
-      ]);
+      const { joinCurrentWindowsSessionProcessCustody } = await import('@/subprocess/supervision/processCustody');
       const custody = await joinCurrentWindowsSessionProcessCustody();
       if (custody?.state === 'unavailable') {
         const { logger } = await import('@/ui/logger');
         logger.debug('[process-custody] session Job join unavailable');
       }
-      // Best-effort Windows console hardening for Unicode output (workaround for upstream reports of mojibake when
-      // launching via npm-generated wrappers). Opt-out via HAPPIER_WINDOWS_UTF8_CODEPAGE=0.
-      ensureWindowsUtf8CodePage();
     }
     applyStackSessionPriority();
     if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) {

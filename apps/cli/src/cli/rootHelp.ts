@@ -25,7 +25,6 @@ import { findPluginCommandCompletionCommand, resolvePluginCommandMetadata } from
 import type { PluginCommandActionInputRegistry } from './pluginCommandFields';
 import type { loadAdmittedInstalledPluginDeclarations } from '@/plugins/discovery/load/admitted';
 import { renderRootHelpText } from './rootHelpText';
-import { ensureWindowsUtf8CodePage } from '@/utils/platform/windows/ensureWindowsUtf8CodePage';
 import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
 import { assertUniquePluginIdentities, excludeReplacedPluginIdentities } from '@/plugins/projection/registry/normalize/pluginIdentities';
 
@@ -285,7 +284,6 @@ export async function resolveReadOnlyCommandActionInputRegistry(
 }
 
 export async function printRootHelp(): Promise<void> {
-  ensureWindowsUtf8CodePage();
   if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) {
     installConsoleWriteErrorGuards();
   }

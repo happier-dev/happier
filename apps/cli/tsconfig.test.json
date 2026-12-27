@@ -5943,7 +5943,6 @@
     "src/utils/logs/w79SerialParallelCli.test.ts",
     "src/utils/path/expandHomeDirPath.test.ts",
     "src/utils/pinnedRunnerSnapshotPrune.test.ts",
-    "src/utils/platform/windows/ensureWindowsUtf8CodePage.test.ts",
     "src/utils/process/applyStackSessionPriority.test.ts",
     "src/utils/processEnv/buildScopedProcessEnv.test.ts",
     "src/utils/processEnv/stripNestedSessionDetectionEnv.test.ts",

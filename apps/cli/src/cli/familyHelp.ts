@@ -1,5 +1,4 @@
 import { staticCommandDescriptors } from './commandDescriptors';
-import { ensureWindowsUtf8CodePage } from '@/utils/platform/windows/ensureWindowsUtf8CodePage';
 import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
 import { takeCliApiTokenEnvironmentFrom } from '@/auth/cliApiTokenEnvironmentCore';
 import { argvBeforeOptionTerminator, isFamilyHelpRequest } from './processArgs';
@@ -59,7 +58,6 @@ async function prepareBundledAgentHelp(
 }
 
 function prepareHelpTerminalEnvironment(): void {
-  ensureWindowsUtf8CodePage();
   if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) installConsoleWriteErrorGuards();
   takeCliApiTokenEnvironmentFrom(process.env);
 }
