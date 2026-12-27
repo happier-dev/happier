@@ -868,7 +868,7 @@ export async function admitRegisteredPersistentMachineInTx(
     const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: false });
     if (!hosted.ok) return hosted;
     const allowance = hosted.allowances.registeredPersistentMachinesMax;
-    if (allowance.kind === 'unlimited') return { ok: true, allowance };
+    if (allowance.kind === 'unlimited' || input.registeredSlotDelta === 0) return { ok: true, allowance };
     if (allowance.kind === 'disabled') {
         return applyHostedCapRolloutMode(
             { ok: false, error: 'registered_persistent_machines_limit', limit: 0, current: 0 },
@@ -877,7 +877,6 @@ export async function admitRegisteredPersistentMachineInTx(
             { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
         );
     }
-    if (input.registeredSlotDelta === 0) return { ok: true, allowance };
     const pool = hosted.registeredMachinePool;
     // Account registration already holds its Account lock. The shared capacity needs the Team lock as well.
     if (pool) await acquireTeamMutationLockInTx(tx, pool.teamId);

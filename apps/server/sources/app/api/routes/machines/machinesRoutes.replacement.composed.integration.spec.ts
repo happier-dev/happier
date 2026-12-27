@@ -498,6 +498,22 @@ describe("machinesRoutes machine replacement", () => {
         expect(await live()).toEqual([{ id: "m2" }, { id: "m3" }]);
     });
 
+    it("allows a signed replacement with a limit of zero and still refuses another Machine", async () => {
+        enforceMachineCap(0);
+        const replaced = await invoke(proposal("m1"), { token: await signedCredential("terminal") });
+        expect.soft(replaced.statusCode, replaced.body).toBe(200);
+        expect.soft(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { replacedByMachineId: true } }))
+            .toEqual({ replacedByMachineId: "m2" });
+
+        const incumbent = replaced.statusCode === 200 ? "m2" : "m1";
+        const predecessorPin = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.update({ where: { id: incumbent }, data: { contentPublicKeyFingerprint: predecessorPin } });
+        const refused = await invoke(proposal(incumbent, installation, "install-1", null, "m3"), { token: await signedCredential("terminal") });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toMatchObject({ error: "registered_persistent_machines_limit", limit: 0 });
+        expect(await db.machine.count({ where: { id: "m3" } })).toBe(0);
+    });
+
     it("admits only one of two simultaneous registrations for the last slot", async () => {
         enforceMachineCap(2);
         const first = await signedCredential("terminal");
