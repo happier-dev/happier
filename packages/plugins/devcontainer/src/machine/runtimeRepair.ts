@@ -28,7 +28,7 @@ export async function installContainerRuntime(context: PluginInvocationContext, 
   if (!routing) throw new PluginError({ code: 'target_unavailable', message: 'The container controller is unavailable.' });
   const target = { homeId: routing.serverIdentityId, machineId: routing.machineId };
   const plan = await context.services.actions.execute('machines.setup.plan', { ...target,
-    sources: runtimeRepairSources(input),
+    mode: 'effects', sources: runtimeRepairSources(input),
   }, { signal: context.signal });
   if (isPluginActionApprovalRequestCreated(plan)) return plan;
   // This request addresses one controller, whose Plan contract is not the
