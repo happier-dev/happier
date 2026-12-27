@@ -458,7 +458,15 @@ free_here() { # size places
   echo "$free"
 }
 
-# Runs with --queue-first and those without leave a mark at each try. While both kinds wait, they take the last free place in
+# Sets how many runs of this size can start here now, by places, memory and disk, and the room for them: the free memory in
+# GB, or four times the disk above what a run needs if that is less, as a run takes about 4 GB of disk where it takes 16 GB of memory.
+count_room() { # size places
+  free=$(free_here "$1" "$2"); room=$((($(disk_left_mb) / 1000 - $(needed_disk "$1")) * 4))
+  [ "$room" -lt "${memory:-$room}" ] || room=${memory:-$room}
+  fit=$((room / $(needed_memory "$1"))); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
+}
+
+# Runs with --queue-first and those without leave a mark at each try. While both kinds wait, and one more run fits, they take
 # turns: when those with it came first every time, the others waited for nine hours.
 gives_way() { # size
   mark=$HOME/.happier-stack/run/places/$1.waits-
@@ -474,23 +482,24 @@ lacks() {
 }
 
 # Prints how much room this worker has when it can take a run now: a place, enough memory and disk. The worker with
-# the highest number gets the run. It is the free memory in GB, or four times the disk above what it needs if that is less:
-# a run takes about 4 GB of disk where it takes 16 GB of memory. When it cannot take one, it prints the reason.
+# the highest number gets the run. When it cannot take one, it prints the reason.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
 probe_worker() { # caller size needs places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null || { echo 'pnpm is missing'; return; }
   disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge "$(needed_disk "$2")" ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs $(needed_disk "$2")"; return; }
-  free_memory; [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB $what, needs $(needed_memory "$2")"; return; }
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
-  free=$(free_here "$2" "${4:-$(default_places "$2")}")
-  if gives_way "$2" && [ "$free" -le 1 ]; then echo "a run with${first:+out} --queue-first is next"; return; fi
+  free_memory
+  if [ "${memory:-0}" -lt "$(needed_memory "$2")" ]; then
+    # It waits for memory: the others hold back for it, but not on a small computer, where it would hardly ever get so much.
+    [ "$(memory_gb MemTotal)" -lt $((2 * $(needed_memory "$2"))) ] || gives_way "$2"
+    echo "$memory GB $what, needs $(needed_memory "$2")"; return
+  fi
+  count_room "$2" "${4:-$(default_places "$2")}"
+  if gives_way "$2" && [ "$fit" -le 1 ]; then echo "a run with${first:+out} --queue-first is next"; return; fi
   [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"; return; }
-  # Its room, and how many runs may come now.
-  room=$(( (disk - $(needed_disk "$2")) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
-  fit=$((room / $(needed_memory "$2"))); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
   echo "$room $fit"
 }
 
@@ -523,8 +532,8 @@ serve() { # checkout-id folder wait size places needs command...
   places=${places:-$(default_places "$size")} needed=$(needed_memory "$size")
   said=''
   while :; do
-    free_memory
-    if ! { gives_way "$size" && [ "$(free_here "$size" "$places")" -le 1 ]; } && [ "${memory:-$needed}" -ge "$needed" ]; then
+    free_memory; count_room "$size" "$places"
+    if ! { gives_way "$size" && [ "$fit" -le 1 ]; } && [ "${memory:-$needed}" -ge "$needed" ]; then
       for place in $(seq "$places"); do
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
         # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
@@ -698,7 +707,7 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs after_me end_run link_modules lock kept_files free_disk_mb still_takes disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here gives_way lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs after_me end_run link_modules lock kept_files free_disk_mb still_takes disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

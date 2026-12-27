@@ -799,6 +799,39 @@ test('a run with --queue-first that waits keeps one free place, not all of them'
   assert.equal(await Promise.race([ended, late]), 0);
 });
 
+test('a run with --queue-first gets the memory for the next one, also where more places are free', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3 }] }));
+  const memory = (free, total) => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminfo) echo ${total} ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  const places = join(worker, '.happier-stack/run/places'), mark = join(places, 'large.waits-1');
+  const wait = (...options) => {
+    const child = spawn(launcher, ['--worker', ...options], { cwd: repo, env });
+    t.after(() => child.kill());
+    let said = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
+    return { child, says: async text => { while (!said.includes(text)) await sleep(50, null, { signal: t.signal }); }, ended: new Promise(resolve => child.once('close', resolve)) };
+  };
+  // It says that it waits although there is no memory for it yet, but not where it would hardly ever get any.
+  for (const [total, says] of [[30, false], [64, true]]) {
+    memory(10, total);
+    const first = wait('--queue-first', '--', 'echo', 'first');
+    await first.says('10 GB of memory free, needs 20');
+    assert.equal(existsSync(mark), says, `${total} GB`);
+    first.child.kill();
+    await first.ended;
+  }
+  // Three places are free, but only one more run fits.
+  const asks = setInterval(() => writeFileSync(mark, ''), 1000);
+  t.after(() => clearInterval(asks));
+  memory(25, 64);
+  const other = wait('--', 'echo', 'other');
+  await other.says('a run with --queue-first is next');
+  writeFileSync(join(places, 'large.last'), '1');
+  assert.equal(await other.ended, 0);
+});
+
 test('small runs go in the order they came, also those with --queue-first; those with --queue-last go after all others', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
