@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
+import { encodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { registerSessionLeavingRoutes } from './registerSessionLeavingRoutes';
@@ -141,6 +142,31 @@ describe('Session retention notice delivery', () => {
             expect(response.statusCode).toBe(200);
             expect(response.json()).toMatchObject({ count: 1, sessions: [{ id: accountId, metadataLayoutVersion: 1 }] });
             await expect.poll(() => db.simpleCache.findUnique({ where: { key: 'retention.session-notice.v1:' + accountId } })).not.toBeNull();
+        } finally { await app.close(); }
+    });
+
+    it('answers the full page with the encrypted content of an earlier layout', async () => {
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'false');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now - dayMs).toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '30');
+        const accountId = 'notice-stored-bytes';
+        const content = {
+            metadata: Buffer.from('sealed metadata').toString('base64'),
+            agentState: Buffer.from('sealed agent state').toString('base64'),
+        };
+        await db.account.create({ data: { id: accountId } });
+        await db.session.create({ data: encodeSessionStoredContent({ id: accountId, accountId, tag: accountId, ...content,
+            encryptionMode: 'e2ee', updatedAt: new Date(now - 60 * dayMs), lastActiveAt: new Date(now - 60 * dayMs) }) });
+        const app = createAuthenticatedTestApp();
+        registerSessionLeavingRoutes(app);
+        try {
+            const response = await app.inject({ method: 'GET', url: '/v2/sessions/leaving', headers: { 'x-test-user-id': accountId } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ count: 1, sessions: [{ id: accountId, metadataLayoutVersion: 0, ...content }] });
         } finally { await app.close(); }
     });
 

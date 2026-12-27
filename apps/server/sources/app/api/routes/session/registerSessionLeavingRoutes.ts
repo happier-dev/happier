@@ -23,6 +23,7 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { accountLeavingSessionWhere, latestActivityMs, readAccountLeavingNoticeInTx } from '@/app/retention/sessionRetentionNoticeProjection';
 import { readSessionMetadataOwnerAccountMode } from '@/app/session/metadata/sessionMetadataRecipientProjection';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { retentionSessionStorageWhere } from '@/app/retention/retentionEligibleSessionWhere';
 import { RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
@@ -491,10 +492,10 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         const { summary, rows, supporterEnabled, ownerAccountMode } = await inReadSnapshot(async (tx) => {
             const rows = await tx.session.findMany({
                 where: pageWhere,
-                select: createV2SessionOwnerRowSelect(userId),
+                select: withSessionContentSelect(createV2SessionOwnerRowSelect(userId)),
                 orderBy: { id: 'asc' },
                 take: limit + 1,
-            });
+            }).then(decodeSessionStoredContent);
             const summary = !afterId && rows.length <= limit
                 ? summarizeLeavingCohortRows(rows, rule)
                 : await readLeavingBatchSummaryInTx(tx, where, notice, userId, now);
