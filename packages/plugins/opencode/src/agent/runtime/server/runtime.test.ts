@@ -7350,29 +7350,35 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.resetOrDisposeRuntime();
   });
 
-  it('fails the turn on a long V2 scheduled retry through the same native retry owner as V1', async () => {
+  it('publishes the Provider reason when ending a long V2 scheduled retry', async () => {
+    const message = "This request would exceed your account's rate limit. Please try again later.";
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
     const runtime = await createStartedRuntime({ ctx, harness, client });
     runtime.beginTurnLifecycle('v2-long-retry-turn');
-    // V2 v2.0.15 `session.retry.scheduled` {attempt, at (epoch ms), error: StructuredError}
-    // (research "OpenCode" §2: upstream packages/schema/src/session-event.ts:585-596).
     const scheduled = normalizeOpenCodeV2Event('session.retry.scheduled', {
-      sessionID: 'ses-1', assistantMessageID: 'msg-a', attempt: 2, at: Date.now() + 600_000,
-      error: { type: 'provider.rate-limit', message: 'Rate limit exceeded', retryAfterMs: 600_000 },
+      sessionID: 'ses-1', assistantMessageID: 'msg-a', attempt: 2, at: Date.now() + 899_999,
+      error: {
+        type: 'provider.rate-limit', message, status: 429, retryAfterMs: 7_200_000,
+        response: { body: JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message }, request_id: 'req_x' }) },
+      },
     });
-    await expect(runtime.handleProviderEvent({ payload: scheduled })).rejects.toThrow('Rate limit exceeded');
+    await expect(runtime.handleProviderEvent({ payload: scheduled })).rejects.toThrow(message);
     expect(runtimeEvents).toContainEqual(expect.objectContaining({
       kind: 'turn-failed',
       turnId: 'v2-long-retry-turn',
-      issue: expect.objectContaining({ code: 'opencode_session_retry', source: 'agent_status_error' }),
+      issue: expect.objectContaining({
+        code: 'opencode_session_retry', source: 'agent_status_error',
+        failureCause: expect.objectContaining({ phase: 'turn', providerErrorMessage: message }),
+      }),
     }));
     expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
     await runtime.resetOrDisposeRuntime();
   });
 
   it.each([
-    { label: 'generic retry', message: 'Temporary upstream failure', code: 'opencode_session_retry', source: 'agent_status_error' },
+    { label: 'long retry', message: "This request would exceed your account's rate limit. Please try again later.",
+      code: 'opencode_session_retry', source: 'agent_status_error' },
     { label: 'endpoint refusal', message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
       code: 'provider_endpoint_unreachable', source: 'agent_status_error' },
     { label: 'usage-limit override', message: 'The usage limit has been reached', code: 'usage_limit', source: 'usage_limit' },
@@ -7404,13 +7410,14 @@ describe('createOpenCodeServerRuntime', () => {
       operations.beginTurnLifecycle(turnId);
       // Drive OpenCode's real provider event and retry producer. Only its network client is a boundary fixture.
       await expect(operations.handleProviderEvent({ type: 'session.status', properties: {
-        sessionID: 'ses-1', status: { type: 'retry', attempt: 3, message, next: Date.now() + 600_000 },
+        sessionID: 'ses-1', status: { type: 'retry', attempt: 1, message, next: Date.now() + 7_199_995 },
       } })).rejects.toMatchObject({ type: 'opencode_session_retry' });
       await lifecycle.drainAcceptedLifecycle();
 
       expect(statusIssues).toEqual([expect.objectContaining({ code, source, agentId: 'opencode' })]);
       expect(historyRows).toEqual([
-        expect.objectContaining({ body: { type: 'message', message: expect.any(String) },
+        expect.objectContaining({ body: { type: 'message', message: label === 'long retry'
+          ? `OpenCode turn failed: ${message}` : expect.any(String) },
           meta: expect.objectContaining({ runtimeIssueV1: statusIssues[0] }) }),
         expect.objectContaining({ body: { type: 'turn_failed', id: expect.any(String) },
           meta: expect.objectContaining({ runtimeIssueV1: statusIssues[0], runtimeEventKind: 'turn-failed', runtimeTurnId: turnId }) }),
@@ -7428,13 +7435,56 @@ describe('createOpenCodeServerRuntime', () => {
       } else if (source === 'usage_limit') {
         expect(issue.failureCause).toEqual({ phase: 'turn', failureReason: 'usage_limit' });
       } else {
-        expect(issue.failureCause).toBeUndefined();
+        expect(issue.failureCause).toMatchObject({ phase: 'turn', failureReason: 'unclassified_provider_error' });
+        expect(issue.failureCause).not.toHaveProperty('providerErrorMessage');
       }
-      // A retry diagnostic is not a decoded vendor error: never invent providerErrorCode.
+      // The retry event carries a sentence without a provider error code.
       expect(issue.failureCause?.providerErrorCode).toBeUndefined();
     } finally {
       subscription.dispose();
       lifecycle.dispose();
+      await native.dispose();
+    }
+  });
+
+  it('tells the person to try again shortly after a plain native 429', async () => {
+    const { ctx, harness } = createContextFixture();
+    const client = createClientFixture();
+    let userMessageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async input => {
+      userMessageId = input.messageId ?? '';
+    });
+    const operations = await createStartedRuntime({ ctx, harness, client });
+    const native = createNativeSessionRuntimeForTest(operations);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = native.watch(event => { events.push(event); });
+    try {
+      beginTestHostTurn(operations);
+      await operations.sendTurnPrompt('hello');
+      const message = 'Number of request tokens has exceeded your per-minute rate limit.';
+      const error = { name: 'APIError', data: {
+        message, statusCode: 429, isRetryable: true,
+        responseBody: JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message }, request_id: 'req_x' }),
+      } };
+      await operations.handleProviderEvent({ type: 'session.error', properties: { sessionID: 'ses-1', error } });
+      client.setMessages([
+        { info: { id: userMessageId, role: 'user', sessionID: 'ses-1', time: { created: 10 } },
+          parts: [{ type: 'text', text: 'hello' }] },
+        { info: { id: 'msg-429', role: 'assistant', sessionID: 'ses-1', parentID: userMessageId,
+          providerID: 'anthropic', time: { created: 11, completed: 12 }, error }, parts: [] },
+      ]);
+      await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'ses-1' } });
+      const failure = events.find(event => event.kind === 'turn-failed');
+      if (!failure) throw new Error('Expected the native 429 to end the turn.');
+      const issue = classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', error: failure.diagnostic, occurredAt: failure.emittedAtMs, provider: 'opencode',
+      });
+      expect(projectRuntimeIssueForServer(issue)).toMatchObject({
+        code: 'provider_endpoint_rate_limited',
+        sanitizedPreview: 'The Provider endpoint is rate limited. (provider_endpoint_rate_limited) Try again shortly.',
+      });
+    } finally {
+      subscription.dispose();
       await native.dispose();
     }
   });

@@ -35,14 +35,14 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
     source: isUsageLimitRetry ? 'usage_limit' : 'agent_status_error',
     message: retryError.message,
     occurredAt: Date.now(),
-    ...(endpointUnreachable ? { failureCause: {
+    failureCause: endpointUnreachable ? {
       phase: 'turn',
       code: retryError.code,
       failureReason: 'unclassified_provider_error',
-    } } : isUsageLimitRetry ? { failureCause: withOpenCodeReason({
+    } : withOpenCodeReason(isUsageLimitRetry ? {
       phase: 'turn', failureReason: 'usage_limit',
       ...(retryError.allowanceCode ? { providerErrorCode: retryError.allowanceCode } : {}),
-    }, retryError.message) } : {}),
+    } : { phase: 'turn', failureReason: 'unclassified_provider_error' }, retryError.message),
     ...(isUsageLimitRetry ? limit : {}),
     ...(isUsageLimitRetry && retryError.providerId ? { nativeProviderFailure: { providerId: retryError.providerId } } : {}),
   });

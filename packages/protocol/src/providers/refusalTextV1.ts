@@ -125,6 +125,8 @@ export function summarizeProviderRefusalV1(error: ProviderErrorV1): readonly [su
         ? 'Choose one of your own computers with Full access.'
       : error.code === 'runner_entrypoint_unavailable'
         ? 'Check the Happier installation on this machine, then reopen the Session.'
+      : error.code === 'provider_endpoint_rate_limited'
+        ? 'Try again shortly.'
       : error.code === 'provider_account_scope_required'
         ? `To switch it for all computers, use Settings > Providers, or run "happier providers enable ${error.connectionId ?? '<connection-id>'}" or "happier providers disable ${error.connectionId ?? '<connection-id>'}" without --machine.`
       : isProviderPreparationFaultV1(error)
