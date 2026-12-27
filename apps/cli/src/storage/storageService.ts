@@ -133,7 +133,7 @@ export function createStorageService(deps: StorageServiceDeps) {
     // Same event-invalidated observation as sizes; only its presentation window
     // crosses summary RPC/watch. Keep all rows for fresh actor filtering/backfill.
     let suggestions: readonly StorageItemV1[] = [];
-    type Operation = { controller: AbortController; readers: number; lowPower: boolean; done: Promise<HappierStorageSummaryV1> };
+    type Operation = { controller: AbortController; lowPower: boolean; done: Promise<HappierStorageSummaryV1> };
     let pending: Operation | null = null;
     let measurementError: string | undefined;
     const abortError = () => Object.assign(new Error('Storage request cancelled'), { name: 'AbortError' });
@@ -425,7 +425,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             assertActive(controller.signal);
             return measure(controller.signal, measuredRevision, lowPower);
         };
-        const operation: Operation = { controller, readers: 0, lowPower,
+        const operation: Operation = { controller, lowPower,
             done: (retiring ? retiring.then(start, start) : start()).catch(error => {
                 if (pending === operation) {
                     if (controller.signal.aborted) dirty = true;
@@ -445,34 +445,13 @@ export function createStorageService(deps: StorageServiceDeps) {
         pending = operation;
         return operation;
     }
-    function retain(operation: Operation) {
-        operation.readers += 1;
-        return (): Promise<void> | undefined => {
-            operation.readers -= 1;
-            if (operation.readers > 0 || pending !== operation) return;
-            operation.controller.abort();
-            return operation.done.then(() => {}, () => {});
-        };
-    }
+    /** A reader's cancellation ends its own wait. The admitted sizing finishes for the next reader. */
     async function join(operation: Operation, signal?: AbortSignal): Promise<HappierStorageSummaryV1> {
         assertActive(signal);
-        const release = retain(operation);
         return await new Promise<HappierStorageSummaryV1>((resolve, reject) => {
-            let settled = false;
-            const finish = (complete: (retired: Promise<void> | undefined) => void) => {
-                if (settled) return;
-                settled = true;
-                signal?.removeEventListener('abort', onAbort);
-                complete(release());
-            };
-            const onAbort = () => finish(retired => {
-                // The last reader's cancellation settles after the owned processes close.
-                if (retired) void retired.then(() => reject(abortError()));
-                else reject(abortError());
-            });
+            const onAbort = () => reject(abortError());
             signal?.addEventListener('abort', onAbort, { once: true });
-            operation.done.then(value => finish(() => resolve(value)), error => finish(() => reject(error)));
-            if (signal?.aborted) onAbort();
+            operation.done.then(resolve, reject).finally(() => signal?.removeEventListener('abort', onAbort));
         });
     }
     async function waitForWatchMeasurement(storageOpen: boolean, opening: boolean, signal?: AbortSignal): Promise<boolean> {

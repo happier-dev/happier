@@ -252,6 +252,24 @@ it('retains a cold watch when a concurrent reader cancels', async () => {
     } finally { hold.release.resolve(); await watch; await anotherWatch; hold.restore(); off(); service.dispose(); }
 });
 
+it('finishes a sizing whose only reader lost its connection and serves it to the next reader', async () => {
+    const { service, cache } = await fixture('reader-disconnect');
+    const hold = await holdDirectory(cache); const controller = new AbortController();
+    const watch = service.waitForWatchMeasurement(true, true, controller.signal).catch(error => error);
+    try {
+        await hold.entered.promise;
+        controller.abort();
+        expect(await watch).toMatchObject({ name: 'AbortError' });
+        expect((await service.summary()).measurement).toEqual({ status: 'measuring', hasMeasured: false });
+        const revision = service.revision();
+        const reconnected = service.waitForWatchMeasurement(true, true);
+        expect(service.revision()).toBe(revision);
+        hold.release.resolve(); await reconnected;
+        expect((await service.summary()).measurement).toEqual({ status: 'ready' });
+        expect(await service.waitForWatchMeasurement(true, true)).toBe(false);
+    } finally { controller.abort(); hold.release.resolve(); await watch; hold.restore(); service.dispose(); }
+});
+
 it('returns typed first-measurement progress without publishing a measured zero', async () => {
     const { service, cache } = await fixture('cold');
     const hold = await holdDirectory(cache); const settled = deferred();

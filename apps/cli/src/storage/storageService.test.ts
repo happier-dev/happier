@@ -757,7 +757,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         }
     }, 60_000);
 
-    it('lets a tile keep its last measurement and owns sizing for the lifetime of an open Storage watch', async () => {
+    it('lets a tile keep its last measurement and finishes the sizing an open Storage watch began', async () => {
         const home = join(scratch, 'watch-sizing');
         const logs = join(home, 'logs');
         await mkdir(logs, { recursive: true });
@@ -857,12 +857,13 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             held = Promise.withResolvers<ReturnType<typeof childProcess.spawn>>();
             holdNativeInput = true;
             closing = watch({ storageOpen: true }, controller.signal).catch(error => error);
-            const child = await Promise.race([held.promise, closing.then(() => { throw new Error('No walk reached native stdin'); })]);
-            const closed = once(child, 'close');
-            controller.abort();
+            await Promise.race([held.promise, closing.then(() => { throw new Error('No walk reached native stdin'); })]);
+            controller.abort(); // the page or its connection is gone; the walk on this computer goes on
             await closing;
-            await closed;
-            expect(child.signalCode).not.toBeNull();
+            const reopened = watch({ storageOpen: true });
+            holdNativeInput = false;
+            writeHeldRequest();
+            expect(await reopened).toMatchObject({ changed: true, summary: { measurement: { status: 'ready' } } });
             expect(requests).toHaveLength(4);
         } finally {
             controller.abort();
