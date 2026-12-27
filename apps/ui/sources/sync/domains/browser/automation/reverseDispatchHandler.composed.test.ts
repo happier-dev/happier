@@ -22,6 +22,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { act } from 'react-test-renderer';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { importSavedSecretPasskeysInContext } from '@/sync/ops/actions/browserProfileLoginsImport';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { emitWithAckCancellable } from '@happier-dev/sync-client/rpc/callSocketRpc';
 
 const { nativeInvoke, nativeHost } = vi.hoisted(() => ({ nativeInvoke: vi.fn(), nativeHost: vi.fn(() => true) }));
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
@@ -327,6 +329,45 @@ describe('daemon to exact mounted UI browser Action', () => {
     expect(timeline).toMatchObject({ textLength: text.length,
       elements: data.elements.map(() => ({ selectorAvailable: true, textLength: text.length })) });
     expect(JSON.stringify(timeline)).not.toMatch(/Observation|#item-|private-token/);
+  });
+
+  it('returns the mounted page timeout after slow delivery to the same connected client', async () => {
+    vi.useFakeTimers();
+    const mounted = mountView();
+    mounted.controlService.unregisterOwner({ ownerId: 'mounted-owner', reasonCode: 'owner_disconnected' });
+    mounted.controlService.registerOwner({ ownerId: 'waiting-page', ...view, navigationGeneration: 0,
+      authority: 'uiLocal', adapterKind: 'localPreview', fidelity: 'injectedPage', trustedInput: false,
+      supportedActions: ['waitFor'], executeAction: async (_request, { signal }) => {
+        // The page never produces a matching element. Its owner retires the wait on timeout.
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return { status: 'canceled' };
+      } });
+    let pageResult: unknown;
+    const dispatch = createBrowserAutomationReverseDispatcher({ getMachineClient: () => ({
+      callConnectedClientRpc: async (method, payload, options) => {
+        expect(method).toBe(uiBrowserAutomationDispatchMethod(view));
+        try {
+          const result = await emitWithAckCancellable<unknown>({ event: SOCKET_RPC_EVENTS.CALL, payload,
+            timeoutMs: options.timeoutMs, signal: options.signal, onIssued: options.onIssued,
+            socket: { connected: true, emit() {}, async emitWithAck(_event, body) {
+              await new Promise<void>(resolve => setTimeout(resolve, 1_500));
+              pageResult = await handleUiBrowserAutomationDispatchRequest(body, boundView, { signal: options.signal });
+              return pageResult;
+            } } });
+          return { ok: true, result };
+        } catch {
+          return { ok: false, errorCode: 'transport_unavailable' };
+        }
+      },
+    }) });
+    try {
+      const result = dispatch({ ...args, actionId: 'browser.automation.waitFor', input: {
+        ...request, actionKind: 'waitFor', automationRequestId: 'missing-element', payload: { locator: '#absent' },
+      } });
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(pageResult).toMatchObject({ status: 'timed_out', errorCode: 'timed_out' });
+      await expect(result).resolves.toMatchObject({ status: 'timed_out', errorCode: 'timed_out' });
+    } finally { mounted.dispose(); }
   });
 
   it('takes and hands back the mounted controller through scoped Actions', async () => {

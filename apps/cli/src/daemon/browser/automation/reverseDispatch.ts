@@ -107,10 +107,12 @@ export function createBrowserAutomationReverseDispatcher(input: Readonly<{
     if (args.context.signal?.aborted) return unavailable;
     const principalAccountId = readActionPrincipalAccountId(args.context);
     try {
-      // Automation owns its execution budget; do not let the generic RPC default cut
-      // a valid long-running page action off first.
+      // The mounted page starts the wait budget after delivery. Hold the RPC for
+      // the caller's lifetime so it can return the page's typed timeout.
+      const timeoutMs = actionKind.success && actionKind.data === 'waitFor'
+        ? null : typeof record.timeoutMs === 'number' ? record.timeoutMs : undefined;
       const response = await client.callConnectedClientRpc(method, request.data,
-        { ...(typeof record.timeoutMs === 'number' ? { timeoutMs: record.timeoutMs } : {}),
+        { ...(timeoutMs === undefined ? {} : { timeoutMs }),
           answeringClient: { requireSingle: true, ...(typeof record.clientId === 'string' ? { clientId: record.clientId } : {}) }, signal: args.context.signal,
           principalAccountId,
           onIssued: () => { issued = true; args.context.onTransportIssued?.(); } });
