@@ -75,7 +75,7 @@ describe('local history inventory', () => {
                     logFacts: { sizeBytes: 2, primaryPath: path, relatedPaths: [companion] } }];
             },
             async describe(candidates) {
-                expect(candidates).toEqual([{ remoteSessionId: 'session' }]);
+                expect(candidates).toEqual([{ remoteSessionId: 'session', paths: [path] }]);
                 return [{ remoteSessionId: 'session', exists: true, sizeBytes: 2, subagentTranscripts: 1, paths: [path, companion], mtimeMs: 200 }];
             },
         };

@@ -115,7 +115,9 @@ export function candidateLocator(candidate: IndexedExternalSessionCandidate): Ca
     return {
         remoteSessionId: candidate.remoteSessionId,
         ...(candidate.linkData && { linkData: candidate.linkData }),
-        ...(candidate.logFacts?.segments && { paths: candidate.logFacts.segments.map(segment => segment.path) }),
+        ...(candidate.logFacts?.segments
+            ? { paths: candidate.logFacts.segments.map(segment => segment.path) }
+            : candidate.logFacts?.primaryPath ? { paths: [candidate.logFacts.primaryPath] } : {}),
     };
 }
 

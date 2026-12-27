@@ -233,6 +233,7 @@ export function createAgentExternalSessionsExecutionSurface(
                 ...sourceAdmission,
                 source: toAgentSource(request.source, 'resolveSource'),
                 includeAccountingSource: false,
+                ...(request.localHistory ? { localHistory: true as const } : {}),
                 ...invocation(
                     undefined,
                     request.signal,

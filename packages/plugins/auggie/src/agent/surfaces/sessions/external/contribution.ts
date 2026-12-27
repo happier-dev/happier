@@ -4,7 +4,7 @@ import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocat
 import { listAuggieCandidates } from './candidates.js';
 import { AuggieSourceError, decode, encode, fingerprint, listAuggieSessionFiles, readSessionStamp,
   readSessionWithStamp, record, resolveAuggieStore, type AuggieFileStamp } from './source.js';
-import { projectAuggieTranscript } from './transcript.js';
+import { extractAuggieMetadata, projectAuggieTranscript } from './transcript.js';
 
 async function guarded<T>(request: AgentExternalSessionsInvocationBounds, work: () => Promise<T>): Promise<AgentExternalSessionsResult<T>> {
   const stopped = getAgentExternalSessionsInvocationFailure(request); if (stopped) return stopped;
@@ -68,7 +68,7 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
   });
   return {
     resolveSource: request => guarded(request, async () => {
-      const store = await resolveAuggieStore(request.source, env);
+      const store = await resolveAuggieStore(request.source, env, request.localHistory);
       if (request.includeAccountingSource === false) return { source: store.source };
       const { sources, directories } = await listAuggieSessionFiles(store, request.signal);
       const files = [...sources.values()];
@@ -77,7 +77,48 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
     }),
     listCandidates: request => guarded(request, async () => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new AuggieSourceError('invalid_request');
-      return listAuggieCandidates(await resolveAuggieStore(request.source, env), request);
+      return listAuggieCandidates(await resolveAuggieStore(request.source, env, request.logFacts), request);
+    }),
+    localHistory: {
+      storage: 'files',
+      describeLogs: request => guarded(request, async () => {
+        const store = await resolveAuggieStore(request.source, env, true);
+        const sources = request.candidates.some(candidate => !candidate.paths?.length)
+          ? (await listAuggieSessionFiles(store, request.signal)).sources : undefined;
+        const logs = [];
+        for (const { remoteSessionId, paths } of request.candidates) {
+          const path = paths?.[0] ?? sources?.get(remoteSessionId);
+          const file = path ? await readSessionStamp(store, remoteSessionId, request.signal, path).catch(error => {
+            if (record(error) && error.code === 'ENOENT') return null;
+            throw error;
+          }) : null;
+          logs.push({ remoteSessionId, exists: file !== null, sizeBytes: file?.stamp.size ?? null,
+            paths: file ? [file.path] : null, mtimeMs: file ? Number(BigInt(file.stamp.mtimeNs) / 1_000_000n) : null,
+            subagentTranscripts: null });
+        }
+        return { logs };
+      }),
+    },
+    hydrateCandidates: request => guarded(request, async () => {
+      const store = await resolveAuggieStore(request.source, env, true);
+      const candidates = [];
+      for (const candidate of request.candidates) {
+        const path = candidate.logFacts?.primaryPath;
+        if (path) {
+          try {
+            const file = await readSessionStamp(store, candidate.remoteSessionId, request.signal, path);
+            const { session } = await readSessionWithStamp(store, candidate.remoteSessionId, request.signal, request.maxSerializedBytes, file);
+            const { cwd, messageCount } = extractAuggieMetadata(session, request.signal);
+            candidates.push({ ...candidate, ...(session.title ? { title: session.title } : {}), ...(cwd ? { cwd } : {}), messageCount });
+            continue;
+          } catch (error) {
+            if (!(error instanceof AuggieSourceError && error.code === 'unsupported')
+              && !(record(error) && error.code === 'ENOENT')) throw error;
+          }
+        }
+        candidates.push(candidate);
+      }
+      return { candidates };
     }),
     resolveLinkIdentity: identity, resolveLinkedIdentity: identity,
 

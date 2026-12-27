@@ -1,4 +1,6 @@
-import { resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -214,6 +216,23 @@ function createWrapper(params?: Readonly<{
 }
 
 describe('bounded Agent External Sessions invocation', () => {
+    it('admits Cursor editor history without a session path or size', async () => {
+        const { cursorExternalSessionsContribution } = await import('../../../../../packages/plugins/cursor/src/agent/externalSessions/contribution');
+        const { cursorAppSampleBubbles, writeCursorAppStore } = await import('../../../../../packages/plugins/cursor/src/agent/externalSessions/__fixtures__/appStore.test-support');
+        const dataDir = await mkdtemp(join(tmpdir(), 'happier-cursor-bounded-history-'));
+        const id = '0a000000-0000-4000-8000-000000000001';
+        try {
+            await writeCursorAppStore(dataDir, { conversations: [{ id, name: 'Selected title', bubbles: cursorAppSampleBubbles() }] });
+            const wrapped = createWrapper({ contribution: cursorExternalSessionsContribution });
+            const request = { ...requestFor('listCandidates'), source: { kind: 'cursorApp', dataDir }, logFacts: true, searchTerm: undefined };
+            const page = await wrapped.listCandidates(request);
+            expect(page).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: id, logFacts: { sizeBytes: null } }] } });
+            await expect(wrapped.localHistory!.describeLogs({ ...request, candidates: [{ remoteSessionId: id }] })).resolves.toMatchObject({
+                ok: true, value: { logs: [{ remoteSessionId: id, exists: true, paths: null, sizeBytes: null }] },
+            });
+        } finally { await rm(dataDir, { recursive: true, force: true }); }
+    });
+
     it('binds deferred media only to a current source occurrence and refuses a different cursor scope', async () => {
         let current = true;
         const publishToolResultMedia = vi.fn(async () => {});

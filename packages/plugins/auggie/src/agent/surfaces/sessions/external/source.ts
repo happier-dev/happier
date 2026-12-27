@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { canonicalizePathSync, isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { foldPiV3SessionTree, isPiV3SessionFileRecord, scanJsonlTranscriptWindow,
   type PiV3SessionTreeEntry } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -48,11 +48,14 @@ export function prepareOpenedAuggieTranscriptSource(env: NodeJS.ProcessEnv) {
   return () => ({ kind: 'auggieHome', augmentHome });
 }
 
-export async function resolveAuggieStore(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): Promise<AuggieStore> {
+export async function resolveAuggieStore(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv, allowMissing = false): Promise<AuggieStore> {
   if (source.kind !== 'auggieHome' || Object.keys(source).some(key => !['kind', 'augmentHome'].includes(key))) throw new AuggieSourceError('source_invalid');
   const home = source.augmentHome ?? auggieHome(env);
   if (typeof home !== 'string' || !isAbsolute(home)) throw new AuggieSourceError('source_invalid');
-  const root = await realpath(home);
+  const root = await realpath(home).catch((error: NodeJS.ErrnoException) => {
+    if (allowMissing && error.code === 'ENOENT') return home;
+    throw error;
+  });
   const [sessions, journals] = await Promise.all(['sessions', 'sessions-v2'].map(async name => {
     try {
       const directory = await realpath(join(root, name));
@@ -65,7 +68,7 @@ export async function resolveAuggieStore(source: AgentExternalSessionSource, env
       throw error;
     }
   }));
-  if (!sessions && !journals) throw new AuggieSourceError('unavailable');
+  if (!sessions && !journals && !allowMissing) throw new AuggieSourceError('unavailable');
   return { root, sessions, journals, source: { kind: 'auggieHome', augmentHome: root } };
 }
 
@@ -135,7 +138,13 @@ export async function readSessionStamp(
   listedFile?: string,
 ): Promise<{ path: string; stamp: AuggieFileStamp }> {
   if (!isSessionId(id)) throw new AuggieSourceError('invalid_request');
-  if (listedFile) return stampSessionFile(store, listedFile);
+  if (listedFile) {
+    const name = basename(listedFile);
+    if (name !== `${id}.json` && NATIVE_JOURNAL_NAME.exec(name)?.[1] !== id) {
+      throw new AuggieSourceError('source_invalid');
+    }
+    return stampSessionFile(store, listedFile);
+  }
   if (store.sessions) {
     try { return await stampSessionFile(store, join(store.sessions, `${id}.json`)); }
     catch (error) {

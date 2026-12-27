@@ -1,6 +1,6 @@
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { readdir, readFile, lstat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 import { canonicalizePath, canonicalizePathSync, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { isRecord } from '@happier-dev/plugin-sdk';
@@ -37,10 +37,15 @@ async function entries(path: string) {
 export const CURSOR_IO_CONCURRENCY = 16;
 
 /** Metadata is joined once per invocation, never cached across source reads. */
-export async function discoverCursorNativeFiles(root: CursorNativeSource, signal: AbortSignal) {
+export async function discoverCursorNativeFiles(root: CursorNativeSource, signal: AbortSignal, allowMissing = false) {
   // Absence is authoritative only inside an available native store. A missing
   // mount/home must remain a failed read, not retire retained Memory rows.
-  if (!(await lstat(root.homeDir)).isDirectory()) throw new Error('Cursor native store is not a directory.');
+  try {
+    if (!(await lstat(root.homeDir)).isDirectory()) throw new Error('Cursor native store is not a directory.');
+  } catch (error) {
+    if (allowMissing && isRecord(error) && error.code === 'ENOENT') return { files: [], directories: [], metadataFiles: [] };
+    throw error;
+  }
   const directories = new Set([root.homeDir, join(root.homeDir, 'projects'), join(root.homeDir, 'chats')]);
   const [chatWorkspaces, projectEntries] = await Promise.all([
     entries(join(root.homeDir, 'chats')),
@@ -103,6 +108,31 @@ export async function discoverCursorNativeFiles(root: CursorNativeSource, signal
 
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return { files, metadataFiles: [...metadata.values()], directories: [...directories] };
+}
+
+export async function resolveCursorNativeFileHint(root: CursorNativeSource, id: string, path: string, metadataPath?: string): Promise<CursorNativeFile | null> {
+  const relativeParts = relative(root.homeDir, path).split(sep);
+  const [family, project, branch, child, nested] = relativeParts;
+  const name = `${id}.jsonl`;
+  if (family !== 'projects' || !project || branch !== 'agent-transcripts'
+    || !((relativeParts.length === 4 && child === name) || (relativeParts.length === 5 && child === id && nested === name))
+    || !await isCursorPhysicalFile(path)) return null;
+
+  if (metadataPath) {
+    const parts = relative(root.homeDir, metadataPath).split(sep);
+    if (parts.length === 4 && parts[0] === 'chats' && parts[2] === id && parts[3] === 'meta.json'
+      && await isCursorPhysicalFile(metadataPath)) return { id, path, metadataPath };
+  }
+  return { id, path };
+}
+
+export async function isCursorPhysicalFile(path: string) {
+  try {
+    return (await lstat(path)).isFile() && await canonicalizePath(path) === path;
+  } catch (error) {
+    if (isRecord(error) && error.code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 export async function readCursorMetadata(file: CursorNativeFile): Promise<Readonly<{

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
+import { relative } from 'node:path';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation,
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { createAgentExternalSessionsProducerOverflowFailure, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { discoverQwenNativeAccountingSource, QWEN_USAGE_SOURCE, readQwenNativeAccounting } from '../usage/nativeAccounting.js';
-import { decode, encode, listQwenCandidates } from './candidates.js';
+import { decode, encode, listQwenCandidates, qwenCandidateDisplay } from './candidates.js';
 import { listQwenFiles, QwenSourceError, resolveQwenFileDirect, resolveQwenSource, resolveQwenUsageDirectory, validSessionId, validateQwenHistoryRoot, type QwenFile, type QwenSource } from './source.js';
 import { digestItems, readQwenTranscript, readQwenTranscriptIncremental, type QwenTranscript } from './transcript.js';
 
@@ -129,6 +130,27 @@ async function page(source: QwenSource, transcript: QwenTranscript, request: Age
   return result;
 }
 
+async function describeQwenFiles(
+  source: QwenSource,
+  candidates: readonly { remoteSessionId: string; paths?: readonly string[] }[],
+  signal: AbortSignal,
+) {
+  const unknown = new Set(candidates.filter(candidate => !candidate.paths?.length).map(candidate => candidate.remoteSessionId));
+  const files = unknown.size ? await listQwenFiles(source, signal, true, unknown) : [];
+  const byId = new Map<string, QwenFile[]>();
+  for (const file of files) {
+    const current = byId.get(file.sessionId);
+    if (current) current.push(file);
+    else byId.set(file.sessionId, [file]);
+  }
+  return Promise.all(candidates.map(async ({ remoteSessionId, paths }) => {
+    if (!paths?.length) return byId.get(remoteSessionId) ?? [];
+    const located = await Promise.all(paths.map(path =>
+      resolveQwenFileDirect(source, remoteSessionId, relative(source.runtimeDir, path), signal, true)));
+    return located.filter(file => file !== null);
+  }));
+}
+
 export function createQwenExternalSessionsContribution(params: Readonly<{ env?: NodeJS.ProcessEnv }> = {}): AgentExternalSessionsContribution {
   const resolve = (source: Parameters<typeof resolveQwenSource>[0]) => resolveQwenSource(source, params.env ?? process.env);
   const run = async <T>(request: AgentExternalSessionsInvocation, action: () => Promise<T>): Promise<AgentExternalSessionsResult<T>> => {
@@ -162,6 +184,38 @@ export function createQwenExternalSessionsContribution(params: Readonly<{ env?: 
       return directory.ok ? readQwenNativeAccounting(request, directory.value) : directory;
     },
     listCandidates: request => run(request, async () => { limitCheck(request); return listQwenCandidates(resolve(request.source), request); }),
+    localHistory: {
+      storage: 'files',
+      describeLogs: request => run(request, async () => {
+        const files = await describeQwenFiles(resolve(request.source), request.candidates, request.signal);
+        return { logs: request.candidates.map(({ remoteSessionId }, index) => {
+          const matches = files[index]!;
+          return { remoteSessionId, exists: matches.length > 0,
+            sizeBytes: matches.length ? matches.reduce((sum, file) => sum + file.sizeBytes, 0) : null,
+            paths: matches.length ? matches.map(file => file.path) : null,
+            mtimeMs: matches.length ? Math.max(...matches.map(file => file.updatedAtMs)) : null, subagentTranscripts: null };
+        }) };
+      }),
+    },
+    hydrateCandidates: request => run(request, async () => {
+      const source = resolve(request.source);
+      const candidates = [];
+      for (const candidate of request.candidates) {
+        const path = candidate.logFacts?.primaryPath;
+        const file = path ? await resolveQwenFileDirect(source, candidate.remoteSessionId, relative(source.runtimeDir, path), request.signal, true) : null;
+        if (file) {
+          try {
+            candidates.push({ ...candidate, ...qwenCandidateDisplay(await readQwenTranscript(file, request.signal)) });
+            continue;
+          } catch (error) {
+            if (!(error instanceof QwenSourceError && error.code === 'unsupported')
+              && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+          }
+        }
+        candidates.push(candidate);
+      }
+      return { candidates };
+    }),
     resolveLinkIdentity: request => run(request, async () => {
       const source = resolve(request.source); await readSession(source, request.remoteSessionId, request.signal);
       return { source: source.source, remoteSessionId: request.remoteSessionId, linkData: {} };

@@ -10,10 +10,10 @@ import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-de
 import { readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { discoverCursorNativeFiles, readCursorMetadata, resolveCursorNativeSource, type CursorNativeFile, type CursorNativeSource } from './source.js';
 import { cursorFileWitness, decodeCursorNativeRecord, decodeTranscriptCursor, encodeCursor, type CursorFileWitness, type CursorTranscriptCursor } from './transcript.js';
-import { listCursorNativeCandidates } from './candidates.js';
+import { discoverCursorCandidates, listCursorNativeCandidates, readCursorCandidateDisplay, readCursorCandidateLog, resolveCursorCandidateHint } from './candidates.js';
 import { CURSOR_CLI_LINK_DATA, CURSOR_CLI_NATIVE_IMPORT_EXCLUSION, CURSOR_CLI_SOURCE, cursorCliStoreWatchFiles, discoverCursorCliStores } from './cliStore.js';
 import { findCursorCliStore, isCursorCliStoreCursor, pageCursorCliStoreTranscript, readAfterCursorCliStoreTranscript } from './cliStoreTranscript.js';
-import { cursorAppWatchFiles, describeCursorAppAccountingSource, listCursorAppCandidates, pageCursorAppTranscript, readAfterCursorAppTranscript, resolveCursorAppLinkIdentity, resolveCursorAppStore } from './appStore.js';
+import { cursorAppWatchFiles, describeCursorAppAccountingSource, listCursorAppCandidates, pageCursorAppTranscript, readAfterCursorAppTranscript, readCursorAppLocalHeaders, resolveCursorAppLinkIdentity, resolveCursorAppStore } from './appStore.js';
 import { CURSOR_CLOUD_SOURCE_KIND } from '../connectedAccount.js';
 import { listCursorCloudCandidates, pageCursorCloudTranscript, readAfterCursorCloudTranscript, resolveCursorCloudIdentity } from './cloud.js';
 
@@ -128,6 +128,26 @@ async function page(root: CursorNativeSource, request: AgentExternalSessionsPage
 
 type ReadAfterTranscriptValue = Awaited<ReturnType<AgentExternalSessionsContribution['readAfterTranscript']>> extends AgentExternalSessionsResult<infer V> ? V : never;
 
+function cursorStorageForSource(source: { kind: string }) {
+  if (source.kind === 'cursorHome') return 'files';
+  if (source.kind === 'cursorApp') return 'database';
+  return null;
+}
+
+async function indexCursorNativeHistory(root: CursorNativeSource, signal: AbortSignal) {
+  type Entry = Awaited<ReturnType<typeof discoverCursorCandidates>>[number];
+  const index = new Map<string, Entry | null>();
+  for (const entry of await discoverCursorCandidates(root, signal, true)) {
+    const key = cursorHistoryKey(entry.store?.id ?? entry.file!.id, entry.store !== undefined);
+    index.set(key, index.has(key) ? null : entry);
+  }
+  return index;
+}
+
+function cursorHistoryKey(id: string, cli: boolean) {
+  return `${cli ? CURSOR_CLI_SOURCE : 'native'}:${id}`;
+}
+
 export const cursorExternalSessionsContribution: AgentExternalSessionsContribution = {
   resolveSource(request) { return run(request, async () => {
     if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) return ok({ source: request.source });
@@ -151,8 +171,73 @@ export const cursorExternalSessionsContribution: AgentExternalSessionsContributi
       },
     } });
   }); },
+  localHistory: {
+    storage: 'files',
+    storageForSource: cursorStorageForSource,
+    describeLogs(request) {
+      return run(request, async () => {
+        if (request.source.kind === 'cursorApp') {
+          const store = await resolveCursorAppStore(request.source);
+          if (!store) return { ok: false, code: 'source_invalid' };
+          const rows = await readCursorAppLocalHeaders(store, request.candidates.map(item => item.remoteSessionId));
+          return ok({ logs: request.candidates.map(({ remoteSessionId }) => ({
+            remoteSessionId, exists: rows.has(remoteSessionId), paths: null, sizeBytes: null,
+            subagentTranscripts: null, mtimeMs: rows.get(remoteSessionId)?.recency ?? null,
+          })) });
+        }
+        const root = await resolveCursorNativeSource(request.source);
+        if (!root) return { ok: false, code: 'source_invalid' };
+        const index = request.candidates.some(candidate => !candidate.paths?.length)
+          ? await indexCursorNativeHistory(root, request.signal) : undefined;
+        const logs = [];
+        for (const { remoteSessionId, linkData, paths } of request.candidates) {
+          request.signal.throwIfAborted();
+          const cli = linkData?.cursorSource === CURSOR_CLI_SOURCE;
+          const entries = paths?.length
+            ? await Promise.all(paths.map(path => resolveCursorCandidateHint(root, remoteSessionId, cli, path)))
+            : [index?.get(cursorHistoryKey(remoteSessionId, cli))];
+          const facts = (await Promise.all(entries.map(entry =>
+            entry ? readCursorCandidateLog(entry, request.includeCompanions !== false) : null))).filter(log => log !== null);
+          logs.push({ remoteSessionId, exists: facts.length > 0,
+            sizeBytes: facts.length ? facts.reduce((sum, log) => sum + log.sizeBytes, 0) : null,
+            subagentTranscripts: null, paths: facts.length ? facts.flatMap(log => log.segments.map(segment => segment.path)) : null,
+            mtimeMs: facts.length ? Math.max(...facts.map(log => log.mtimeMs)) : null });
+        }
+        return ok({ logs });
+      });
+    },
+  },
+  hydrateCandidates(request) {
+    return run(request, async () => {
+      if (!request.candidates.some(candidate => candidate.logFacts)) return ok({ candidates: request.candidates });
+      const candidates = [];
+      if (request.source.kind === 'cursorApp') {
+        const store = await resolveCursorAppStore(request.source);
+        if (!store) return { ok: false, code: 'source_invalid' };
+        const rows = await readCursorAppLocalHeaders(store, request.candidates.map(item => item.remoteSessionId), true);
+        for (const candidate of request.candidates) {
+          const display = rows.get(candidate.remoteSessionId);
+          candidates.push({ ...candidate, ...(display?.title ? { title: display.title } : {}), ...(display?.cwd ? { cwd: display.cwd } : {}) });
+        }
+      } else {
+        const root = await resolveCursorNativeSource(request.source);
+        if (!root) return { ok: false, code: 'source_invalid' };
+        for (const candidate of request.candidates) {
+          request.signal.throwIfAborted();
+          const cli = candidate.linkData?.cursorSource === CURSOR_CLI_SOURCE;
+          const path = candidate.logFacts?.primaryPath;
+          const entry = path ? await resolveCursorCandidateHint(root, candidate.remoteSessionId, cli, path, candidate.logFacts?.relatedPaths?.[0]) : null;
+          const display = entry ? await readCursorCandidateDisplay(entry) : undefined;
+          candidates.push({ ...candidate, ...(display?.title ? { title: display.title } : {}), ...(display?.cwd ? { cwd: display.cwd } : {}) });
+        }
+      }
+      return ok({ candidates });
+    });
+  },
   listCandidates(request) {
-    if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) return listCursorCloudCandidates(request);
+    if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) {
+      return request.logFacts ? Promise.resolve(ok({ candidates: [], nextCursor: null })) : listCursorCloudCandidates(request);
+    }
     return run(request, async () => {
       if (request.source.kind === 'cursorApp') {
         const app = await resolveCursorAppStore(request.source);

@@ -6085,8 +6085,13 @@ Forever for logs, Never for Trash, or no schedule. The admitted custodian edits 
 through `machines.resources.policy.set` and the existing metadata-field CAS owner.
 
 In 0.3 development, Machines › Storage › Agent sessions uses the External
-Sessions contribution to list native logs and hydrate the displayed page. Local
-History Actions require Machine Manage. Codex archives are also available through
+Sessions contribution to list native logs and hydrate the displayed page. Qwen,
+Auggie, Cursor and Muse join Claude, Codex, OpenCode and Pi in this view. Qwen,
+Auggie and Muse report file sizes and last use from file metadata. Cursor reports
+sizes for native transcripts and per-chat databases. Its shared editor database
+provides session metadata without a size or file path per session. Cursor cloud
+history is outside Computer Storage. Qwen, Auggie, Cursor and Muse are read-only
+here. Local History Actions require Machine Manage. Codex archives are also available through
 External Sessions. Native history is protected from Storage pile collection,
 Trash and Delete now while the machine cannot establish custody of standalone
 sessions. Existing Agent session Trash entries stay available for explicit

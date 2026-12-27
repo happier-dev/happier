@@ -10,7 +10,7 @@ export class QwenSourceError extends Error {
   constructor(readonly code: 'source_invalid' | 'agent_unavailable' | 'candidate_not_found' | 'unsupported' | 'invalid_request' | 'agent_error', message: string) { super(message); }
 }
 export type QwenSource = Readonly<{ runtimeDir: string; source: AgentExternalSessionSource }>;
-export type QwenFile = Readonly<{ path: string; relativePath: string; sessionId: string; archived: boolean; updatedAtMs: number }>;
+export type QwenFile = Readonly<{ path: string; relativePath: string; sessionId: string; archived: boolean; updatedAtMs: number; sizeBytes: number }>;
 export function resolveQwenSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): QwenSource {
   if (source.kind !== 'qwenRuntimeDir') throw new QwenSourceError('source_invalid', 'Qwen source kind is unsupported.');
   const root = typeof source.runtimeDir === 'string' && source.runtimeDir.trim() ? source.runtimeDir
@@ -42,11 +42,14 @@ export async function resolveQwenUsageDirectory(source: QwenSource): Promise<str
   return directory;
 }
 
-export async function resolveQwenFileDirect(source: QwenSource, sessionId: string, relativePath: string, signal: AbortSignal): Promise<QwenFile | null> {
+export async function resolveQwenFileDirect(source: QwenSource, sessionId: string, relativePath: string, signal: AbortSignal, allowMissing = false): Promise<QwenFile | null> {
   signal.throwIfAborted();
   if (!validSessionId(sessionId)) throw new QwenSourceError('invalid_request', 'Qwen session ID is invalid.');
   const projectsPath = join(source.runtimeDir, 'projects');
-  if (!await checkDirectory(projectsPath)) throw new QwenSourceError('agent_unavailable', 'Qwen history is unavailable.');
+  if (!await checkDirectory(projectsPath)) {
+    if (allowMissing) return null;
+    throw new QwenSourceError('agent_unavailable', 'Qwen history is unavailable.');
+  }
   const segments = relativePath.split(/[\\/]/);
   const expectedName = `${sessionId}.jsonl`;
   let archived = false;
@@ -74,15 +77,18 @@ export async function resolveQwenFileDirect(source: QwenSource, sessionId: strin
   if (info.isSymbolicLink() || !info.isFile()) throw new QwenSourceError('source_invalid', 'Qwen transcript is a symlink.');
   const physical = await realpath(target);
   if (!isCanonicalAbsolutePathInsideRoot(source.runtimeDir, physical)) throw new QwenSourceError('source_invalid', 'Qwen transcript leaves its source root.');
-  return { path: physical, relativePath: relative(source.runtimeDir, physical), sessionId, archived, updatedAtMs: Math.trunc(info.mtimeMs) };
+  return { path: physical, relativePath: relative(source.runtimeDir, physical), sessionId, archived, updatedAtMs: Math.trunc(info.mtimeMs), sizeBytes: info.size };
 }
 
 /** v0.25.3 Storage.getProjectDir + SessionService.getArchiveChatsDir.
  * Do not recursively admit arbitrary JSONL stores or follow vendor symlinks. */
-export async function listQwenFiles(source: QwenSource, signal: AbortSignal): Promise<readonly QwenFile[]> {
+export async function listQwenFiles(source: QwenSource, signal: AbortSignal, allowMissing = false, selected?: ReadonlySet<string>): Promise<readonly QwenFile[]> {
   signal.throwIfAborted();
   const projectsPath = join(source.runtimeDir, 'projects');
-  if (!await checkDirectory(projectsPath)) throw new QwenSourceError('agent_unavailable', 'Qwen history is unavailable.');
+  if (!await checkDirectory(projectsPath)) {
+    if (allowMissing) return [];
+    throw new QwenSourceError('agent_unavailable', 'Qwen history is unavailable.');
+  }
   const projectEntries = await readdir(projectsPath, { withFileTypes: true });
   signal.throwIfAborted();
   const projectDirs: string[] = [];
@@ -102,7 +108,7 @@ export async function listQwenFiles(source: QwenSource, signal: AbortSignal): Pr
       signal.throwIfAborted();
       const jsonlNames: string[] = [];
       for (const entry of entries) {
-        if (!entry.name.endsWith('.jsonl')) continue;
+        if (!entry.name.endsWith('.jsonl') || (selected && !selected.has(entry.name.slice(0, -6)))) continue;
         if (entry.isSymbolicLink()) throw new QwenSourceError('source_invalid', 'Qwen transcript is a symlink.');
         if (!entry.isFile()) continue;
         jsonlNames.push(entry.name);
@@ -111,16 +117,20 @@ export async function listQwenFiles(source: QwenSource, signal: AbortSignal): Pr
       return await mapWithConcurrency(jsonlNames, QWEN_IO_CONCURRENCY, async name => {
         signal.throwIfAborted();
         const filePath = join(canonicalDir, name);
-        const info = await lstat(filePath);
+        const info = await lstat(filePath).catch((error: NodeJS.ErrnoException) => {
+          if (allowMissing && error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (!info) return null;
         if (info.isSymbolicLink() || !info.isFile()) throw new QwenSourceError('source_invalid', 'Qwen transcript is a symlink.');
         const relPath = dirRel ? `${dirRel}${sep}${name}` : name;
-        return { path: filePath, relativePath: relPath, sessionId: name.slice(0, -6), archived, updatedAtMs: Math.trunc(info.mtimeMs) } satisfies QwenFile;
+        return { path: filePath, relativePath: relPath, sessionId: name.slice(0, -6), archived, updatedAtMs: Math.trunc(info.mtimeMs), sizeBytes: info.size } satisfies QwenFile;
       });
     }));
     const found: QwenFile[] = [];
     for (const outcome of branchOutcomes) {
       if (outcome.status === 'rejected') throw outcome.reason;
-      for (const file of outcome.value) found.push(file);
+      for (const file of outcome.value) if (file) found.push(file);
     }
     return found;
   });

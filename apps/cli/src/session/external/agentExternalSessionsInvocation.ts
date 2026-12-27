@@ -224,6 +224,7 @@ type BoundedLocalHistoryOperation<T> = NonNullable<T> extends (
 
 export type BoundedAgentLocalHistoryContribution = Readonly<{
     storage: AgentLocalHistoryContribution['storage'];
+    storageForSource: (source: AgentExternalSessionSource) => AgentLocalHistoryContribution['storage'] | null;
     describeLogs: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['describeLogs']>;
     resolveRoots?: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['resolveRoots']>;
     findCandidates?: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['findCandidates']>;
@@ -1448,11 +1449,16 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 return await nativeHistory.remove!({ ...context, ...identity, managedEndpointDelete: remove });
             }, parseSchema(HISTORY_REMOVED_SCHEMA));
         } : undefined;
+    const storageForSource = (source: AgentExternalSessionSource) =>
+        nativeHistory?.storageForSource ? nativeHistory.storageForSource(source) : nativeHistory?.storage ?? null;
     const logs = HISTORY_LOGS_SCHEMA;
     const keepResult = HISTORY_KEEP_RESULT_SCHEMA;
     const localHistory: BoundedAgentLocalHistoryContribution | undefined = validHistory ? {
         storage: nativeHistory.storage,
+        storageForSource,
         async describeLogs(request) {
+            const storage = storageForSource(request.source);
+            if (storage !== 'files' && storage !== 'database') return invalidRequest();
             const candidates: HistoryRequest['candidates'][number][] = [];
             for (const candidate of request.candidates) {
                 const identity = readIdentity(candidate);
@@ -1469,8 +1475,8 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 const expected = new Set(candidates.map(candidate => candidate.remoteSessionId));
                 for (const log of parsed.data.logs) {
                     if (!expected.delete(log.remoteSessionId)
-                        || (nativeHistory.storage === 'database' && log.paths !== null)
-                        || (nativeHistory.storage === 'files' && log.exists && !log.paths?.length)) return null;
+                        || (storage === 'database' && log.paths !== null)
+                        || (storage === 'files' && log.exists && !log.paths?.length)) return null;
                 }
                 return expected.size === 0 ? parsed.data : null;
             });
@@ -1610,7 +1616,8 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const parsedSource = parseSource(request.source);
             const maxSerializedBytes = request.maxSerializedBytes === undefined ? undefined : readMaxSerializedBytes(request.maxSerializedBytes);
             if (!parsedSource || maxSerializedBytes === null
-                || (request.includeAccountingSource !== undefined && typeof request.includeAccountingSource !== 'boolean')) return invalidRequest();
+                || (request.includeAccountingSource !== undefined && typeof request.includeAccountingSource !== 'boolean')
+                || (request.localHistory !== undefined && request.localHistory !== true)) return invalidRequest();
             return await invokeBounded({
                 signal: request.signal,
                 retirementSignal: params.retirementSignal,
@@ -1627,6 +1634,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         ...(request.recordedNativeSource ? { recordedNativeSource: true as const } : {}),
                         source: parsedSource,
                         ...(request.includeAccountingSource === undefined ? {} : { includeAccountingSource: request.includeAccountingSource }),
+                        ...(request.localHistory ? { localHistory: true as const } : {}),
                         signal,
                         deadlineAtMs,
                         maxSerializedBytes,

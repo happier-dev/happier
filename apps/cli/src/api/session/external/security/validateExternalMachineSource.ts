@@ -71,6 +71,7 @@ export async function validateExternalMachineSource(params: Readonly<{
   source: ExternalSessionsSource;
   env: NodeJS.ProcessEnv;
   cloudRead?: ExternalSessionCloudReadScope;
+  localHistory?: true;
   retainedNative?: Omit<Parameters<typeof readRetainedNativeExternalSession>[0], 'expectedIdentity'> & Readonly<{
     machineId: string;
     remoteSessionId: string;
@@ -140,7 +141,8 @@ export async function validateExternalMachineSource(params: Readonly<{
     const ungoverned = admitCallerChosenExternalSessionSourceFieldsOnRequestedValue(candidate);
     if (!ungoverned.ok) refuseCallerChosenSourceField(ungoverned.field);
   }
-  const validated = await validateSource({ source: resolved.source, env });
+  const admissionContext = { env, ...(params.localHistory ? { localHistory: true as const } : {}) };
+  const validated = await validateSource({ source: resolved.source, ...admissionContext });
   if (!validated.ok) return validated;
   if (!recorded) {
     const admission = await admitCallerChosenExternalSessionSourceFields({
@@ -160,7 +162,7 @@ export async function validateExternalMachineSource(params: Readonly<{
         ) {
           return validated.source;
         }
-        const authorized = await validateSource({ source: candidate, env });
+        const authorized = await validateSource({ source: candidate, ...admissionContext });
         return authorized.ok ? authorized.source : null;
       },
     });

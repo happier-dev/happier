@@ -344,6 +344,8 @@ export type AgentExternalSessionsResolveSourceRequest = AgentExternalSessionsInv
     /** Source admission alone needs no accounting inventory. Omission retains
      * accounting discovery; older contributions may safely ignore false. */
     includeAccountingSource?: boolean;
+    /** Machine Storage admission requests a metadata-only local source. */
+    localHistory?: true;
 }>;
 export type AgentExternalSessionsResolveSourceResult = Readonly<{
     source: AgentExternalSessionSource;
@@ -613,6 +615,8 @@ type AgentLocalHistoryRetentionRequest = AgentLocalHistorySourceRequest & Readon
 /** Native history facts for the host's Machine Storage owner. Paths stay on the Machine. */
 export type AgentLocalHistoryContribution = Readonly<{
     storage: 'files' | 'database';
+    /** Per-source storage kind when this Agent has several kinds, or null for a nonlocal source. */
+    storageForSource?(source: AgentExternalSessionSource): 'files' | 'database' | null;
     /** Physical roots owned by this configured source; metadata only. */
     resolveRoots?(request: AgentLocalHistorySourceRequest): AgentLocalHistoryResult<Readonly<{ roots: readonly string[] }>>;
     /** Resolve authoritative native identities for scoped Storage paths. */
@@ -700,6 +704,7 @@ export type AgentExternalSessionsContribution = Readonly<{
         request: AgentExternalSessionsListCandidatesRequest,
     ): AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>
         | Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>>;
+    /** Rows from a `logFacts` listing keep those facts here; rows without them were already listed with their titles. */
     hydrateCandidates?(
         request: AgentExternalSessionsHydrateCandidatesRequest,
     ): AgentExternalSessionsResult<AgentExternalSessionsHydrateCandidatesResult>

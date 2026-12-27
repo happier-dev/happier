@@ -9,6 +9,7 @@ import type {
 import { createAgentExternalSessionsProducerOverflowFailure, getAgentExternalSessionsInvocationFailure,
   isAgentExternalSessionsResultWithinByteBudget, readSessionInputPromptUserTextV1 } from '@happier-dev/plugin-sdk/sessions/external';
 import { projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
+import { listMuseLocalHistory, museLocalHistory, readMuseIndexedDisplay, resolveMuseLocalHistorySource } from './localHistory.js';
 import { createMuseEventProjection, readMuseRecord } from './events.js';
 import { isMuseMspRetainedSessionResumeRefused, isMuseMspSessionNotFound, openMuseMsp, readMuseMspErrorKind, type MuseMsp } from './msp.js';
 
@@ -300,11 +301,26 @@ async function readPartialItem(msp: MuseMsp, request: TranscriptRead, cursor: Pa
   return { items, nextCursor, boundary: cursor.event };
 }
 
+function museDisplay(session: Readonly<Record<string, unknown>>) {
+  const name = typeof session.name === 'string' ? session.name.trim() : '';
+  const prompt = typeof session.firstUserPrompt === 'string' && session.firstUserPrompt.trim()
+    ? session.firstUserPrompt : typeof session.title === 'string' ? session.title : '';
+  const title = name ? projectExternalSessionCandidateTitle(name)
+    : projectExternalSessionCandidateTitle(readSessionInputPromptUserTextV1(prompt), { source: 'prompt' });
+  return { ...(title ? { title } : {}), ...(typeof session.workspaceRoot === 'string' ? { cwd: session.workspaceRoot } : {}) };
+}
+
 export const museExternalSessionsContribution: AgentExternalSessionsContribution = {
-  resolveSource(request) {
+  localHistory: museLocalHistory,
+  async resolveSource(request) {
+    if (request.localHistory && request.source.kind === 'museNative') {
+      const local = await resolveMuseLocalHistorySource(request.source);
+      if (local) return bounded({ source: local }, request);
+    }
     return withRead(request, async (_msp, source) => bounded({ source }, request));
   },
   listCandidates(request) {
+    if (request.logFacts) return listMuseLocalHistory(request);
     return withRead(request, async (msp, source) => {
       if (request.searchTarget === 'content') return bounded({ candidates: [], nextCursor: null, contentCoverage: 'unsupported' as const }, request);
       const listed = await listNativeSessions(msp, {
@@ -315,19 +331,24 @@ export const museExternalSessionsContribution: AgentExternalSessionsContribution
       const candidates: AgentExternalSessionCandidate[] = listed.sessions.map(value => {
         const session = readMuseRecord(value);
         if (typeof session.sessionId !== 'string') malformed();
-        const name = typeof session.name === 'string' ? session.name.trim() : '';
-        const prompt = typeof session.firstUserPrompt === 'string' && session.firstUserPrompt.trim()
-          ? session.firstUserPrompt : typeof session.title === 'string' ? session.title : '';
-        const title = name ? projectExternalSessionCandidateTitle(name)
-          : projectExternalSessionCandidateTitle(readSessionInputPromptUserTextV1(prompt), { source: 'prompt' });
+        const { title, cwd } = museDisplay(session);
         return { remoteSessionId: session.sessionId, updatedAtMs: timestamp(session.updatedAt), createdAtMs: timestamp(session.createdAt),
           ...(request.includeTitles === false || !title ? {} : { title }),
-          ...(typeof session.workspaceRoot === 'string' ? { cwd: session.workspaceRoot } : {}),
+          ...(cwd === undefined ? {} : { cwd }),
           linkData: toLinkData(source.museHome, session.sessionId, session),
         };
       });
       return bounded({ candidates, nextCursor: listed.nextCursor }, request);
     });
+  },
+  async hydrateCandidates(request) {
+    const stopped = getAgentExternalSessionsInvocationFailure(request);
+    if (stopped) return stopped;
+    const indexed = await readMuseIndexedDisplay(request);
+    return bounded({ candidates: request.candidates.map(candidate => {
+      const session = indexed.get(candidate.remoteSessionId);
+      return session ? { ...candidate, ...museDisplay(session) } : candidate;
+    }) }, request);
   },
   resolveLinkIdentity(request) {
     return withRead(request, async (msp, source) => {

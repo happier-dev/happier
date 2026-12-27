@@ -5,7 +5,7 @@ import { isAgentExternalSessionsResultWithinByteBudget, projectExternalSessionCa
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent,
   type ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { listQwenFiles, QWEN_IO_CONCURRENCY, QwenSourceError, type QwenSource } from './source.js';
-import { digestItems, readQwenTranscript } from './transcript.js';
+import { digestItems, readQwenTranscript, type QwenTranscript } from './transcript.js';
 
 const QWEN_CONTENT_SEARCH_PAGE_SIZE = 256;
 const QWEN_CONTENT_PREFETCH_CONCURRENCY = 8;
@@ -28,6 +28,13 @@ function promptTitle(text: string): string {
   const title = projectExternalSessionCandidateTitle(readSessionInputPromptUserTextV1(text), { source: 'prompt' });
   const points = [...title]; return points.length > 200 ? points.slice(0, 200).join('') + '...' : title;
 }
+export function qwenCandidateDisplay(transcript: QwenTranscript) {
+  const firstUser = transcript.items.find(item => item.raw.role === 'user');
+  const title = transcript.title ?? (firstUser ? promptTitle(visibleText(firstUser) ?? '') || undefined : undefined);
+  return { ...(title ? { title } : {}), ...(transcript.cwd ? { cwd: transcript.cwd } : {}),
+    ...(!transcript.partial ? { messageCount: transcript.items.length } : {}) };
+}
+
 type Scan = { v: 1; source: string; query: string; target: string; threads: boolean; after: string;
   partial: boolean; pending?: { path: string; digest: string; progress: ExternalSessionContentSearchPageProgress } };
 function readScan(raw: string, base: Pick<Scan, 'source' | 'query' | 'target' | 'threads'>): Scan {
@@ -59,11 +66,11 @@ function readScan(raw: string, base: Pick<Scan, 'source' | 'query' | 'target' | 
 }
 
 export async function listQwenCandidates(source: QwenSource, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
-  const base = { source: source.runtimeDir, query: request.searchTerm ?? '', target: request.searchTarget ?? 'metadata', threads: request.includeThreads === true };
+  const base = { source: source.runtimeDir, query: request.searchTerm ?? '', target: request.logFacts ? 'logFacts' : request.searchTarget ?? 'metadata', threads: request.includeThreads === true };
   const scan: Scan = request.cursor ? readScan(request.cursor, base) : { v: 1, ...base, after: '', partial: false };
   // Stable native path ordering leaves appends in unrelated sessions independent
   // from an in-flight continuation. UI's shared owner merges hits by recency.
-  const files = [...await listQwenFiles(source, request.signal)].sort((a, b) => a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0);
+  const files = [...await listQwenFiles(source, request.signal, request.logFacts)].sort((a, b) => a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0);
   const candidates: AgentExternalSessionCandidate[] = [];
   const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
   const remaining = files.filter(file => scan.pending ? file.relativePath >= scan.pending.path : file.relativePath > scan.after);
@@ -87,6 +94,22 @@ export async function listQwenCandidates(source: QwenSource, request: AgentExter
     return false;
   };
 
+  if (request.logFacts) {
+    for (const file of remaining) {
+      request.signal.throwIfAborted();
+      const candidate = { remoteSessionId: file.sessionId, updatedAtMs: file.updatedAtMs, archived: file.archived,
+        logFacts: { primaryPath: file.path, sizeBytes: file.sizeBytes, segments: [{ path: file.path, sizeBytes: file.sizeBytes }] } };
+      if (candidates.length === request.maxItems || !fitsCandidate(candidate)) {
+        if (!candidates.length) throw new QwenSourceError('agent_error', 'Qwen candidate exceeds the caller result budget.');
+        nextCursor = encode(scan);
+        break;
+      }
+      candidates.push(candidate);
+      scan.after = file.relativePath;
+    }
+    return { candidates, nextCursor };
+  }
+
   if (base.target !== 'content') {
     const matchesMetadata = createExternalSessionCandidateMetadataMatcher(base.query);
     for (let batchStart = 0; batchStart < remaining.length; batchStart += QWEN_IO_CONCURRENCY) {
@@ -109,14 +132,12 @@ export async function listQwenCandidates(source: QwenSource, request: AgentExter
         const transcript = entry.transcript;
         scan.partial ||= transcript.partial;
         if (transcript.parentSessionId && !base.threads) { scan.after = file.relativePath; continue; }
-        const firstUser = transcript.items.find(item => item.raw.role === 'user');
-        const title = transcript.title ?? (firstUser ? promptTitle(visibleText(firstUser) ?? '') || undefined : undefined);
-        if (!matchesMetadata(title, transcript.cwd, file.sessionId)) {
+        const display = qwenCandidateDisplay(transcript);
+        if (!matchesMetadata(display.title, display.cwd, file.sessionId)) {
           scan.after = file.relativePath; continue;
         }
         const candidate: AgentExternalSessionCandidate = { remoteSessionId: file.sessionId, updatedAtMs: file.updatedAtMs, createdAtMs: transcript.createdAtMs,
-          archived: file.archived, ...(title ? { title } : {}), ...(transcript.cwd ? { cwd: transcript.cwd } : {}),
-          ...(!transcript.partial ? { messageCount: transcript.items.length } : {}),
+          archived: file.archived, ...display,
           ...(transcript.parentSessionId ? { thread: { kind: 'subagent' as const, parentRemoteSessionId: transcript.parentSessionId } } : {}) };
         if (!fitsCandidate(candidate)) {
           if (!candidates.length) throw new QwenSourceError('agent_error', 'Qwen candidate exceeds the caller result budget.');

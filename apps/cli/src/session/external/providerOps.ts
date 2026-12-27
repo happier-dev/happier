@@ -105,6 +105,7 @@ export type ExternalSessionProviderOps = Readonly<{
     source: ExternalSessionsSource;
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
+    localHistory?: true;
   }>) => Promise<ExternalSessionSourceValidationResult> | ExternalSessionSourceValidationResult;
   listCandidates: (params: Readonly<{
     source: ExternalSessionsSource;

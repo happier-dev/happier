@@ -1,6 +1,6 @@
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import {
   createOrderedChatBlobIndex,
@@ -9,7 +9,7 @@ import {
   type OrderedChatBlobMessage,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { CURSOR_IO_CONCURRENCY } from './source.js';
+import { CURSOR_IO_CONCURRENCY, isCursorPhysicalFile } from './source.js';
 
 /**
  * Cursor keeps conversations in more than one native store. Each source has
@@ -80,6 +80,18 @@ async function isRegularFile(path: string): Promise<boolean> {
   catch (error) { if (isRecord(error) && error.code === 'ENOENT') return false; throw error; }
 }
 
+function cursorCliStoreConversation(dir: string, origin: CursorCliStoreConversation['origin']): CursorCliStoreConversation {
+  return { id: basename(dir), storePath: join(dir, 'store.db'), origin, metadataPath: join(dir, 'meta.json') };
+}
+
+export async function resolveCursorCliStoreHint(home: string, id: string, path: string): Promise<CursorCliStoreConversation | null> {
+  const parts = relative(home, path).split(sep);
+  const origin = parts.length === 3 && parts[0] === 'acp-sessions' && parts[1] === id ? 'acp'
+    : parts.length === 4 && parts[0] === 'chats' && parts[2] === id ? 'chat' : null;
+  if (!origin || parts.at(-1) !== 'store.db' || !await isCursorPhysicalFile(path)) return null;
+  return cursorCliStoreConversation(dirname(path), origin);
+}
+
 /** Store files: interactive chats under `chats/<workspace-md5>/<id>` and ACP sessions under `acp-sessions/<id>`. */
 export async function discoverCursorCliStores(homeDir: string, signal: AbortSignal): Promise<Readonly<{
   conversations: readonly CursorCliStoreConversation[]; directories: readonly string[];
@@ -106,10 +118,8 @@ export async function discoverCursorCliStores(homeDir: string, signal: AbortSign
   await mapWithConcurrency(targets, CURSOR_IO_CONCURRENCY, async ({ dir, origin }) => {
     signal.throwIfAborted();
     directories.push(dir);
-    const storePath = join(dir, 'store.db');
-    if (await isRegularFile(storePath)) {
-      conversations.push({ id: basename(dir), storePath, origin, metadataPath: join(dir, 'meta.json') });
-    }
+    const conversation = cursorCliStoreConversation(dir, origin);
+    if (await isRegularFile(conversation.storePath)) conversations.push(conversation);
   });
 
   conversations.sort((a, b) => a.storePath < b.storePath ? -1 : a.storePath > b.storePath ? 1 : 0);

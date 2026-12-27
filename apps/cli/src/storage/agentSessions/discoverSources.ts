@@ -77,14 +77,18 @@ export async function discoverLocalHistorySources(
             const agentId = ExternalSessionAgentIdSchema.safeParse(candidate.agentId);
             const configuredSource = ExternalSessionsSourceSchema.safeParse(candidate.source);
             if (!agent || !agentId.success || !configuredSource.success) return null;
+            const history = lease.registry.agentRuntimesByAgentId.get(agent.id)?.externalSessions?.localHistory;
+            const storage = history?.storageForSource(configuredSource.data);
+            if (storage !== 'files' && storage !== 'database') return null;
             try {
                 const admission = await validateExternalMachineSource({
                     agentId: agentId.data,
                     source: configuredSource.data,
                     env: process.env,
+                    localHistory: true,
                 });
                 if (!admission.ok) return null;
-                return { agent, agentId: agentId.data, admission };
+                return { agent, agentId: agentId.data, admission, storage };
             } catch (error) {
                 if (error instanceof ExternalSessionProviderFailureError) return null;
                 throw error;
@@ -94,7 +98,7 @@ export async function discoverLocalHistorySources(
         const admitted = new Map<string, LocalHistorySource>();
         for (const entry of validated) {
             if (!entry) continue;
-            const { agent, agentId, admission } = entry;
+            const { agent, agentId, admission, storage } = entry;
             const { source, sourceKeyOwner, providerOps } = admission;
             const history = providerOps.localHistory;
             const listCandidates = providerOps.listCandidates;
@@ -103,7 +107,7 @@ export async function discoverLocalHistorySources(
             const title = agent.richDefinition?.definition.title;
             const label = (typeof title === 'string' ? title : title?.fallback) || agent.id;
             admitted.set(localHistorySourceKey(key), {
-                key, label, storage: history.storage,
+                key, label, storage,
                 externalSource: source,
                 ...(credentials && { annotation: { credentials, machineId: input.machineId, agentId, source, sourceKeyOwner } }),
                 ...(history.resolveRoots && {
@@ -151,10 +155,15 @@ export async function discoverLocalHistorySources(
                 },
                 ...(providerOps.hydrateCandidates && {
                     async hydrate(candidates, signal) {
-                        // Log fragments are private inventory data and do not
-                        // participate in title hydration or its serialized budget.
+                        // Keep only the private lookup hints for displayed rows.
                         return await providerOps.hydrateCandidates!({
-                            source, candidates: candidates.map(({ logFacts: _logFacts, ...candidate }) => candidate), signal,
+                            source, candidates: candidates.map(({ logFacts, ...candidate }) => ({
+                                ...candidate,
+                                ...(logFacts && { logFacts: {
+                                    sizeBytes: null, ...(logFacts.primaryPath && { primaryPath: logFacts.primaryPath }),
+                                    ...(logFacts.relatedPaths && { relatedPaths: logFacts.relatedPaths }),
+                                } }),
+                            })), signal,
                         });
                     },
                 }),

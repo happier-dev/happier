@@ -16,10 +16,11 @@ import {
   CURSOR_IO_CONCURRENCY,
   discoverCursorNativeFiles,
   readCursorMetadata,
+  resolveCursorNativeFileHint,
   type CursorNativeFile,
   type CursorNativeSource,
 } from './source.js';
-import { CURSOR_CLI_LINK_DATA, CursorCliStoreFormatError, discoverCursorCliStores, readCursorCliStoreHead, readCursorCliStoreWorkingDirectory, type CursorCliStoreConversation } from './cliStore.js';
+import { CURSOR_CLI_LINK_DATA, CursorCliStoreFormatError, discoverCursorCliStores, readCursorCliStoreHead, readCursorCliStoreWorkingDirectory, cursorCliStoreWatchFiles, resolveCursorCliStoreHint, type CursorCliStoreConversation } from './cliStore.js';
 import { cursorFileWitness, decodeCursorNativeRecord, encodeCursor, type CursorFileWitness } from './transcript.js';
 
 type Scan = { v: 1; kind: 'cursorCandidates'; homeDir: string; query: string; target: string; after: string; incomplete?: boolean;
@@ -44,31 +45,87 @@ function decode(raw: string): Scan | null {
   } catch { return null; }
 }
 
+type Entry = Readonly<{ path: string; file: CursorNativeFile; store?: undefined }>
+  | Readonly<{ path: string; file?: undefined; store: CursorCliStoreConversation }>;
+
+export async function discoverCursorCandidates(root: CursorNativeSource, signal: AbortSignal, allowMissing: boolean) {
+  const [inventory, stores] = await Promise.all([
+    discoverCursorNativeFiles(root, signal, allowMissing),
+    discoverCursorCliStores(root.homeDir, signal),
+  ]);
+  const entries: Entry[] = [...inventory.files.map(file => ({ path: file.path, file })),
+    ...stores.conversations.map(store => ({ path: store.storePath, store }))];
+  return entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+export async function resolveCursorCandidateHint(root: CursorNativeSource, id: string, cli: boolean, path: string, metadataPath?: string): Promise<Entry | null> {
+  if (cli) {
+    const store = await resolveCursorCliStoreHint(root.homeDir, id, path);
+    return store ? { path, store } : null;
+  }
+  const file = await resolveCursorNativeFileHint(root, id, path, metadataPath);
+  return file ? { path, file } : null;
+}
+
+export async function readCursorCandidateLog(entry: Entry, includeCompanions = true) {
+  const read = async (path: string) => {
+    try {
+      const info = await lstat(path);
+      return info.isFile() ? { path, sizeBytes: info.size, mtimeMs: Math.trunc(info.mtimeMs) } : null;
+    } catch (error) {
+      if (isRecord(error) && error.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const primary = await read(entry.path);
+  if (!primary) return null;
+  const walPath = entry.store && includeCompanions ? cursorCliStoreWatchFiles(entry.store)[1] : undefined;
+  const wal = walPath ? await read(walPath) : null;
+  const segments = wal && wal.sizeBytes > 0 ? [primary, wal] : [primary];
+  return {
+    primaryPath: entry.path, segments,
+    sizeBytes: segments.reduce((sum, segment) => sum + segment.sizeBytes, 0),
+    mtimeMs: Math.max(...segments.map(segment => segment.mtimeMs)),
+  };
+}
+
+export async function readCursorCandidateDisplay(entry: Entry) {
+  if (entry.file) {
+    try {
+      const metadata = await readCursorMetadata(entry.file);
+      return metadata.supported ? { title: metadata.title, cwd: metadata.cwd } : {};
+    } catch (error) {
+      if (isRecord(error) && error.code === 'ENOENT') return {};
+      throw error;
+    }
+  }
+  try {
+    const { head } = await readCursorCliStoreHead(entry.store, undefined);
+    return { title: head.title ?? undefined, cwd: (await readCursorCliStoreWorkingDirectory(entry.store)) ?? undefined };
+  } catch (error) {
+    if (error instanceof CursorCliStoreFormatError) return {};
+    throw error;
+  }
+}
+
 const STOP_CONTENT_SCAN = Symbol('STOP_CONTENT_SCAN');
 
 export async function listCursorNativeCandidates(root: CursorNativeSource, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
-  const query = request.searchTerm ?? ''; const target = request.searchTarget ?? 'metadata';
+  const query = request.searchTerm ?? ''; const target = request.logFacts ? 'logFacts' : request.searchTarget ?? 'metadata';
   const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query, 'locale');
   const previous = request.cursor ? decode(request.cursor) : null;
   if (request.cursor && (!previous || previous.homeDir !== root.homeDir || previous.query !== query || previous.target !== target)) {
     return { ok: false, code: 'invalid_request', message: 'Cursor continuation does not match this source/query.' };
   }
   const scan: Scan = previous ?? { v: 1, kind: 'cursorCandidates', homeDir: root.homeDir, query, target, after: '' };
-  const [inventory, stores] = await Promise.all([
-    discoverCursorNativeFiles(root, request.signal),
-    discoverCursorCliStores(root.homeDir, request.signal),
-  ]);
-  if (scan.current && !inventory.files.some(file => file.path === scan.current!.path)) return { ok: false, code: 'source_invalid' };
-  type Entry = Readonly<{ path: string; file?: CursorNativeFile; store?: CursorCliStoreConversation }>;
-  const entries: Entry[] = [...inventory.files.map(file => ({ path: file.path, file })),
-    ...stores.conversations.map(store => ({ path: store.storePath, store }))]
-    .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  const entries = await discoverCursorCandidates(root, request.signal, request.logFacts === true);
+  if (scan.current && !entries.some(entry => entry.file?.path === scan.current!.path)) return { ok: false, code: 'source_invalid' };
   const candidates: AgentExternalSessionCandidate[] = [];
   let partial = scan.incomplete === true; let unfinished = false;
   const result = (more: boolean): AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult> => ({ ok: true, value: {
     candidates, nextCursor: more ? encodeCursor(scan) : null,
     ...(target === 'content' ? { contentCoverage: partial || more ? 'partial' : 'complete' } : {}),
-    ...(partial || more ? { searchIncomplete: true } : {}),
+    ...(!request.logFacts && (partial || more) ? { searchIncomplete: true } : {}),
   } });
   const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
     (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8'),
@@ -81,7 +138,7 @@ export async function listCursorNativeCandidates(root: CursorNativeSource, reque
         candidates: [],
         nextCursor: more ? encodeCursor(scan) : null,
         ...(target === 'content' ? { contentCoverage: partial || more ? 'partial' : 'complete' } : {}),
-        ...(partial || more ? { searchIncomplete: true } : {}),
+        ...(!request.logFacts && (partial || more) ? { searchIncomplete: true } : {}),
       },
     }), 'utf8');
     return envelopeBytes + countCandidateBytes(candidates, proposed) <= request.maxSerializedBytes;
@@ -105,6 +162,19 @@ export async function listCursorNativeCandidates(root: CursorNativeSource, reque
       );
       const batch = remainingEntries.slice(cursorIndex, cursorIndex + batchSize);
       const inspected = await Promise.all(batch.map(async (entry) => {
+        if (request.logFacts) {
+          const facts = await readCursorCandidateLog(entry);
+          const candidate: AgentExternalSessionCandidate | null = facts ? {
+            remoteSessionId: entry.store?.id ?? entry.file!.id, updatedAtMs: facts.mtimeMs,
+            ...(entry.store ? { linkData: CURSOR_CLI_LINK_DATA } : {}),
+            logFacts: {
+              primaryPath: facts.primaryPath, sizeBytes: facts.sizeBytes,
+              segments: facts.segments.map(({ path, sizeBytes }) => ({ path, sizeBytes })),
+              ...(entry.file?.metadataPath ? { relatedPaths: [entry.file.metadataPath] } : {}),
+            },
+          } : null;
+          return { kind: 'facts' as const, entry, candidate };
+        }
         if (entry.store) {
           const stored = await readCursorCliStoreCandidate(entry.store, request);
           return { kind: 'store' as const, entry, candidate: stored };
