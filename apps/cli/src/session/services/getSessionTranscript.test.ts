@@ -348,6 +348,48 @@ describe('getSessionTranscript', () => {
     expect(get.mock.calls.some(([url]) => new URL(String(url)).pathname.endsWith('/turns'))).toBe(false);
   });
 
+  it('paginates tool rows when no conversation roles are selected', async () => {
+    const { getSessionTranscript } = await import('./getSessionTranscript');
+    const toolRow = (seq: number) => ({
+      id: `tool-${seq}`, seq, createdAt: seq, messageRole: 'event',
+      content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: {
+        type: 'tool-call', callId: `call-${seq}`, name: 'read', input: { path: 'example.txt' },
+      } } } },
+    });
+    const rows = [toolRow(1), plainTextRow(2, 'skip this text'), toolRow(3)];
+    transcriptResponse.mockImplementation(async () => {
+      const request = new URL(String(transcriptRequests().at(-1)?.[0]));
+      const before = Number(request.searchParams.get('beforeSeq') ?? 4);
+      return {
+        messages: rows.filter(row => row.seq < before).reverse(),
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      };
+    });
+
+    const input = { credentials, idOrPrefix: sessionId, roles: [] as const, includeTools: true, limit: 1 };
+    const first = await getSessionTranscript(input);
+    expect(first).toMatchObject({
+      ok: true, items: [{ id: 'tool-3', kind: 'tool_call' }], nextCursor: '3', hasMore: true,
+    });
+    if (!first.ok || first.nextCursor === null) throw new Error('expected a continuation cursor');
+
+    await expect(getSessionTranscript({ ...input, cursor: first.nextCursor })).resolves.toMatchObject({
+      ok: true, items: [{ id: 'tool-1', kind: 'tool_call' }], nextCursor: null, hasMore: false,
+    });
+  });
+
+  it('skips the message scan when no transcript row kinds are selected', async () => {
+    const { getSessionTranscript } = await import('./getSessionTranscript');
+    await expect(getSessionTranscript({
+      credentials, idOrPrefix: sessionId, roles: [],
+      includeTools: false, includeReasoning: false, includeEvents: false,
+    })).resolves.toMatchObject({
+      ok: true, items: [], nextCursor: null, hasMore: false,
+      diagnostics: { rawRowsScanned: 0, pagesFetched: 0 },
+    });
+    expect(transcriptRequests()).toHaveLength(0);
+  });
+
   it('uses same-snapshot referenced user rows for an out-of-page final without a second transcript read', async () => {
     const { getSessionTranscript } = await import('./getSessionTranscript');
     const admittedUser = {
