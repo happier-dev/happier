@@ -490,8 +490,8 @@ export type SeoCrawlRow = Readonly<{
 }>;
 
 const failureWords = (text: SeoWords['text']): Readonly<Record<string, string>> => ({
-  site_unreachable: text('plugins.seo.ui.siteDidNotAnswer', 'Site did not answer'),
-  robots_disallowed: text('plugins.seo.ui.robotsTxtDisallowsCrawling', 'robots.txt disallows crawling'),
+  site_unreachable: text('plugins.seo.failure.site_unreachable', 'Site did not answer'),
+  robots_disallowed: text('plugins.seo.failure.robots_disallowed', 'robots.txt disallows crawling'),
   inconclusive: text('plugins.seo.ui.inconclusive', 'Inconclusive'),
 });
 

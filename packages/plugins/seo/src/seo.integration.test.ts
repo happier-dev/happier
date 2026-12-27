@@ -142,7 +142,8 @@ async function siteFixture({ interceptSitemap = false } = {}) {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('HTTP fixture failed to bind');
     const baseUrl = `${fixtureOrigin}:${address.port}`;
-    return { baseUrl, requests, regress: () => { regressed = true; } };
+    return { baseUrl, requests, regress: () => { regressed = true; },
+        stop: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
 
 type ApprovalContext = NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>;
@@ -1973,6 +1974,34 @@ describe('crawler network boundaries and sitemap limits', () => {
         vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress, { address: '10.0.0.5', family: 4 }]);
         await expect(crawlSite({ baseUrl: fixtureOrigin, maxPages: 2, signal: new AbortController().signal }))
             .rejects.toMatchObject({ code: 'site_address_disallowed' });
+    });
+
+    it('rejects a stopped site crawl after saving its failure and keeps the previous audit', async () => {
+        const web = await siteFixture();
+        const { site, action } = await hostFixture(web.baseUrl);
+        const first = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id });
+        expect(first).toMatchObject({ state: 'succeeded', pagesTotal: 3 });
+
+        await web.stop();
+        await expect(action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }))
+            .rejects.toMatchObject({ code: 'inconclusive' });
+        await expect(action(SEO_ACTION_IDS.crawlsList, { siteId: site.id })).resolves.toMatchObject({
+            items: [{ state: 'failed', failureCode: 'inconclusive', pagesTotal: 0 },
+                { crawlId: first.crawlId, state: 'succeeded', pagesTotal: 3 }],
+        });
+        await expect(action(SEO_ACTION_IDS.audit, { siteId: site.id })).resolves.toMatchObject({
+            crawl: { crawlId: first.crawlId, pagesTotal: 3 },
+        });
+    });
+
+    it('rejects a recorded Cloud crawl failure with the Home’s cause', async () => {
+        const { site, host, services } = await hostFixture(fixtureOrigin, { cloudPlacement: true });
+        await expect(host.invokeAction(SEO_ACTION_IDS.crawlRun, { siteId: site.id }, {
+            ...placement,
+            services: { growthPlacement: { ...services.growthPlacement, async runSeoCrawl() {
+                return { ok: true, crawlId: 'failed-cloud-crawl', state: 'failed', failureCode: 'inconclusive', pagesTotal: 0 };
+            } } } as PluginTestServicesFixture,
+        })).rejects.toMatchObject({ code: 'inconclusive', details: { crawlId: 'failed-cloud-crawl' } });
     });
 
     it('never follows a saved local site to another port or address of the computer', async () => {

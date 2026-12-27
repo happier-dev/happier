@@ -4,6 +4,7 @@ import { createCrawlRecord, persistMachineCrawl } from './crawlRepository.js';
 import type { crawlSite } from './crawler.js';
 import { openSeoDatabase } from './database.js';
 import { notifyCriticalRegression } from './history.js';
+import english from './i18n/en.json' with { type: 'json' };
 import { cloudCrawlLimits, integer, readHistoryPlacement, readSite, text, writeSiteHistory } from './sites.js';
 
 export const crawlInput = defineProtocolObject({ siteId: text, deploymentId: text.optional(),
@@ -14,6 +15,17 @@ type CrawlResult = {
     pagesTotal: number; commitSha: string | null; notification: Awaited<ReturnType<typeof notifyCriticalRegression>>;
     usageSettlementError?: 'usage_settlement_failed';
 };
+
+const failureWords: Readonly<Record<string, string>> = english;
+
+function rejectFailedCrawl({ state, failureCode, crawlId }: Pick<CrawlResult, 'state' | 'failureCode' | 'crawlId'>) {
+    if (state !== 'failed') return;
+    const code = failureCode ?? 'growth_execution_failed';
+    throw new PluginError({
+        code, message: failureWords[`plugins.seo.failure.${code}`] ?? english['plugins.seo.ui.crawlFailed'],
+        details: { crawlId }, effectAttempted: true,
+    });
+}
 
 export async function runCrawl(
     input: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void,
@@ -29,6 +41,7 @@ export async function runCrawl(
         if (!result.ok) throw new PluginError({ code: result.error });
         const { ok: _ok, ...crawl } = result;
         publish(site.id);
+        rejectFailedCrawl(crawl);
         return { ...crawl, commitSha: null, notification: null };
     }
     if (context.chosenMachine?.machineId !== site.homeMachineId) {
@@ -63,7 +76,8 @@ export async function runCrawl(
     await writeSiteHistory(site.id, context, () => persistMachineCrawl(db, site.id,
         createCrawlRecord(crawlId, { ...header, finishedAt: Date.now() }, result), signal));
     publish(site.id);
-    const notification = header.deploymentId && result.state === 'succeeded'
+    rejectFailedCrawl({ state: result.state, failureCode: result.failureCode, crawlId });
+    const notification = header.deploymentId
         ? await notifyCriticalRegression(site.id, crawlId, header.deploymentId, db, context) : null;
     return { crawlId, state: result.state, failureCode: result.failureCode, pagesTotal: result.pages.length,
         commitSha: header.commitSha, notification };

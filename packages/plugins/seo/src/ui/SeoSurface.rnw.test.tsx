@@ -1191,6 +1191,26 @@ describe('the site surface', () => {
       (call.action as { localId: string }).localId === SEO_ACTION_IDS.audit)).toHaveLength(3);
   });
 
+  it('shows one Crawl now failure beside the audit from the last successful crawl', async () => {
+    const boundary = handlers(false, []);
+    mounted = await mountSeo(
+      () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
+      { ...boundary, executeAction: (call) => {
+        if (typeof call.action === 'object' && call.action.localId === SEO_ACTION_IDS.crawlRun) {
+          throw new PluginError({ code: 'inconclusive', details: { crawlId: 'failed-crawl' }, effectAttempted: true });
+        }
+        return boundary.executeAction(call);
+      } },
+    );
+    await settle(mounted, 'From the crawl of');
+    const before = mounted.byTestId('seo-site-health')?.textContent;
+    expect(before).toContain('From the crawl of');
+    await mounted.pressByName('Crawl now');
+    await settle(mounted, 'Site did not answer');
+    expect(mounted.text().split('Site did not answer')).toHaveLength(2);
+    expect(mounted.byTestId('seo-site-health')?.textContent).toBe(before);
+  });
+
   it('shows the crawl refusal when a site has no crawl history', async () => {
     const boundary = handlers(false, []);
     const cause = new PluginError({

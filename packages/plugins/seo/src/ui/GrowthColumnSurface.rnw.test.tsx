@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, cloneElement, type ReactElement } from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -7,12 +7,15 @@ import {
   createPluginTestkit, createTestResourceInvocationContext,
   type PluginTestServicesFixture, type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiResourceStore, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
+import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { plugin } from '../manifest.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from '../seoActionIds.js';
 import { sites, type Site } from '../sites.js';
 import { renderSurface } from './GrowthColumnSurface.js';
-import { SITES } from './fixtures.testSupport.js';
+import { renderSurface as renderGrowthPage } from './SeoSurface.js';
+import { AUDIT, REPORT, SITES } from './fixtures.testSupport.js';
 import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 
@@ -123,6 +126,60 @@ it('keeps the Social views reachable when the post history cannot be read', asyn
   await mounted.pressByName('Published');
   expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { view: 'published' } }));
 });
+
+it.each([['column', renderSurface], ['page', renderGrowthPage]] as const)(
+  'offers the host’s machine recovery on the Growth %s when its read needs a machine',
+  async (_, surface) => {
+    const addMachine = vi.fn();
+    const readSitesResource = vi.fn();
+    const presentationHost = {
+      renderIcon: () => null,
+      readMachineResourceRecovery: () => ({
+        description: 'Add or connect a machine to use this here.',
+        action: { label: 'Add a machine', onPress: addMachine },
+      }),
+    } satisfies Pick<PluginUiPresentationHost, 'renderIcon' | 'readMachineResourceRecovery'>;
+    const mountWithRecovery: RenderSurface = context => cloneElement(surface(context) as ReactElement<Record<string, unknown>>, {
+      presentationHost,
+    });
+    mounted = await mountSeoSurface(mountWithRecovery, { readSitesResource, executeAction: () => ({ items: [] }) },
+      {}, undefined, false);
+    await mounted.pressByName('Add a machine');
+    expect(addMachine).toHaveBeenCalledOnce();
+    expect(mounted.text()).not.toContain('Resource execution is unavailable');
+    expect(await mounted.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    expect(readSitesResource).not.toHaveBeenCalled();
+  },
+);
+
+it.each([['column', renderSurface], ['page', renderGrowthPage]] as const)(
+  'reads the Cloud Site inventory on the Growth %s without a machine',
+  async (_, surface) => {
+    const [site] = SITES;
+    const { readSitesResource } = await siteInventory([site]);
+    const declaration = plugin.manifest.contributes.resources.find(resource => resource.id === SEO_SITES_RESOURCE_ID);
+    const store = createPluginUiResourceStore({ client: {
+      readResource: (resource, options) => readSitesResource({ requestId: 'site-inventory', resource,
+        signal: options?.signal ?? new AbortController().signal }),
+    } });
+    const mountWithAccountResource: RenderSurface = context => cloneElement(surface(context) as ReactElement<Record<string, unknown>>, {
+      resourceStore: { ...store, requiresMachine: (resource: unknown) =>
+        resource !== SEO_SITES_RESOURCE || declaration?.execution?.target !== 'account' },
+    });
+    mounted = await mountSeoSurface(mountWithAccountResource, {
+      executeAction: ({ action }) => {
+        if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitePlacement) {
+          return { placement: { revision: 1, placement: { kind: 'cloud' } } };
+        }
+        if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.audit) return AUDIT;
+        if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.gscReport) return REPORT;
+        return { items: [] };
+      },
+    }, {}, undefined, false);
+    await vi.waitFor(() => expect(mounted!.text()).toContain(site.displayName));
+    expect(mounted.text()).not.toContain('Resource execution is unavailable');
+  },
+);
 
 it('retries the site read without fetching Social history again', async () => {
   let siteReads = 0;
