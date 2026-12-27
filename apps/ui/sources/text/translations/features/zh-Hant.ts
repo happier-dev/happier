@@ -26026,17 +26026,21 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
 
     problem: {
         sessionReplyTimedOut: '代理程式未能及時回覆。',
+        interruptedSessionStartup: "Happier 在啟動工作階段時停止了。請開始一次新的執行以重試。",
+        interruptedSessionDiscoveryUnavailable: "Happier 找不到啟動中斷的工作階段。",
         preExecution: {
             machineCheckFailed: "Happier 無法檢查此工作流程使用的機器。",
             agentProbeFailed: "Happier 無法檢查選取的代理程式能否啟動。",
             selectionUnavailable: "工作流程選取的目標無法使用。",
             actionUnavailable: "此動作不適用於工作流程的目標。",
+            sessionWorkspaceRequired: "此命令只能在使用受管理工作區的工作階段中執行。",
             sessionCreationUnavailable: "選取的代理程式無法為此工作流程啟動工作階段。",
             detachedExecutionUnavailable: "選取的代理程式無法在背景執行此工作流程步驟。",
             materializationUnavailable: "Happier 無法準備啟動此工作流程。",
             connectedAccountPreparationBlocked: "Happier 無法為這次執行準備已連結帳戶。",
             profileUnavailable: "此工作流程選取的預設無法使用。",
             engineUnavailable: "為此角色選取的代理程式無法使用。",
+            savedSecretUnavailable: "此步驟使用的一個已儲存密鑰無法使用。請在工作流程或其預設中更新該密鑰。",
         },
         commandFailed: '命令執行失敗。',
         title: '操作沒有成功',

@@ -26158,11 +26158,14 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
 
     problem: {
         sessionReplyTimedOut: 'Agent nie odpowiedział na czas.',
+        interruptedSessionStartup: "Happier zatrzymał się podczas uruchamiania sesji. Rozpocznij nowe wykonanie, aby spróbować ponownie.",
+        interruptedSessionDiscoveryUnavailable: "Happier nie znalazł sesji, której uruchamianie zostało przerwane.",
         preExecution: {
             machineCheckFailed: "Happier nie mógł sprawdzić maszyny używanej przez ten przepływ pracy.",
             agentProbeFailed: "Happier nie mógł sprawdzić, czy wybrany agent może się uruchomić.",
             selectionUnavailable: "Jedna z opcji potrzebnych w tym przepływie pracy jest niedostępna. Otwórz przepływ pracy i sprawdź ustawienia kroków.",
             actionUnavailable: "Ta akcja jest niedostępna dla celu przepływu pracy.",
+            sessionWorkspaceRequired: "To polecenie można uruchomić tylko z sesji z zarządzanym obszarem roboczym.",
             sessionCreationUnavailable: "Wybrany agent nie może rozpocząć sesji dla tego przepływu pracy.",
             detachedExecutionUnavailable: "Wybrany agent nie może wykonać tego kroku przepływu pracy w tle.",
             materializationUnavailable: "Happier nie mógł przygotować tego przepływu pracy do uruchomienia.",

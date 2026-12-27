@@ -26130,11 +26130,14 @@ const it = translated(workflowValueReferenceTranslations.it, {
 
     problem: {
         sessionReplyTimedOut: 'L’agente non ha risposto in tempo.',
+        interruptedSessionStartup: "Happier si è arrestato durante l’avvio della sessione. Avvia una nuova esecuzione per riprovare.",
+        interruptedSessionDiscoveryUnavailable: "Happier non ha trovato la sessione il cui avvio è stato interrotto.",
         preExecution: {
             machineCheckFailed: "Happier non ha potuto verificare la macchina usata da questo flusso di lavoro.",
             agentProbeFailed: "Happier non ha potuto verificare se l’agente selezionato può avviarsi.",
             selectionUnavailable: "Una selezione necessaria al flusso di lavoro non è disponibile. Apri il flusso e controlla le impostazioni dei passaggi.",
             actionUnavailable: "Questa azione non è disponibile per la destinazione del flusso di lavoro.",
+            sessionWorkspaceRequired: "Questo comando può essere eseguito solo da una sessione con uno spazio di lavoro gestito.",
             sessionCreationUnavailable: "L’agente selezionato non può avviare una sessione per questo flusso di lavoro.",
             detachedExecutionUnavailable: "L’agente selezionato non può eseguire questo passaggio del flusso di lavoro in background.",
             materializationUnavailable: "Happier non ha potuto preparare l’avvio di questo flusso di lavoro.",

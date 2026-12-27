@@ -26006,11 +26006,14 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
 
     problem: {
         sessionReplyTimedOut: '智能体未能及时回复。',
+        interruptedSessionStartup: "Happier 在启动会话时停止了。请开始一次新的运行以重试。",
+        interruptedSessionDiscoveryUnavailable: "Happier 找不到启动中断的会话。",
         preExecution: {
             machineCheckFailed: "Happier 无法检查此工作流使用的机器。",
             agentProbeFailed: "Happier 无法检查所选智能体能否启动。",
             selectionUnavailable: "此工作流所需的一项选择不可用。请打开工作流并检查步骤设置。",
             actionUnavailable: "此操作不适用于工作流的目标。",
+            sessionWorkspaceRequired: "此命令只能在使用托管工作区的会话中运行。",
             sessionCreationUnavailable: "所选智能体无法为此工作流启动会话。",
             detachedExecutionUnavailable: "所选智能体无法在后台运行此工作流步骤。",
             materializationUnavailable: "Happier 无法为此工作流做好启动准备。",

@@ -26169,11 +26169,14 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
 
     problem: {
         sessionReplyTimedOut: 'Агент не ответил вовремя.',
+        interruptedSessionStartup: "Happier остановился при запуске сессии. Начните новый запуск, чтобы повторить попытку.",
+        interruptedSessionDiscoveryUnavailable: "Happier не удалось найти сессию, запуск которой был прерван.",
         preExecution: {
             machineCheckFailed: "Happier не смог проверить машину, которую использует этот рабочий процесс.",
             agentProbeFailed: "Happier не смог проверить, может ли запуститься выбранный агент.",
             selectionUnavailable: "Один из параметров, необходимых рабочему процессу, недоступен. Откройте рабочий процесс и проверьте настройки шагов.",
             actionUnavailable: "Это действие недоступно для цели рабочего процесса.",
+            sessionWorkspaceRequired: "Эту команду можно выполнить только из сессии с управляемой рабочей областью.",
             sessionCreationUnavailable: "Выбранный агент не может начать сессию для этого рабочего процесса.",
             detachedExecutionUnavailable: "Выбранный агент не может выполнить этот шаг в фоновом режиме.",
             materializationUnavailable: "Happier не смог подготовить этот рабочий процесс к запуску.",

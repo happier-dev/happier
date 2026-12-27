@@ -26066,11 +26066,14 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
 
     problem: {
         sessionReplyTimedOut: 'エージェントから時間内に応答がありませんでした。',
+        interruptedSessionStartup: "セッションの起動中に Happier が停止しました。新しい実行を開始して、もう一度お試しください。",
+        interruptedSessionDiscoveryUnavailable: "Happier は、起動が中断されたセッションを見つけられませんでした。",
         preExecution: {
             machineCheckFailed: "Happier はこのワークフローで使うマシンを確認できませんでした。",
             agentProbeFailed: "Happier は選択したエージェントを起動できるか確認できませんでした。",
             selectionUnavailable: "このワークフローに必要な選択項目を利用できません。ワークフローを開いて、各ステップの設定を確認してください。",
             actionUnavailable: "ワークフローのターゲットではこのアクションを利用できません。",
+            sessionWorkspaceRequired: "このコマンドは、管理対象のワークスペースがあるセッションからのみ実行できます。",
             sessionCreationUnavailable: "選択したエージェントは、このワークフローのセッションを開始できません。",
             detachedExecutionUnavailable: "選択したエージェントは、このステップをバックグラウンドで実行できません。",
             materializationUnavailable: "Happier はこのワークフローを開始する準備ができませんでした。",

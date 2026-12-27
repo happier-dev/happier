@@ -7234,7 +7234,7 @@ const externalSessionOperationTranslations = { de: {
         `Das ursprüngliche Transkript wurde auf diesem Rechner nicht gefunden. Die Cloud-Kopie wurde am ${date} entfernt.`,
     sharingTranscriptUnavailable: 'Transkript nicht verfügbar. Diese alte verknüpfte Session hat kein sicher gespeichertes Transkript.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Geteilt bis ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot · ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Momentaufnahme · ${time}`,
     sharingUpdateSharedCopy: 'Geteilte Kopie aktualisieren',
     sharingUpdateSharedCopyDescription: 'Den geteilten Snapshot mit dem aktuellen Quell-Transkript aktualisieren.',
     sharingSourceMachineMissing: 'Der Quellrechner ist nicht verfügbar. Verbinde ihn wieder mit Happier, bevor du es erneut versuchst.',
@@ -25645,11 +25645,14 @@ const de = translated(workflowValueReferenceTranslations.de, {
 
     problem: {
         sessionReplyTimedOut: 'Der Agent hat nicht rechtzeitig geantwortet.',
+        interruptedSessionStartup: "Happier wurde beim Start der Session unterbrochen. Starte einen neuen Lauf, um es erneut zu versuchen.",
+        interruptedSessionDiscoveryUnavailable: "Happier konnte die Session aus dem unterbrochenen Start nicht finden.",
         preExecution: {
             machineCheckFailed: "Happier konnte den Rechner dieses Workflows nicht prüfen.",
             agentProbeFailed: "Happier konnte nicht prüfen, ob der ausgewählte Agent starten kann.",
             selectionUnavailable: "Eine Auswahl, die dieser Workflow benötigt, ist nicht verfügbar. Öffne den Workflow und prüfe die Schritteinstellungen.",
             actionUnavailable: "Diese Aktion ist für das Ziel des Workflows nicht verfügbar.",
+            sessionWorkspaceRequired: "Dieser Befehl kann nur aus einer Session mit einem verwalteten Arbeitsbereich ausgeführt werden.",
             sessionCreationUnavailable: "Der ausgewählte Agent kann für diesen Workflow keine Session starten.",
             detachedExecutionUnavailable: "Der ausgewählte Agent kann diesen Workflow-Schritt nicht im Hintergrund ausführen.",
             materializationUnavailable: "Happier konnte diesen Workflow nicht auf den Start vorbereiten.",

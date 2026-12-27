@@ -26147,11 +26147,14 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
 
     problem: {
         sessionReplyTimedOut: 'L’agent no ha respost a temps.',
+        interruptedSessionStartup: "Happier s’ha aturat mentre iniciava la sessió. Inicia una execució nova per tornar-ho a provar.",
+        interruptedSessionDiscoveryUnavailable: "Happier no ha pogut trobar la sessió de l’inici interromput.",
         preExecution: {
             machineCheckFailed: "Happier no ha pogut comprovar la màquina que fa servir aquest flux de treball.",
             agentProbeFailed: "Happier no ha pogut comprovar si l’agent seleccionat es pot iniciar.",
             selectionUnavailable: "Una selecció necessària per a aquest flux de treball no està disponible. Obre el flux i revisa la configuració dels passos.",
             actionUnavailable: "Aquesta acció no està disponible per a la destinació del flux de treball.",
+            sessionWorkspaceRequired: "Aquesta ordre només es pot executar des d’una sessió amb un espai de treball gestionat.",
             sessionCreationUnavailable: "L’agent seleccionat no pot iniciar una sessió per a aquest flux de treball.",
             detachedExecutionUnavailable: "L’agent seleccionat no pot executar aquest pas del flux de treball en segon pla.",
             materializationUnavailable: "Happier no ha pogut preparar l’inici d’aquest flux de treball.",

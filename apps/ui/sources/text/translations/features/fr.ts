@@ -7258,7 +7258,7 @@ const externalSessionOperationTranslations = { fr: {
         `La transcription d’origine est introuvable sur cette machine. La copie dans le cloud a été supprimée le ${date}.`,
     sharingTranscriptUnavailable: 'Transcription indisponible. Cette ancienne session liée n’a pas de transcription persistée sûre.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Partagé jusqu’à ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot · ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Instantané · ${time}`,
     sharingUpdateSharedCopy: 'Mettre à jour la copie partagée',
     sharingUpdateSharedCopyDescription: 'Actualise le snapshot partagé avec la dernière transcription de la source.',
     sharingSourceMachineMissing: 'La machine source est indisponible. Reconnecte-la à Happier avant de réessayer.',
@@ -26207,11 +26207,14 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
 
     problem: {
         sessionReplyTimedOut: 'L’agent n’a pas répondu à temps.',
+        interruptedSessionStartup: "Happier s’est arrêté pendant le démarrage de la session. Lance une nouvelle exécution pour réessayer.",
+        interruptedSessionDiscoveryUnavailable: "Happier n’a pas retrouvé la session dont le démarrage a été interrompu.",
         preExecution: {
             machineCheckFailed: "Happier n’a pas pu vérifier la machine utilisée par ce flux de travail.",
             agentProbeFailed: "Happier n’a pas pu vérifier si l’agent sélectionné pouvait démarrer.",
             selectionUnavailable: "Une sélection nécessaire à ce flux de travail est indisponible. Ouvrez le flux et vérifiez les paramètres de ses étapes.",
             actionUnavailable: "Cette action est indisponible pour la cible du flux de travail.",
+            sessionWorkspaceRequired: "Cette commande peut uniquement être exécutée depuis une session avec un espace de travail géré.",
             sessionCreationUnavailable: "L’agent sélectionné ne peut pas démarrer de session pour ce flux de travail.",
             detachedExecutionUnavailable: "L’agent sélectionné ne peut pas exécuter cette étape du flux de travail en arrière-plan.",
             materializationUnavailable: "Happier n’a pas pu préparer le démarrage de ce flux de travail.",
