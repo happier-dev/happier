@@ -85,7 +85,8 @@ export function createSavedProjectPlacementSection(params: Readonly<{
                 offset,
                 limit: SELECTION_LIST_VIRTUALIZATION_THRESHOLD,
                 search,
-                ...(params.query.kind === 'repository' ? { repository: params.query.repository } : {}),
+                ...(params.query.kind === 'repository'
+                    ? { repository: params.query.repository } : { sourceWorkspaceId: params.query.sourceWorkspaceId }),
             }, rows);
             const candidates = page.items.flatMap((item): PluginUiSessionPlacementCandidateV1[] => item.machineId === undefined ? [] : [{
                 projectKey: item.projectKey, serverId: item.serverId, machineId: item.machineId, rootPath: item.rootPath,

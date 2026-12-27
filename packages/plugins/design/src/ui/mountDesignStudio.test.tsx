@@ -1863,7 +1863,7 @@ it('keeps the unavailable Work ref until an explicit checkout choice and reopens
   expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read)).toHaveLength(1);
   await act(async () => button(studio.root, 'Choose checkout').click());
   expect(choose).toHaveBeenLastCalledWith({ hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' },
-    projectQuery: { kind: 'saved' } }, { signal: expect.any(AbortSignal) });
+    projectQuery: { kind: 'saved', sourceWorkspaceId: REPO.workspaceId } }, { signal: expect.any(AbortSignal) });
   expect(studio.replacePageLocation).toHaveBeenLastCalledWith(
     `repo-work/${encodeURIComponent(next.workspaceId)}/${encodeURIComponent(next.machineId)}/${next.path}`,
     { signal: expect.any(AbortSignal), backLocation: REPO_PATH },

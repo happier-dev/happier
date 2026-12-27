@@ -497,7 +497,7 @@ export async function mountDesignPage(context: RenderContext) {
         choose.addEventListener('click', () => {
             choose.disabled = true;
             void hostApi.selectActionInput({ hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' },
-                projectQuery: { kind: 'saved' } }, recoveryOptions).then(async (selected) => {
+                projectQuery: { kind: 'saved', sourceWorkspaceId: ref.workspaceId } }, recoveryOptions).then(async (selected) => {
                 if (lifetime.signal.aborted || selected.kind !== 'projectCheckout') return;
                 await openRepoLocation({ ...ref, workspaceId: selected.checkout.workspaceId, machineId: selected.checkout.machineId },
                     designStudioRepoWorkPath(ref), lifetime.signal);

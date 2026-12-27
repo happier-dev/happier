@@ -814,7 +814,7 @@ export type PluginUiSessionPlacementCandidateV1 =
 
 /** Saved checkout choices are read by the mounted New Session host. */
 export const PluginUiSessionPlacementProjectQueryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('saved') }),
+  z.strictObject({ kind: z.literal('saved'), sourceWorkspaceId: z.optional(WorkspaceAddressV1Schema.shape.workspaceId) }),
   z.strictObject({ kind: z.literal('repository'), repository: ScmHostingRepositoryIdentityV1Schema }),
 ]));
 export type PluginUiSessionPlacementProjectQueryV1 =

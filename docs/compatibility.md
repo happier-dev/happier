@@ -20928,11 +20928,15 @@ query. The host presents New Session's saved-Project picker and returns the
 person's selected checkout through the existing `WorkspaceAddressV1` grammar.
 Its opaque workspace id comes from the accepted Project row, never its folder
 path or Project anchor. Cancellation leaves the original Design Work reference
-unchanged. Choosing a checkout reopens the same relative Work path there.
+unchanged. Recovery supplies the original Work's `sourceWorkspaceId`. The host
+resolves it in the current Account's accepted checkout projection and only
+presents checkouts in that Project. Choosing a checkout reopens the same
+relative Work path there. An unresolvable source yields no candidates.
 
 Matching development Protocol, SDK and host readers reload together under the
-unpublished direct cut. Older strict readers reject the new request or result
-arm; they must not substitute a checkout. The existing Session-placement result retains its shape. No persistence migration,
+unpublished direct cut. Older strict readers reject the scoped request, leaving
+the original Work reference available for Retry. Unscoped requests and existing
+Session-placement results retain their shapes. No persistence migration,
 new wire epoch, capability gate or compatibility adapter is added. The inspected
 0.2 frontier at `16995e6819f3abbfd60df0f54188b2c6b30e3a00` has neither corresponding
 Plugin UI request schema nor SDK host interface at their current paths.

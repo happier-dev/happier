@@ -1,14 +1,25 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SelectionListProps } from '@/components/ui/selectionList';
 import { act } from 'react';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { ActionExecutionOptions, ActionsService } from '@happier-dev/plugin-sdk/actions';
+import type { StorageService } from '@happier-dev/plugin-sdk/storage';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PluginUiSelectActionInputResultV1Schema } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { mountDesignPageFixture } from '../../../../../../packages/plugins/design/src/testkit/mountDesignPageFixture';
 import { createPricingWork } from '../../../../../../packages/plugins/design/src/testkit/pricingWork';
-import { DesignRepoWorkReadResultSchema } from '../../../../../../packages/plugins/design/src/actions/designRepoContracts';
+import { copyDesignWorkToRepo, openDesignRepoWork } from '../../../../../../packages/plugins/design/src/actions/designRepoWork';
+import * as design from '../../../../../../packages/plugins/design/src/manifest';
+import { importDesignHtml } from '../../../../../../packages/plugins/design/src/artifacts/designMarkup';
+import { openLocalWorktreeCheckout } from '../../../../../cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { DESIGN_ACTION_IDS } from '../../../../../../packages/plugins/design/src/actions/designActionIds';
 import { designStudioRepoWorkPath } from '../../../../../../packages/plugins/design/src/ui/designStudioRoutes';
 import { Modal } from '@/modal';
@@ -82,24 +93,60 @@ it.each(['sessionPlacement', 'projectCheckout'] as const)('returns the explicitl
 });
 
 
-it('keeps offline Retry exact and consumes a deliberate divergent checkout from the real host picker', async () => {
-    let pendingPhase = 'seed divergent checkouts';
-    const phase = (next: string) => { pendingPhase = next; console.info('CF4_HOST_PHASE=' + next); };
-    onTestFailed(() => console.error('CF4_HOST_UNSETTLED=' + pendingPhase));
+it('retries the exact checkout, then opens and saves the same Project’s Work in the chosen checkout', async () => {
     const store = getStorage();
     store.getState().activateProfileScope(scope);
-    const primary = { workspaceId: 'accepted-a', machineId: 'machine-a', rootPath: '/primary/root' };
-    const alternate = { workspaceId: 'accepted-b', machineId: 'machine-b', rootPath: '/other/root' };
-    applyProjectAccountRowsFixture(store, { workspaceRefs: [primary, alternate].map(checkout => ({
-        id: checkout.workspaceId, serverId: scope.serverId, machineId: checkout.machineId, rootPath: checkout.rootPath,
-        projectKey: 'same-project', label: checkout.workspaceId, createdAtMs: 1,
-    })) });
-    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: primary.machineId }),
-        createMachineFixture({ id: alternate.machineId })]);
+    const path = '.happier/designs/pricing/work.json';
+    const frameId = 'pricing-page';
+    const directory = await mkdtemp(join(tmpdir(), 'happier-design-checkout-picker-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    async function seedCheckout(workspaceId: string, projectKey: string, title: string) {
+        const rootPath = join(directory, workspaceId);
+        execFileSync('git', ['init', '-q', rootPath]);
+        const disk = await openLocalWorktreeCheckout({ rootPath, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+        if (!disk) throw new Error('Temporary Git checkout could not be opened.');
+        const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+            return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+        } };
+        const machineId = workspaceId + '-machine';
+        const ref = { kind: 'repo' as const, workspaceId, machineId, path };
+        const work = createPricingWork();
+        work.frames[frameId] = { ...work.frames[frameId]!,
+            layerTree: importDesignHtml(`<div data-node-id="headline">${title}</div>`, {
+                repo: { issue: () => {}, frameStyles: () => {} },
+            }),
+        };
+        await copyDesignWorkToRepo(checkout, { ref, title, work });
+        return { ref, checkout, row: { id: workspaceId, serverId: scope.serverId, machineId, rootPath,
+            projectKey, label: workspaceId, createdAtMs: 1 } };
+    }
+    const primary = await seedCheckout('accepted-a', 'same-project', 'Original Work');
+    const alternate = await seedCheckout('accepted-b', 'same-project', 'Alternate Work');
+    const unrelated = await seedCheckout('unrelated', 'different-project', 'Unrelated Work');
+    const checkouts = [primary, alternate, unrelated];
+    applyProjectAccountRowsFixture(store, { workspaceRefs: checkouts.map(item => item.row) });
+    await publishMachineInventoryForTest(scope, checkouts.map(({ ref }) => createMachineFixture({ id: ref.machineId })));
+    const ref = primary.ref;
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: {
+            readDotenv: async () => undefined,
+            listDotenv: async () => undefined,
+            admitCheckout: async ({ machineId, workspaceId }) =>
+                checkouts.find(item => item.ref.machineId === machineId && item.ref.workspaceId === workspaceId)?.checkout,
+        },
+    } });
+    const actions = { async execute(target: string | { localId: string }, input: JsonValue, options?: ActionExecutionOptions) {
+        if (typeof target === 'string') throw new Error(`Unexpected Home Action ${target}`);
+        if (options?.machineId === ref.machineId) throw new PluginError({ code: 'machine_offline' });
+        return daemon.invokeAction(target.localId, input, { surface: 'plugin', requesterAccount: { accountId: scope.accountId } });
+    } } as ActionsService;
+    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
     const controller = new AbortController();
     const lifetime = { scope, isCurrent: () => !controller.signal.aborted, onRetire: () => ({ dispose() {} }) };
     const handler = createPluginActionInputSelectionHostApiHandler({ host: { serverId: scope.serverId,
-        machineId: primary.machineId, targetPluginId: request.surface.pluginId, accountLifetime: lifetime,
+        machineId: ref.machineId, targetPluginId: request.surface.pluginId, accountLifetime: lifetime,
         signal: controller.signal }, isCurrent: lifetime.isCurrent });
     const shown = createDeferred<SelectionListProps>();
     vi.spyOn(Modal, 'show').mockImplementation(config => { shown.resolve(config.props as SelectionListProps); return 'checkout-picker'; });
@@ -107,80 +154,65 @@ it('keeps offline Retry exact and consumes a deliberate divergent checkout from 
     root.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
     document.body.append(root);
     onTestFinished(async () => { await act(async () => controller.abort()); root.remove(); });
-    const path = '.happier/designs/pricing/work.json';
-    const ref = { kind: 'repo' as const, workspaceId: primary.workspaceId, machineId: primary.machineId, path };
     const reads: unknown[] = [];
     let location = designStudioRepoWorkPath(ref);
-    const work = createPricingWork();
-    // The host transport fixture must satisfy the real repository read-result contract.
-    const alternateRead = DesignRepoWorkReadResultSchema.parse({
-        ref: { ...ref, workspaceId: alternate.workspaceId, machineId: alternate.machineId },
-        title: 'Chosen divergent checkout', work,
-        header: { title: 'Chosen divergent checkout', kind: work.kind },
-        breakpoints: [1440, 390], diagnostics: [],
-        repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} },
-    });
-    const selectActionInput: PluginUiHostApi['selectActionInput'] = async (payload, options) => {
-        const result = await handler({ ...request, payload }, options);
-        const selected = PluginUiSelectActionInputResultV1Schema.parse(result);
-        console.info('CF4_HOST_SELECTION_RESULT=' + JSON.stringify(selected));
-        return selected;
-    };
-    let publishedEditorContext = false;
-    phase('mount unavailable exact Work');
+    let save: Promise<unknown> | undefined;
+    const selectActionInput: PluginUiHostApi['selectActionInput'] = async (payload, options) =>
+        PluginUiSelectActionInputResultV1Schema.parse(await handler({ ...request, payload }, options));
     await act(async () => mountDesignPageFixture({ subPath: location, signal: controller.signal,
         surface: { mount: { kind: 'page' }, target: { kind: 'app' }, accountScope: scope, colorScheme: 'light' },
-        launchInput: { project: { projectKey: 'same-project', name: 'Pricing', checkout: { serverId: scope.serverId, ...primary } } },
         hostApi: { selectActionInput,
-            publishCurrentUiContext() {
-                if (!publishedEditorContext) {
-                    publishedEditorContext = true;
-                    console.info('CF4_HOST_EDITOR_CONTEXT_PUBLISHED');
-                }
-            },
             async replacePageLocation(subPath: string) {
-                console.info('CF4_HOST_REPLACE_LOCATION=' + subPath);
                 location = subPath;
                 return { subPath };
             },
             async executeAction(id: string, input: unknown) {
-                expect(id).toBe(DESIGN_ACTION_IDS.read);
-                reads.push(input);
-                if (reads.length <= 2) throw new PluginError({ code: 'source_unavailable' });
-                expect(input).toEqual({ ref: { ...ref, workspaceId: alternate.workspaceId, machineId: alternate.machineId }, includeAssets: 'scene' });
-                console.info('CF4_HOST_ALTERNATE_READ_RETURNED=' + JSON.stringify(input));
-                return alternateRead;
+                const result = account.invokeAction(id, input as JsonValue, { surface: 'ui', accountScope: scope });
+                if (id === DESIGN_ACTION_IDS.read) reads.push(input);
+                if (id === DESIGN_ACTION_IDS.edit) save = result;
+                return result;
             },
         },
     }));
     const button = (label: string) => {
         const selected = [...root.querySelectorAll('button')].find(item => item.textContent === label);
-        expect(selected, 'CF4_RECOVERY_CONTROL_PRESENT:' + label).toBeDefined();
+        expect(selected, label).toBeDefined();
         return selected!;
     };
-    phase('retry original checkout');
     await act(async () => button('Retry').click());
     expect(reads).toEqual([{ ref, includeAssets: 'scene' }, { ref, includeAssets: 'scene' }]);
     expect(location).toBe(designStudioRepoWorkPath(ref));
-    // Start the real guest request. The platform Modal boundary supplies only the person's gesture.
-    phase('open actual host checkout picker');
+
     button('Choose checkout').click();
-    const props = await Promise.race([shown.promise, Promise.resolve().then(() => {
-        expect(root.querySelector('[aria-label="Repository checkout"]')).not.toBeNull();
-        return shown.promise;
-    })]);
-    phase('read actual host checkout page');
+    const props = await shown.promise;
     const section = props.rootStep.sections[0];
     if (section?.kind !== 'dynamic') throw new Error('Expected the saved checkout owner');
     const page = await section.resolve('', controller.signal);
-    const choice = page.options.find(option => option.label === alternate.workspaceId);
+    expect.soft(page.options.map(option => option.label)).not.toContain(unrelated.ref.workspaceId);
+    expect.soft((await section.resolve(unrelated.ref.workspaceId, controller.signal)).options).toEqual([]);
+    const choice = page.options.find(option => option.label === alternate.ref.workspaceId);
     expect(choice).toBeDefined();
-    phase('select alternate checkout and mount its Work');
     await act(async () => { choice?.onSelect?.(); });
-    phase('React act settled; assert chosen editor mounted');
-    expect(root.querySelector('#work')?.getAttribute('data-design-open'),
-        root.querySelector('#status')?.textContent ?? 'Repository editor did not mount').toBe('');
-    expect(root.querySelector('#work')?.textContent).toContain('Chosen divergent checkout');
-    expect(location).toBe(designStudioRepoWorkPath({ ...ref, workspaceId: alternate.workspaceId, machineId: alternate.machineId }));
-    expect(reads).toHaveLength(3);
+    await vi.waitFor(() => {
+        expect(root.querySelector('#work')?.getAttribute('data-design-open'),
+            root.querySelector('#status')?.textContent ?? 'Repository editor did not mount').toBe('');
+    });
+    expect(root.querySelector('#work')?.textContent).toContain('Alternate Work');
+    expect(location).toBe(designStudioRepoWorkPath(alternate.ref));
+    expect(reads.at(-1)).toEqual({ ref: alternate.ref, includeAssets: 'scene' });
+
+    const layer = root.querySelector(`[data-dce-placement="${frameId}:mobile"]`)?.shadowRoot?.querySelector<HTMLElement>('[data-sc-layer]');
+    expect(layer?.textContent).toBe('Alternate Work');
+    await act(async () => {
+        layer!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        expect(layer!.getAttribute('contenteditable')).toBe('plaintext-only');
+        layer!.textContent = 'Saved in the alternate checkout';
+        layer!.dispatchEvent(new FocusEvent('blur'));
+    });
+    await vi.waitFor(() => expect(save).toBeDefined());
+    await act(async () => { await expect(save).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
+    for (const [item, text] of [[primary, 'Original Work'], [alternate, 'Saved in the alternate checkout'], [unrelated, 'Unrelated Work']] as const) {
+        const reopened = await openDesignRepoWork(item.checkout, item.ref);
+        expect(Object.values(reopened.work.frames[frameId]!.layerTree.nodes)).toContainEqual(expect.objectContaining({ kind: 'text', text }));
+    }
 });

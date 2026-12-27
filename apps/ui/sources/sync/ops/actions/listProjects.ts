@@ -70,6 +70,7 @@ export function listProjectPlacementPage(params: Readonly<{
     limit: number;
     search: string;
     repository?: ScmHostingRepositoryIdentityV1;
+    sourceWorkspaceId?: string;
 }>, openedRows: ProjectAccountRowsSnapshot) {
     return readProjects({ serverId: params.serverId, includeUnlisted: true }, openedRows, params);
 }
@@ -99,6 +100,12 @@ function readProjects(params: Parameters<typeof listProjectsForActions>[0], open
         listing: params.includeUnlisted === true ? 'all' : 'listed',
         workspaceRefs: rows?.workspaceRefs ?? [], organizations: rows?.organizations, keywordLists,
         coverage: rows?.status === 'ready' ? rows.coverage : 'unknown', normalizeServerId: resolveServerProfileScopeIdForIdentifier });
+    const sourceWorkspaceId = placementPage?.sourceWorkspaceId;
+    const sourceProjectKey = sourceWorkspaceId === undefined ? undefined
+        : projected.items.find(item => item.projectKey.id === sourceWorkspaceId)?.project.projectKey;
+    if (sourceWorkspaceId !== undefined && sourceProjectKey === undefined) {
+        return { items, truncated: projected.truncated, coverage: projected.coverage };
+    }
     const search = placementPage?.search.trim().toLowerCase();
     let remainingOffset = placementPage?.offset ?? 0;
     let scanned = 0;
@@ -106,6 +113,7 @@ function readProjects(params: Parameters<typeof listProjectsForActions>[0], open
     for (const { ref, ...item } of projected.items) {
         if (placementPage) {
             if (item.machineId === undefined
+                || (sourceProjectKey !== undefined && item.project.projectKey !== sourceProjectKey)
                 || (search && !item.label?.toLowerCase().includes(search) && !item.rootPath.toLowerCase().includes(search))) continue;
             if (remainingOffset > 0) { remainingOffset--; continue; }
             // Count the backing rows, so even sparse repository matches read only one page.
