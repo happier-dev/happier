@@ -381,7 +381,7 @@ describe('own-server target at the Action host boundary', () => {
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_direct_rotated_network_refused', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused', 'candidate_start_first_rotated', 'candidate_start_first_rotated_network_refused'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
-        ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value'] as const)
+        ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value', 'candidate_backup_configured_stopped_copy'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         { scenario: 'candidate_start_first_fresh_stateful' as const, sourceKind: 'repository' as const },
         { scenario: 'candidate_start_first_review_stateful' as const, sourceKind: 'repository' as const },
@@ -1754,7 +1754,10 @@ describe('own-server target at the Action host boundary', () => {
                                 hostKey: 'receiver ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h' }
                             : { endpoint: 'https://fixture.invalid', bucket: 'backup', prefix: '' },
                         credentialBindings: roles.map(role => ({ purpose: 'backupDestination', configKey: 'destination', role })),
-                        sources: [{ kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' }],
+                        sources: [{ kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' },
+                            // Its copy stops and starts the service, and each of those writes the receipt.
+                            ...(scenario === 'candidate_backup_configured_stopped_copy' ? [{ kind: 'volume', sourceId: 'files', service: 'app',
+                                volume: 'shared', consistency: 'stopDuringCopy' }] : [])],
                         ownership: { environmentId: environment.environment.id, prefix: environment.environment.id }, retention: { kind: 'keepEverything' } },
                     ownServer: { ...environment.content.ownServer, backupBeforeMigration: true, migrationFailurePolicy: 'ask',
                         migration: { service: 'app', argv: ['migrate', '--candidate-release'] } } });

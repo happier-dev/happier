@@ -1866,7 +1866,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     onIncumbentServicesChanged,
                                     runtimeImage: await retainedProject.prepareResticRuntime({ render: incumbentRender, context }),
                                     onStopPending() { prepared.stageOutput?.appendRedacted('stderr', Buffer.from('Native backup stop is pending\n')); } },
-                                    capture: { receipt, destination: operands.destination, context: request.context,
+                                    capture: { get receipt() { return receipt; }, destination: operands.destination, context: request.context,
                                         backup: { environmentId: receipt.deployment.environmentId, configuration: operands.configuration, data: operands.data },
                                         async writeTransition(capture: OwnServerReceiptContentTransition) {
                                             const written = await host.writeTransition(capture);

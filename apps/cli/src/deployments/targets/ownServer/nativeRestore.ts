@@ -617,6 +617,7 @@ export type OwnServerNativeUploadRestorePrepareCapture = Omit<OwnServerNativeRes
 /** The real pg_dump completion retains its non-secret capture through the host's
  * existing Artifact/CAS transition before reporting a verified backup. */
 export async function runOwnServerNativePreMigrationBackup(input: OwnServerNativeRestoreInput, capture: Readonly<{
+    /** Read when the capture is written: a copy that stops a service writes this receipt before that. */
     receipt: OwnServerDeploymentReceipt;
     destination: Pick<DeploymentRestoreDatabaseDestinationV1, 'environmentId' | 'service' | 'adapter' | 'database'>;
     backup: Omit<DeploymentBackupRunInputV1, 'access' | 'signal' | 'execute' | 'preMigrationBackup'>;
@@ -624,8 +625,7 @@ export async function runOwnServerNativePreMigrationBackup(input: OwnServerNativ
     /** The capture only ever writes own-server receipt content. */
     writeTransition(request: OwnServerReceiptContentTransition): ReturnType<OwnServerDeploymentTargetHostInput['writeTransition']>;
 }>): Promise<Readonly<{ receipt: OwnServerDeploymentReceipt; backup: DeploymentBackupRunResultV1 }>> {
-    const ownServer = capture.receipt.content.ownServer;
-    if (!ownServer) return unsupported();
+    if (!capture.receipt.content.ownServer) return unsupported();
     if (capture.receipt.deployment.environmentId !== capture.backup.environmentId
         || capture.destination.environmentId !== capture.backup.environmentId) {
         throw new PluginError({ code: 'stale_input', message: 'The backup receipt belongs to another Environment' });
@@ -637,6 +637,8 @@ export async function runOwnServerNativePreMigrationBackup(input: OwnServerNativ
             preMigrationBackup: { sourceFormat: 'postgresCustom', target: { service: capture.destination.service,
                 adapter: capture.destination.adapter, database: capture.destination.database },
             async writeCapture(preMigrationBackup) {
+                receipt = capture.receipt;
+                const ownServer = receipt.content.ownServer ?? unsupported();
                 const content = { ...receipt.content, ownServer: { ...ownServer, preMigrationBackup } };
                 const written = await capture.writeTransition({ environmentId: receipt.deployment.environmentId,
                     deploymentId: receipt.deployment.id, receiptHeader: receipt.deployment,
