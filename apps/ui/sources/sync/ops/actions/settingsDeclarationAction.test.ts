@@ -2776,7 +2776,8 @@ describe('declared settings owner', () => {
         let record: AutomationV3Settings = { maxActiveRunsPerMachine: 4, runRetention: 'thirtyDays' };
         const owner = createOwner(undefined, true, true, settingsDefaults, undefined, undefined, {
             read: async () => ({ ...record }),
-            write: async (next) => { record = next; return next; },
+            // The Home saves only the setting a request names.
+            write: async (next) => { record = { ...record, ...next }; return record; },
         });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'settings.workflowRuns.maxActiveRunsPerMachine' } }))
             .toEqual({ anchor: 'settings.workflowRuns.maxActiveRunsPerMachine', value: 4 });
