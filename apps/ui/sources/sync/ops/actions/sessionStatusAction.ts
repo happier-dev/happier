@@ -9,6 +9,7 @@ import { composeSessionReadinessV1, isSessionReadinessNativeSelectionV1,
   type SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
+import { findAccountProviderConnectionForAgentV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -28,6 +29,7 @@ import { providerDeclarationContext, readAccountAgentProviderRequirements, readA
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { areTeamResourceConnectedServiceSelectionsEqual } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { resolveProjectedConnectedAccountServiceKeys } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
+import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { readTeamCredentialResourceCatalogs } from '@/sync/store/teams/teamsSnapshots';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTargetKey } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -328,11 +330,16 @@ export async function readUiSessionStatus(
         credentialBindingsReady: resourcesCurrent && (relevantTeamBindings.length === 0 || credentialIdentity !== null),
         ...(providerRoute ? { providerRoute } : {}) };
     } else if (routeProviderConnectionId && targetKey && selectedMachineId) {
-      // The Session runs through the person's own Provider connection, not the Agent's sign-in. A connection that
-      // stopped working says so when the Session answers.
       const context = providerDeclarationContext(selectedMachineId, await readProjection(selectedMachineId));
       const requirements = readAccountAgentProviderRequirements(targetKey, context);
-      selection = { credentialBindings, providerRoute: { ready: requirements !== null,
+      // A stopped Session can use the saved connection only if the Account catalog still allows it here.
+      const saved = session.active ? null : getProviderCatalogSnapshot(account.accountLifetime.scope)?.catalog;
+      const routeReady = requirements !== null && (saved?.status !== 'ready' || findAccountProviderConnectionForAgentV1({
+        catalog: { ...saved.catalog, connections: saved.catalog.connections.filter(connection => connection.id === routeProviderConnectionId) },
+        definitions: readAccountProviderDeclarations({ kind: 'account', projection: context.projection }),
+        machineId: selectedMachineId, machineIsShared: machine?.isShared === true, agentTargetKey: targetKey, agent: requirements,
+      }) !== null);
+      selection = { credentialBindings, providerRoute: { ready: routeReady,
         suppressedConnectedServiceIds: requirements?.authIsolation.suppressConnectedServiceIds ?? [],
         acceptedConnectedServiceIds: resolveProjectedConnectedAccountServiceKeys(readAccountAgentQualifiedConnectedAccounts(targetKey, context) ?? []) } };
     }

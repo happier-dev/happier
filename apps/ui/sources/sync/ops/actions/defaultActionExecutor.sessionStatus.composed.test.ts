@@ -18,7 +18,13 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { readAccountAgentProviderRequirements, readAccountAgentQualifiedConnectedAccounts } from '@/providers/catalog/accountProviderDeclarations';
+import { readAccountAgentProviderRequirements, readAccountAgentQualifiedConnectedAccounts, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
+import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
@@ -366,42 +372,72 @@ it.each(['accepted', 'recipient', 'unavailable'] as const)('projects %s checkout
 });
 
 
-it('says a Session on the person\'s own Provider connection can answer while its Agent is signed out', async () => {
+it('checks the stopped Session’s saved Provider route while its Agent is signed out', async () => {
   const serverId = await homes.addHome({ name: 'Provider route', serverUrl: 'https://provider-status.test', accountId: 'alice', currentAccount: true });
   const machineId = 'provider-machine';
-  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const agentTargetKey = 'agent:happier.agent.claude/claude';
+  const connectionId = 'pc_session_zai';
+  const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' };
+  let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+  let revision = 1;
+  const providerAction = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 1,
+    readCatalog: async () => ({ status: 'ready', revision, catalog }),
+    writeCatalog: async input => {
+      catalog = input.catalog;
+      revision += 1;
+      return { status: 'updated' };
+    },
+    readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+  });
+  const publishCatalog = async () => {
+    homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision, content: { t: 'plain', v: catalog } } });
+    await refreshProviderCatalog(scope);
+    expect(getProviderCatalogSnapshot(scope)?.catalog).toMatchObject({ status: 'ready', revision });
+  };
+  expect(await providerAction(parseProviderActionRequestV1('providers.connections.create_contribution', {
+    action: 'createContribution', connectionId, contributionKey: 'happier.provider.zai/zai', displayName: 'Z.AI',
+    savedSecretId: formatSharedSavedSecretRefV1('zai-key'), enable: true,
+  }), {})).toMatchObject({ ok: true });
+  await publishCatalog();
   const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'alice', machine: { activeAt: Date.now() } });
   await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
   homes.answer(serverId, `/v1/machines/${machineId}`, {
     body: { machine: createPlainMachineRowFixture({ id: machineId, accountId: 'alice', machine }) },
   });
-  const inventory = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+  const inventory = createReadyMachineAgentInventoryFixture([{ agentId: 'claude', title: 'Claude' }]);
   const providerRequirements = readAccountAgentProviderRequirements(agentTargetKey, { kind: 'account' });
-  if (!providerRequirements) throw new Error('Expected bundled Codex Provider requirements');
+  if (!providerRequirements) throw new Error('Expected bundled Claude Provider requirements');
   network.respond(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, {
     protocolVersion: 1, projection: { ...inventory.projection, agentsById: {
-      codex: { ...inventory.projection.agentsById.codex, identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, providerRequirements,
+      claude: { ...inventory.projection.agentsById.claude, identity: { pluginId: 'happier.agent.claude', localId: 'claude' }, providerRequirements,
         connectedAccounts: readAccountAgentQualifiedConnectedAccounts(agentTargetKey, { kind: 'account' }) },
     } },
   });
   network.respond(RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST, { jobs: [] });
-  network.respond('capabilities.detect', { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
-    agentId: 'codex', title: 'Codex', installed: true, version: '1.0.0', latestVersion: null, update: { supported: false, command: null },
+  network.respond('capabilities.detect', { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: 1, data: {
+    agentId: 'claude', title: 'Claude', installed: true, version: '1.0.0', latestVersion: null, update: { supported: false, command: null },
     signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, platform: { supported: true }, dependencies: [],
     install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null },
     isLoggedIn: false, authStatus: { state: 'logged_out', checkedAt: 1 },
   } } } });
   const read = async (id: string, modelSelectionIntentV2?: ReturnType<typeof SessionModelSelectionV2Schema.parse>) => {
-    const session = createSessionFixture({ id, encryptionMode: 'plain', access: createSessionAccessFixture('owner'), metadata: {
-      ...createSessionFixture().metadata!, machineId, flavor: 'codex', connectedServices: { v: 2, bindingsByServiceId: {} }, ...(modelSelectionIntentV2 ? { modelSelectionIntentV2 } : {}) } });
+    const session = createSessionFixture({ id, active: false, encryptionMode: 'plain', access: createSessionAccessFixture('owner'), metadata: {
+      ...createSessionFixture().metadata!, machineId, flavor: 'claude', connectedServices: { v: 2, bindingsByServiceId: {} }, ...(modelSelectionIntentV2 ? { modelSelectionIntentV2 } : {}) } });
     homes.answer(serverId, `/v2/sessions/${id}`, { body: createPlainSessionByIdResponseFixture(session) });
     return createDefaultActionExecutor().execute('session.status.get', { sessionId: id, readiness: true },
       { surface: 'ui', serverId, expectedAccountId: 'alice' });
   };
   expect(await read('native-session')).toMatchObject({ ok: true, result: { readiness: { status: 'unavailable', cause: 'agent' } } });
-  expect(await read('provider-session', SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
-    source: 'account_provider_connection', agentTargetKey, providerConnectionId: 'my-connection', modelId: 'glm' } })))
+  const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+    source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId: 'glm-5' } });
+  expect(await read('provider-session', modelSelection))
     .toMatchObject({ ok: true, result: { readiness: { status: 'ready', cause: null } } });
+  expect(await providerAction(parseProviderActionRequestV1('providers.connections.enabled.set', {
+    action: 'setEnabled', scope: 'account', connectionId, enabled: false,
+  }), {})).toMatchObject({ ok: true });
+  await publishCatalog();
+  expect(await read('provider-session', modelSelection))
+    .toMatchObject({ ok: true, result: { readiness: { status: 'unknown', cause: 'agent' } } });
 });
 
 it('reads qualified configured ACP facts for a Session declaring the bare Agent id', async () => {
