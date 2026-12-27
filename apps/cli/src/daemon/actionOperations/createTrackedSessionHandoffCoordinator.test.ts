@@ -266,7 +266,9 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       handoffSourceHttpBoundary(sessionId);
       const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
       const status = { handoffId: 'handoff-local', jobId: 'prepare_local', status: 'pending' as const,
-        phase: 'staging_target' as const, transportStrategy: 'server_routed_stream' as const, recoveryActions: [] };
+        phase: 'staging_target' as const, transportStrategy: 'server_routed_stream' as const, recoveryActions: [],
+        progress: { updatedAtMs: 1, checkpoint: 'transfer_blobs' as const, planned: { totalBytes: 4096 },
+          transferred: { bytes: 1024 }, resumable: true } };
       const record = { jobId: status.jobId, handoffId: status.handoffId, createdAtMs: 1, updatedAtMs: 1, status };
       await store.write(record);
       const handleResult = createSessionHandoffPrepareTargetResultGetActionHandler({
@@ -274,8 +276,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }),
       });
       let observations = 0;
-      let firstStatusRead!: () => void;
-      const observed = new Promise<void>(resolve => { firstStatusRead = resolve; });
+      const firstRead = Promise.withResolvers<void>();
+      const nextRead = Promise.withResolvers<void>();
       const callMachine = async (input: MachineCallInput) => {
         if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
         if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) return { handoffId: status.handoffId, status };
@@ -287,7 +289,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
             observation: input.reattachOnReconnect === true ? undefined : input.reattachOnReconnect,
             read: async request => {
               observations++;
-              firstStatusRead();
+              if (observations === 1) firstRead.resolve();
+              if (observations === 2) nextRead.resolve();
               return await handleResult(request, { signal });
             },
           });
@@ -302,21 +305,30 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       });
       const controller = new AbortController();
       const timers = vi.spyOn(globalThis, 'setTimeout');
+      const publishOwnerUpdate = vi.fn();
       const operation = coordinate({ operationId: 'local-operation', actionInput: { sessionId, targetMachineId, targetPath: '/source' },
-        signal: controller.signal, publishOwnerUpdate: () => undefined,
+        signal: controller.signal, publishOwnerUpdate,
         start: async () => ({ ok: true, result: { handoffId: status.handoffId, targetPath: '/source', endpointCandidates: [],
           status: { ...status, phase: 'preparing' } } }),
       });
       try {
-        const reachedObservation = await Promise.race([observed.then(() => true), operation]);
+        const reachedObservation = await Promise.race([firstRead.promise.then(() => true), operation]);
         expect(reachedObservation).toBe(true);
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(timers.mock.calls.filter(([, delay]) => delay === 500)).toHaveLength(0);
         expect(observations).toBe(1);
-        await store.write({ ...record, updatedAtMs: 2, status: { ...status, status: 'awaiting_recovery' },
+        await store.write({ ...record, updatedAtMs: 2, status: { ...status,
+          progress: { ...status.progress, updatedAtMs: 2, transferred: { bytes: 3072 } } } });
+        expect(await Promise.race([nextRead.promise.then(() => true), operation])).toBe(true);
+        await store.write({ ...record, updatedAtMs: 3, status: { ...status, status: 'awaiting_recovery' },
           lastErrorCode: 'source_export_failed', lastErrorMessage: 'Source export failed' });
         await expect(operation).resolves.toMatchObject({ ok: false, errorCode: 'source_export_failed' });
-        expect(observations).toBe(1);
+        expect(observations).toBe(2);
+        for (const current of [1024, 3072]) {
+          expect(publishOwnerUpdate).toHaveBeenCalledWith({ progress: expect.objectContaining({
+            phase: 'workspace_transfer_blobs', current, total: 4096,
+          }) });
+        }
       } finally {
         controller.abort();
         await operation;

@@ -1,5 +1,5 @@
 import { SessionHandoffPrepareTargetResponseSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema, SessionHandoffAbortResponseSchema, SessionHandoffCommitResponseSchema, SessionHandoffStartResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { SessionHandoffSourceStoppedV1Schema, SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SessionHandoffSourceStoppedV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -145,11 +145,10 @@ function publishPhase(
 
 function publishTargetStatusProgress(
   publishOwnerUpdate: CoordinatorInput['publishOwnerUpdate'],
-  value: unknown,
+  status: SessionHandoffStatus,
 ): boolean {
-  const parsed = SessionHandoffStatusSchema.safeParse(asRecord(value)?.status ?? value);
-  if (!parsed.success || !parsed.data.progress) return false;
-  const progress = parsed.data.progress;
+  const { progress } = status;
+  if (!progress) return false;
   const labels: Readonly<Record<typeof progress.checkpoint, string>> = {
     scan_source: 'Scanning source workspace',
     plan: 'Planning workspace transfer',
@@ -456,13 +455,13 @@ export async function coordinateTrackedSessionHandoff(
     ...(started.data.handoffMetadataV2 ? { handoffMetadataV2: started.data.handoffMetadataV2 } : {}),
     ...(workspaceSyncAction ? { workspaceAction: workspaceSyncAction } : {}),
   }, input.signal).catch(readLostAnswer);
-  publishTargetStatusProgress(input.publishOwnerUpdate, preparedRaw);
   const prepareFailure = readFailure(preparedRaw, 'session_handoff_prepare_failed');
   if (prepareFailure && !isPrepareObservationPending(prepareFailure.errorCode)) {
     return await settleFailedCutover(prepareFailure);
   }
 
   let prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(preparedRaw);
+  if (prepared.success) publishTargetStatusProgress(input.publishOwnerUpdate, prepared.data.status);
   if (!prepared.success || prepared.data.status.status !== 'ready_for_cutover'
     || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
     input.signal.throwIfAborted();
