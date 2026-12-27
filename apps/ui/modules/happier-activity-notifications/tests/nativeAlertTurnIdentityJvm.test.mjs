@@ -467,6 +467,12 @@ test('Android native alert previews preserve Session access and Machine presenta
   const sessionTitle = JSON.stringify({ v: 1, summary: { text: 'Session title' } });
   const titleCipher = createCipheriv('aes-256-gcm', key, Buffer.alloc(12, 4));
   const encryptedTitle = Buffer.concat([Buffer.from([0]), Buffer.alloc(12, 4), titleCipher.update(sessionTitle), titleCipher.final(), titleCipher.getAuthTag()]).toString('base64');
+  const displayNonce = Buffer.alloc(12, 5);
+  const displayCipher = createCipheriv('aes-256-gcm', key, displayNonce);
+  const displayPayload = JSON.stringify({ v: 1, audience: 'shared', purpose: 'session_shared_display',
+    display: { v: 1, summaryText: 'Session title', lifecycleStateReason: 'machine_access_withdrawn' } });
+  const sharedDisplay = Buffer.concat([Buffer.from([0]), displayNonce, displayCipher.update(displayPayload),
+    displayCipher.final(), displayCipher.getAuthTag()]).toString('base64');
   const probe = `
 package dev.happier.activitynotifications
 import android.content.Context
@@ -502,7 +508,24 @@ fun main(args: Array<String>) {
     val currentness = exchange.requestURI.path.endsWith("currentness")
     val sessionPreview = exchange.requestURI.path.startsWith("/v2/sessions/")
     if (!currentness && !sessionPreview) check(exchange.requestHeaders.getFirst("x-happier-account-stored-content-protocol") == "2")
-    val response = if (currentness) {
+    val teamNotification = scenario.startsWith("team_") && sessionPreview
+    val notificationTitle = exchange.requestURI.path.endsWith("/notification-title")
+    var status = if (scenario == "network_failure") 403 else 200
+    val response = if (teamNotification && notificationTitle) {
+      when (scenario) {
+        "team_removed" -> { status = 404; """{"error":"not_found"}""" }
+        "team_plain" -> """{"senderName":"Alice","title":"Session title"}"""
+        else -> {
+          val envelope = if (scenario == "team_unsupported") "null" else input.getString("decryptableEnvelope")
+          val ciphertext = input.getString("sharedDisplay")
+          """{"senderName":"Alice","sharedDisplay":{"t":"encrypted","c":"$ciphertext"},"dataEncryptionKey":$envelope}"""
+        }
+      }
+    } else if (teamNotification) {
+      status = if (scenario == "team_unavailable") 503 else 403
+      val error = if (scenario == "team_unavailable") "team_authentication_unavailable" else "team_authentication_required"
+      """{"error":"$error"}"""
+    } else if (currentness) {
       val version = if (scenario == "stale_account") 2 else 1
       val readiness = if (mode == "plain") """{"status":"unavailable","reason":"plain_account"}""" else """{"status":"available"}"""
       """{"mode":"$mode","version":$version,"settingsVersion":1,"signingKeyFingerprint":null,"contentKeyFingerprint":null,"updatedAt":1,"recipientEnvelopeReadiness":$readiness}"""
@@ -525,7 +548,6 @@ fun main(args: Array<String>) {
       """{"machine":{"id":"machine-1","kind":"$kind","storageMode":"$mode","dataEncryptionKey":"$envelope","metadata":"$metadata","metadataVersion":$metadataVersion,"revokedAt":null,"replacedByMachineId":null,"access":{"custodian":{"accountId":"$custodian","displayName":"Alice"},"role":"manage","resourceMode":"$mode","accessState":"ready"}}}"""
     }
     val bytes = response.toByteArray()
-    val status = if (scenario == "network_failure") 403 else 200
     exchange.sendResponseHeaders(status, bytes.size.toLong())
     exchange.responseBody.use { it.write(bytes) }
   }
@@ -570,18 +592,24 @@ fun main(args: Array<String>) {
       }
     }
     answeringHome = "home-identity"
-    for (case in listOf("plain_collaborator", "legacy_collaborator", "other_collaborator", "self_collaborator", "legacy_owner", "rotated_owner")) {
+    for (case in listOf("plain_collaborator", "legacy_collaborator", "other_collaborator", "self_collaborator", "legacy_owner", "rotated_owner",
+                        "team_plain", "team_encrypted", "team_unsupported", "team_removed", "team_unavailable", "team_status_only")) {
       scenario = case
-      mode = if (case == "plain_collaborator") "plain" else "e2ee"
+      mode = if (case == "plain_collaborator" || case == "team_plain") "plain" else "e2ee"
       requests = 0
       val selfKey = input.getString("selfKey")
       val keyMaterial = when (case) {
-        "plain_collaborator" -> ""
+        "plain_collaborator", "team_plain" -> ""
         "rotated_owner", "other_collaborator", "self_collaborator" -> """, "sessionSelfWrappingKey":"$selfKey""""
         else -> """, "sessionLegacyEnvelopeKey":"CQ==""""
       }
       check(ActivityPreparedContext.write(context, """{"v":2,"homes":[{"v":2,"serverId":"srv-1","homeServerIdentityId":"home-identity","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true}]}"""))
-      val body = """{"type":"activity_alert","v":2,"serverId":"srv-1","sessionId":"sess-1","accountId":"acc-1","event":{"type":"ready","sequenceDomain":"session_transcript","messageSeq":42},"previewBehavior":"title_only"}"""
+      val preview = when {
+        case == "team_status_only" -> "status_only"
+        case.startsWith("team_") -> "include_preview"
+        else -> "title_only"
+      }
+      val body = """{"type":"activity_alert","v":2,"serverId":"srv-1","sessionId":"sess-1","accountId":"acc-1","event":{"type":"ready","sequenceDomain":"session_transcript","messageSeq":42},"previewBehavior":"$preview"}"""
       val message = RemoteMessage(mapOf("body" to body, "title" to "Happier", "message" to "Generic Session status"))
       val alert = ActivityRemoteAlert.parse(message) ?: error("Session alert rejected")
       val enriched = ActivityNotificationPresenter.enrichedMessage(context, message, alert)
@@ -793,7 +821,7 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
     } catch (error) { throw new Error(error.stderr?.toString() ?? error.message); }
     const plainEnvelope = (v) => Buffer.from(JSON.stringify({ t: 'plain', v })).toString('base64');
     const output = execFileSync('java', ['-cp', [classes, ...toolchain.runtimeJars].join(delimiter), 'dev.happier.activitynotifications.ProbeKt', work], {
-      encoding: 'utf8', input: JSON.stringify({ plainMarker: plainEnvelope(null), plainMetadata: plainEnvelope({ displayName: 'edge-1', host: 'host-1' }), encryptedMetadata: encrypted, plainTitle: JSON.stringify(sessionTitle), encryptedTitle: JSON.stringify(encryptedTitle), otherEnvelope: JSON.stringify("Ag=="), decryptableEnvelope: JSON.stringify("AQ=="), selfKey: Buffer.alloc(32, 8).toString('base64') }),
+      encoding: 'utf8', input: JSON.stringify({ plainMarker: plainEnvelope(null), plainMetadata: plainEnvelope({ displayName: 'edge-1', host: 'host-1' }), encryptedMetadata: encrypted, plainTitle: JSON.stringify(sessionTitle), encryptedTitle: JSON.stringify(encryptedTitle), sharedDisplay, otherEnvelope: JSON.stringify("Ag=="), decryptableEnvelope: JSON.stringify("AQ=="), selfKey: Buffer.alloc(32, 8).toString('base64') }),
     });
     assert.deepEqual(output.trim().split('\n'), [
       'plain|edge-1|Generic machine status|2', 'e2ee|edge-1|Generic machine status|2',
@@ -812,6 +840,12 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
       'self_collaborator|Happier|Generic Session status|2',
       'legacy_owner|Session title|Generic Session status|2',
       'rotated_owner|Session title|Generic Session status|2',
+      'team_plain|Alice: Session title|Generic Session status|3',
+      'team_encrypted|Alice: Session title|Generic Session status|3',
+      'team_unsupported|Happier|Generic Session status|3',
+      'team_removed|Happier|Generic Session status|3',
+      'team_unavailable|Happier|Generic Session status|2',
+      'team_status_only|Happier|Generic Session status|0',
     ]);
   } finally { rmSync(work, { recursive: true, force: true }); }
 });

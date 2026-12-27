@@ -199,8 +199,8 @@ export function backgroundDeliveryAuthentication(): SessionAccessAuthentication 
 /**
  * Who may be mentioned, and whose phone and badge follow a Session, Discussion or Task.
  *
- * An active member with access may know that something waits, whatever sign-in the
- * Team accepts. Reading what it is still asks for that sign-in.
+ * An active member with access may receive a notification sender and title, whatever
+ * sign-in the Team accepts. Opening the Session still requires the Team’s sign-in.
  */
 export function teamReachAuthentication(): SessionAccessAuthentication {
     return { ...backgroundDeliveryAuthentication(), teamReachOnly: true };

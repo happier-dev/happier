@@ -58,7 +58,7 @@ enum ActivityNotificationEnricher {
                               openSessionDataKey: @escaping OpenSessionDataKey,
                               decryptSessionPayload: @escaping DecryptSessionPayload,
                               request: @escaping (URL, String?, @escaping ([String: Any]?) -> Void) -> Void = { url, token, done in
-                                requestJSON(url: url, token: token, completion: done)
+                                requestJSON(url: url, token: token, includeTeamAuthenticationRefusal: true, completion: done)
                               },
                               completion: @escaping (Enrichment?) -> Void) {
     guard effectivePreviewBehavior(alert.previewBehavior, prepared.previewCeiling) != "status_only" else {
@@ -68,7 +68,12 @@ enum ActivityNotificationEnricher {
 
     withCurrentAccount(prepared: prepared, request: request) { current in
       guard current else { completion(nil); return }
-      fetchSession(sessionId: alert.sessionId, prepared: prepared, request: request) { session, access in
+      fetchSession(sessionId: alert.sessionId, prepared: prepared, request: request) { session, access, teamSignInRequired in
+        if teamSignInRequired {
+          fetchTeamNotificationTitle(alert: alert, prepared: prepared, request: request,
+            openSessionDataKey: openSessionDataKey, decryptSessionPayload: decryptSessionPayload, completion: completion)
+          return
+        }
         guard let session, let access, isCurrentAssignment(session: session, alert: alert),
               let sessionMode = session["encryptionMode"] as? String,
               let contentKey = resolveContentKey(session: session, sessionMode: sessionMode, prepared: prepared,
@@ -102,7 +107,7 @@ enum ActivityNotificationEnricher {
         return
       }
       guard let sessionId = push.sessionId else { completion(nil); return }
-      fetchSession(sessionId: sessionId, prepared: prepared, request: productionRequest) { session, access in
+      fetchSession(sessionId: sessionId, prepared: prepared, request: productionRequest) { session, access, _ in
         guard let session, let access, let mode = session["encryptionMode"] as? String,
               let key = resolveContentKey(session: session, sessionMode: mode, prepared: prepared,
                 isOwner: access["level"] as? String == "owner", openSessionDataKey: productionOpenSessionDataKey) else {
@@ -146,19 +151,58 @@ enum ActivityNotificationEnricher {
     }
   }
 
+  private static func fetchTeamNotificationTitle(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext,
+    request: JSONRequest, openSessionDataKey: @escaping OpenSessionDataKey,
+    decryptSessionPayload: @escaping DecryptSessionPayload, completion: @escaping (Enrichment?) -> Void) {
+    var endpoint = URLComponents(url: prepared.apiEndpoint.appendingPathComponent("v2")
+      .appendingPathComponent("sessions").appendingPathComponent(alert.sessionId)
+      .appendingPathComponent("notification-title"), resolvingAgainstBaseURL: false)
+    if alert.eventType == "assigned" { endpoint?.queryItems = [URLQueryItem(name: "assigned", value: "true")] }
+    guard let url = endpoint?.url else { completion(nil); return }
+    request(url, prepared.token) { result in
+      guard let result else { completion(nil); return }
+      let title: String?
+      if exactKeys(result, ["senderName", "title"]) {
+        title = requiredString(result["title"])
+      } else {
+        guard exactKeys(result, ["senderName", "sharedDisplay", "dataEncryptionKey"]),
+              let envelope = result["sharedDisplay"] as? [String: Any], exactKeys(envelope, ["t", "c"]),
+              envelope["t"] as? String == "encrypted",
+              let key = resolveContentKey(session: result, sessionMode: "e2ee", prepared: prepared,
+                isOwner: false, openSessionDataKey: openSessionDataKey),
+              let shared = openContent(envelope, contentKey: key, decryptSessionPayload: decryptSessionPayload),
+              exactInteger(shared["v"]) == 1, shared["audience"] as? String == "shared",
+              shared["purpose"] as? String == "session_shared_display",
+              let display = shared["display"] as? [String: Any], exactInteger(display["v"]) == 1 else {
+          completion(nil)
+          return
+        }
+        let summary = (display["summaryText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        title = requiredString(summary)
+      }
+      guard let title else { completion(nil); return }
+      let sender = requiredString(result["senderName"])
+      completion(Enrichment(title: sender.map { "\($0): \(title)" } ?? title, body: nil))
+    }
+  }
+
   private static func fetchSession(sessionId: String, prepared: ActivityPreparedHomeContext, request: JSONRequest,
-                                   completion: @escaping ([String: Any]?, [String: Any]?) -> Void) {
+                                   completion: @escaping ([String: Any]?, [String: Any]?, Bool) -> Void) {
     var detail = URLComponents(url: prepared.apiEndpoint.appendingPathComponent("v2")
       .appendingPathComponent("sessions").appendingPathComponent(sessionId), resolvingAgainstBaseURL: false)
     detail?.queryItems = [URLQueryItem(name: "accessProjectionVersion", value: "1")]
-    guard let url = detail?.url else { completion(nil, nil); return }
+    guard let url = detail?.url else { completion(nil, nil, false); return }
     request(url, prepared.token) { root in
+      if root?["error"] as? String == "team_authentication_required" {
+        completion(nil, nil, true)
+        return
+      }
       guard let session = root?["session"] as? [String: Any],
             session["id"] as? String == sessionId,
             let access = session["effectiveAccess"] as? [String: Any], exactInteger(access["v"]) == 1,
             let capabilities = access["capabilities"] as? [String: Any],
-            exactBoolean(capabilities["readTranscript"]) == true else { completion(nil, nil); return }
-      completion(session, access)
+            exactBoolean(capabilities["readTranscript"]) == true else { completion(nil, nil, false); return }
+      completion(session, access, false)
     }
   }
 
@@ -313,14 +357,17 @@ enum ActivityNotificationEnricher {
   }()
 
   private static func requestJSON(url: URL, token: String?, machineStoredContent: Bool = false,
+                                  includeTeamAuthenticationRefusal: Bool = false,
                                   completion: @escaping ([String: Any]?) -> Void) {
     var request = URLRequest(url: url, timeoutInterval: 2.5)
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if machineStoredContent { request.setValue("2", forHTTPHeaderField: "x-happier-account-stored-content-protocol") }
     ephemeralSession.dataTask(with: request) { data, response, _ in
-      guard (response as? HTTPURLResponse)?.statusCode == 200, let data,
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      guard let status = (response as? HTTPURLResponse)?.statusCode,
+            status == 200 || (includeTeamAuthenticationRefusal && status == 403),
+            let data, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            status == 200 || root["error"] as? String == "team_authentication_required" else {
         completion(nil)
         return
       }

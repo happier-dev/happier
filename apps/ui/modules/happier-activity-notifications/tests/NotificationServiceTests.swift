@@ -252,6 +252,53 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
     precondition(observed.count == cases.count && mismatches.isEmpty,
                  "Session preview mismatches: \(mismatches)")
 
+    let sharedDisplay = #"{"v":1,"audience":"shared","purpose":"session_shared_display","display":{"v":1,"summaryText":"Session title","lifecycleStateReason":"machine_access_withdrawn"}}"#
+    let teamCases: [(ActivityPreparedHomeContext, [String: Any]?, String?, String)] = [
+      (plainPrepared, ["senderName": "Alice", "title": "Session title"], "Alice: Session title", "include_preview"),
+      (encryptedPrepared, ["senderName": "Alice", "sharedDisplay": ["t": "encrypted", "c": "sealed"],
+        "dataEncryptionKey": "legacy"], "Alice: Session title", "include_preview"),
+      (encryptedPrepared, ["senderName": "Alice", "sharedDisplay": ["t": "encrypted", "c": "sealed"],
+        "dataEncryptionKey": NSNull()], nil, "include_preview"),
+      (plainPrepared, nil, nil, "include_preview"),
+      (plainPrepared, nil, nil, "status_only"),
+    ]
+    for (prepared, projection, expectedTitle, privacy) in teamCases {
+      var payload = readyAlert
+      payload["previewBehavior"] = privacy
+      let alert = ActivityRemoteAlert(remoteUserInfo: ["body": payload])!
+      var paths: [String] = []
+      ActivityNotificationEnricher.fetchEnrichment(alert: alert, prepared: prepared,
+        openSessionDataKey: { envelope, recipient, selfKey in
+          envelope == "legacy" && recipient == encryptedPrepared.sessionLegacyEnvelopeKey && selfKey == nil ? "session-key" : nil
+        },
+        decryptSessionPayload: { ciphertext, key in
+          ciphertext == "sealed" && key == "session-key" ? sharedDisplay : nil
+        },
+        request: { url, token, reply in
+          precondition(token == prepared.token)
+          paths.append(url.path)
+          switch url.path {
+          case "/v1/account/encryption/currentness":
+            let readiness: [String: String] = prepared.encryptionMode == "plain"
+              ? ["status": "unavailable", "reason": "plain_account"] : ["status": "available"]
+            reply(["mode": prepared.encryptionMode, "version": prepared.accountEncryptionVersion,
+                   "settingsVersion": prepared.settingsVersion, "updatedAt": 1,
+                   "signingKeyFingerprint": NSNull(), "contentKeyFingerprint": NSNull(),
+                   "recipientEnvelopeReadiness": readiness])
+          case "/v2/sessions/session-1":
+            reply(["error": "team_authentication_required"])
+          case "/v2/sessions/session-1/notification-title":
+            reply(projection)
+          default:
+            preconditionFailure("A Team notification title must not request the message body")
+          }
+        },
+        completion: { result in
+          precondition(result?.title == expectedTitle && result?.body == nil)
+        })
+      precondition(paths.count == (privacy == "status_only" ? 0 : 3))
+    }
+
     // A push can arrive where another machine has a plain-HTTP Home's address: only the saved Home gets the sign-in.
     var plainHTTPPrepared = ActivityPreparedHomeContext(
       serverId: plainPrepared.serverId, apiEndpoint: URL(string: "http://192.168.1.10")!, accountId: plainPrepared.accountId,

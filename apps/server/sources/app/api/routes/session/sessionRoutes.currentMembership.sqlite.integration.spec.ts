@@ -1,6 +1,8 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import tweetnacl from "tweetnacl";
+import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -332,6 +334,99 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         } finally {
             await db.sessionGrant.delete({ where: { id: grant.id } });
             await db.teamMembership.delete({ where: { id: membership.id } });
+            await db.team.delete({ where: { id: team.id } });
+        }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('returns only the %s notification title to a current Team member before Team sign-in', async encryptionMode => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1' });
+        const fixture = await createSharedSessionFixture(encryptionMode);
+        const title = 'Shared Session title';
+        const senderName = 'Session sender';
+        const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const sessionKey = randomBytes(32);
+        const recipientKey = tweetnacl.box.keyPair();
+        await db.account.update({ where: { id: fixture.ownerId }, data: { name: senderName } });
+        await db.account.update({ where: { id: fixture.collaboratorId }, data: {
+            ...createSignedAccountContentBinding(recipientKey.publicKey), encryptionMode: 'e2ee',
+        } });
+        let dataEncryptionKey: string | null = null;
+        if (encryptionMode === 'e2ee') {
+            const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+                suite: 'legacy', purpose: 'session', dataKey: sessionKey, recipientPublicKey: recipientKey.publicKey, randomBytes,
+            });
+            await db.sessionDataKeyEnvelope.create({ data: {
+                sessionId: fixture.sessionId, recipientAccountId: fixture.collaboratorId, encryptedDataKey: new Uint8Array(encryptedDataKey),
+            } });
+            dataEncryptionKey = Buffer.from(encryptedDataKey).toString('base64');
+        }
+        const metadata = { v: 1 as const, summary: { text: title, updatedAt: 0 } };
+        const shared = sealSessionSharedDisplayEnvelopeV1Sync({
+            sessionMode: encryptionMode,
+            display: { v: 1, summaryText: title, lifecycleStateReason: 'machine_access_withdrawn' },
+            encryptPayload: payload => {
+                const nonce = new Uint8Array(tweetnacl.secretbox.nonceLength).fill(3);
+                const ciphertext = tweetnacl.secretbox(Buffer.from(JSON.stringify(payload)), nonce, sessionKey);
+                return Buffer.concat([nonce, ciphertext]).toString('base64');
+            },
+        });
+        if (!shared.ok) throw new Error('Shared display fixture could not be sealed');
+        await db.session.update({ where: { id: fixture.sessionId }, data: {
+            metadataLayoutVersion: 1,
+            metadata: encryptionMode === 'plain' ? JSON.stringify(metadata) : 'encrypted-metadata',
+            ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1, name: 'Owner-only title' } }),
+            displayProjectionV1: JSON.stringify({
+                v: 1, sourceMetadataVersion: 0, metadataLayoutVersion: 1, shared: shared.envelope,
+            }),
+        } });
+        await revokeShare(fixture);
+        const team = await db.team.create({ data: { name: crypto.randomUUID(), authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }],
+        } } });
+        const membership = await db.teamMembership.create({ data: {
+            teamId: team.id, accountId: fixture.collaboratorId, role: 'member', sessionAccessStartsAt: null,
+        } });
+        const grant = await db.sessionGrant.create({ data: {
+            principalKind: 'team', sessionId: fixture.sessionId, teamId: team.id, accessLevel: 'view', effectiveAt: new Date(),
+        } });
+        try {
+            await withAuthenticatedTestApp(app => sessionRoutes(app), async app => {
+                const headers = { 'x-test-user-id': fixture.collaboratorId,
+                    'x-happier-account-stored-content-protocol': '4' };
+                const url = `/v2/sessions/${fixture.sessionId}/notification-title`;
+                const response = await app.inject({ url, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual(encryptionMode === 'plain' ? { senderName, title }
+                    : { senderName, sharedDisplay: shared.envelope, dataEncryptionKey });
+
+                const detail = await app.inject({ url: `/v2/sessions/${fixture.sessionId}?accessProjectionVersion=1`, headers });
+                expect(detail.statusCode, detail.body).toBe(403);
+                expect(detail.json()).toEqual({ error: 'team_authentication_required', signInTeamId: team.id });
+
+                const terminal = await app.inject({ url, headers: { ...headers, 'x-test-auth-token-kind': 'terminal' } });
+                expect(terminal.statusCode, terminal.body).toBe(403);
+
+                const assignmentUrl = `${url}?assigned=true`;
+                const staleAssignment = await app.inject({ url: assignmentUrl, headers });
+                expect(staleAssignment.statusCode, staleAssignment.body).toBe(404);
+                await db.session.update({ where: { id: fixture.sessionId }, data: { responsibleAccountId: fixture.collaboratorId } });
+                const currentAssignment = await app.inject({ url: assignmentUrl, headers });
+                expect(currentAssignment.statusCode, currentAssignment.body).toBe(200);
+                expect(currentAssignment.json()).toEqual(response.json());
+
+                await db.teamMembership.update({ where: { id: membership.id }, data: { status: 'suspended' } });
+                const suspended = await app.inject({ url, headers });
+                expect(suspended.statusCode, suspended.body).toBe(404);
+                expect(suspended.json()).toEqual({ error: 'not_found' });
+                await db.teamMembership.delete({ where: { id: membership.id } });
+                const removed = await app.inject({ url, headers });
+                expect(removed.statusCode, removed.body).toBe(404);
+                expect(removed.json()).toEqual(suspended.json());
+            });
+        } finally {
+            await db.sessionGrant.delete({ where: { id: grant.id } });
+            await db.teamMembership.deleteMany({ where: { id: membership.id } });
             await db.team.delete({ where: { id: team.id } });
         }
     });

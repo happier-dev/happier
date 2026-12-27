@@ -10,6 +10,7 @@ import { registerSessionArchiveRoutes } from "./registerSessionArchiveRoutes";
 import { registerSessionListingRoutes } from "./registerSessionListingRoutes";
 import { registerSessionReadBatchRoute } from "./registerSessionReadBatchRoute";
 import { registerSessionLookupByTagsRoute } from "./registerSessionLookupByTagsRoute";
+import { registerSessionNotificationTitleRoute } from "./registerSessionNotificationTitleRoute";
 import { registerSessionMessageRoutes } from "./registerSessionMessageRoutes";
 import { registerSessionOrganizationRoutes } from "./registerSessionOrganizationRoutes";
 import { registerSessionPatchRoute } from "./registerSessionPatchRoute";
@@ -41,6 +42,7 @@ export function sessionRoutes(app: Fastify) {
     registerSessionSecretGrantRoutes(app);
     registerSessionArchiveRoutes(app);
     registerSessionMessageRoutes(app);
+    registerSessionNotificationTitleRoute(app);
     registerSessionPatchRoute(app);
     registerSessionAgentTransitionRoute(app);
     registerSessionSystemRecordRoutes(app);

@@ -57,7 +57,9 @@ object ActivityNotificationEnricher {
   private fun enrichment(alert: ActivityRemoteAlert, authority: ActivityAuthorizedHomePreview, effectivePreview: String): Enrichment? {
     val prepared = authority.prepared
     if (!isCurrentAccount(authority)) return null
-    val (session, access) = fetchSession(alert.sessionId, authority) ?: return null
+    val detail = fetchSessionDetail(alert.sessionId, authority, includeTeamAuthenticationRefusal = true) ?: return null
+    if (detail.opt("error") == "team_authentication_required") return fetchTeamNotificationTitle(alert, authority)
+    val (session, access) = readSessionDetail(detail, alert.sessionId) ?: return null
     if (!isCurrentAssignment(session, alert)) return null
     val sessionMode = session.requiredString("encryptionMode") ?: return null
     val contentKey = resolveContentKey(session, sessionMode, prepared, isOwner = access.opt("level") == "owner") ?: return null
@@ -121,7 +123,9 @@ object ActivityNotificationEnricher {
     if (push.envelope != null) {
       return push.open(prepared.accountNoticeSelfWrappingKey, null, prepared.previewCeiling)
     }
-    val (session, access) = fetchSession(push.sessionId ?: return null, authority) ?: return null
+    val sessionId = push.sessionId ?: return null
+    val detail = fetchSessionDetail(sessionId, authority) ?: return null
+    val (session, access) = readSessionDetail(detail, sessionId) ?: return null
     val mode = session.requiredString("encryptionMode") ?: return null
     val key = resolveContentKey(session, mode, prepared, isOwner = access.opt("level") == "owner") ?: return null
     return push.open(null, key, prepared.previewCeiling)
@@ -146,9 +150,37 @@ object ActivityNotificationEnricher {
     return features?.optJSONObject("capabilities")?.optJSONObject("serverIdentity")?.opt("serverIdentityId") == expected
   }
 
-  private fun fetchSession(sessionId: String, authority: ActivityAuthorizedHomePreview): Pair<JSONObject, JSONObject>? {
+  private fun fetchTeamNotificationTitle(alert: ActivityRemoteAlert, authority: ActivityAuthorizedHomePreview): Enrichment? {
+    val prepared = authority.prepared
+    val endpoint = prepared.apiEndpoint.trimEnd('/') + "/v2/sessions/" + Uri.encode(alert.sessionId) + "/notification-title" +
+      (if (alert.eventType == "assigned") "?assigned=true" else "")
+    val result = fetchJson(endpoint, authority.token) ?: return null
+    val title = if (result.hasExactly("senderName", "title")) {
+      result.requiredString("title")
+    } else {
+      if (!result.hasExactly("senderName", "sharedDisplay", "dataEncryptionKey")) return null
+      val envelope = result.optJSONObject("sharedDisplay") ?: return null
+      if (!envelope.hasExactly("t", "c") || envelope.opt("t") != "encrypted") return null
+      val key = resolveContentKey(result, "e2ee", prepared, isOwner = false) ?: return null
+      val shared = openContent(envelope, key) ?: return null
+      if (shared.exactLong("v") != 1L || shared.opt("audience") != "shared"
+        || shared.opt("purpose") != "session_shared_display") return null
+      val display = shared.optJSONObject("display") ?: return null
+      if (display.exactLong("v") != 1L) return null
+      (display.opt("summaryText") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    } ?: return null
+    val sender = result.requiredString("senderName")
+    return Enrichment(title = sender?.let { "$it: $title" } ?: title, body = null)
+  }
+
+  private fun fetchSessionDetail(sessionId: String, authority: ActivityAuthorizedHomePreview,
+                                 includeTeamAuthenticationRefusal: Boolean = false): JSONObject? {
     val endpoint = authority.prepared.apiEndpoint.trimEnd('/') + "/v2/sessions/" + Uri.encode(sessionId) + "?accessProjectionVersion=1"
-    val session = fetchJson(endpoint, authority.token)?.optJSONObject("session") ?: return null
+    return fetchJson(endpoint, authority.token, includeTeamAuthenticationRefusal = includeTeamAuthenticationRefusal)
+  }
+
+  private fun readSessionDetail(detail: JSONObject, sessionId: String): Pair<JSONObject, JSONObject>? {
+    val session = detail.optJSONObject("session") ?: return null
     if (session.requiredString("id") != sessionId) return null
     val access = session.optJSONObject("effectiveAccess") ?: return null
     if (access.exactLong("v") != 1L || access.optJSONObject("capabilities")?.opt("readTranscript") != true) return null
@@ -218,7 +250,8 @@ object ActivityNotificationEnricher {
     return title
   }
 
-  private fun fetchJson(endpoint: String, token: String?, machineStoredContent: Boolean = false): JSONObject? {
+  private fun fetchJson(endpoint: String, token: String?, machineStoredContent: Boolean = false,
+                        includeTeamAuthenticationRefusal: Boolean = false): JSONObject? {
     val connection = try { URL(endpoint).openConnection() as HttpURLConnection } catch (_: Throwable) { return null }
     return try {
       connection.connectTimeout = 2_500
@@ -229,8 +262,12 @@ object ActivityNotificationEnricher {
       // V2 is the existing Plain Machine stored-content declaration; this read
       // consumes no newer protocol operations or unknown projection authority.
       if (machineStoredContent) connection.setRequestProperty("x-happier-account-stored-content-protocol", "2")
-      if (connection.responseCode != 200) return null
-      JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+      when (connection.responseCode) {
+        200 -> JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+        403 -> if (includeTeamAuthenticationRefusal) connection.errorStream?.bufferedReader(Charsets.UTF_8)
+          ?.use { JSONObject(it.readText()) }?.takeIf { it.opt("error") == "team_authentication_required" } else null
+        else -> null
+      }
     } catch (_: Throwable) {
       null
     } finally {

@@ -720,13 +720,15 @@ reports and hosted data views keep their own refusal, and lists leave such rows 
 key recipients keep every grant. Only an active member, for whom nothing but that sign-in is
 missing, is told; everybody else reads "not found".
 
-A restricted policy guards reading. Whether a member may be told that something happened
-(mention, push, content-free wake, badge) asks the same access owner with
-`teamReachAuthentication()`: an active membership with access counts, the presented evidence does
-not. `backgroundDeliveryAuthentication()` keeps the evidence rule for server-side work that can
-give out content. The notification itself is the ordinary one. A Team stops
-reaching a member whose identity at an accepted Home provider is `ineligible`, unless it accepts
-another sign-in they have; the rest of their Account is not affected.
+A restricted policy guards reading. Mentions, pushes, content-free wakes, and badge updates ask
+`teamReachAuthentication()`, which admits active members who have access without fresh Team
+sign-in. If Session detail asks for Team sign-in, the phone can use the same admission to fetch
+the sender and title. For encrypted Sessions the phone opens the shared display ciphertext and
+uses only its title. Status-only alerts and titles the phone cannot open stay generic. Opening
+the Session still requires the Team's sign-in. `backgroundDeliveryAuthentication()` keeps the
+evidence rule for server-side work that gives out Session content. A Team stops reaching a member
+whose identity at an accepted Home provider is `ineligible`, unless it accepts another sign-in
+they have; the rest of their Account is not affected.
 
 ## Open completion gates
 
