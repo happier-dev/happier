@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import axios from 'axios';
+import { FeaturesResponseSchema, buildLiveActivityRemoteUpdateCapabilityDiagnostics } from '@happier-dev/protocol';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
@@ -663,8 +664,16 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       },
     } satisfies LiveActivityRemoteUpdateRequestV1;
 
-    const client = new PushNotificationClient('t', {}, 'https://api.example.test', 'server-a');
-    expect(typeof client.sendLiveActivityRemoteUpdateAsync).toBe('function');
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { liveActivities: {
+      remoteUpdates: buildLiveActivityRemoteUpdateCapabilityDiagnostics({
+        expoWidgetsPushNotificationsEnabled: true,
+        hostedRelay: { allowed: false, capabilityAvailable: false },
+        directApns: { configured: true },
+        backgroundWake: { enabled: false },
+      }),
+    } } });
+    const client = new PushNotificationClient('t', {}, 'https://api.example.test', 'server-a',
+      undefined, () => ({ status: 'ready', features }));
     await client.sendLiveActivityRemoteUpdateAsync(request);
 
     expect(vi.mocked(axios.post)).toHaveBeenCalledWith(

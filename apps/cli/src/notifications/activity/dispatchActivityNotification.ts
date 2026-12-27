@@ -625,6 +625,7 @@ async function dispatchActivityNotification(params: Readonly<{
           request: liveActivityRequest,
           sender: params.liveActivityRemoteSender,
           encryptedContentOnly: policy.privacy.encryptedContentOnly === true,
+          allowBackgroundWakeFallback: policy.liveActivityRemoteUpdates.allowBackgroundWakeFallback,
         });
         outcome.deliveredChannels += 1;
         recordChannel('live_activity', 'live_activity');
@@ -721,6 +722,7 @@ async function dispatchActivityNotification(params: Readonly<{
         request: liveActivityRequest,
         sender: params.liveActivityRemoteSender,
         encryptedContentOnly: policy.privacy.encryptedContentOnly === true,
+        allowBackgroundWakeFallback: policy.liveActivityRemoteUpdates.allowBackgroundWakeFallback,
       });
       outcome.deliveredChannels += 1;
       recordChannel('live_activity', 'live_activity');

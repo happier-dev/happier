@@ -37,7 +37,7 @@ export type LiveActivityPushTokenSubscription = Readonly<{
 
 const DEFAULT_LIVE_ACTIVITY_APNS_ENVIRONMENT: LiveActivityRemoteClientMetadata['environment'] = 'sandbox';
 
-type LiveActivityRemotePolicy = ReturnType<typeof accountSettingsParse>['attentionDeliveryPolicyV1']['liveActivityRemoteUpdates'];
+type LiveActivityRemotePolicy = Pick<ReturnType<typeof accountSettingsParse>['attentionDeliveryPolicyV1'], 'liveActivityRemoteUpdates' | 'privacy'>;
 type LiveActivityDeviceOverrides = ReturnType<typeof AttentionDeviceOverridesV1Schema.parse>['liveActivities'];
 
 // Account and device settings revisions are immutable objects. Reuse their
@@ -48,7 +48,8 @@ const liveActivityDeviceOverridesByRaw = new WeakMap<object, LiveActivityDeviceO
 function readLiveActivityRemotePolicy(accountSettings: ExactHomeAccountSettings): LiveActivityRemotePolicy {
     const cached = liveActivityRemotePolicyByAccountSettings.get(accountSettings);
     if (cached) return cached;
-    const parsed = accountSettingsParse(accountSettings).attentionDeliveryPolicyV1.liveActivityRemoteUpdates;
+    const { liveActivityRemoteUpdates, privacy } = accountSettingsParse(accountSettings).attentionDeliveryPolicyV1;
+    const parsed = { liveActivityRemoteUpdates, privacy };
     liveActivityRemotePolicyByAccountSettings.set(accountSettings, parsed);
     return parsed;
 }
@@ -99,7 +100,7 @@ export function resolveLiveActivityRemoteRegistrationPlan(params: Readonly<{
     if (!params.accountSettings) {
         return { mode: 'disabled', status: 'disabled', reasons: [] };
     }
-    const remotePolicy = readLiveActivityRemotePolicy(params.accountSettings);
+    const { liveActivityRemoteUpdates: remotePolicy, privacy } = readLiveActivityRemotePolicy(params.accountSettings);
     const deviceLiveActivityOverrides = readLiveActivityDeviceOverrides(
         params.localSettings.attentionDeviceOverridesV1,
     );
@@ -121,6 +122,7 @@ export function resolveLiveActivityRemoteRegistrationPlan(params: Readonly<{
     const resolution = resolveLiveActivityRemoteUpdateMode({
         preferredMode: remotePolicy.preferredMode,
         diagnostics,
+        encryptedContentOnly: privacy.encryptedContentOnly,
         allowFallback: remotePolicy.allowBackgroundWakeFallback
             || deviceLiveActivityOverrides.allowBackgroundWakeFallback,
     });

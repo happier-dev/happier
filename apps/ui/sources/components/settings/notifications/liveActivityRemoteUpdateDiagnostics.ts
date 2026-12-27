@@ -27,6 +27,7 @@ export type LiveActivityRemoteUpdateDiagnosticsRow = Readonly<{
 export type BuildLiveActivityRemoteUpdateDiagnosticsRowsParams = Readonly<{
     preferredMode: LiveActivityRemoteUpdateMode;
     allowBackgroundWakeFallback: boolean;
+    encryptedContentOnly?: boolean;
     deviceModeOverride: 'account' | 'local_only' | 'disabled';
     diagnostics: LiveActivityRemoteUpdateCapabilityDiagnostics;
 }>;
@@ -148,6 +149,7 @@ export function buildLiveActivityRemoteUpdateDiagnosticsRows(
         preferredMode: selectedMode,
         diagnostics: params.diagnostics,
         allowFallback: params.allowBackgroundWakeFallback,
+        encryptedContentOnly: params.encryptedContentOnly,
     });
 
     return [

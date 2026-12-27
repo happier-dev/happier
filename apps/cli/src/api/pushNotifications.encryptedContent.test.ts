@@ -8,7 +8,7 @@ import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity
 import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, openEncryptedPushContentV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
 import { PushNotificationClient } from './pushNotifications';
-import { protectPushContent, type PushContentKeys } from './pushContentProtection';
+import { protectLiveActivityRequest, protectPushContent, type PushContentKeys } from './pushContentProtection';
 import { sendAgentRequestPushNotificationAsync } from '@/settings/notifications/permissionRequestPush';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { notificationSettingsFixture as accountSettingsParse, notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
@@ -202,20 +202,20 @@ describe('Live Activity remote updates with encrypted notification content (PQC 
   } satisfies LiveActivityRemoteUpdateRequestV1;
   const keys = { encryption: { type: 'rotatedContent', contentRoot: new Uint8Array(contentRoot), recoveryLocator: new Uint8Array(32) } } as const;
 
-  async function post(encryptedContentOnly: boolean, contentKeys: PushContentKeys | undefined = { encryption: { ...keys.encryption, contentRoot: new Uint8Array(contentRoot) } }) {
-    const posted = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
-    await new PushNotificationClient(token, contentKeys, 'https://owner-home.example.test')
-      .sendLiveActivityRemoteUpdateAsync(request, { encryptedContentOnly });
-    return posted.mock.calls[0]![1] as LiveActivityRemoteUpdateRequestV1;
+  async function protect(encryptedContentOnly: boolean, contentKeys: PushContentKeys = keys) {
+    return await protectLiveActivityRequest({
+      request: encryptedContentOnly ? { ...request, transportMode: 'background_wake_best_effort' } : request,
+      encryptedContentOnly,
+      keys: contentKeys,
+    });
   }
-  afterEach(() => vi.restoreAllMocks());
 
   it('sends the update as today by default', async () => {
-    expect(await post(false)).toEqual(request);
+    expect(await protect(false)).toEqual(request);
   });
 
-  it('moves the update to the encrypted wake: status-only in clear, the full state sealed for the app', async () => {
-    const sent = await post(true);
+  it('protects the full state of a wake update and leaves a generic status', async () => {
+    const sent = await protect(true);
     expect(sent.transportMode).toBe('background_wake_best_effort');
     expect(JSON.stringify(sent)).not.toMatch(/login bug|rm -rf|Bash|sha256:full/);
     if (sent.event !== 'update') throw new Error('Expected an update');
@@ -225,7 +225,7 @@ describe('Live Activity remote updates with encrypted notification content (PQC 
   });
 
   it('sends a generic wake when the sender holds no content root', async () => {
-    const sent = await post(true, {});
+    const sent = await protect(true, {});
     expect(sent.transportMode).toBe('background_wake_best_effort');
     expect(sent).not.toHaveProperty('encryptedContentStateV1');
     expect(JSON.stringify(sent)).not.toMatch(/login bug|rm -rf|Bash/);

@@ -187,10 +187,8 @@ function fingerprint(value: unknown): string {
 }
 
 /**
- * The same decision for Live Activity remote updates. ActivityKit cannot decrypt,
- * so by default they are sent as today. With "Only send encrypted notification
- * content" they travel by the background wake: the visible state is status-only
- * and the full state is sealed for the app, which opens it and updates locally.
+ * Protect the content after transport selection. For encrypted-only wake updates
+ * the visible state is status-only, and the full state is sealed for the app.
  */
 export async function protectLiveActivityRequest(params: Readonly<{
   request: LiveActivityRemoteUpdateRequestV1;
@@ -198,9 +196,7 @@ export async function protectLiveActivityRequest(params: Readonly<{
   keys: PushContentKeys;
 }>): Promise<LiveActivityRemoteUpdateRequestV1> {
   if (!params.encryptedContentOnly) return params.request;
-  const statusOnly = projectLiveActivityRemoteUpdateForPreview(
-    { ...params.request, transportMode: 'background_wake_best_effort' }, 'status_only',
-  );
+  const statusOnly = projectLiveActivityRemoteUpdateForPreview(params.request, 'status_only');
   const generic = { ...statusOnly, snapshotFingerprint: fingerprint(statusOnly.contentState ?? null) };
   if (params.request.event !== 'update' || !params.keys.encryption) return generic;
 

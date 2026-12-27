@@ -25,6 +25,13 @@ import { readAccountSessionDeliveryMutedScopes } from './sessionDeliveryMuteTran
 import { hasAccountDeliveryPresenceBinding, readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { readHeldAccountDeliveryMutes, readHeldSessionNotificationContext } from '@/notifications/activity/heldSessionNotificationFacts';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import {
+    DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS,
+    resolveLiveActivityRemoteUpdateMode,
+} from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
+import type { LiveActivityRemoteUpdateOptions } from '@/notifications/activity/liveActivity/sendLiveActivityRemoteUpdate';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { NotificationQuestionAnswerV1Schema } from '@happier-dev/protocol/push/notificationQuestionActions';
 
@@ -203,6 +210,7 @@ export class PushNotificationClient {
         baseUrl?: string,
         serverId: string = configuration.activeServerId,
         notificationServerUrl: string = baseUrl ?? configuration.serverUrl,
+        private readonly readHomeFeatures?: () => CliServerFeaturesSnapshot | undefined,
     ) {
         this.token = token
         this.contentKeys = contentKeys
@@ -588,11 +596,24 @@ export class PushNotificationClient {
 
     async sendLiveActivityRemoteUpdateAsync(
         request: LiveActivityRemoteUpdateRequestV1,
-        options?: Readonly<{ encryptedContentOnly?: boolean }>,
+        options?: LiveActivityRemoteUpdateOptions,
     ): Promise<void> {
+        const observation = readSessionHostHomeFeatures(this.baseUrl) ?? this.readHomeFeatures?.();
+        const { mode } = resolveLiveActivityRemoteUpdateMode({
+            preferredMode: request.transportMode,
+            diagnostics: observation?.status === 'ready'
+                ? observation.features.capabilities.liveActivities.remoteUpdates
+                : DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS,
+            allowFallback: options?.allowBackgroundWakeFallback === true,
+            encryptedContentOnly: options?.encryptedContentOnly,
+        });
+        if (mode === 'local_only' || mode === 'disabled') return;
+
         try {
             const shown = await protectLiveActivityRequest({
-                request, encryptedContentOnly: options?.encryptedContentOnly === true, keys: this.contentKeys,
+                request: { ...request, transportMode: mode },
+                encryptedContentOnly: options?.encryptedContentOnly === true,
+                keys: this.contentKeys,
             });
             const response = await axios.post(
                 `${this.baseUrl}/v1/live-activity-remote-updates`,

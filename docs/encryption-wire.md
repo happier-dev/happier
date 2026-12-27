@@ -268,8 +268,10 @@ sender at `apps/cli/src/api/pushContentProtection.ts`.
   file while preserving the SecureStore exclusion. The separate token copy is
   encrypted with an Android Keystore key and stored under `noBackupFilesDir`.
 - **Live Activities.** ActivityKit cannot decrypt, so by default remote updates send
-  plaintext state to the Home, as before. With `encryptedContentOnly`, the update uses the
-  background wake. Its `contentState` is the status-only projection, and
+  plaintext state to the Home by default. With `encryptedContentOnly`, the CLI
+  sends remote updates only if the Home advertises background wake as its
+  selected mode. Otherwise the Live Activity updates locally. Wake
+  `contentState` is the status-only projection, and
   `encryptedContentStateV1` (domain `live-activity-content`, bound to
   `serverId`/`sessionId`/`requestId`/`type`) carries the full state, which the app opens
   with the Account-notice purpose key. The Home forwards the sealed state only to

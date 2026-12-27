@@ -40,11 +40,13 @@ export function NotificationLiveActivityRemoteUpdatesSection({
     const rows = React.useMemo(() => buildLiveActivityRemoteUpdateDiagnosticsRows({
         preferredMode: remotePolicy.preferredMode,
         allowBackgroundWakeFallback: remotePolicy.allowBackgroundWakeFallback,
+        encryptedContentOnly: policy.privacy.encryptedContentOnly,
         deviceModeOverride: remotePolicy.enabled ? deviceModeOverride : 'disabled',
         diagnostics,
     }), [
         deviceModeOverride,
         diagnostics,
+        policy.privacy.encryptedContentOnly,
         remotePolicy.allowBackgroundWakeFallback,
         remotePolicy.enabled,
         remotePolicy.preferredMode,

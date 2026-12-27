@@ -158,6 +158,64 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
         expect((response.json() as any).code).toBe("live_activity_remote_update_invalid");
     });
 
+    it.each([
+        { name: "delivers an older direct Ready request to fallback enrollment", wakeHome: true, enrolled: true, hint: "direct_apns", delivered: true },
+        { name: "has no delivery without fallback enrollment", wakeHome: true, enrolled: false, hint: "direct_apns", delivered: false },
+        { name: "keeps explicit wake-only updates off APNs", wakeHome: false, enrolled: true, hint: "background_wake_best_effort", delivered: false },
+    ])("$name", async ({ name, wakeHome, enrolled, hint, delivered }) => {
+        harness.resetEnv({
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: "1",
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATE_MODE: "direct_apns",
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATE_ALLOW_FALLBACK: "1",
+            HAPPIER_LIVE_ACTIVITY_BACKGROUND_WAKE_ENABLED: "1",
+            ...(!wakeHome && {
+                HAPPIER_LIVE_ACTIVITY_APNS_TEAM_ID: "TEAMID1234",
+                HAPPIER_LIVE_ACTIVITY_APNS_KEY_ID: "KEYID1234",
+                HAPPIER_LIVE_ACTIVITY_APNS_PRIVATE_KEY: createP8PrivateKey(),
+                HAPPIER_LIVE_ACTIVITY_APNS_BUNDLE_IDS: "dev.happier.custom",
+                HAPPIER_LIVE_ACTIVITY_APNS_ENVIRONMENT: "sandbox",
+            }),
+        });
+        const app = await createTestApp();
+        const account = await db.account.create({ data: { publicKey: name } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${token}` };
+        const session = await db.session.create({
+            data: { accountId: account.id, tag: name, metadata: "{}", metadataVersion: 1, agentStateVersion: 0 },
+        });
+        if (enrolled) {
+            if (wakeHome) {
+                await db.accountPushToken.create({ data: { accountId: account.id, token: "ExponentPushToken[fallback]" } });
+            }
+            const response = await app.inject({
+                method: "POST", url: "/v1/live-activity-targets", headers,
+                payload: {
+                    deviceId: "phone", serverId: "server-1", sessionId: session.id,
+                    activityName: "HappierFocusLiveActivity", activityId: "activity-1",
+                    activityInstanceKey: `server-1:HappierFocusLiveActivity:${session.id}`,
+                    ...(wakeHome
+                        ? { transportMode: "background_wake_best_effort", tokenKind: "expo_push_token", expoPushToken: "ExponentPushToken[fallback]" }
+                        : { transportMode: "direct_apns", tokenKind: "activitykit_update_token", rawToken: "abba", bundleId: "dev.happier.custom", environment: "sandbox" }),
+                },
+            });
+            expect(response.statusCode).toBe(200);
+        }
+        const ready = createPayload();
+        const result = await app.inject({
+            method: "POST", url: "/v1/live-activity-remote-updates", headers,
+            payload: {
+                ...ready, transportMode: hint, activityKey: { ...ready.activityKey, sessionId: session.id },
+                contentState: { ...ready.contentState, sessionId: session.id, attentionState: "unread", statusText: "Ready" },
+            },
+        });
+        expect(result.statusCode).toBe(200);
+        expect(result.json()).toMatchObject({
+            deliveries: delivered ? [expect.objectContaining({ status: "sent_best_effort" })] : [],
+        });
+        expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(delivered ? 1 : 0);
+        expect(sendApnsLiveActivityHttp2RequestSpy).not.toHaveBeenCalled();
+    });
+
     it("blocks direct APNs dispatch when direct APNs is not the resolved server mode", async () => {
         harness.resetEnv({
             HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: "1",
@@ -196,12 +254,7 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
         });
 
         expect(response.statusCode).toBe(200);
-        expect((response.json() as any).deliveries).toEqual([
-            expect.objectContaining({
-                status: "failed",
-                code: "live_activity_transport_unavailable",
-            }),
-        ]);
+        expect(response.json()).toMatchObject({ deliveries: [] });
     });
 
     it("blocks background wake dispatch when background wake is not the resolved server mode", async () => {
@@ -237,12 +290,7 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
         });
 
         expect(response.statusCode).toBe(200);
-        expect((response.json() as any).deliveries).toEqual([
-            expect.objectContaining({
-                status: "failed",
-                code: "live_activity_transport_unavailable",
-            }),
-        ]);
+        expect(response.json()).toMatchObject({ deliveries: [] });
     });
 
     it("decrypts selected-server hosted relay tokens only for outbound relay dispatch", async () => {
