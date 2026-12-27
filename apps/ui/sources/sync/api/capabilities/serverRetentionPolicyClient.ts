@@ -147,14 +147,36 @@ export async function getServerRetentionPolicy(params?: {
     });
 }
 
-export function getCachedServerRetentionPolicy(serverId?: string): ServerRetentionPolicyView | null {
+function cacheKeyForHome(serverId?: string): string {
     const active = getActiveServerSnapshot();
     const requested = String(serverId ?? '').trim();
-    const cacheKey = requested && !areServerProfileIdentifiersEquivalent(requested, active.serverId)
+    return requested && !areServerProfileIdentifiersEquivalent(requested, active.serverId)
         ? resolveServerProfileScopeIdForIdentifier(requested)
         : active.serverId;
-    const cached = cache.get(cacheKey);
+}
+
+export function getCachedServerRetentionPolicy(serverId?: string): ServerRetentionPolicyView | null {
+    const cached = cache.get(cacheKeyForHome(serverId));
     return cached?.kind === 'success' ? cached.value : null;
+}
+
+const changeListeners = new Set<(serverId: string) => void>();
+
+/** Wakes the readers on screen when a Home's policy may have changed. */
+export function subscribeServerRetentionPolicyChanges(listener: (serverId: string) => void): () => void {
+    changeListeners.add(listener);
+    return () => { changeListeners.delete(listener); };
+}
+
+/**
+ * This Home's settings were saved, so its policy is read again: at once by a reader on screen,
+ * otherwise by the next one. Until that answers, readers keep the last policy they showed.
+ */
+export function markServerRetentionPolicyChanged(serverId: string): void {
+    const cacheKey = cacheKeyForHome(serverId);
+    const cached = cache.get(cacheKey);
+    if (cached?.kind === 'success') cache.setSuccess(cacheKey, cached.value, { ttlMs: 0 });
+    for (const listener of changeListeners) listener(serverId);
 }
 
 export function resetServerRetentionPolicyClientForTests(): void {

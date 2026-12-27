@@ -511,6 +511,43 @@ describe('home settings, mail delivery and audit', () => {
         });
     });
 
+    it('shows the saved retention policy in an open and a reopened Home page while another Home keeps its own', async () => {
+        const home = await addHome();
+        const other = await harness.addHome({ name: 'Home B', serverUrl: 'https://home-b.example', accountId: 'account-b', active: true });
+        const { renderHook } = await import('@/dev/testkit');
+        const { resetServerRetentionPolicyClientForTests } = await import('@/sync/api/capabilities/serverRetentionPolicyClient');
+        const { useServerRetentionPolicy } = await import('@/hooks/server/useServerRetentionPolicy');
+        resetServerRetentionPolicyClientForTests();
+        const answerPolicy = (serverId: string, days: number) => harness.answer(serverId, '/v2/retention-policy', { body: {
+            version: 2, enabled: true, complete: true, domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days } }],
+        } });
+        const shows = (days: number) => ({ status: 'ready', policy: { domains: [{ id: 'toolOutputs', policy: { days } }] } });
+        answerPolicy(home, 30);
+        answerPolicy(other, 60);
+        const open = await renderHook(() => useServerRetentionPolicy(home));
+        const otherPage = await renderHook(() => useServerRetentionPolicy(other));
+        const closed = await renderHook(() => useServerRetentionPolicy(home));
+        await vi.waitFor(() => {
+            expect(open.getCurrent()).toMatchObject(shows(30));
+            expect(otherPage.getCurrent()).toMatchObject(shows(60));
+        });
+        await closed.unmount();
+
+        answerPolicy(home, 7);
+        harness.answer(home, '/v1/home/settings/set', { body: homeSettingsProjectionFixture({ revision: 4 }) });
+        const { setHomeSettings } = await operations();
+        const outcome = await setHomeSettings({ scope: { serverId: home, accountId: 'account-admin' }, expectedRevision: 3,
+            values: { HAPPIER_RETENTION_TOOL_OUTPUTS_DAYS: 7 } });
+        expect(outcome.kind).toBe('succeeded');
+
+        await vi.waitFor(() => expect(open.getCurrent()).toMatchObject(shows(7)));
+        const reopened = await renderHook(() => useServerRetentionPolicy(home));
+        await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject(shows(7)));
+        expect(otherPage.getCurrent()).toMatchObject(shows(60));
+        expect(harness.requestsFor('/v2/retention-policy').filter(request => request.serverId === other)).toHaveLength(1);
+        for (const page of [open, otherPage, reopened]) await page.unmount();
+    });
+
     it('writes settings against the read revision and returns the Home projection without re-reading governance', async () => {
         const home = await addHome();
         const saved = homeSettingsProjectionFixture({ revision: 4 });

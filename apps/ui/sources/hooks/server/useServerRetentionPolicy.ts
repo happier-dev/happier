@@ -3,7 +3,9 @@ import * as React from 'react';
 import {
     getCachedServerRetentionPolicy,
     getServerRetentionPolicy,
+    subscribeServerRetentionPolicyChanges,
 } from '@/sync/api/capabilities/serverRetentionPolicyClient';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerRetentionPolicyView } from '@/sync/domains/server/retention/serverRetentionPolicy';
 
 /**
@@ -27,6 +29,10 @@ export function useServerRetentionPolicy(serverId?: string | null): ServerRetent
     const [state, setState] = React.useState<ServerRetentionPolicyState>(() => cachedState(normalizedServerId));
     const [attempt, setAttempt] = React.useState(0);
     const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
+
+    React.useEffect(() => normalizedServerId ? subscribeServerRetentionPolicyChanges((changedServerId) => {
+        if (areServerProfileIdentifiersEquivalent(changedServerId, normalizedServerId)) retry();
+    }) : undefined, [normalizedServerId, retry]);
 
     React.useEffect(() => {
         if (!normalizedServerId) {
