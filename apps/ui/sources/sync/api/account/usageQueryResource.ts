@@ -1,6 +1,6 @@
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
-import { withoutUsageCoach } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
+import { hasUsageSharedQuotaSessionScope, withoutUsageCoach } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
 import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -44,6 +44,8 @@ import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccoun
 import { getServerProfileById, areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { getStorage } from '@/sync/domains/state/storage';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
+import type { Profile } from '@/sync/domains/profiles/profile';
 import { createServerFetchAtEndpoint, ServerFetchReadTimeoutError, type ServerFetch } from '@/sync/http/client';
 import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
@@ -283,7 +285,7 @@ function readOpenedQuota(context: UsageQueryAccountContext, queries: readonly Us
     const scope = readOpenedQuotaScope(context);
     if (!scope) return { status: 'pending', errorCode: 'account_profile_unavailable' };
     if (scope.quotaUnavailable) return scope.quotaUnavailable;
-    const decision = readQuotaFeatureDecision(context, scope);
+    const decision = readQuotaFeatureDecision(context, scope.state.settings);
     if (!decision) return { status: 'pending' };
     if (decision.state !== 'enabled') return { status: decision.state === 'unknown' ? 'unknown' : 'unsupported' };
     const rows = getProviderAccountUsageCacheState().entriesByCredentialScope[scope.providerScope] ?? {};
@@ -313,11 +315,11 @@ function readOpenedQuota(context: UsageQueryAccountContext, queries: readonly Us
     return { ...head, quotaByQuery };
 }
 
-function readQuotaFeatureDecision(context: UsageQueryAccountContext, scope: NonNullable<ReturnType<typeof readOpenedQuotaScope>>,
+function readQuotaFeatureDecision(context: UsageQueryAccountContext, settings: typeof settingsDefaults,
     snapshot: ServerFeaturesRuntimeSnapshot = getCachedServerFeaturesSnapshot({ serverId: context.accountLifetime.scope.serverId })
         ?? { status: 'loading' }) {
     return resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'connectedServices.quotas',
-        settings: scope.state.settings, snapshot, scope: { scopeKind: 'runtime' } });
+        settings, snapshot, scope: { scopeKind: 'runtime' } });
 }
 
 function readSharedQuotaProjection(slice: UsageQueryResultSlice): readonly UsageSharedQuotaRead[] | undefined {
@@ -356,14 +358,23 @@ function readRetainedSharedQuota(previous: UsageQueryBatchResult | undefined): R
 }
 
 function joinOpenedSharedQuota(owned: OpenedQuotaRead, queries: readonly UsageQuery[],
-    readsByQuery: ReadonlyMap<string, readonly UsageSharedQuotaRead[]> | undefined): OpenedQuotaRead {
-    if (!readsByQuery?.size) return owned;
+    readsByQuery: ReadonlyMap<string, readonly UsageSharedQuotaRead[]> | undefined,
+    pending = false): OpenedQuotaRead {
+    if (!pending && !readsByQuery?.size) return owned;
     const { quotaByQuery: ownedByQuery, ...head } = owned;
     const shared = new Map<string, UsageQuotaSourceSnapshot>();
-    for (const [key, reads] of readsByQuery) {
+    for (const query of queries) {
+        if (!hasUsageSharedQuotaSessionScope(query)) continue;
+        const key = getUsageQueryKey(query);
         const snapshot = ownedByQuery?.get(key) ?? head;
-        const joined = mergeUsageSharedQuota(snapshot, reads);
-        if (joined && joined !== snapshot) shared.set(key, joined);
+        if (pending) {
+            // An empty personal roster does not settle this Session's borrowed quota.
+            if (snapshot.errorCode === 'no_connected_accounts' || snapshot.status === 'available' && snapshot.value?.length === 0)
+                shared.set(key, { ...snapshot, status: 'pending', errorCode: undefined });
+        } else {
+            const joined = mergeUsageSharedQuota(snapshot, readsByQuery?.get(key));
+            if (joined && joined !== snapshot) shared.set(key, joined);
+        }
     }
     if (shared.size === 0) return owned;
     const quotaByQuery = new Map(queries.map(query => {
@@ -557,16 +568,18 @@ export async function readUiQuota(context: UsageQueryAccountContext, input: Conn
 }
 
 function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readonly UsageQuery[],
-    affectedAccounts?: ReadonlyMap<string, ReadonlySet<string>>, previous?: UsageQueryBatchResult): UsagePoolSourceSnapshot[] {
-    const scope = readOpenedQuotaScope(context);
-    const groups = (scope?.state.profile.connectedAccountGroupsV4 ?? []).map(group => ({
+    affectedAccounts?: ReadonlyMap<string, ReadonlySet<string>>, previous?: UsageQueryBatchResult, qualifiedProfile?: Profile): UsagePoolSourceSnapshot[] {
+    const scope = qualifiedProfile ? null : readOpenedQuotaScope(context);
+    const machines = qualifiedProfile ? Object.fromEntries((machineInventoryPresentation(getStorage())
+        .home(getStorage().getState(), context.accountLifetime.scope.serverId, 'facts') ?? []).map(machine => [machine.id, machine])) : scope?.state.machines ?? {};
+    const groups = (qualifiedProfile ?? scope?.state.profile)?.connectedAccountGroupsV4.map(group => ({
         group: group.ref,
         ...projectUsagePoolRoster(group.members),
         activeAccountId: group.activeConnectedAccountId,
-    }));
+    })) ?? [];
     const previousByKey = new Map(previous?.results.map(slice => [slice.key, slice.pools]));
     return queries.map(query => {
-        const selection = getUsageQueryPoolMachineSelection(scope?.state.machines ?? {}, query.machines, context.accountLifetime.scope);
+        const selection = getUsageQueryPoolMachineSelection(machines, query.machines, context.accountLifetime.scope);
         const prior = new Map(previousByKey.get(getUsageQueryKey(query))?.map(pool => [createCanonicalJsonSigningInput(pool.group), pool.selection]));
         return { query, value: groups.map(group => {
             const changed = affectedAccounts?.get(buildQualifiedPluginContributionKey(group.group.service));
@@ -684,7 +697,23 @@ async function readUiUsagePools(context: UsageQueryAccountContext, opened: reado
 /** The opened quota sources an allowance history read acquires, or null when it reads nothing. */
 function readOpenedQuotaHistoryScope(context: UsageQueryAccountContext) {
     const scope = readOpenedQuotaScope(context);
-    return scope?.sources.length && readQuotaFeatureDecision(context, scope)?.state === 'enabled' ? scope : null;
+    return scope?.sources.length && readQuotaFeatureDecision(context, scope.state.settings)?.state === 'enabled' ? scope : null;
+}
+
+async function readQualifiedQuotaHistoryScope(context: UsageQueryAccountContext, profileRead: Promise<Profile | null>, signal?: AbortSignal) {
+    const profile = await profileRead;
+    if (!profile) return null;
+    const quota = readUsageQuotaAccountProjection(profile.connectedAccountsV4);
+    if (quota.unavailable) return { result: quota.unavailable };
+    const scope = context.accountLifetime.scope;
+    const state = readRegisteredStorageState();
+    const settings = readAccountSettingsForScope({ scope, focusedScope: state?.settingsScope,
+        focusedSettings: state?.settings ?? settingsDefaults });
+    const snapshot = await getServerFeaturesSnapshot({ serverId: scope.serverId, signal });
+    requireCurrent(context, signal);
+    const decision = readQuotaFeatureDecision(context, settings, snapshot);
+    if (decision.state !== 'enabled') return { result: { status: decision.state === 'unknown' ? 'unknown' : 'unsupported' } as const };
+    return { sources: quota.accounts.map(account => ({ source: { bindingKind: 'account' as const, ref: account.ref }, key: null })) };
 }
 
 function getQuotaHistoryMode(query: UsageQuery): 'head' | 'daily' | 'exact' {
@@ -758,9 +787,11 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
     onProgress?: (quota: OpenedQuotaRead) => void, previous?: UsageQueryBatchResult,
     opened: OpenedQuotaRead = readOpenedQuota(context, demands.map(({ query }) => query), previous), targets?: UsageAllowanceReadTargets, dayChange?: ProviderAccountUsageDayChangeV1,
     recoverySources?: ReadonlySet<string>, refreshPendingWork?: boolean,
-    onAcquiredAccounts?: (accounts: ReadonlyMap<string, ReadonlySet<string>>) => void): Promise<OpenedQuotaRead> {
-    const scope = readOpenedQuotaHistoryScope(context);
+    onAcquiredAccounts?: (accounts: ReadonlyMap<string, ReadonlySet<string>>) => void,
+    qualifiedProfile?: Promise<Profile | null>): Promise<OpenedQuotaRead> {
+    const scope = qualifiedProfile ? await readQualifiedQuotaHistoryScope(context, qualifiedProfile, signal) : readOpenedQuotaHistoryScope(context);
     if (!scope) return opened;
+    if ('result' in scope) return scope.result;
     // Start at the existing transport batch size; the admitted B reader grows
     // subsequent pages and publishes their accepted change points progressively.
     const quotaByQuery = new Map<string, UsageQuotaSourceSnapshot>(opened.quotaByQuery);
@@ -2072,36 +2103,47 @@ export async function readUiUsageQueryBatch(
     const quotaQueries = queries.filter(query => query.includeQuota !== false);
     const quotaDemands = quotaQueries.map(query => ({ query, period: periods.get(getUsageQueryKey(query))! }));
     const sharedQuotaAllowed = isMountedUsageQuotaCaller(context.callerContext);
+    // Session pages on another Home read that Home's roster. On the focused Home, the Profile may still be opening.
+    const needsQualifiedProfile = sharedQuotaAllowed && quotaQueries.some(query => query.session?.length)
+        && !areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, context.accountLifetime.scope.serverId);
+    let qualifiedProfileRead: Promise<Profile | null> | undefined;
+    const readQualifiedProfile = () => needsQualifiedProfile
+        ? qualifiedProfileRead ??= import('@/sync/engine/account/syncAccount').then(async ({ readAccountProfileForAdmission }) => {
+            const profile = await readAccountProfileForAdmission(context.credentials, context.request, signal);
+            return profile.id === context.accountLifetime.scope.accountId ? profile : null;
+        }).catch(() => { requireCurrent(context, signal); return null; })
+        : undefined;
     const retainShared = sharedQuotaAllowed && (readOptions?.retainAllowance === true || readOptions?.allowanceTargets !== undefined);
     const retainedSharedQuota = retainShared ? readRetainedSharedQuota(previous) : undefined;
+    const readsSharedQuota = sharedQuotaAllowed && !retainShared;
     const readAllowanceEvidence = async (seed: OpenedQuotaRead, onProgress: (quota: OpenedQuotaRead) => void,
         recoverySources?: ReadonlySet<string>,
         onAcquiredAccounts?: (accounts: ReadonlyMap<string, ReadonlySet<string>>) => void): Promise<OpenedQuotaRead> => {
         let owned = seed;
         let shared = retainedSharedQuota;
-        let last: { owned: OpenedQuotaRead; shared: typeof shared; value: OpenedQuotaRead } | undefined;
+        let sharedPending = readsSharedQuota;
+        let last: { owned: OpenedQuotaRead; shared: typeof shared; pending: boolean; value: OpenedQuotaRead } | undefined;
         const joined = () => {
-            if (last?.owned === owned && last.shared === shared) return last.value;
-            const value = joinOpenedSharedQuota(owned, quotaQueries, shared);
-            last = { owned, shared, value };
+            if (last?.owned === owned && last.shared === shared && last.pending === sharedPending) return last.value;
+            const value = joinOpenedSharedQuota(owned, quotaQueries, shared, sharedPending);
+            last = { owned, shared, pending: sharedPending, value };
             return value;
         };
         const ownedRead = readOpenedQuotaHistory(context, quotaDemands, accountingNowMs, signal, value => {
             owned = value;
             onProgress(joined());
         }, previous, seed, readOptions?.allowanceTargets, readOptions?.allowanceDayChange,
-        recoverySources, readOptions?.refreshPendingWork, onAcquiredAccounts).then(value => { owned = value; });
-        if (retainShared || !sharedQuotaAllowed) {
+        recoverySources, readOptions?.refreshPendingWork, onAcquiredAccounts, readQualifiedProfile()).then(value => { owned = value; });
+        if (!readsSharedQuota) {
             await ownedRead;
         } else {
             await Promise.all([ownedRead, readUsageSharedQuotaByQuery(quotaQueries,
                 sessionId => readSharedQuotaForMountedUsage(context, sessionId, signal)).then(reads => {
-                if (reads.size) {
-                    const prior = joined();
-                    shared = reads;
-                    const updated = joined();
-                    if (updated !== prior) onProgress(updated);
-                }
+                const prior = joined();
+                sharedPending = false;
+                shared = reads;
+                const updated = joined();
+                if (updated !== prior) onProgress(updated);
             })]);
         }
         return joined();
@@ -2109,7 +2151,7 @@ export async function readUiUsageQueryBatch(
     if (readOptions?.retainedProjection) {
         const retainedProjection = readOptions.retainedProjection;
         const ownedQuota = readOpenedQuota(context, quotaQueries, previous);
-        let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota);
+        let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota, readsSharedQuota);
         let pools: readonly UsagePoolSourceSnapshot[] | undefined;
         const reproject: UsageQueryReprojection = projectionSignal => retainedProjection(projectionSignal, { quota, pools, nowMs: accountingNowMs });
         let progress: void | Promise<void> = undefined;
@@ -2120,7 +2162,7 @@ export async function readUiUsageQueryBatch(
             }
             const readPools = async (accounts?: ReadonlyMap<string, ReadonlySet<string>>) => {
                 if (accounts?.size === 0) return;
-                const opened = readOpenedUsagePools(context, quotaQueries, accounts, previous);
+                const opened = readOpenedUsagePools(context, quotaQueries, accounts, previous, (await readQualifiedProfile()) ?? undefined);
                 pools = await readUiUsagePools(context, opened, signal, value => {
                     pools = value;
                     progress = readOptions.onProgress?.(reproject);
@@ -2231,7 +2273,7 @@ export async function readUiUsageQueryBatch(
     let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
     let mcpCatalogRead: Promise<McpServerCatalogSnapshotV1> | undefined;
     let ownedQuota: OpenedQuotaRead = quotaQueries.length ? readOpenedQuota(context, quotaQueries, previous) : { status: 'not_loaded' };
-    let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota);
+    let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota, readsSharedQuota);
     let pools: readonly UsagePoolSourceSnapshot[] = quotaQueries.length ? readOpenedUsagePools(context, quotaQueries) : [];
     const priorSlices = new Map(previous?.results.map(slice => [slice.key, slice]));
     const coachQueries = evidenceQueries.filter(query => query.includeCoach !== false)
@@ -2624,7 +2666,9 @@ export async function readUiUsageQueryBatch(
             }
         })(),
         (async () => {
-            const settled = await readUiUsagePools(context, pools, signal, value => { pools = value; publish(); });
+            const profile = await readQualifiedProfile();
+            const opened = profile ? readOpenedUsagePools(context, quotaQueries, undefined, previous, profile) : pools;
+            const settled = await readUiUsagePools(context, opened, signal, value => { pools = value; publish(); });
             if (settled !== pools) { pools = settled; publish(); }
         })(),
         ]);
@@ -4586,7 +4630,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         const keys = new Set(scope?.sources.map(({ key }) => key) ?? []);
         // The same catalog loader serves labels and entered prices. Demand it
         // while quota is watched, including host reads without a Plans widget.
-        const needsMetadata = scope && keys.size > 0 && readQuotaFeatureDecision(sharedContext, scope)?.state === 'enabled'
+        const needsMetadata = scope && keys.size > 0 && readQuotaFeatureDecision(sharedContext, scope.state.settings)?.state === 'enabled'
             && [...listeners.values()].some(watched => watched.readsAllowance && watched.queries.length > 0);
         if (needsMetadata && !unobserveMetadata) unobserveMetadata = observeConnectedMetadataCatalog(lifetime.scope, 'presentation');
         else if (!needsMetadata && unobserveMetadata) { unobserveMetadata(); unobserveMetadata = undefined; }
@@ -4679,8 +4723,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         // Usage consumes the quota decision, not unrelated discovery fields or
         // a replacement snapshot's identity. Compare both with current settings.
         const changed = scope && scope.sources.length > 0
-            && readQuotaFeatureDecision(sharedContext, scope, observedFeatures ?? { status: 'loading' })?.state
-                !== readQuotaFeatureDecision(sharedContext, scope, features ?? { status: 'loading' })?.state;
+            && readQuotaFeatureDecision(sharedContext, scope.state.settings, observedFeatures ?? { status: 'loading' })?.state
+                !== readQuotaFeatureDecision(sharedContext, scope.state.settings, features ?? { status: 'loading' })?.state;
         observedFeatures = features;
         if (changed) { syncQualifiedSubscriptions(); owner.invalidate('quota-inputs'); }
     };
@@ -4712,7 +4756,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     }, whileDemanded, () => [...accountingInputs.values()].flatMap(input => input.query.projects));
     const readEnteredPrices = () => {
         const scope = readOpenedQuotaScope(sharedContext);
-        if (!scope || readQuotaFeatureDecision(sharedContext, scope)?.state !== 'enabled') return undefined;
+        if (!scope || readQuotaFeatureDecision(sharedContext, scope.state.settings)?.state !== 'enabled') return undefined;
         const presentation = getConnectedMetadataCatalog(lifetime.scope).presentation;
         // Loading is not a new price. The catalog owner retains its admission
         // while refreshing and publishes the settled record separately.

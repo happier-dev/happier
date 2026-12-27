@@ -127,7 +127,6 @@ export const BrowserBridgeAttachTabResultV1Schema = lazyZodSchema(() => z.discri
 
 export const BrowserBridgeDetachAllInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(Id),
-  browserSessionId: z.optional(Id),
 }));
 
 export const BrowserBridgeDetachAllResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [

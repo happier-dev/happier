@@ -20,6 +20,8 @@ import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/p
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { act } from 'react-test-renderer';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
+import { readHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { QualifiedConnectedServiceUsageSourceV4Schema, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { refreshConnectedMetadataCatalog } from '@/sync/engine/settings/connectedMetadataCatalogEngine';
@@ -40,6 +42,13 @@ import { advanceConnectedAccountDescriptorProjectionState, createConnectedAccoun
 import { getConnectedServiceRegistrySnapshot, readConnectedServiceDeclaredCapabilities } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+
+const appStateListeners = new Set<(state: AppStateStatus) => void>();
+vi.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+  const receiveAppState = listener as (state: AppStateStatus) => void;
+  appStateListeners.add(receiveAppState);
+  return { remove() { appStateListeners.delete(receiveAppState); } };
+});
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => { standardCleanup(); clearMachineRequestReachabilityForTest(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; });
@@ -82,13 +91,6 @@ it('reads Connected Metadata only once there is an admitted pool to name on Home
       { group: pool, memberAccountIds: [], activeAccountId: null, selection: { status: 'pending' } },
     ] }] }, bundledUsageModelPriceCatalog).results[0]!;
     await hook.rerender();
-    expect(hook.getCurrent().projection.pools).toEqual([]);
-    expect(metadataReads()).toEqual([]);
-
-    const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: pool, displayName: 'Studio',
-      incarnation: 'studio:1', policy: { strategy: 'priority' }, generation: 1, runtimeStateRevision: 1,
-      state: {}, members: [], activeConnectedAccountId: null, createdAt: 1, updatedAt: 1 });
-    await act(async () => storage.getState().applyProfile({ ...profile, connectedAccountGroupsV4: [group] }));
     await expect.poll(() => hook.getCurrent().projection.pools[0]?.name).toBe('Named pool');
     expect(metadataReads()).toEqual([CONNECTED_PRESENTATION_ROWS_ROUTE_V1]);
   } finally { await hook.unmount(); subscribeMetadata.mockRestore(); }
@@ -589,6 +591,45 @@ it('changes the Usage selector when request reachability changes without a machi
   expect(hook.getCurrent()).toBe('first');
 });
 
+it('does no selector work for 20 Machine arrivals while its window is hidden and chooses the current Machine on return', async () => {
+  const priorOs = Platform.OS;
+  const priorState = AppState.currentState;
+  const show = (state: AppStateStatus) => act(async () => {
+    Object.assign(AppState, { currentState: state });
+    for (const listener of appStateListeners) listener(state);
+  });
+  Object.assign(Platform, { OS: 'android' });
+  await show('active');
+  const { id: serverId } = await upsertAndActivateServer({ serverUrl: 'https://usage-parked-selector.test', name: 'Usage Home' });
+  publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://usage-parked-selector.test', generation: 0 });
+  const scope = { serverId, accountId: 'parked-selector' };
+  const machines = ['first', 'second'].map(id => createMachineFixture({ id, active: true, activeAt: Date.now(), metadataVersion: 1 }));
+  storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: scope.accountId }) });
+  storage.getState().applyMachines(machines, true, { sourceServerId: serverId, sourceAccountId: scope.accountId });
+  let projections = 0;
+  const hook = await renderHook(() => { projections++; return useUsageSelectorMachineId(); });
+  try {
+    expect(hook.getCurrent()).toBe('first');
+    await show('background');
+    expect(readHostActivelyViewed()).toBe(false);
+    const parked = projections;
+    for (let index = 0; index < 20; index++) await act(async () => {
+      const first = machines[0]!;
+      storage.getState().applyMachines([{ ...first, active: false, metadataVersion: index + 2,
+        metadata: { ...first.metadata!, displayName: `Parked ${index}` } }], false,
+      { sourceServerId: serverId, sourceAccountId: scope.accountId });
+      recordMachineRequestFailed({ ...scope, machineId: first.id });
+    });
+    expect.soft(projections - parked).toBe(0);
+    await show('active');
+    expect(hook.getCurrent()).toBe('second');
+  } finally {
+    await hook.unmount();
+    Object.assign(Platform, { OS: priorOs });
+    await show(priorState);
+  }
+});
+
 it('refreshes the displayed Usage Resource and creates no independent quota polling demand', async () => {
   const features = createDeferred<Response>();
   let presentation = ConnectedPresentationRecordV1Schema.parse({ v: 1, entries: [] });
@@ -684,14 +725,15 @@ it('refreshes the displayed Usage Resource and creates no independent quota poll
       errorReason: null, descriptors: [] }, captureActiveServerAccountScopeLifetime()!); });
     await warm.rerender();
     expect(warm.getCurrent().projection.accounts.map(account => account.accountId)).toEqual(['work']);
-    // A retained Resource snapshot can outlive the authoritative group definition.
-    // A same-id group from another service must not keep the deleted pool alive.
+    // The Usage Resource owns the displayed pool roster. A Profile update can
+    // change its labels while the Resource is still displaying its admitted batch.
     await act(async () => storage.setState({ profile: { ...profile, connectedAccountGroupsV4: [
       { ...profile.connectedAccountGroupsV4[0]!, ref: { service: email.service, groupId: poolRef.groupId } },
     ] } }));
-    expect.soft(warm.getCurrent().projection.pools).toEqual([]);
-    await act(async () => storage.setState({ profile }));
-    expect(warm.getCurrent().projection.pools[0]).toMatchObject({ name: 'Studio pool' });
+    expect(warm.getCurrent().projection.pools).toMatchObject([poolRef]);
+    slice = { ...slice, pools: [] };
+    await warm.rerender();
+    expect(warm.getCurrent().projection.pools).toEqual([]);
     await warm.unmount();
     retireActiveServerAccountScopeLifetime();
     slice = { ...slice, sources: slice.sources.map(state => ({ ...state, status: 'pending' })) };

@@ -171,6 +171,8 @@ describe('BrowserTabGroupsPage', () => {
     it('shows every tab group of the Machine with its live page and opens the one pressed', async () => {
         const { screen } = await renderPage([connected([{ ...auth, lastStep: { kind: 'click', target: 'Sign in', at: Date.now() } }, billing])]);
         expect(screen.getTextContent()).toContain('Auth refactor 3 tabs · Clicking “Sign in”');
+        expect(screen.getTextContent()).toContain('Recent activity');
+        expect(screen.getTextContent()).not.toContain('Working');
         expect(screen.getTextContent()).not.toContain('happier · ');
         expect(screen.findByTestId('browser-tab-group-picture:session_auth')).not.toBeNull();
         expect(stream.byGroup.get('session_billing')).toMatchObject({ interactionEnabled: false });

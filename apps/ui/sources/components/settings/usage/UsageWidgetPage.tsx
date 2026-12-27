@@ -62,6 +62,7 @@ import {
   USAGE_WIDGET_PRESET_IDS,
   type UsageWidgetPresetId,
 } from './usageWidgetPresets';
+import { UsageWidgetPageAuthorityContext } from './widgets/usageWidgetPageContext';
 import { useUsageWidgetAreaBinding } from './useUsageWidgetAreaBinding';
 import { resolveUsagePresetLine } from './usagePresetLine';
 import {
@@ -276,8 +277,10 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
   return <UsageWidgetBatchProvider page authority={props.qualifiedAuthority} enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
     queryWidgetIds={queryWidgetIds} retainedWidgetIds={omissions?.retained}>
     {/* The route's Session is the host fact bodies read; a widget's Session pin is not (J-B58). */}
-    <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period}
-      onOmittedWidgets={setOmittedWidgets} /></UsageSessionPageHost>
+    <UsageWidgetPageAuthorityContext.Provider value={props.authority}>
+      <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period}
+        onOmittedWidgets={setOmittedWidgets} /></UsageSessionPageHost>
+    </UsageWidgetPageAuthorityContext.Provider>
   </UsageWidgetBatchProvider>;
 }
 
@@ -349,15 +352,28 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const planBoundaries = useUsageWidgetBatchSelection(selectPlanBoundaries, sameStrictJsonValue);
   const plansNowMs = useUsagePlansNowMs(planBoundaries, holdsLimits || costsView);
   const selectPlansFold = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
-    holdsLimits ? readUsagePagePlansFold(slices, plansNowMs) : 'unknown', [holdsLimits, plansNowMs]);
+    holdsLimits ? readUsagePagePlansFold(props.sessionId === undefined ? slices
+      : slices.filter(slice => {
+        const session = slice.shownQuery.session;
+        return Array.isArray(session) ? session.length === 1 && session[0] === props.sessionId : session === props.sessionId;
+      }),
+    plansNowMs) : 'unknown', [holdsLimits, plansNowMs, props.sessionId]);
   const plansReading = useUsageWidgetBatchSelection(selectPlansFold, Object.is);
-  const [settledPlansFold, setPlansFold] = React.useState<'noPlans' | 'noProjection' | 'keep' | null>(null);
-  if (plansReading !== 'unknown' && plansReading !== settledPlansFold) setPlansFold(plansReading);
+  const [settledPlansFold, setPlansFold] = React.useState<Readonly<{
+    authority: ServerAccountScopeLifetime | null;
+    sessionId: string | undefined;
+    answer: Exclude<typeof plansReading, 'unknown'>;
+  }> | null>(null);
+  const heldPlansFold = settledPlansFold?.authority === props.authority && settledPlansFold.sessionId === props.sessionId
+    ? settledPlansFold.answer : null;
+  if (ready?.context === props.context && plansReading !== 'unknown' && plansReading !== heldPlansFold) {
+    setPlansFold({ authority: props.authority, sessionId: props.sessionId, answer: plansReading });
+  }
   // Until that answer, the Profile already says whether any plan is connected: without one no card opens a place to
   // give up again. A Session's plan can be its Team's, which the Profile does not know, so its page waits.
   const noPlanConnected = useNoPlanConnected(props.authority?.scope.accountId ?? null)
     && props.sessionId === undefined && page.scope.session === null;
-  const plansFold = settledPlansFold ?? (noPlanConnected ? 'noPlans' : 'keep');
+  const plansFold = heldPlansFold ?? (noPlanConnected ? 'noPlans' : 'keep');
   const phone = useDeviceType() === 'phone';
   const selectPlacementDetails = React.useCallback((read: UsageWidgetPlacementRead) => {
     const absent: UsagePagePlacementAbsence[] = [];

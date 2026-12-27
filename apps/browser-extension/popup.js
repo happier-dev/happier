@@ -147,7 +147,7 @@ export function derivePopupViewModel(status, ui = {}) {
     notices,
     groups,
     // A group that is only paused or holds skipped tabs can still be withdrawn.
-    canDetachAll: groups.length > 0,
+    canDetachAll: supportsCdpAutomation && (status?.groups?.length ?? 0) > 0,
     consoleErrorCount,
     agentPointerVisible: status?.agentPointerVisible !== false,
     destination,
@@ -532,7 +532,7 @@ async function initPopup() {
   captureConsoleBtn?.addEventListener('click', () => void runCapture('console'));
 
   newGroupBtn?.addEventListener('click', async () => {
-    const sessionId = uiState.selectedSessionId;
+    const sessionId = destinationTargetSelect.selectedIndex >= 0 ? uiState.selectedSessionId : '';
     newGroupBtn.disabled = true;
     setFeedback('');
     try {

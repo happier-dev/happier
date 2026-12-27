@@ -224,15 +224,19 @@ function RoutedUsagePage({ sessionId, initialParams }: Readonly<{ sessionId?: st
  * One connected plan with a settled, empty allowance read: the Plans cards that depend on a plan stay on the page
  * (with none connected the page leaves them out, 82 follow-up).
  */
-function connectedPlanFixture() {
+function connectedPlanFixture(accountId = 'work', metered = false) {
     const nowMs = Date.now();
-    const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
+    const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId };
     const source = { bindingKind: 'account' as const, ref };
     const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
     const record = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
         providerId: 'codex', accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: nowMs, fetchedAtMs: nowMs,
-        staleAfterMs: 600_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_empty', meters: [] });
+        staleAfterMs: 600_000, source: 'providerHttp', confidence: 'confirmed', state: metered ? 'loaded_data' : 'loaded_empty', meters: metered
+            ? [{ meterId: 'weekly', label: 'Weekly', used: 40, limit: 100, utilizationPct: 40, unit: 'requests',
+                status: 'ok', resetsAt: nowMs + 86_400_000, resetAtMs: nowMs + 86_400_000, windowDurationMs: 604_800_000 }]
+            : [] });
     return {
+        record, source,
         profile: { connectedAccountsV4: [{ ref, status: 'connected' as const, authenticationModeId: 'manual', revisionSemantics: 'revisioned' as const,
             credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] },
         route(path: string): Response | undefined {
@@ -1070,8 +1074,20 @@ describe('mounted Usage page scope commands', () => {
         }
     });
 
-    it('reads the opened Session Usage route from its qualified Home with the same Session id on two Accounts', async () => {
+    it('reads the opened Session Usage route from its qualified Home including its Plans and Sources', async () => {
         const sessionId = 'same-usage-session';
+        const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const plans = [connectedPlanFixture('work', true), connectedPlanFixture('backup', true)];
+        const plan = plans[0]!;
+        const fixtureForSource = (source: QualifiedConnectedServiceUsageSourceV4 | null) =>
+            plans.find(candidate => source?.bindingKind === 'account' && source.ref.accountId === candidate.source.ref.accountId) ?? plan;
+        const fixtureForRecord = (recordId: string) => plans.find(candidate => candidate.record.recordId === recordId) ?? plan;
+        const { UsageCapacityWidget } = await import('./widgets/UsageCapacityWidget');
+        const { QualifiedConnectedAccountGroupV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+        const service = plan.profile.connectedAccountsV4[0]!.ref.service;
+        const pool = { service, groupId: 'alpha-pool' };
+        let savedLayout: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
         const amounts = { alpha: 37, beta: 82 } as const;
         socketBoundary = installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
         const artifacts = {
@@ -1079,10 +1095,21 @@ describe('mounted Usage page scope commands', () => {
             beta: createArtifactStoreBoundary({ ownerAccountId: () => 'account-beta', encryptionMode: 'plain' }),
         };
         home = await serveActionHomes({ homes: [
-            { key: 'alpha', serverUrl: 'https://qualified-usage-alpha.test', accountId: 'account-alpha' },
+            { key: 'alpha', serverUrl: 'https://qualified-usage-alpha.test', accountId: 'account-alpha', profile: {
+                connectedAccountsV4: plans.flatMap(candidate => candidate.profile.connectedAccountsV4), connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
+                    v: 1, ref: pool, displayName: 'Alpha pool', policy: {},
+                    activeConnectedAccountId: 'work', incarnation: 'group-row:alpha-pool', generation: 1,
+                    runtimeStateRevision: 1, state: {}, createdAt: 0, updatedAt: 0, members: plans.map((candidate, index) => ({
+                        v: 1, connectedAccountId: candidate.source.ref.accountId, priority: index + 1,
+                        enabled: true, createdAt: 0, updatedAt: 0, state: {},
+                    })),
+                })],
+            } },
             { key: 'beta', serverUrl: 'https://qualified-usage-beta.test', accountId: 'account-beta' },
         ], route: request => {
-            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+                features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
+            }));
             if (request.path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({
                 id: sessionId, metadata: { name: `Session on ${request.home}`, path: '/repo', host: 'dev' },
             })));
@@ -1095,6 +1122,31 @@ describe('mounted Usage page scope commands', () => {
                 const tokens = request.home === 'alpha' ? amounts.alpha : amounts.beta;
                 return Response.json({ v: 1, totals: { ...totals, tokens: { ...totals.tokens, input: tokens, output: 0, total: tokens } } });
             }
+            if (request.home === 'alpha') {
+                if (request.path === '/v2/usage/sources/import-coverage') return Response.json({ imports: [{
+                    machineId: 'alpha-sources-machine', agentId: 'codex', recordCount: 6,
+                    firstObservedAtMs: 1, lastObservedAtMs: 2, lastReceivedAtMs: 3,
+                }] });
+                if (savedLayout && request.path.startsWith('/v1/artifacts'))
+                    return savedLayout.request(request.url, { method: request.method, body: JSON.stringify(request.body) });
+                if (request.path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 1,
+                    content: { t: 'plain', v: { v: 1, entries: [{ v: 1, subject: { kind: 'group', ...pool }, label: 'Alpha pool' }] } } });
+                const coverage = serveProviderUsageCoverage(request, {
+                    resolve: source => {
+                        const { record, source: binding } = fixtureForSource(source);
+                        return { source: binding, recordId: record.recordId, providerAccountId: binding.ref.accountId,
+                            fetchedAt: record.fetchedAtMs, staleAfterMs: record.staleAfterMs };
+                    },
+                    readRecord: id => {
+                        const { record, source } = fixtureForRecord(id);
+                        return { content: { t: 'plain', v: record },
+                            metadata: { fetchedAt: record.fetchedAtMs, staleAfterMs: record.staleAfterMs, status: 'ok' }, sources: [source] };
+                    },
+                });
+                if (coverage) return coverage;
+                const allowance = plan.route(request.path);
+                if (allowance) return allowance;
+            }
             const accountArtifacts = request.home === 'alpha' ? artifacts.alpha : artifacts.beta;
             return accountArtifacts.handle(request.url.toString(), { method: request.method, headers: request.headers,
                 ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
@@ -1105,6 +1157,24 @@ describe('mounted Usage page scope commands', () => {
         if (!alpha || !beta) throw new Error('Both Session Usage fixture Homes must be available');
         publishAppliedActiveServerSnapshot({ serverId: beta.id, serverUrl: beta.serverUrl, generation: 0 });
         publishAppliedActiveServerRuntimeAvailability(true);
+        const surface: WidgetSurfaceRefV1 = { serverId: alpha.id, accountId: 'account-alpha',
+            owner: { kind: 'corePage', pageId: 'usage', area: USAGE_SESSION_WIDGET_AREA, layoutId: USAGE_SESSION_WIDGET_PRESET_ID } };
+        const { createUsageSessionWidgetPresets } = await import('./usageWidgetPresets');
+        const presets = [...createUsageWidgetPresets(), ...createUsageSessionWidgetPresets()];
+        const firstCard = (id: string) => {
+            const group = presets.find(preset => preset.id === id)?.items[0];
+            if (group?.kind !== 'group') throw new Error(`Expected the ${id} preset group`);
+            return group.children[0]!;
+        };
+        const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface,
+            items: [firstCard(USAGE_SESSION_WIDGET_PRESET_ID), firstCard('plans'), firstCard('sources')] });
+        savedLayout = createLayoutArtifactHttpBoundary('account-alpha', { artifactId: buildWidgetSurfaceArtifactIdV1(surface),
+            kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
+            buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
+        savedLayout.seed(layout);
+        getStorage().getState().applyMachines([createMachineFixture({
+            id: 'alpha-sources-machine', metadata: createMachineMetadataFixture({ displayName: 'Alpha sources machine' }),
+        })], false, { sourceServerId: alpha.id, sourceAccountId: 'account-alpha' });
         const { default: SessionUsageRoute } = await import('@/app/(app)/session/[id]/usage');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -1141,6 +1211,15 @@ describe('mounted Usage page scope commands', () => {
                 expect(new Set(batches.map(read => `${read.home}:${read.accountId}`))).toEqual(new Set([`${name}:account-${name}`]));
                 expect(new Set(reads().map(read => `${read.home}:${read.accountId}`))).toEqual(new Set([`${name}:account-${name}`]));
                 await waitForHomeGovernance(() => expect(renderedTotals(screen)).toContainEqual(expect.stringContaining(String(amounts[name]))));
+                if (name === 'alpha') {
+                    await waitForHomeGovernance(() => {
+                        expect(screen.getTextContent()).toContain('Alpha sources machine');
+                        expect(screen.findByType(UsageCapacityWidget).props.slice.pools).toEqual([
+                            expect.objectContaining({ group: pool, memberAccountIds: ['work', 'backup'] }),
+                        ]);
+                        expect(screen.getTextContent()).toContain('60%');
+                    });
+                }
             } finally { await screen.unmount(); }
         }
     });
@@ -2330,16 +2409,22 @@ describe('mounted Usage page scope commands', () => {
         });
     });
 
-    it.each(['unscoped', 'Team Session'] as const)('shows Plans without a personally connected service for %s Usage', async scope => {
+    it.each(['unscoped', 'Team Session', 'Session switch'] as const)('shows Plans without a personally connected service for %s Usage', async scope => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         const sessionId = 'team-quota-session';
+        const firstSessionId = 'without-team-quota';
+        let secondReadStarted = false;
+        const releaseSecondRead = createDeferred<void>();
+        let layoutBoundary: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
         const resourceId = 'team-quota-resource';
         const now = Date.now();
         const scopedReads: string[] = [];
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-plans-none.test', accountId: 'account-a',
             profile: { connectedAccountsV4: [] } }],
-            route: request => {
+            route: async request => {
+                if (layoutBoundary && request.path.startsWith('/v1/artifacts'))
+                    return layoutBoundary.request(request.url, { method: request.method, body: JSON.stringify(request.body) });
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
                     features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
                 }));
@@ -2347,11 +2432,15 @@ describe('mounted Usage page scope commands', () => {
                 if (request.path === '/v2/usage/query') return Response.json(accounting);
                 if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
                     const { queries } = request.body as { queries: { teamQuotaForSession?: { sessionId: string } }[] };
+                    if (scope === 'Session switch' && queries.some(query => query.teamQuotaForSession?.sessionId === sessionId)) {
+                        secondReadStarted = true;
+                        await releaseSecondRead.promise;
+                    }
                     const frames = queries.map(({ teamQuotaForSession }, index) => {
                         if (!teamQuotaForSession) return { index, kind: 'read_failed' };
                         scopedReads.push(teamQuotaForSession.sessionId);
                         if (teamQuotaForSession.sessionId !== sessionId) return { index, kind: 'team_quota_for_session',
-                            value: { ok: false, reasonCode: 'resource_forbidden' } };
+                            value: { ok: false, reasonCode: 'not_bound' } };
                         return { index, kind: 'team_quota_for_session',
                             selection: { resourceId, service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
                             freshness: formatBrokerQuotaFreshnessHeader({ capturedAtMs: now, staleAfterMs: 600_000 }),
@@ -2376,6 +2465,36 @@ describe('mounted Usage page scope commands', () => {
         publishAppliedActiveServerRuntimeAvailability(true);
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        if (scope === 'Session switch') {
+            const surface: WidgetSurfaceRefV1 = { serverId: server.id, accountId: 'account-a',
+                owner: { kind: 'corePage', pageId: 'usage', area: USAGE_SESSION_WIDGET_AREA, layoutId: USAGE_SESSION_WIDGET_PRESET_ID } };
+            const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface,
+                items: createUsageWidgetPresets().find(preset => preset.id === 'plans')!.items });
+            layoutBoundary = createLayoutArtifactHttpBoundary('account-a', { artifactId: buildWidgetSurfaceArtifactIdV1(surface),
+                kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
+                buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
+            layoutBoundary.seed(layout);
+            const view = (currentSession: string) => <InjectedAuthProvider credentials={credentials}>
+                <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                    <UsageWidgetPage sessionId={currentSession} />
+                </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+            </InjectedAuthProvider>;
+            const screen = await renderMeasuredPage(view(firstSessionId), 1440);
+            const fit = () => screen.findHostByTestId('usage-area.widget.plans:group:0:widget:2');
+            try {
+                await waitForHomeGovernance(() => {
+                    expect(scopedReads).toContain(firstSessionId);
+                    expect(screen.getTextContent()).toContain(t('usage.board.plans.capacitySignInTitle'));
+                    expect(fit()).toBeNull();
+                });
+                await screen.update(view(sessionId));
+                await waitForHomeGovernance(() => expect(secondReadStarted).toBe(true));
+                await waitForHomeGovernance(() => expect(fit(), screen.getTextContent()).not.toBeNull());
+                releaseSecondRead.resolve();
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('98%'));
+            } finally { releaseSecondRead.resolve(); await screen.unmount(); }
+            return;
+        }
         const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
                 <CurrentContextPort /><UsageWidgetPage initialFilters={resolveUsagePageInitialFilters({ layoutId: 'plans', period: '7days',

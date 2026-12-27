@@ -3956,9 +3956,11 @@ export function useServerScopedMachineRecordSelection<T>(
   targets: readonly ServerScopedMachineRecordTarget[],
   select: (state: StorageState) => T,
   observeInventoryNames = false,
+  presented = true,
 ): T {
   const store = getStorage();
-  const selectSnapshot = useShallow(select);
+  const presentedSelect = React.useMemo(() => createPresentedMachineInventorySelector(select, presented), [select, presented]);
+  const selectSnapshot = useShallow(presentedSelect);
   const getSnapshot = () => selectSnapshot(store.getState());
   const subscribe = React.useCallback((listener: () => void) =>
     subscribeServerScopedMachineRecords(store, targets, listener, observeInventoryNames), [store, targets, observeInventoryNames]);

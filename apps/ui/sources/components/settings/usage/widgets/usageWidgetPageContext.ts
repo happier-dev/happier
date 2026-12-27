@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { UsageWidgetBodyBatch } from './usageWidgetBatch';
 
 /**
@@ -13,6 +14,8 @@ export const UsageWidgetBodyBatchContext =
  * recorded). Home and a public profile batch their reads too; there each body says its own.
  */
 export const UsageWidgetPageHeaderContext = React.createContext(false);
+
+export const UsageWidgetPageAuthorityContext = React.createContext<ServerAccountScopeLifetime | null | undefined>(undefined);
 
 export function useUsageWidgetPageHasCoverageDetail(): boolean {
   // Coverage belongs to the page from its first frame, including the time

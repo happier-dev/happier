@@ -1,12 +1,13 @@
 import * as React from 'react';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { UsageWidgetBodyModel } from '../../useUsageWidgetResource';
+import { useUsageReadsShown, type UsageWidgetBodyModel } from '../../useUsageWidgetResource';
 import { useShallow } from 'zustand/react/shallow';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { qualifyUsagePoolHeadline } from '@happier-dev/protocol/usage/usagePoolHeadline';
 import { projectUsageScheduledEvents } from '@happier-dev/protocol/usage/usageCalendarExport';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { UsageWidgetPageAuthorityContext } from '../usageWidgetPageContext';
 import { useConnectedServiceAccountIdentityPresentation } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames, presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
@@ -119,7 +120,9 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
     () => projectUsagePlans(quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota),
     [quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota],
   );
-  const scope = useActiveServerAccountScope();
+  const admitted = React.useContext(UsageWidgetPageAuthorityContext);
+  const activeScope = useActiveServerAccountScope(undefined, admitted === undefined);
+  const scope = admitted === undefined ? activeScope : admitted?.scope ?? null;
   const selectConnectedAccountGroups = React.useCallback(
     (state: StorageState) => (areServerAccountScopesEqual(state.profileScope, scope)
       ? state.profile.connectedAccountGroupsV4
@@ -127,19 +130,26 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
     [scope],
   );
   const groups = useStorage(selectConnectedAccountGroups, USAGE_PLANS_CONNECTED_GROUPS_SCOPE);
-  const admittedPools = React.useMemo(() => baseProjection.pools.filter(pool => groups.some(group =>
-    group.ref.groupId === pool.groupId && group.ref.service.pluginId === pool.service.pluginId
-      && group.ref.service.localId === pool.service.localId)), [baseProjection.pools, groups]);
   const { accountIdentities, labelsByKey, connectedServicesRegistrySnapshot: registry, localizePluginText } =
-    useConnectedServiceAccountIdentityPresentation(admittedPools.length > 0);
-  const pooledHeadline = admittedPools.length === baseProjection.pools.length ? slice.pooledHeadline : undefined;
-  const projection = React.useMemo(() => ({ ...baseProjection, pooledHeadline, pools: admittedPools.map(pool => ({
-    ...pool,
-    name: presentQualifiedConnectedAccountTarget({ target: { kind: 'group', service: pool.service, groupId: pool.groupId },
-      groups, accounts: [], labelsByKey,
-      serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(registry, pool.service, t, localizePluginText),
-    }).primaryLabel,
-  })) }), [baseProjection, pooledHeadline, admittedPools, groups, labelsByKey, registry, localizePluginText]);
+    useConnectedServiceAccountIdentityPresentation(baseProjection.pools.length > 0, admitted === undefined ? undefined : scope);
+  const pooledHeadline = slice.pooledHeadline;
+  const projection = React.useMemo(() => ({
+    ...baseProjection,
+    pooledHeadline,
+    pools: baseProjection.pools.map(pool => {
+      const ref = { service: pool.service, groupId: pool.groupId };
+      return {
+        ...pool,
+        name: presentQualifiedConnectedAccountTarget({
+          target: { kind: 'group', ...ref },
+          groups: [...groups, { ref }],
+          accounts: [],
+          labelsByKey,
+          serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(registry, pool.service, t, localizePluginText),
+        }).primaryLabel,
+      };
+    }),
+  }), [baseProjection, pooledHeadline, groups, labelsByKey, registry, localizePluginText]);
   const serviceEntryOf = React.useCallback((account: Pick<UsagePlanAccount, 'service'>) =>
     resolveQualifiedConnectedServiceRegistryEntry(registry, account.service), [registry]);
   const { present } = useConnectedAccountIdentityPrivacy();
@@ -244,10 +254,11 @@ export function useUsagePooledHeadline(slice: UsageQueryResultSlice, admittedHea
 
 /** An online machine of this Home: the daemon whose selector the read projects. */
 export function useUsageSelectorMachineId(): string | null {
-  const machines = useActiveMachineFacts();
+  const shown = useUsageReadsShown();
+  const machines = useActiveMachineFacts(true, shown);
   const scope = useActiveServerAccountScope();
-  const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
-  const nowMs = useMachinePresenceNowMs(machines);
+  const reachabilityRevision = useMachineReachabilityRevision(shown && scope != null, scope ?? undefined);
+  const nowMs = useMachinePresenceNowMs(machines, shown);
   return React.useMemo(
     () => machines.find((machine) => isMachineSelectableForFleet(scope, machine, nowMs))?.id ?? null,
     [machines, scope, reachabilityRevision, nowMs],

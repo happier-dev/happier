@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import {
     useProjectedPluginLocalizedTextResolver,
@@ -7,6 +8,8 @@ import {
 import { t } from '@/text';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useProfile } from '@/sync/store/hooks';
+import { useStorage } from '@/sync/domains/state/storage';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from './useConnectedMetadataCatalog';
 import {
@@ -193,12 +196,18 @@ function resolveAccountIdentity(input: Readonly<{
     };
 }
 
-function useConnectedServiceQuotaAccountModel(includePoolLabels = false) {
+const EMPTY_CONNECTED_ACCOUNTS: never[] = [];
+const CONNECTED_ACCOUNTS_SCOPE = { profileScope: true, profile: ['connectedAccountsV4', 'connectedServicesV2'] } as const;
+
+function useConnectedServiceQuotaAccountModel(includePoolLabels = false, scope?: ServerAccountScope | null) {
     const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
-    const profile = useProfile((profile) => ({
-        connectedAccountsV4: profile.connectedAccountsV4,
-        connectedServicesV2: profile.connectedServicesV2,
-    }), ['connectedAccountsV4', 'connectedServicesV2']);
+    const profile = useStorage(useShallow(state => {
+        const available = scope === undefined || (scope !== null && areServerAccountScopesEqual(state.profileScope, scope));
+        return {
+            connectedAccountsV4: available ? state.profile.connectedAccountsV4 : EMPTY_CONNECTED_ACCOUNTS,
+            connectedServicesV2: available ? state.profile.connectedServicesV2 : EMPTY_CONNECTED_ACCOUNTS,
+        };
+    }), CONNECTED_ACCOUNTS_SCOPE);
     const connectedServicesRegistrySnapshot = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const serverFeatures = useServerFeaturesRuntimeSnapshot({
@@ -256,7 +265,7 @@ function useConnectedServiceQuotaAccountModel(includePoolLabels = false) {
         ...profile.connectedAccountsV4.map(account => ({ ref: account.ref })),
         ...quotaProfileInputs.filter(entry => !('ref' in entry)),
     ]), [profile.connectedAccountsV4, quotaProfileInputs]);
-    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
+    const labelsByKey = useConnectedMetadataCatalog(scope, selectConnectedMetadataLabels, {
         enabled: identityProfiles.length > 0 || includePoolLabels,
     });
 
@@ -321,9 +330,9 @@ function useConnectedServiceQuotaAccountModel(includePoolLabels = false) {
 }
 
 /** Account labels subscribe to identity inputs only, independently of quota-cache publications. */
-export function useConnectedServiceAccountIdentityPresentation(includePoolLabels: boolean) {
+export function useConnectedServiceAccountIdentityPresentation(includePoolLabels: boolean, scope?: ServerAccountScope | null) {
     const { accountIdentities, labelsByKey, connectedServicesRegistrySnapshot, localizePluginText } =
-        useConnectedServiceQuotaAccountModel(includePoolLabels);
+        useConnectedServiceQuotaAccountModel(includePoolLabels, scope);
     return { accountIdentities, labelsByKey, connectedServicesRegistrySnapshot, localizePluginText };
 }
 

@@ -28,11 +28,11 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { UsageWidgetPageAuthorityContext } from './usageWidgetPageContext';
 import { isMachineUnreachableFailureCode, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveMachineAvailabilityReasonCopy, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import {
-    useActiveServerAccountScope,
+    useActiveServerAccountScopeLifetime,
     useMachineField,
     useMachineListStatusForServer,
 } from '@/sync/domains/state/storage';
@@ -74,17 +74,15 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 export function UsageSourcesWidget(
   props: Readonly<{ input: Readonly<Record<string, JsonValue>>; serverId: string; testID: string }>,
 ): React.ReactElement {
-  const viewer = useActiveServerAccountScope();
-  const lifetime = React.useMemo(() => {
-    const captured = captureActiveServerAccountScopeLifetime();
-    return captured?.scope.serverId === props.serverId ? captured : null;
-  }, [viewer?.serverId, viewer?.accountId, props.serverId]);
+  const admitted = React.useContext(UsageWidgetPageAuthorityContext);
+  const active = useActiveServerAccountScopeLifetime(admitted === undefined);
+  const lifetime = admitted === undefined ? (active?.scope.serverId === props.serverId ? active : null) : admitted;
   const inventory = React.useMemo(() => UsageSourceInventoryScopeSchema.safeParse(props.input), [props.input]);
-  const { current, machines, nowMs, reachabilityRevision } = useChosenUsageMachines(lifetime?.scope ?? null,
+  const { machines, names, hasOtherMachines, nowMs, reachabilityRevision } = useChosenUsageMachines(lifetime?.scope ?? null,
     inventory.success ? inventory.data.machines : NO_MACHINE_IDS);
   const presentation = useWidgetPresentation();
   // Online machines first (they can answer now), then by name; offline ones wait quietly.
-  const ordered = React.useMemo(() => projectUsageSourcesMachines(machines, current, nowMs, lifetime?.isCurrent() ? lifetime.scope : null), [machines, current, nowMs, lifetime, reachabilityRevision]);
+  const ordered = React.useMemo(() => projectUsageSourcesMachines(machines, names, nowMs, lifetime?.scope ?? null), [machines, names, nowMs, lifetime, reachabilityRevision]);
   // No definition beside the title: each found folder's Add and the "to add" counts already say native usage waits
   // for its source (82E: one quiet system).
   useWidgetFrameBodyCaption(false);
@@ -103,7 +101,7 @@ export function UsageSourcesWidget(
     <UsageSourcesMachines
       lifetime={lifetime}
       machines={ordered}
-      hasOtherMachines={current.length > ordered.length}
+      hasOtherMachines={hasOtherMachines}
       serverId={props.serverId}
       testID={props.testID}
       input={inventory.data}
@@ -123,14 +121,11 @@ export type UsageSourcesMachine = Readonly<{
   homeDir?: string;
 }>;
 
-/**
- * The chosen machines through the canonical presence and display-name owners. `inventory` is every current machine: a
- * chosen one keeps the suffix that tells it from a same-named machine nobody chose.
- */
-export function projectUsageSourcesMachines(machines: readonly UsageSourcesInventoryMachine[], inventory: readonly UsageSourcesInventoryMachine[], nowMs: number, scope: ServerAccountScope | null): readonly UsageSourcesMachine[] {
+/** The chosen machines through the canonical presence and display-name owners. */
+export function projectUsageSourcesMachines(machines: readonly UsageSourcesInventoryMachine[], names: ReadonlyMap<string, string>, nowMs: number, scope: ServerAccountScope | null): readonly UsageSourcesMachine[] {
   return machines.map((machine): UsageSourcesMachine => {
     const availability = resolveFleetMachineAvailability(scope, machine, nowMs);
-    return { id: machine.id, online: availability === 'unknown' || availability === 'locked' ? null : availability === 'online', name: getMachineDisplayName(machine, inventory),
+    return { id: machine.id, online: availability === 'unknown' || availability === 'locked' ? null : availability === 'online', name: names.get(machine.id) ?? getMachineDisplayName(machine),
       ...(availability === 'locked' ? { locked: describeMachineLockedReason(machine) ?? t('usage.board.sources.machinesUnreadable') } : {}),
       ...(machine.metadata?.homeDir ? { homeDir: machine.metadata.homeDir } : {}) };
   })

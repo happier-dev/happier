@@ -274,3 +274,37 @@ it('reads a computer again once the Home connects when its first read failed, an
     expect({ retried: discoveryReads - failed, statusReads }).toEqual({ retried: 1, statusReads: 0 });
     await hook.unmount();
 });
+
+it('projects one chosen computer only when its own facts or displayed name change among 20 computers', async () => {
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    const machines = Array.from({ length: 20 }, (_, index) => createMachineFixture({
+        id: `source-machine-${index}`, metadataVersion: 1,
+        metadata: { ...createProviderSettingsHarness().state.machines[0]!.metadata!, displayName: `Computer ${index}` },
+    }));
+    await account.restore({ machines, currentAccount: true });
+    const scope = captureActiveServerAccountScopeLifetime()!.scope;
+    const ids = [machines[0]!.id];
+    let projections = 0;
+    const hook = await renderHook(() => {
+        const { machines: chosen, names } = useChosenUsageMachines(scope, ids);
+        return React.useMemo(() => {
+            projections++;
+            return names.get(chosen[0]!.id);
+        }, [chosen, names]);
+    });
+    const first = hook.getCurrent();
+    expect(first).toBe('Computer 0');
+    const settled = projections;
+    const peer = machines[1]!;
+    const apply = (metadata: typeof peer.metadata, metadataVersion: number) => act(async () => {
+        getStorage().getState().applyMachines([{ ...peer, metadata, metadataVersion }], false,
+            { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    });
+    await apply({ ...peer.metadata!, homeDir: '/different/home' }, 2);
+    expect.soft(projections - settled).toBe(0);
+    const beforeRename = projections;
+    await apply({ ...peer.metadata!, displayName: 'Computer 0' }, 3);
+    expect(hook.getCurrent()).not.toBe(first);
+    expect(projections - beforeRename).toBe(1);
+    await hook.unmount();
+});

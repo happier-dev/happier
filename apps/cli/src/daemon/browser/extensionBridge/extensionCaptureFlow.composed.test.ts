@@ -90,6 +90,11 @@ it('keeps a named capture destination until the person chooses a different Sessi
   expect(capture.disabled).toBe(true);
   expect(select.disabled).toBe(false);
 
+  const newGroup = document.getElementById('newGroupBtn') as HTMLButtonElement;
+  newGroup.click();
+  await vi.waitFor(() => expect(submit).toHaveBeenLastCalledWith({ kind: 'popup_new_group' }));
+  submit.mockClear();
+
   onStatus({ kind: 'popup_status_changed', status });
   expect(select.value).toBe('group-one');
   expect(capture.disabled).toBe(false);

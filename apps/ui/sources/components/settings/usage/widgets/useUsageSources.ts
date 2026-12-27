@@ -9,7 +9,11 @@ import { UsageNativeImportCoverageResultSchema, type UsageNativeImportCoverageRe
 import { UsageSourceInventoryScopeSchema, type UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useUsageReadsShown } from '../useUsageWidgetResource';
-import { useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { getStorage, useMachineListForServer, useServerScopedMachineRecordSelection } from '@/sync/domains/state/storage';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
+import type { StorageState } from '@/sync/store/types';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
@@ -76,15 +80,48 @@ export function useUsageSourcesController(options: UsageSourcesHookOptions): Rea
     return { controller, snapshot, ready };
 }
 
+const EMPTY_MACHINES: readonly Machine[] = [];
+const isCurrentUsageMachine = (machine: Machine) => !machine.revokedAt && !isMachineReplaced(machine);
+
 /** The computers a Sources or Work card follows, chosen before their presence, names or sources are read. */
 export function useChosenUsageMachines(scope: ServerAccountScope | null, machineIds: readonly string[]) {
     const presented = useUsageReadsShown();
-    const inventory = useActiveMachineFacts(true, presented);
-    const current = useMemo(() => inventory.filter(machine => !machine.revokedAt && !isMachineReplaced(machine)), [inventory]);
-    const machines = useMemo(() => machineIds.length ? current.filter(machine => machineIds.includes(machine.id)) : current, [current, machineIds]);
+    const serverId = scope?.serverId;
+    const allRecords = useMachineListForServer(serverId ?? '', machineIds.length === 0, presented) ?? EMPTY_MACHINES;
+    const all = useMemo(() => allRecords.filter(isCurrentUsageMachine), [allRecords]);
+    const owner = machineInventoryPresentation(getStorage());
+    const targets = useMemo(() => serverId === undefined ? [] : machineIds.map(machineId => ({ serverId, machineId })),
+        [serverId, machineIds]);
+    const select = useMemo(() => {
+        const ids = new Set(machineIds);
+        const facts = targets.map(({ serverId, machineId }) => owner.createFactsSelection(serverId, machineId));
+        return (state: StorageState): readonly [boolean, ...(Machine | string)[]] => {
+            if (serverId === undefined || facts.length === 0) return [false];
+            const inventory = (owner.home(state, serverId, 'name') ?? EMPTY_MACHINES).filter(isCurrentUsageMachine);
+            const selected = facts.flatMap(read => {
+                const machine = read(state);
+                return machine && isCurrentUsageMachine(machine) ? [machine, getMachineDisplayName(machine, inventory)] : [];
+            });
+            return [inventory.some(machine => !ids.has(machine.id)), ...selected];
+        };
+    }, [machineIds, owner, serverId, targets]);
+    const selected = useServerScopedMachineRecordSelection(presented ? targets : [], select, true, presented);
+    const { machines, names } = useMemo(() => {
+        if (machineIds.length === 0) return { machines: all, names: new Map(all.map(machine => [machine.id, getMachineDisplayName(machine, all)])) };
+        const machines: Machine[] = [];
+        const names = new Map<string, string>();
+        for (let index = 1; index < selected.length; index += 2) {
+            const machine = selected[index];
+            const name = selected[index + 1];
+            if (typeof machine !== 'object' || typeof name !== 'string') continue;
+            machines.push(machine);
+            names.set(machine.id, name);
+        }
+        return { machines, names };
+    }, [all, machineIds.length, selected]);
     const reachabilityRevision = useMachineReachabilityRevision(presented && scope !== null, scope ?? undefined, machines.length === 1 ? machines[0]!.id : null);
     const nowMs = useMachinePresenceNowMs(machines, presented);
-    return { current, machines, nowMs, reachabilityRevision };
+    return { machines, names, hasOtherMachines: selected[0], nowMs, reachabilityRevision };
 }
 
 type ImportCoverage = UsageNativeImportCoverageResult | 'unavailable' | null;

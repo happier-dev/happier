@@ -20,6 +20,7 @@ import { renderMountedCurrentUiContext as renderScreen } from '@/dev/testkit/har
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { UsageSourcesMachines, projectUsageSourcesMachines } from './UsageSourcesWidget';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { UsageBodySettledReportContext } from './usageBodyHeightMemory';
@@ -98,7 +99,7 @@ it('retains source inventory but withdraws execution from machines with locked c
   ];
   // Presence is unknown until answered (canonical presence owner); answer both rows so only availability differs.
   publishMachineActivityForTest(machines);
-  expect(projectUsageSourcesMachines(machines, machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online, machine.locked]))
+  expect(projectUsageSourcesMachines(machines, new Map(machines.map(machine => [machine.id, getMachineDisplayName(machine, machines)])), Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online, machine.locked]))
     .toEqual([['ready', true, undefined], ['locked', null, 'machine.lockedReason.missingKey']]);
 });
 
@@ -106,7 +107,7 @@ it('does not call a machine offline before its presence has arrived', () => {
   const waiting = createMachineFixture({ id: 'waiting', activeAt: Date.now() });
   const machines = [{ ...waiting, activity: undefined }, createMachineFixture({ id: 'off', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 })];
   publishMachineActivityForTest([machines[1]!]);
-  expect(projectUsageSourcesMachines(machines, machines, Date.now(), { serverId: 'home', accountId: 'account' })
+  expect(projectUsageSourcesMachines(machines, new Map(machines.map(machine => [machine.id, getMachineDisplayName(machine, machines)])), Date.now(), { serverId: 'home', accountId: 'account' })
     .map(machine => [machine.id, machine.online])).toEqual(expect.arrayContaining([['waiting', null], ['off', false]]));
 });
 
@@ -617,7 +618,7 @@ describe('Usage Sources body', () => {
   });
   it('tells a chosen computer from a same-named one nobody chose', () => {
     const [chosen, other] = ['aaaa1111', 'bbbb2222'].map(id => createMachineFixture({ id, metadata: { ...createMachineFixture().metadata!, displayName: 'Laptop', host: 'laptop' } }));
-    const [named] = projectUsageSourcesMachines([chosen!], [chosen!, other!], 1000, lifetime.scope);
+    const [named] = projectUsageSourcesMachines([chosen!], new Map([[chosen!.id, getMachineDisplayName(chosen!, [chosen!, other!])]]), 1000, lifetime.scope);
     expect(named!.name).toContain('Laptop');
     expect(named!.name).not.toBe('Laptop');
   });

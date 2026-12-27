@@ -156,7 +156,7 @@ function TabGroupStatusWord(props: Readonly<{ status: BrowserTabGroupStatus; ski
     switch (props.status) {
         case 'paused': return <StatusPill variant="attention" label={t('browserPresence.tabGroups.paused')} />;
         case 'skipped': return <StatusPill variant="danger" label={t('browserPresence.tabGroups.skippedCount', { count: props.skippedCount })} />;
-        case 'working': return <StatusPill variant="success" chrome="plain" isPulsing label={t('browserPresence.tabGroups.working')} />;
+        case 'working': return <StatusPill variant="success" chrome="plain" label={t('settingsSession.sessionList.layoutRecentActivityTitle')} />;
         case 'idle': return <StatusPill variant="neutral" chrome="plain" hideDot label={t('browserPresence.tabGroups.idle')} />;
     }
 }

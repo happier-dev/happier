@@ -38,6 +38,9 @@ async function connectExtension(sessionNames: Readonly<Record<string, string>> =
     daemonGroups: async () => ((await actions.execute('browser.bridge.status', {}, {
       authenticatedLocalRootCustody: { accountId: ACCOUNT, machineId: 'm', installationId: 'i', serverIdentityId: 'h' },
     })) as { groups?: readonly Group[] }).groups,
+    detachAll: (input: unknown) => actions.execute('browser.bridge.detachAll', input, {
+      authenticatedLocalRootCustody: { accountId: ACCOUNT, machineId: 'm', installationId: 'i', serverIdentityId: 'h' },
+    }),
     open: (url = 'https://example.test/login', label = 'Auth refactor', sessionId = 'sess-auth') => bridge.openPage({
       url, focus: false, browserSessionId: `surface-${sessionId}`, viewId: 'view-1', sessionLabel: label,
       sessionBrowserPolicy: { sessionId }, requester,
@@ -385,6 +388,41 @@ describe('browser extension tab groups', () => {
       ext.mock.openPopup(() => {});
       expect(connections()).toBe(before + 2);
       restarted.disconnect();
+    } finally { ext.dispose(); }
+  });
+
+  it.each(['disconnect', 'browser_replaced'])('can detach every tab from the reopened popup after %s', async (cause) => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      const tabIds = [...ext.mock.tabs.keys()];
+      const connections = ext.mock.chrome.runtime.connectNative.mock.calls.length;
+      if (cause === 'disconnect') await ext.mock.sendPopupMessage({ kind: 'popup_disconnect' });
+      else ext.mock.emitNativeMessage({ kind: 'bridge_error', code: 'browser_replaced' });
+      const closePopup = ext.mock.openPopup(() => {});
+      try {
+        expect(await ext.popup()).toMatchObject({ connected: false, canDetachAll: true });
+        await ext.mock.sendPopupMessage({ kind: 'popup_detach_all' });
+        expect(ext.controller.getAttachedTabs().size).toBe(0);
+        expect(ext.mock.alarms.size).toBe(0);
+        expect([...ext.mock.tabs.keys()]).toEqual(tabIds);
+        expect(await ext.popup()).toMatchObject({ connected: false, canDetachAll: false });
+        expect(ext.mock.chrome.runtime.connectNative.mock.calls).toHaveLength(connections);
+      } finally { closePopup(); }
+    } finally { ext.dispose(); }
+  });
+
+  it('refuses a scoped detach-all Action and accepts an unscoped one', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      await expect(ext.detachAll({ browserSessionId: 'surface-sess-auth' })).rejects.toMatchObject({
+        issues: [expect.objectContaining({ code: 'unrecognized_keys', keys: ['browserSessionId'] })],
+      });
+      expect(ext.controller.getAttachedTabs().size).toBe(1);
+      await expect(ext.detachAll({})).resolves.toMatchObject({ status: 'detached', detachedCount: 1 });
+      expect(ext.controller.getAttachedTabs().size).toBe(0);
+      expect(ext.mock.tabs.size).toBe(1);
     } finally { ext.dispose(); }
   });
 
