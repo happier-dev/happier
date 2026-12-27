@@ -65,17 +65,17 @@ export function useBoundFailureInvestigation(investigation: BoundHealthNoticeInv
     const standIn = React.useMemo(() => holdingDefault ? [defaultInvestigateAction()] : null, [holdingDefault]);
     const retryCatalog = React.useCallback(() => { setCatalogAttempt(value => value + 1); }, []);
     const outcome = intent.outcome;
-    const placementUnresolved = intent.outcome?.kind === 'placement_choice_required';
+    const needsComposerReview = outcome?.kind === 'placement_choice_required' && outcome.reason !== 'controller_required';
     const { launch } = intent;
     // Once only: if the composer itself still asks for a placement, its own chooser stays as the way forward.
     const openedComposerForPlacement = React.useRef(false);
     React.useEffect(() => { openedComposerForPlacement.current = false; }, [investigation]);
     React.useEffect(() => {
-        if (!placementUnresolved || openedComposerForPlacement.current) return;
+        if (!needsComposerReview || openedComposerForPlacement.current) return;
         openedComposerForPlacement.current = true;
         void launch('review');
-    }, [placementUnresolved, launch]);
+    }, [needsComposerReview, launch]);
     const showOutcome = outcome !== null
-        && (!placementUnresolved || openedComposerForPlacement.current && !intent.pending);
+        && (!needsComposerReview || openedComposerForPlacement.current && !intent.pending);
     return { ...intent, actions: standIn ?? actions, catalogOutcome, retryCatalog, outcome, showOutcome };
 }

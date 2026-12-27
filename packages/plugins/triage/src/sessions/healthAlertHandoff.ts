@@ -95,8 +95,10 @@ export async function readTriageHealthAlertHandoffV1(
             machine = !explicitMachineChoice && environment.environment.controllerMachineId
                 ? { serverId: scope.serverId, machineId: environment.environment.controllerMachineId } : undefined;
         }
+        const affectedMachineIds = subject.kind === 'environment' && subject.condition === 'health'
+            ? notice.environmentHealth?.affectedMachineIds ?? [] : undefined;
         placement = await resolveInvestigationPlacement(host, scope.serverId, machine, context.workspace,
-            sourceId, signal, explicitMachineChoice, notice.environmentHealth?.affectedMachineIds);
+            sourceId, signal, explicitMachineChoice, affectedMachineIds);
         if (!placement) return null;
         if (placement.kind !== 'ready') return { ...placement, ...choice, evidence };
         machine = placement.machine;
@@ -251,7 +253,7 @@ async function readFailureSubject(
 async function resolveInvestigationPlacement(host: TriageActionResolutionHostV1, serverId: string,
     machine: Machine | undefined, workspace: Workspace | undefined, sourceId: string | undefined, signal: AbortSignal,
     offerMachinesWithoutProjects = false,
-    affectedMachineIds: readonly string[] = [],
+    affectedMachineIds?: readonly string[],
 ): Promise<null | UnresolvedPlacement | { kind: 'ready'; machine: Machine; workspace?: Workspace; registry?: TriageProjectRegistryReadV1 }> {
     const [registry, inventory] = await Promise.all([
         !machine || sourceId ? readTriageProjectRegistryV1(host, { signal }) : undefined,
@@ -275,12 +277,16 @@ async function resolveInvestigationPlacement(host: TriageActionResolutionHostV1,
                     reachable: item.presence === 'online' || (item.presence === undefined && item.active === true) });
             }
         }
-        const only = candidates.length === 1 ? candidates[0] : undefined;
-        if (offerMachinesWithoutProjects && only?.reachable && registry?.status === 'read' && registry.complete
+        const affected = new Set(affectedMachineIds);
+        const matchingProjects = affected.size === 1
+            ? projects.filter(project => affected.has(project.machineId) && project.sourceId === sourceId) : [];
+        const only = affectedMachineIds === undefined
+            ? candidates.length === 1 ? candidates[0] : undefined
+            : matchingProjects.length === 1 ? candidate(matchingProjects[0]!) : undefined;
+        if (offerMachinesWithoutProjects && only?.reachable && (affectedMachineIds === undefined || only.workspace) && registry?.status === 'read' && registry.complete
             && isRecord(inventory) && Array.isArray(inventory.items)) {
             return { kind: 'ready', machine: only.machine, workspace: only.workspace, registry };
         }
-        const affected = new Set(affectedMachineIds);
         candidates.sort((a, b) => Number(affected.has(b.machine.machineId)) - Number(affected.has(a.machine.machineId)));
         return { kind: 'placement_choice_required', reason: 'controller_required', agents: [], candidates, registry };
     }

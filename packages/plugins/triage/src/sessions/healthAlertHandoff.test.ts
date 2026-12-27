@@ -102,11 +102,12 @@ describe('owned historical health evidence with current read admission', () => {
 });
 
 describe('Environment health investigation placement', () => {
-    it.each(['aggregate', 'platform', 'bareMachine', 'bareAppMachine', 'explicit', 'single'] as const)('uses a clear Machine or offers a choice for an Environment notice (%s)', async kind => {
+    it.each(['aggregate', 'offline', 'severalAffected', 'severalWorkspaces', 'platform', 'bareMachine', 'bareAppMachine', 'explicit', 'single'] as const)('uses a clear Machine or offers a choice for an Environment notice (%s)', async kind => {
         const environmentId = 'environment';
         const targetLinkId = 'link';
         const platform = kind === 'platform' || kind === 'bareMachine' || kind === 'bareAppMachine';
         const bare = kind === 'bareMachine' || kind === 'bareAppMachine';
+        const affectedMachineIds = kind === 'severalAffected' ? ['observer', 'affected'] : ['affected'];
         const source = { kind: 'host', topic: 'service_health', subject: platform
             ? { kind: 'platformTarget', environmentId, targetLinkId }
             : { kind: 'environment', environmentId, targetLinkId, condition: 'health' } } as const;
@@ -119,7 +120,7 @@ describe('Environment health investigation placement', () => {
                     members: [
                         { machineId: 'healthy', roles: ['runtime'], status: 'up', evidence: [{ role: 'runtime', status: 'up', source: 'native' }] },
                         { machineId: 'affected', roles: ['runtime'], status: 'down', evidence: [{ role: 'runtime', status: 'down', source: 'native' }] },
-                    ], affectedMachineIds: ['affected'], edgeUnreachable: false, authoritativeRecovery: false },
+                    ], affectedMachineIds, edgeUnreachable: false, authoritativeRecovery: false },
             }),
         };
         const artifact = { artifactId: 'notice', ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none',
@@ -132,9 +133,11 @@ describe('Environment health investigation placement', () => {
                 if (id === 'artifact.get') return { artifact };
                 if (id === 'deployments.environments.get') return { ok: true, environment: { id: environmentId,
                     projectSourceId: 'project', controllerMachineId: 'observer' } };
-                if (id === 'projects.list') return { truncated: false, items: (bare ? [] : kind === 'single' ? ['affected'] : ['observer', 'affected']).map(machineId => ({
-                    serverId: 'server-a', machineId, rootPath: `/${machineId}`, sourceId: 'project', reachable: true,
-                    projectKey: { id: `workspace-${machineId}` },
+                if (id === 'projects.list') return { truncated: false, items: (bare ? [] : kind === 'single' ? ['affected'] : kind === 'severalWorkspaces'
+                    ? ['observer', 'affected', 'affected'] : ['observer', 'affected']).map((machineId, index) => ({
+                    serverId: 'server-a', machineId, rootPath: `/${machineId}`, sourceId: 'project',
+                    reachable: kind !== 'offline' || machineId !== 'affected',
+                    projectKey: { id: `workspace-${machineId}-${index}` },
                 })) };
                 if (id === 'machines.list') return { items: bare ? [
                     { serverId: 'server-a', machineId: 'with-no-checkout', label: 'Scratch Machine',
@@ -151,15 +154,17 @@ describe('Environment health investigation placement', () => {
                 ...(kind === 'explicit' ? { machine: { serverId: 'server-a', machineId: 'affected' } } : {}) },
             evidence: [{ kind: 'alert', notice }], sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured' });
         const result = await readTriageHealthAlertHandoffV1(host, handoff, new AbortController().signal);
-        if (kind === 'explicit' || kind === 'single') expect(result).toMatchObject({ kind: 'ready', machine: { serverId: 'server-a', machineId: 'affected' },
-            ...(kind === 'single' ? { workspace: { machineId: 'affected', rootPath: '/affected' } } : {}) });
+        if (kind === 'explicit' || kind === 'single' || kind === 'aggregate') expect(result).toMatchObject({ kind: 'ready', machine: { serverId: 'server-a', machineId: 'affected' },
+            ...(kind !== 'explicit' ? { workspace: { machineId: 'affected', rootPath: '/affected' } } : {}) });
         else if (bare) expect(result).toMatchObject({ kind: 'placement_choice_required', reason: 'controller_required',
             candidates: [{ machine: { serverId: 'server-a', machineId: 'with-no-checkout' }, reachable: true },
                 { machine: { serverId: 'server-a', machineId: 'offline' }, reachable: false }] });
         else expect(result).toMatchObject({ kind: 'placement_choice_required', reason: 'controller_required',
-            candidates: (platform ? ['observer', 'affected'] : ['affected', 'observer']).map(machineId =>
-                expect.objectContaining({ machine: { serverId: 'server-a', machineId }, reachable: true })) });
-        if (!platform) expect(JSON.parse(result!.evidence.text)).toMatchObject({ notice, affectedMachineIds: ['affected'] });
+            candidates: (platform || kind === 'severalAffected' ? ['observer', 'affected']
+                : kind === 'severalWorkspaces' ? ['affected', 'affected', 'observer'] : ['affected', 'observer']).map(machineId =>
+                expect.objectContaining({ machine: { serverId: 'server-a', machineId },
+                    reachable: kind !== 'offline' || machineId !== 'affected' })) });
+        if (!platform) expect(JSON.parse(result!.evidence.text)).toMatchObject({ notice, affectedMachineIds });
     });
 });
 

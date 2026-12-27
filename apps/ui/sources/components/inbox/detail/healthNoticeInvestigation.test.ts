@@ -301,11 +301,12 @@ describe('useHealthNoticeInvestigate', () => {
     } });
     const entry = { artifact, header: readAccountNoticeArtifactHeader(artifact, scope.accountId)! };
     const bound = bindFailureOwner(model, entry);
-    let hook = await renderHook(() => useHealthNoticeInvestigate(bound));
+    let hook = await renderHook(() => useBoundFailureInvestigation(bound));
     try {
       expect(calls).toHaveLength(0);
       await act(async () => { await hook.getCurrent().investigate(); });
       expect(hook.getCurrent().outcome).toEqual(choice);
+      expect(hook.getCurrent().showOutcome).toBe(true);
       expect(calls).toEqual([expect.objectContaining({ handoff: expect.objectContaining({ context:
         expect.not.objectContaining({ machine: expect.anything(), workspace: expect.anything() }) }) })]);
       const placement = { machine: { serverId: scope.serverId, machineId: 'chosen-machine' },
@@ -316,7 +317,7 @@ describe('useHealthNoticeInvestigate', () => {
       await hook.unmount();
       currentChoices = { ...offered, defaultActionId: 'another-investigation', actions: [{ ...offered.actions[0]!,
         selection: { ...investigate, configuredActionId: 'another-investigation' } }] };
-      hook = await renderHook(() => useHealthNoticeInvestigate(bound));
+      hook = await renderHook(() => useBoundFailureInvestigation(bound));
       await act(async () => { await hook.getCurrent().investigate(); });
       expect(hook.getCurrent().outcome).toEqual(choice);
       expect(calls).toHaveLength(2);
