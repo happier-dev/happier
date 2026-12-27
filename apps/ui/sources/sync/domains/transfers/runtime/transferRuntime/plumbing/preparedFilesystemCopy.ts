@@ -164,7 +164,13 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
         return { success: false, status: retainImport ? 'unknown' : params.signal?.aborted ? 'cancelled' : 'failed',
             error: error instanceof Error ? error.message : 'Copy failed', ...(retainImport ? { errorCode: 'indeterminate' } : {}) };
     } finally {
-        try { await abort(); } finally { await session?.releaseCarrier?.(); }
+        await abort().catch(() => console.warn('[filesystem-copy] Failed to clean up the destination import'));
+        try {
+            await session?.releaseCarrier?.();
+        } catch {
+            // The carrier owner retains a failed lease stop for disposal.
+            console.warn('[filesystem-copy] Failed to release the destination carrier');
+        }
     }
 }
 

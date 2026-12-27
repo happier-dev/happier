@@ -6,6 +6,11 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resetRuntimeFetch, runtimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import {
+    readRetainedIrohMachineTransferLeaseIds,
+    releaseRetainedIrohMachineTransferLeases,
+    startIrohMachineTransferTunnel,
+} from '@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle';
 
 import { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } from './finiteTransferCrypto';
 import { createBufferedTransferDestination } from '../carriers/createBufferedTransferDestination';
@@ -269,14 +274,21 @@ describe('directTransferExportDownload', () => {
             t: 'prompt_asset_download_v1', path: '/native/skills/removed',
         }, parsePayload: value => value })).toEqual({ ok: false, error: 'Skill no longer found', errorCode: 'not_found' });
     });
-    it('reopens only the original file capabilities for cleanup after cancellation retires the byte leases', async () => {
+    it.each([
+        { name: 'reopens only the original file capabilities after cancellation', cancelled: true },
+        { name: 'keeps file copy completion when the native destination stop fails', cancelled: false },
+    ])('$name', async ({ cancelled }) => {
         const cancellation = new AbortController();
         const bytes = new Uint8Array([0, 255, 128, 10]);
         const manifestHash = await createManifestHash(bytes);
         const recipient = await createFiniteTransferRecipient();
         const expiresAt = Date.now() + 60_000;
         let transferred: Uint8Array | undefined;
-        let sourceClosed = false; let destinationAborted = false;
+        let sourceClosed = false;
+        let destinationAborted = false;
+        let finalizedDestination = false;
+        let stopAttempts = 0;
+        const leaseId = 'file-copy-destination-lease';
         callGuardedMachineRpcWithPolicyMock.mockImplementation(async (params: { method: string; payload: { input: { destination?: { destinationId: string } } } }) => {
             if (params.method === 'daemon.filesystem.download') return { success: true, status: 'accepted', operationId: 'source-operation',
                 destinationId: params.payload.input.destination!.destinationId,
@@ -289,43 +301,83 @@ describe('directTransferExportDownload', () => {
                     chunkSizeBytes: bytes.length, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64, expiresAt,
                     endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/imports/file-import', expiresAt }] } };
         });
-        const acquire = async (prepared: Readonly<{ signal?: AbortSignal }>) => {
-            prepared.signal?.throwIfAborted();
-            let encrypted: Awaited<ReturnType<typeof exportChunk>>;
+        let encrypted: Awaited<ReturnType<typeof exportChunk>>;
+        const respond: ExportRequest = async (input, init) => {
+            const url = new URL(String(input));
+            let response: unknown;
+            if (url.pathname.endsWith('/open')) {
+                encrypted = await exportChunk({ transferId: 'file-export', sequence: 0, payload: bytes,
+                    recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')! });
+                response = { transferId: 'file-export', totalChunks: 1, sizeBytes: bytes.length, manifestHash };
+            } else if (url.pathname.includes('/imports/') && url.pathname.endsWith('/chunks/0')) {
+                const body: unknown = JSON.parse(String(init?.body));
+                if (!body || typeof body !== 'object' || !('payloadBase64' in body) || typeof body.payloadBase64 !== 'string'
+                    || !('encryptedDataKeyEnvelopeBase64' in body) || typeof body.encryptedDataKeyEnvelopeBase64 !== 'string') throw new Error('Invalid byte envelope');
+                const opened = await openFiniteTransfer({ context: { ...finiteAdmission, transferId: 'file-import', direction: 'upload' },
+                    manifest: { transferId: 'file-import', totalChunks: 1, sizeBytes: bytes.length,
+                        encryptedDataKeyEnvelopeBase64: body.encryptedDataKeyEnvelopeBase64 }, recipient });
+                transferred = await opened.openChunk(0, body.payloadBase64);
+                if (cancelled) cancellation.abort();
+                response = { success: true };
+            } else if (url.pathname.endsWith('/chunks/0')) response = { transferId: 'file-export', kind: 'chunk', sequence: 0, ...encrypted! };
+            else if (url.pathname.endsWith('/finalize') && !cancelled) {
+                finalizedDestination = true;
+                response = { success: true, finalized: { success: true, path: '/destination/copy', sizeBytes: bytes.length },
+                    sha256: manifestHash.slice('sha256:'.length) };
+            }
+            else if (url.pathname.endsWith('/abort')) { destinationAborted = true; response = { success: true, aborted: true }; }
+            else if (url.pathname.endsWith('/complete')) {
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer file-export-token');
+                expect(JSON.parse(String(init?.body))).toMatchObject({ success: !cancelled }); sourceClosed = true; response = { success: true };
+            } else throw new Error('Unexpected file copy request');
+            return Response.json(response);
+        };
+        const acquire = async ({ signal }: Readonly<{ signal?: AbortSignal }>) => {
+            signal?.throwIfAborted();
             return { kind: 'browser_stream' as const, finiteAdmission, release: async () => {}, request: sealedExportRequest(async (input, init) => {
-                prepared.signal?.throwIfAborted();
-                const url = new URL(String(input));
-                let response: unknown;
-                if (url.pathname.endsWith('/open')) {
-                    encrypted = await exportChunk({ transferId: 'file-export', sequence: 0, payload: bytes,
-                        recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')! });
-                    response = { transferId: 'file-export', totalChunks: 1, sizeBytes: bytes.length, manifestHash };
-                } else if (url.pathname.includes('/imports/') && url.pathname.endsWith('/chunks/0')) {
-                    const body: unknown = JSON.parse(String(init?.body));
-                    if (!body || typeof body !== 'object' || !('payloadBase64' in body) || typeof body.payloadBase64 !== 'string'
-                        || !('encryptedDataKeyEnvelopeBase64' in body) || typeof body.encryptedDataKeyEnvelopeBase64 !== 'string') throw new Error('Invalid byte envelope');
-                    const opened = await openFiniteTransfer({ context: { ...finiteAdmission, transferId: 'file-import', direction: 'upload' },
-                        manifest: { transferId: 'file-import', totalChunks: 1, sizeBytes: bytes.length,
-                            encryptedDataKeyEnvelopeBase64: body.encryptedDataKeyEnvelopeBase64 }, recipient });
-                    transferred = await opened.openChunk(0, body.payloadBase64);
-                    cancellation.abort(); response = { success: true };
-                } else if (url.pathname.endsWith('/chunks/0')) response = { transferId: 'file-export', kind: 'chunk', sequence: 0, ...encrypted! };
-                else if (url.pathname.endsWith('/abort')) { destinationAborted = true; response = { success: true, aborted: true }; }
-                else if (url.pathname.endsWith('/complete')) {
-                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer file-export-token');
-                    expect(JSON.parse(String(init?.body))).toMatchObject({ success: false }); sourceClosed = true; response = { success: true };
-                } else throw new Error('Cancelled file copy must not finalize');
-                return Response.json(response);
+                signal?.throwIfAborted();
+                return respond(input, init);
             }) };
         };
-        expect(await copyPreparedFilesystemFile({ input: { kind: 'prepared_transfer',
-            source: { kind: 'file', serverId: 'source-home', machineId: 'source', rootPath: '/source', path: 'binary',
-                sourceId: 'captured-source', sizeBytes: bytes.length, sha256: manifestHash.slice('sha256:'.length) },
-            destination: { serverId: 'destination-home', machineId: 'destination', rootPath: '/destination', path: 'copy' },
-            recursive: false, overwrite: false }, signal: cancellation.signal, acquireSourceCarrier: acquire, acquireDestinationCarrier: acquire }))
-            .toMatchObject({ success: false, status: 'cancelled' });
-        expect(transferred).toEqual(bytes); expect(destinationAborted).toBe(true); expect(sourceClosed).toBe(true);
-        expect(callGuardedMachineRpcWithPolicyMock.mock.calls.map(([call]) => call.method)).toEqual(['daemon.filesystem.download', 'daemon.filesystem.copy']);
+        const acquireNativeDestination = async () => {
+            const lease = await startIrohMachineTransferTunnel({ endpointId: 'a'.repeat(64), handshakeJson: '{}' });
+            return { kind: 'native_http' as const, ...lease, finiteAdmission };
+        };
+        if (!cancelled) {
+            runtimeFetchMock.mockImplementation(respond);
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
+                if (command === 'iroh_start_machine_tunnel') return { leaseId, localPort: 46002 };
+                if (command !== 'iroh_stop_machine_tunnel') throw new Error(`Unexpected desktop command: ${command}`);
+                stopAttempts++;
+                if (stopAttempts === 1) throw new Error('Native destination stop failed');
+            } });
+        }
+        try {
+            const result = await copyPreparedFilesystemFile({ input: { kind: 'prepared_transfer',
+                source: { kind: 'file', serverId: 'source-home', machineId: 'source', rootPath: '/source', path: 'binary',
+                    sourceId: 'captured-source', sizeBytes: bytes.length, sha256: manifestHash.slice('sha256:'.length) },
+                destination: { serverId: 'destination-home', machineId: 'destination', rootPath: '/destination', path: 'copy' },
+                recursive: false, overwrite: false }, signal: cancellation.signal, acquireSourceCarrier: acquire,
+                acquireDestinationCarrier: cancelled ? acquire : acquireNativeDestination });
+            expect(transferred, JSON.stringify(result)).toEqual(bytes);
+            expect(destinationAborted).toBe(cancelled);
+            expect(sourceClosed).toBe(true);
+            expect(finalizedDestination).toBe(!cancelled);
+            expect(callGuardedMachineRpcWithPolicyMock.mock.calls.map(([call]) => call.method)).toEqual(['daemon.filesystem.download', 'daemon.filesystem.copy']);
+            if (cancelled) {
+                expect(result).toMatchObject({ success: false, status: 'cancelled' });
+            } else {
+                expect(readRetainedIrohMachineTransferLeaseIds()).toContain(leaseId);
+                expect(result).toMatchObject({ success: true, status: 'completed', path: '/destination/copy', sizeBytes: bytes.length });
+                await releaseRetainedIrohMachineTransferLeases();
+                expect(readRetainedIrohMachineTransferLeaseIds()).not.toContain(leaseId);
+            }
+        } finally {
+            if (!cancelled) {
+                await releaseRetainedIrohMachineTransferLeases();
+                vi.unstubAllGlobals();
+            }
+        }
     });
     it('closes the original tree export and every prepared import capability after user cancellation without a second Action', async () => {
         const cancellation = new AbortController();
