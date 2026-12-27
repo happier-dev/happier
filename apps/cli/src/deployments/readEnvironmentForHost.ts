@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectDeploymentFailure, refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -39,16 +39,23 @@ export function readDeploymentEnvironmentContentForHost(reference: EnvironmentRe
 
 export type LiveDeploymentEnvironmentHeaderV1 = LiveDeploymentContentRowV1<DeploymentEnvironmentDetailV1['environment']>;
 
+export const DEPLOYMENT_ENVIRONMENT_REMOVED = 'environment_removed';
+
 export function requireLiveDeploymentEnvironmentForHost(environment: DeploymentEnvironmentDetailV1['environment']): LiveDeploymentEnvironmentHeaderV1 {
-    if (!isLiveDeploymentContentRowV1(environment)) return refuseUnavailableEnvironmentContent();
+    if (!isLiveDeploymentContentRowV1(environment)) {
+        const cause = environment.deletedAtMs === undefined ? undefined
+            : projectActionFailureCauseV1({ code: DEPLOYMENT_ENVIRONMENT_REMOVED }, 'deployment.environment.read', { allowUnknownErrorCode: true });
+        return refuseUnavailableEnvironmentContent(cause);
+    }
     return environment;
 }
 
-function refuseUnavailableEnvironmentContent(): never {
+function refuseUnavailableEnvironmentContent(failureCause?: ReturnType<typeof projectActionFailureCauseV1>): never {
     throw createActionExecuteFailureError({
         ok: false,
         errorCode: 'deployment_content_unavailable',
         error: 'deployment_content_unavailable',
+        ...(failureCause ? { failureCause } : {}),
     });
 }
 

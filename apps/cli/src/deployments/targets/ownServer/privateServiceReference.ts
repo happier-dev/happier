@@ -12,6 +12,7 @@ import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deploym
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ApiClient } from '@/api/api';
+import { DEPLOYMENT_ENVIRONMENT_REMOVED } from '../../readEnvironmentForHost';
 import { readDeploymentMachineForHost } from '../../readDeploymentMachineForHost';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -124,7 +125,14 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
     const { source, host, signal } = input;
     const sameEnvironment = source.environmentId === input.environment.environment.id;
     const environment = sameEnvironment ? input.environment : input.readEnvironment
-        ? await input.readEnvironment({ environmentId: source.environmentId, context: input.context }) : unavailable();
+        ? await input.readEnvironment({ environmentId: source.environmentId, context: input.context }).catch((error: unknown) => {
+            const failureCause = projectActionFailureCauseV1(error);
+            if (failureCause.errorCode !== DEPLOYMENT_ENVIRONMENT_REMOVED) throw error;
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'reference_unavailable', error: 'reference_unavailable',
+                failureCause, details: {
+                    remedy: `The Environment that supplied the “${source.export}” export was removed. Choose a replacement in Variables, then deploy again.`,
+                } });
+        }) : unavailable();
     const exported = environment.content?.ownServer?.serviceExports?.find(item => item.key === source.export);
     if (!exported) return unavailable();
     // Compose owns service DNS within this Environment's native project.

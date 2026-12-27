@@ -1,5 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { projectDeploymentException } from '../../deploymentFailure';
+import { readDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { compareDeploymentReferenceAddressesForHost } from './deploymentReferenceComparison';
 import axios from 'axios';
 import { ApiClient } from '@/api/api';
@@ -9,6 +12,32 @@ import { withOwnServerBuildFixture, withOwnServerRemoteReferenceFixture } from '
 import { observePrivateServiceReferenceAddressesForHost, resolvePrivateServiceReferenceForHost, resolvePrivateServiceExportAdmissionForHost, resolvePrivateServiceReferenceMaterialForHost } from './privateServiceReference';
 import { DeploymentReferenceAddressV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { DeploymentReferenceSourceV1Schema, DeploymentServiceExportV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
+
+it('directs a deploy to repair its reference when the source Environment was removed', async () => {
+    await withOwnServerBuildFixture(async ({ host, request, environment, referenceEnvironment, custody }) => {
+        const open = vi.fn(async () => null);
+        const failure = await resolvePrivateServiceReferenceMaterialForHost({
+            source: { kind: 'reference', environmentId: 'source-database', export: 'database', via: 'privateNetwork' },
+            environment, host, context: request.context, actionId: request.actionId, signal: new AbortController().signal,
+            owner: undefined, homeServerIdentityId: host.serverId, installationId: 'installation-c',
+            privateKey: nacl.sign.keyPair.fromSeed(custody.installations[0]!.seed).secretKey,
+            readEnvironment: async source => {
+                const detail = await readDeploymentEnvironmentForHost(source, {
+                    readMetadata: async () => ({ ok: true, environment: { ...referenceEnvironment.environment, deletedAtMs: 2000 }, targetLinks: [] }),
+                    open, assertCurrent: async () => {},
+                });
+                return { ...detail, targetLinks: detail.targetLinks.map(targetLink => ({ targetLink })) };
+            },
+        }).then(() => { throw new Error('Expected the removed source to block deployment'); }, error => projectDeploymentException(error));
+
+        expect(failure).toMatchObject({ errorCode: 'reference_unavailable', failureCause: { errorCode: 'environment_removed' } });
+        const recovery = readDeploymentFailureRecoveryV1(failure.errorCode, failure.details, undefined, failure.failureCause);
+        expect(recovery.nextAction.destination).toBe('variables');
+        expect(recovery.remedy).toContain('database');
+        expect(recovery.remedy).toContain('removed');
+        expect(open).not.toHaveBeenCalled();
+    }, { buildReference: true });
+});
 
 it('verifies B against its applied declarations without reading a later saved Environment', async () => {
     await withOwnServerBuildFixture(async ({ host, request, environment, referenceEnvironment, custody }) => {
