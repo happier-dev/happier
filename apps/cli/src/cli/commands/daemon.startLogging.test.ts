@@ -95,6 +95,12 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => {
   };
 });
 
+// What is installed on this computer. The checkout's own native build must not decide the case.
+vi.mock('@/packagedRuntime/installables/optionalRuntimes', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/packagedRuntime/installables/optionalRuntimes')>(),
+  resolveInstalledOptionalRuntime: async () => null,
+}));
+
 vi.mock('@/ui/logger', () => ({
   getLatestDaemonLog: () => getLatestDaemonLogMock(),
 }));
@@ -285,6 +291,38 @@ describe('happier daemon start output', () => {
       expect(stdout).toContain('/tmp/happier-daemon.log');
     } finally {
       envScope.restore();
+    }
+  }, 60_000);
+
+  it.each([
+    { route: 'only over Iroh', endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }], reason: 'native_unavailable' },
+    { route: 'over HTTPS too', endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }, { kind: 'https', url: 'https://home.example' }], reason: undefined },
+  ] as const)('says why the first start failed when Iroh is not installed and the Home is reached $route', async ({ endpoints, reason }) => {
+    vi.useRealTimers();
+    const tmp = await createTempDir('happier-daemon-start-iroh-');
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
+    const output = captureConsoleText();
+    const json = captureStdoutJsonOutput<Record<string, unknown>>();
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit:${code ?? ''}`); });
+    try {
+      env.patch({ HAPPIER_HOME_DIR: tmp, HAPPIER_SERVER_URL: 'https://home.example', HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: 'https://home.example', HAPPIER_ACTIVE_SERVER_ID: 'first-home' });
+      reloadConfiguration();
+      await seedTestServerProfile({ id: 'first-home', homeId: 'srv_first', serverUrl: 'https://home.example', endpoints: [...endpoints] });
+      spawnDetachedDaemonStartSyncMock.mockResolvedValue({ pid: 12345, exitCode: 1, unref: () => {} });
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'start'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
+      expect(output.text()).toContain('Failed to start daemon');
+      expect(output.text().includes('Iroh component isn’t installed')).toBe(reason !== undefined);
+      json.chunks.length = 0;
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'start', '--json'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
+      expect(json.json()).toMatchObject({ ok: false, error: 'start_failed' });
+      expect(json.json().reason).toBe(reason);
+    } finally {
+      exitSpy.mockRestore();
+      json.restore();
+      output.restore();
+      env.restore();
+      await removeTempDir(tmp);
     }
   }, 60_000);
 

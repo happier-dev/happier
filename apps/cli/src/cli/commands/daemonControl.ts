@@ -10,6 +10,7 @@ import { createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } fr
 import { argvBeforeOptionTerminator, hasFlagValue, readFlagValueUnlessFlagToken } from './shared/argvFlags';
 
 const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
+const missingIrohMessage = 'This Home is reached only over Iroh, and this computer’s Iroh component isn’t installed. The daemon downloads it when it starts: check your internet connection, then start it again.';
 const pendingMachineControlMessage = 'This computer isn’t connected for Sessions yet. Its Home hasn’t confirmed Session controls are ready.';
 
 async function printDaemonJson(payload: unknown): Promise<void> {
@@ -329,15 +330,23 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         process.exit(0);
       }
 
+      const [{ resolveCurrentCliHomeTargetWithProfile }, { readMissingIrohForHome }] = await Promise.all([
+        import('@/server/homeTarget'), import('@/daemon/startup/prepareDaemonMachineIrohRuntime')]);
+      const reason = startProcessExited()
+        ? await resolveCurrentCliHomeTargetWithProfile()
+          .then(async ({ profile }) => await readMissingIrohForHome(profile?.homeConnectionDescriptor)).catch(() => undefined)
+        : undefined;
+      const detail = reason && missingIrohMessage;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,
           error: 'start_failed',
-          message: 'Failed to start daemon',
+          message: detail ? flattenDaemonMessage('Failed to start daemon.', [detail]) : 'Failed to start daemon',
+          ...(reason ? { reason } : {}),
           ...(latestDaemonLog?.path ? { latestDaemonLogPath: latestDaemonLog.path } : {}),
         });
       } else {
-        console.error(errorFrame('Failed to start daemon', []));
+        console.error(errorFrame('Failed to start daemon', detail ? [detail] : []));
         if (latestDaemonLog?.path) {
           console.error(`  ${kv('Latest daemon log:', latestDaemonLog.path)}`);
         }
