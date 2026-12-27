@@ -418,6 +418,13 @@ type InternalTaskReorderArgs = Readonly<{
   resources?: TaskResourceClientOptionsV1;
   onApplied?: (undoneOrder: string[], version: number) => void;
 }>;
+async function readOwnTodos(args: InternalTaskReorderArgs, resources: ReturnType<typeof createTaskResourceClientV1> | null): Promise<TodoItemV1[]> {
+  if (resources) {
+    try { return (await resources.list({ ownerAccountId: args.scope.accountId })).tasks.map(task => task.todo); }
+    catch (error) { if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_resource_unsupported') throw error; }
+  }
+  return (await args.port.list('todo.')).filter(row => row.key !== 'todo.index').map(row => parseTodo(row.key.slice(5), row.value));
+}
 export async function applyInternalTaskReorder(args: InternalTaskReorderArgs): Promise<void> {
     const input = TodoReorderInputV1Schema.parse(args.input);
     if (input.scope.serverId !== args.scope.serverId || input.scope.accountId !== args.scope.accountId) throw new InternalTaskReorderError('todo_reorder_scope_changed');
@@ -427,9 +434,22 @@ export async function applyInternalTaskReorder(args: InternalTaskReorderArgs): P
     if (row.value === null) throw new InternalTaskReorderError('todo_reorder_stale');
     const index = indexSchema.parse(row.value);
     const resources = args.resources ? createTaskResourceClientV1(args.resources) : null;
-    const undoneOrder = resolveAnchoredListMoveV1(index.undoneOrder, input.sourceId, input.position);
+    const named = [...new Set([input.sourceId, ...(input.position.anchorId === null ? [] : [input.position.anchorId])])];
+    let current = index;
+    // A collaborator reopens a Task without this private index. The list shows such Tasks behind the
+    // stored order, so a move of or beside one, or to the end, starts from there. All other Tasks keep their places.
+    const toEnd = input.position.anchorId === null && input.position.placement === 'after';
+    const listed = !toEnd && named.every(id => index.undoneOrder.includes(id)) ? null
+      : resolveTodoIndexForItemsV1(await readOwnTodos(args, resources), index).undoneOrder;
+    args.requireCurrent();
+    if (listed) {
+      if (!named.every(id => listed.includes(id))) throw new InternalTaskReorderError('todo_reorder_stale');
+      const reopened = listed.filter(id => !index.undoneOrder.includes(id));
+      current = { ...index, undoneOrder: [...index.undoneOrder, ...reopened], completedOrder: index.completedOrder.filter(id => !reopened.includes(id)) };
+    }
+    const undoneOrder = resolveAnchoredListMoveV1(current.undoneOrder, input.sourceId, input.position);
     if (!undoneOrder) throw new InternalTaskReorderError('todo_reorder_stale');
-    for (const id of new Set([input.sourceId, ...(input.position.anchorId === null ? [] : [input.position.anchorId])])) {
+    if (!listed) for (const id of named) {
       const taskRow = await (async () => {
         if (resources) {
           try { const task = await resources.read({ ownerAccountId: args.scope.accountId, taskId: id }); return { value: task.todo, version: task.resource.version }; }
@@ -440,9 +460,9 @@ export async function applyInternalTaskReorder(args: InternalTaskReorderArgs): P
       args.requireCurrent();
       if (taskRow.value === null || parseTodo(id, taskRow.value).done) throw new InternalTaskReorderError('todo_reorder_stale');
     }
-    if (undoneOrder.every((id, offset) => id === index.undoneOrder[offset])) return;
+    if (undoneOrder.every((id, offset) => id === current.undoneOrder[offset])) return;
     args.requireCurrent();
-    const result = await args.port.mutate([{ key: 'todo.index', value: { ...index, undoneOrder }, version: row.version }]);
+    const result = await args.port.mutate([{ key: 'todo.index', value: { ...current, undoneOrder }, version: row.version }]);
     if (!result.success) throw new InternalTaskReorderError('todo_reorder_conflict');
     const receipt = result.results.find(row => row.key === 'todo.index');
     if (!receipt) throw new Error('task_receipt_incomplete');

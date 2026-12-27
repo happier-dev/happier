@@ -349,6 +349,56 @@ describe('resource-aware task operations', () => {
     expect(writes).toEqual([{ key: 'todo.index', version: 1, value: { undoneOrder: ['task', 'other'], completedOrder: [] } }]);
   });
 
+  it('moves a Task a collaborator reopened, or another beside it, from the order the owner sees', async () => {
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const run = async (sourceId: string, position: { anchorId: string | null; placement: 'before' | 'after' }, finishDuringDrag = false) => {
+      const state = fixture('plain');
+      const others = ['a', 'b', 'late'].map((id, order) => TaskResourceV1Schema.parse({ ownerAccountId: 'owner', taskId: id, version: 1,
+        content: { t: 'plain', v: createTodoItemV1({ id, title: id }, order + 1) }, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null }));
+      const optionsFor = (accountId: 'owner' | 'peer'): TaskResourceClientOptionsV1 => {
+        const options = state.options(accountId);
+        return { ...options, request: async request => {
+          const other = others.find(task => request.path.endsWith(`/owner/${task.taskId}`));
+          if (other) { state.requests.push(`${request.method} ${request.path}`); return { status: 200, body: other }; }
+          const response = await options.request(request);
+          return request.path === '/v1/tasks' ? { status: 200, body: { tasks: [...(response.body as { tasks: TaskResourceV1[] }).tasks, ...others] } } : response;
+        } };
+      };
+      let stored = { value: { undoneOrder: ['a', 'b'], completedOrder: ['task', 'older'] } as unknown, version: 3 };
+      let writes = 0;
+      const port = { read: async (key: string) => key === 'todo.index' ? stored : { value: null, version: -1 },
+        list: async () => { throw new Error('Managed tasks have no raw list'); },
+        mutate: async (mutations: readonly { key: string; value: unknown; version: number }[]) => {
+          expect(mutations).toMatchObject([{ key: 'todo.index', version: stored.version }]);
+          writes += 1; stored = { value: mutations[0]!.value, version: stored.version + 1 };
+          return { success: true as const, results: [{ key: 'todo.index', version: stored.version }] };
+        } };
+      const owner = createTaskResourceClientV1(optionsFor('owner'));
+      const finished = await owner.read({ ownerAccountId: 'owner', taskId: 'task' });
+      await owner.save(finished, transitionTodoItemV1(finished.todo, 'completed', 10));
+      const byPeer = (next: 'unstarted' | 'completed') => executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+        input: { scope: { ...scope, accountId: 'peer' }, ownerAccountId: 'owner', taskId: 'task', state: next }, scope: { ...scope, accountId: 'peer' },
+        requireCurrent: () => {}, createId: () => 'new', resources: optionsFor('peer'), port });
+      expect(await byPeer('unstarted')).toMatchObject({ status: 'applied', todo: { done: false } });
+      const seen = async () => {
+        const list = await executeInternalTaskAction({ actionId: 'tasks.internal.list', input: {}, scope, requireCurrent: () => {}, createId: () => 'new', resources: optionsFor('owner'), port });
+        return 'undoneOrder' in list ? list.undoneOrder : list;
+      };
+      expect(await seen()).toEqual(['a', 'b', 'task', 'late']);
+      if (finishDuringDrag) await byPeer('completed');
+      const from = state.requests.length;
+      const outcome = await executeInternalTaskReorder({ input: { scope, sourceId, position }, scope, requireCurrent: () => {}, resources: optionsFor('owner'), port });
+      return { outcome, requests: state.requests.slice(from), seen: await seen(), stored: stored.value, writes };
+    };
+    expect(await run('task', { anchorId: 'b', placement: 'before' })).toEqual({ outcome: { status: 'applied' }, requests: ['GET /v1/tasks'], writes: 1,
+      seen: ['a', 'task', 'b', 'late'], stored: { undoneOrder: ['a', 'task', 'b', 'late'], completedOrder: ['older'] } });
+    // A Task moved behind a later reopened one must not push the earlier one aside.
+    expect(await run('a', { anchorId: 'late', placement: 'after' })).toMatchObject({ outcome: { status: 'applied' }, seen: ['b', 'task', 'late', 'a'] });
+    expect(await run('a', { anchorId: null, placement: 'after' })).toMatchObject({ outcome: { status: 'applied' }, requests: ['GET /v1/tasks'], seen: ['b', 'task', 'late', 'a'] });
+    expect(await run('task', { anchorId: 'b', placement: 'before' }, true)).toMatchObject({ outcome: { status: 'refused', reason: 'todo_reorder_stale' },
+      writes: 0, stored: { undoneOrder: ['a', 'b'], completedOrder: ['task', 'older'] } });
+  });
+
   it.each(['unknown-route', 'denied', 'malformed-404'] as const)('uses personal compatibility fallback only for exact %s', async kind => {
     const state = fixture('plain'); let rawReads = 0;
     const resourceOptions = state.options('owner');
