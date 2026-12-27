@@ -256,7 +256,7 @@ export function createLocalServiceInventoryRegistry(
                 if (!fallbackSuppression) {
                     return true;
                 }
-                if (isDefinitelyDifferentRun(fallbackSuppression.runIdentity, inventoryRunIdentity(entry))) {
+                if (entry.state === 'listening' && isDefinitelyDifferentRun(fallbackSuppression.runIdentity, inventoryRunIdentity(entry))) {
                     forgottenFallbackKeys.delete(fallbackKey);
                     return true;
                 }

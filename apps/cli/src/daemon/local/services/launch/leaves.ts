@@ -21,40 +21,42 @@ import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema } from '@happier-d
  */
 
 /**
- * Launcher feed history (recents) store. Records launch-target ids the launcher has surfaced as
- * recents and supports clearing them; the feed consults {@link isDismissed} so cleared entries
- * stop reappearing. Kept in-memory and daemon-owned so there is a single history owner.
+ * Launcher feed history keeps recents by launch target and hides managed services by occurrence.
+ * The feed consults this daemon-owned store for both kinds of dismissal.
  */
 export type LocalServiceLauncherHistoryStore = Readonly<{
     record(targetId: string): void;
     list(): readonly string[];
-    isDismissed(targetId: string): boolean;
-    dismiss(targetId: string): void;
+    isDismissed(targetId: string, instanceId?: string): boolean;
+    dismiss(targetId: string, instanceId: string): void;
     clear(targetIds?: readonly string[]): number;
 }>;
 
 export function createLocalServiceLauncherHistoryStore(): LocalServiceLauncherHistoryStore {
     const recents = new Set<string>();
-    const dismissed = new Set<string>();
+    const dismissed = new Map<string, string | null>();
     return {
         record(targetId) {
             recents.add(targetId);
             dismissed.delete(targetId);
         },
         list() {
-            return [...recents].filter((id) => !dismissed.has(id));
+            return [...recents];
         },
-        isDismissed(targetId) {
-            return dismissed.has(targetId);
+        isDismissed(targetId, instanceId) {
+            return dismissed.get(targetId) === (instanceId ?? null);
         },
-        dismiss(targetId) {
-            dismissed.add(targetId);
+        dismiss(targetId, instanceId) {
+            dismissed.set(targetId, instanceId);
             recents.delete(targetId);
         },
         clear(targetIds) {
             const selected = targetIds ? new Set(targetIds) : undefined;
-            const active = [...recents].filter((id) => !dismissed.has(id) && (!selected || selected.has(id)));
-            for (const id of active) { dismissed.add(id); recents.delete(id); }
+            const active = [...recents].filter((id) => !selected || selected.has(id));
+            for (const id of active) {
+                dismissed.set(id, null);
+                recents.delete(id);
+            }
             return active.length;
         },
     };

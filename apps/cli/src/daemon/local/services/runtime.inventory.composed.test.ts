@@ -123,6 +123,54 @@ describe('Services inventory admission', () => {
         } finally { await runtime.stop(); }
     });
 
+    it.each(['scanner order', 'retained row first'])('keeps a replacement forgotten when its predecessor is retained (%s)', async (order) => {
+        const machineId = 'machine-replaced-listener';
+        let pid = 401;
+        let observedAt = 1_000;
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId: 'owner', inventoryEnabled: () => true, startLoop: false, now: () => observedAt,
+            runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            scan: async () => ({
+                listeners: [{ address: '127.0.0.1', port: 5173, pid, protocol: 'tcp' }],
+                processes: new Map([[pid, { pid, processStartTimeMs: pid, command: 'node vite' }]]),
+                workspaces: [], diagnostics: [],
+            }),
+        });
+        try {
+            const initial = await runtime.refreshInventoryNow();
+            const predecessor = initial.entries[0]!;
+            pid++;
+            observedAt++;
+            const replaced = await runtime.refreshInventoryNow();
+            const replacement = replaced.entries.find(entry => entry.state === 'listening')!;
+            expect(replacement.id).not.toBe(predecessor.id);
+            expect(replaced.entries).toContainEqual(expect.objectContaining({ id: predecessor.id, state: 'stale' }));
+
+            await expect(runtime.actionRoutes.execute({
+                requestId: 'forget-replacement', action: 'forget', force: false,
+                target: { kind: 'inventory_entry', inventoryEntryId: replacement.id, machineId },
+            })).resolves.toMatchObject({ status: 'succeeded' });
+            expect(runtime.inventoryRegistry.getSnapshot().entries.map(entry => entry.id)).not.toContain(replacement.id);
+
+            observedAt++;
+            if (order === 'retained row first') {
+                runtime.inventoryRegistry.replaceSnapshot({ ...replaced, generatedAt: observedAt, entries: [...replaced.entries].reverse() });
+            } else {
+                await runtime.refreshInventoryNow();
+            }
+            expect(runtime.inventoryRegistry.getSnapshot().entries.filter(entry => entry.state === 'listening')).toEqual([]);
+            observedAt++;
+            const refreshed = await runtime.refreshInventoryNow();
+            expect(refreshed.entries.filter(entry => entry.state === 'listening')).toEqual([]);
+
+            pid++;
+            observedAt++;
+            const next = await runtime.refreshInventoryNow();
+            expect(next.entries.filter(entry => entry.state === 'listening').map(entry => entry.provenance?.process?.pid))
+                .toEqual([pid]);
+        } finally { await runtime.stop(); }
+    });
+
     it('returns the endpoint owner reason when a detected web server cannot be opened', async () => {
         const runtime = createLocalServicesDaemonRuntime({
             machineId: 'machine-a', accountId: 'owner', inventoryEnabled: () => true, startLoop: false,

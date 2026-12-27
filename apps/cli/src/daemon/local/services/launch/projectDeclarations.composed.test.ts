@@ -2292,8 +2292,9 @@ describe('accepted Project Service declaration starter', () => {
             ...f.manifest, services: { worker: { ...f.manifest.services!.worker, port: address.port } },
         })));
         const executor = await f.createRuntimeActionExecutor();
-        const action = (input: unknown) => executor({ actionId: 'localServices.launcher.start', input,
-            context: { ...f.context, actionRequestId: 'occupied-port-start-replay' } });
+        const action = (input: unknown, actionRequestId = 'occupied-port-start-replay') => executor({
+            actionId: 'localServices.launcher.start', input, context: { ...f.context, actionRequestId },
+        });
         const review = await f.selectStart();
         if (!review.reviewedEffectDigest) throw new Error('Missing service review');
         const result = DaemonLocalServiceLauncherStartResponseV1Schema.parse(await action({
@@ -2336,6 +2337,42 @@ describe('accepted Project Service declaration starter', () => {
         expect((await feed.getSnapshot()).targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
         expect(resolveLocalServiceActionEligibility({ action: 'restart_managed', target: { kind: 'managed_service', handle: failedHandle! },
             terminateEnabled: false, restartAdmitted: true })).toMatchObject({ enabled: true });
+    });
+
+    it('shows a second failed start after hiding the first occurrence of the same declaration', async () => {
+        const { f, address, action } = await startIntoOccupiedPort();
+        const [first] = f.owner.listProjectServices();
+        const machineId = f.request.machineId;
+        const failure = { cause: 'port_in_use', port: address.port };
+        const failedRow = (instanceId: string) => ({
+            id: f.request.targetId, serviceState: 'failed', actions: ['manage'],
+            sourceClass: { kind: 'managed_service', managedServiceId: instanceId },
+            diagnostics: expect.arrayContaining([
+                expect.objectContaining({ message: expect.stringContaining(`EADDRINUSE: address already in use 127.0.0.1:${address.port}`) }),
+            ]),
+        });
+        expect((await f.routes.getSnapshot()).targets).toContainEqual(expect.objectContaining(failedRow(first!.instanceId)));
+        const actionRoutes = createLocalServiceActionRoutes({
+            machineId, projectManagedServices: f.owner, launcherHistory: f.history,
+            inventoryRegistry: createLocalServiceInventoryRegistry(),
+        });
+        const execute = await f.createRuntimeActionExecutor(undefined, actionRoutes);
+        await expect(execute({
+            actionId: 'localServices.actions.forget',
+            input: { requestId: 'hide-failed-service', action: 'forget', force: false,
+                target: { kind: 'managed_service', machineId, managedServiceId: first!.instanceId } },
+            context: { ...f.context, actionRequestId: 'hide-failed-service' },
+        })).resolves.toMatchObject({ status: 'succeeded' });
+        expect((await f.routes.getSnapshot()).targets).toContainEqual(expect.objectContaining({
+            id: f.request.targetId, serviceState: 'stopped', actions: ['start'],
+        }));
+
+        const review = await f.selectStart();
+        expect(await action({ ...f.request, expectedEffectDigest: review.reviewedEffectDigest }, 'occupied-port-second-start'))
+            .toMatchObject({ status: 'failed', establishmentFailure: failure });
+        const [second] = f.owner.listProjectServices();
+        expect(second?.instanceId).not.toBe(first!.instanceId);
+        expect((await f.routes.getSnapshot()).targets).toContainEqual(expect.objectContaining(failedRow(second!.instanceId)));
     });
 
     it.skipIf(process.platform === 'win32')('retains a real Unix-socket collision without blaming the declared TCP port', async () => withSocketTempDir(async socketRoot => {
@@ -2797,7 +2834,8 @@ describe('accepted Project Service declaration starter', () => {
         expect(review).toMatchObject({ reviewedEffectDigest: expect.any(String) });
         if (!review.reviewedEffectDigest) throw new Error('Expected reviewed effect');
         const request = { ...h.request, expectedEffectDigest: review.reviewedEffectDigest };
-        h.history.dismiss(request.targetId);
+        h.history.record(request.targetId);
+        h.history.clear([request.targetId]);
         expect((await h.routes.getSnapshot()).targets).toMatchObject([
             { id: request.targetId, declaration: request.declaration, serviceState: 'stopped', actions: ['start'] },
         ]);
@@ -2866,7 +2904,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context))
             .toMatchObject({ status: 'succeeded' });
         const handle = h.owner.listProjectServices()[0]!;
-        h.history.dismiss(handle.serviceId);
+        h.history.dismiss(handle.serviceId, handle.instanceId);
         expect((await h.routes.getSnapshot()).targets).toMatchObject([
             { id: handle.serviceId, declaration: h.request.declaration, serviceState: 'stopped', actions: ['start'] },
         ]);

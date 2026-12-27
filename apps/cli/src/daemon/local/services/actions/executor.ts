@@ -68,7 +68,7 @@ export async function executeLocalServiceAction(input: Readonly<{
         case 'forget': {
             if (input.target.kind === 'managed_service') {
                 if (!input.launcherHistory) return { status: 'denied', reasonCode: 'launcher_history_unavailable' };
-                input.launcherHistory.dismiss(input.target.handle.serviceId);
+                input.launcherHistory.dismiss(input.target.handle.serviceId, input.target.handle.instanceId);
                 return { status: 'succeeded' };
             }
             if (input.target.kind !== 'inventory_entry') return { status: 'denied', reasonCode: 'wrong_target_kind' };

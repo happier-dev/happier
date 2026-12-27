@@ -402,7 +402,8 @@ export function createLocalServiceLauncherFeed(
             if (bindingsOnly) return { v: 1, machineId: input.machineId, updatedAt: snapshot.updatedAt, targets: sortTargets(managed) };
             // Hide dismisses a settled occurrence, never the Project's declaration: the declaration
             // stays in the feed as Ready to start, so a hidden service can still be started again.
-            const shownManaged = managed.filter(target => !input.history?.isDismissed(target.id));
+            const shownManaged = managed.filter(target => target.sourceClass?.kind !== 'managed_service'
+                || !input.history?.isDismissed(target.id, target.sourceClass.managedServiceId));
             const managedIds = new Set(shownManaged.map(target => target.id));
             // Discovery owns the current declaration link; retained native history
             // contributes lifecycle facts, never an independent Start decision.
@@ -438,7 +439,8 @@ export function createLocalServiceLauncherFeed(
                         actions: [...target.actions, 'start' as const] };
                 }), (input.startOperations?.() ?? []).filter(operation => ownSession === undefined || ownSessionId !== undefined && operation.scope.sessionId === ownSessionId),
                     input.machineId, workspaceScopePaths))
-                    .filter(target => target.declaration !== undefined || !input.history?.isDismissed(target.id))
+                    .filter(target => target.sourceClass?.kind === 'managed_service'
+                        || target.declaration !== undefined || !input.history?.isDismissed(target.id))
                     // Here a declared Service shows its name and state, not its command.
                     .map(target => ownSession?.account === null && target.declaration && target.source === 'managed_service'
                         ? { ...target, commandPreview: undefined } : target)],

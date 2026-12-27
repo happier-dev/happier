@@ -17,6 +17,7 @@ import {
 import type { NormalizedLocalServiceInventorySnapshot } from './inventory/scanner';
 import { createLocalServiceEndpointEnricher } from './inventory/endpoint';
 import { createLocalPageTitleEnricher } from './inventory/pageTitle';
+import { parseLinuxProcNetTcpListeners } from './inventory/platform/linux';
 import { LocalServicePreviewResourceV1Schema, LocalServicePreviewSnapshotV1Schema, localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
@@ -368,6 +369,46 @@ describe('createLocalServicesDaemonRuntime', () => {
             expect(runtime.inventoryRegistry.undoForget(forgotten.undoKey).ok).toBe(true);
             expect(runtime.inventoryRegistry.getSnapshot().entries.map(entry => entry.id)).toEqual(['entry-1']);
         } finally { cancellation.abort(); await runtime.stop(); }
+    });
+
+    it('opens detected Linux mapped loopback and keeps mapped LAN unavailable for Preview', async () => {
+        const machineId = 'machine-a';
+        const server = previewServerBoundary();
+        const header = 'sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode';
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId: 'owner', inventoryEnabled: () => true, startLoop: false, previewServer: server.input,
+            runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            endpointEnricher: createLocalServiceEndpointEnricher({ now: () => 1_000, probe: async ({ scheme }) => scheme === 'http' }),
+            scan: async () => ({
+                listeners: parseLinuxProcNetTcpListeners({
+                    tcp4: [header, '0: 0100007F:1435 00000000:0000 0A 0 0 0 501 0 12345'].join('\n'),
+                    tcp6: [header,
+                        '0: 0000000000000000FFFF00000700027F:1436 00000000000000000000000000000000:0000 0A 0 0 0 501 0 12346',
+                        '1: 0000000000000000FFFF00000701A8C0:1437 00000000000000000000000000000000:0000 0A 0 0 0 501 0 12347',
+                        '2: 00000000000000000000000000000000:1438 00000000000000000000000000000000:0000 0A 0 0 0 501 0 12348',
+                    ].join('\n'),
+                    inodeToPid: new Map([['12345', 401], ['12346', 402], ['12347', 403], ['12348', 404]]),
+                }),
+                processes: new Map(), workspaces: [], diagnostics: [],
+            }),
+        });
+        try {
+            const { entries } = await runtime.refreshInventoryNow();
+            const open = (port: number) => runtime.previewRoutes.openOrCreate({
+                machineId, inventoryEntryId: entries.find(entry => entry.port === port)!.id,
+            });
+
+            await expect(open(5173)).resolves.toMatchObject({ ok: true, response: {
+                preview: { resource: { target: { scheme: 'http', host: '127.0.0.1', port: 5173 } } },
+            } });
+            await expect(open(5175)).resolves.toEqual({ ok: false, reasonCode: 'non_loopback_target' });
+            await expect(open(5176)).resolves.toMatchObject({ ok: true, response: {
+                preview: { resource: { target: { scheme: 'http', host: '::1', port: 5176 } } },
+            } });
+            await expect(open(5174)).resolves.toMatchObject({ ok: true, response: {
+                preview: { resource: { target: { scheme: 'http', host: '::ffff:7f02:7', port: 5174 } } },
+            } });
+        } finally { await runtime.stop(); }
     });
 
     it('keeps the settled Machine watch quiet after preview registration while scans continue, and pushes real preview changes', async () => {

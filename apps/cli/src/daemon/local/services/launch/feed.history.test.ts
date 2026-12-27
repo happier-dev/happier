@@ -66,6 +66,7 @@ describe('hiding a stopped Service occurrence', () => {
         });
         const workspace = { id: 'checkout', serverId: 'home', machineId: 'machine-a', rootPath: process.cwd(), createdAtMs: 1 };
         try {
+            const history = createLocalServiceLauncherHistoryStore();
             for (const name of ['declared-web', 'gone-web']) {
                 const handle = await owner.superviseProject({ kind: 'workspace', workspace,
                     declaration: { workspaceRefId: workspace.id, selection: { kind: 'manifest', name } },
@@ -78,10 +79,8 @@ describe('hiding a stopped Service occurrence', () => {
                         env: {}, release: async () => undefined }),
                 });
                 await handle.stop();
+                history.dismiss(handle.serviceId, handle.instanceId);
             }
-            const history = createLocalServiceLauncherHistoryStore();
-            history.dismiss('project-service:declared-web');
-            history.dismiss('project-service:gone-web');
             const feed = createLocalServiceLauncherFeed({ machineId: workspace.machineId, projectManagedServices: owner, history,
                 inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry(),
                 runTargets: () => ({ targets: [{ id: 'project-service:declared-web', cwd: workspace.rootPath,
