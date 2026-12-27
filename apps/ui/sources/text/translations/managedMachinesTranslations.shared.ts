@@ -234,6 +234,7 @@ export const managedMachinesEn = {
             image: "Image",
             location: "Location",
             managedFrom: "Managed from",
+            managedFromApp: "The Happier app",
             newKind: ({ provider, kind }: { provider: string; kind: string }) => `New ${provider} ${lowerKind(kind)}`,
             description: "Pick its size, system and place. What it costs stays on the right.",
             presetDescription: ({ preset }: { preset: string }) => `Made like ${preset}.`,

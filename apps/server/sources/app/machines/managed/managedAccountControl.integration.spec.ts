@@ -863,6 +863,20 @@ describe('Account-owned managed control without a controller', () => {
             const restored = await update(owner.id, 1, controller);
             expect(restored.statusCode, restored.body).toBe(200);
             expect(restored.json().machine).toMatchObject({ controller, intentRevision: 2 });
+            const read = () => app.inject({ method: 'POST', url: '/v1/machines/managed/actions/get',
+                payload: { homeId, managedId: row.id }, headers: { 'x-user': owner.id, 'x-kind': 'account' } });
+            const reopened = await read();
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json()).toMatchObject({ controller, intentRevision: 2 });
+            const clearedFromAccount = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control',
+                headers: { 'x-user': owner.id, 'x-kind': 'account' },
+                payload: { action, requestId: randomUUID(), input: { homeId, managedId: row.id, expectedIntentRevision: 2,
+                    controller: null, reviewedPendingEffects: true } } });
+            expect(clearedFromAccount.statusCode, clearedFromAccount.body).toBe(200);
+            const reopenedAfterClear = await read();
+            expect(reopenedAfterClear.statusCode, reopenedAfterClear.body).toBe(200);
+            expect(reopenedAfterClear.json().intentRevision).toBe(3);
+            expect(reopenedAfterClear.json().controller).toBeUndefined();
         } finally { await app.close(); }
     });
 

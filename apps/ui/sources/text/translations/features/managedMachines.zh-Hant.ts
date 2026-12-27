@@ -219,6 +219,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             image: "映像檔",
             location: "位置",
             managedFrom: "管理來源",
+            managedFromApp: "Happier 應用程式",
             newKind: ({ provider, kind }: { provider: string; kind: string }) => `新的 ${provider} ${kind}`,
             description: "選擇大小、系統和位置。費用始終顯示在右側。",
             presetDescription: ({ preset }: { preset: string }) => `依 ${preset} 建立。`,

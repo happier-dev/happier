@@ -220,6 +220,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             image: "Obraz",
             location: "Lokalizacja",
             managedFrom: "Zarządzana z",
+            managedFromApp: "Aplikacja Happier",
             newKind: ({ provider, kind }: { provider: string; kind: string }) => `Nowy ${kind.toLocaleLowerCase('pl')} ${provider}`,
             description: "Wybierz rozmiar, system i miejsce. Koszt widać po prawej.",
             presetDescription: ({ preset }: { preset: string }) => `Tworzony jak ${preset}.`,

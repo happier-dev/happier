@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { useUnistyles } from 'react-native-unistyles';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isHomeMadeMachineOfAccount } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
@@ -555,6 +556,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // Paid from included hours, the Home made it with an account of its own: the provider's prices and bill are not this
     // person's, and the size, a rebuild or another managing computer are not theirs to change.
     const includedHours = readManagedMachineIncludedHours(machine);
+    const homeMadeForAccount = machine.enrolledMachineId !== undefined && isHomeMadeMachineOfAccount(machine, {
+        homeId: machine.homeId, enrolledMachineId: machine.enrolledMachineId, accountId: machine.custodianAccountId,
+    });
     const cloudComputerOffer = useCloudComputerOffer(props.binding ?? null, { enabled: includedHours?.kind === 'home' && machine.archivedAt === undefined,
         readAgainOn: `${machine.observation?.power}:${machine.startRefusal}` });
     const hoursHeld = useCloudComputerHoldsHours(props.serverId, props.binding?.accountId, includedHours?.kind === 'home' && machine.archivedAt === undefined ? includedHours : null);
@@ -1103,7 +1107,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     keepSheetRef.current = showManagedKeepSheet(keepChannel, 'managed-machine.policy-sheet');
                 } } : undefined} />}
         {/* A resource that no longer exists has nothing left to manage; the receipt keeps where it was managed from. */}
-        {resourceEnded || !machine.controller ? null : requiredController && controllerName !== undefined ? <ManagedMachineControllerSection testID="managed-machine.controller"
+        {resourceEnded || (!machine.controller && (includedHours || homeMadeForAccount)) ? null : requiredController && controllerName !== undefined ? <ManagedMachineControllerSection testID="managed-machine.controller"
             // Keep it already says the offline controller is what it waits for; the row's presence says the rest (TH D-J).
             description={!resourceEnded && machine.creationState === 'active' && controllerPresence?.online === false
                 ? undefined : controllerRequired(controllerName)}
@@ -1111,11 +1115,12 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 presence: controllerPresence!.label, move: billing?.location === 'local' ? { kind: 'fixed' }
                     : canMove ? { kind: 'movable', onPress: reviewMove }
                         : { kind: 'unavailable' } }} />
-            : controllerName === null ? <ItemGroup title={t('managedMachines.config.managedFrom')} description={controllerRequired(null)}>
+            : machine.controller && controllerName === null ? <ItemGroup title={t('managedMachines.config.managedFrom')} description={controllerRequired(null)}>
                 <ItemLoadStateRows state={PENDING_READ} rows={1} lines={2} testID="managed-machine.controller.pending" /></ItemGroup>
-            : <ItemGroup title={t('managedMachines.config.managedFrom')}><Item title={controllerName
-                ?? t(othersController ? 'managedMachines.controller.othersMachine' : 'common.unavailable')}
-                subtitle={controllerReason} subtitleLines={0} mode="info" showChevron={false}
+            : <ItemGroup title={t('managedMachines.config.managedFrom')}><Item title={machine.controller
+                ? controllerName ?? t(othersController ? 'managedMachines.controller.othersMachine' : 'common.unavailable')
+                : t('managedMachines.config.managedFromApp')}
+                subtitle={machine.controller ? controllerReason : undefined} subtitleLines={0} mode="info" showChevron={false}
                 testID="managed-machine.controller-unavailable" accessoryLayout="adaptive" rightElement={canMove ?
                     <RoundButton title={t('managedController.moveShort')} display="secondary" size="small"
                         testID="managed-machine.controller-unavailable:move"
