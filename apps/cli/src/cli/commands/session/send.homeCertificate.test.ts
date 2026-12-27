@@ -30,7 +30,7 @@ it.each([
   { name: 'HTTP 400 from a Home route that names only a reason code', reason: undefined, configured: true, reasonCode: true },
 ] as const)('reports the failure from Session send with $name', async scenario => {
   const { reason, configured } = scenario;
-  const status = 'status' in scenario ? scenario.status : 400;
+  const status = ('status' in scenario ? scenario.status : undefined) ?? 400;
   const marked = 'marked' in scenario;
   const fromHome = marked || 'reasonCode' in scenario;
   const server = await createEphemeralTlsServerFixture();
