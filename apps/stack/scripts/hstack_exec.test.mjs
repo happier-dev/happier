@@ -927,6 +927,28 @@ exec ${realSleep} "$@"
   assert.deepEqual(await behind.ended, [0, null]);
 });
 
+test('a run goes on although one that already has its place keeps its lock', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher: command } = checkout(t);
+  const marks = join(repo, '.git/direct-tests/answers/turn.large.-.0');
+  mkdirSync(marks, { recursive: true });
+  const mark = join(marks, '1000000000000000000.1');
+  const holder = spawn('flock', ['-F', mark, 'sleep', '50'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  // A minute of waiting is two seconds here.
+  const flock = execFileSync('bash', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/flock'), `#!/bin/bash
+[ "$1 $2" != "-s -w60" ] || { shift 2; set -- -s -w2 "$@"; }
+exec ${flock} "$@"
+`, { mode: 0o755 });
+  const child = spawn(command, ['--worker', '--', 'echo', 'behind'], { cwd: repo, env, detached: true });
+  t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+  const ended = once(child, 'close');
+  let said = '';
+  await new Promise(resolve => child.stderr.on('data', data => { said += data; if (said.includes('came earlier')) resolve(); }));
+  rmSync(mark);
+  assert.deepEqual(await Promise.race([ended, sleep(25_000)]), [0, null], said);
+});
+
 test('a run whose place another one took meanwhile asks again and starts', { skip }, t => {
   const { base, repo, env, launcher: command } = checkout(t);
   // The launcher sorts the answers before it takes a place. Here another one asks the worker again at that moment.
