@@ -1,4 +1,4 @@
-import { BACKABLE_SIMULATOR_STREAM_CONTROLS_V1, classifySimulatorRuntimeActionBackingV1, isSimulatorRuntimeActionIdV1 } from '@happier-dev/protocol/devices/simulator/runtimeActionBacking';
+import { classifySimulatorRuntimeActionBackingV1, isSimulatorRuntimeActionIdV1 } from '@happier-dev/protocol/devices/simulator/runtimeActionBacking';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/simulator';
 import {
@@ -69,12 +69,7 @@ const SCRCPY_CONTROL_RUNTIME_ACTION_KINDS: ReadonlySet<MachineLiveStreamInputCon
     'rotate',
 ]);
 
-// Resource-gated encoder/stream-control action ids → the `streamControls` capability bit each one
-// requires. Both the prefilter here and the runtime's `dispatchEncoderStreamControl` gate on the
-// same bit, governed by the canonical `BACKABLE_SIMULATOR_STREAM_CONTROLS_V1` set, so the public
-// action boundary can never diverge from the live-dispatch capability truth. An advertised control
-// flows through to the runtime (lease validation + the wired `applySidebandControl` dispatch); an
-// unadvertised one is fail-closed here without ever reaching dispatch.
+// Each encoder-control Action requires the corresponding bit on the target resource.
 const STREAM_CONTROL_RUNTIME_ACTION_REQUIRED_BIT: Readonly<Partial<Record<
     SimulatorRuntimeActionIdV1,
     keyof SimulatorStreamControlsV1
@@ -84,13 +79,6 @@ const STREAM_CONTROL_RUNTIME_ACTION_REQUIRED_BIT: Readonly<Partial<Record<
     [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps]: 'setFps',
     [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.scale]: 'setScale',
 };
-
-function requiredStreamControlBitForAction(
-    actionId: RuntimeActionExecuteArgs['actionId'],
-): keyof SimulatorStreamControlsV1 | null {
-    const bit = STREAM_CONTROL_RUNTIME_ACTION_REQUIRED_BIT[actionId as SimulatorRuntimeActionIdV1];
-    return bit && BACKABLE_SIMULATOR_STREAM_CONTROLS_V1.has(bit) ? bit : null;
-}
 
 function classifySimulatorActionBacking(actionId: RuntimeActionExecuteArgs['actionId']) {
     return isSimulatorRuntimeActionIdV1(actionId)
@@ -221,7 +209,7 @@ export function createSimulatorDaemonRuntimeActionExecutor(
             return unbackedSimulatorActionResult;
         }
         if (classifySimulatorActionBacking(args.actionId) === 'resource-gated') {
-            const requiredStreamBit = requiredStreamControlBitForAction(args.actionId);
+            const requiredStreamBit = STREAM_CONTROL_RUNTIME_ACTION_REQUIRED_BIT[args.actionId as SimulatorRuntimeActionIdV1];
             if (requiredStreamBit) {
                 // Encoder stream control (keyframe / snapshot / quality / fps / scale): backed only
                 // when the live resource advertises the corresponding `streamControls` bit. When it

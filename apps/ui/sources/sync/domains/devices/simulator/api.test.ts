@@ -3,30 +3,19 @@ import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1 } from '@happier-dev/protocol/
 import type { SimulatorDeviceOperationResultV1, SimulatorDeviceOperationV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 
+import { createSimulatorPreviewApi } from './api';
+
 describe('simulator preview API boundary', () => {
-    it('dispatches typed device, stream, lease, sideband, control, and snapshot actions', async () => {
-        const mod = await import('./api').catch((error: unknown) => ({ importError: error }));
-        const builders = await import('@happier-dev/protocol')
-            .then((protocol) => protocol as unknown as Record<string, unknown>)
-            .catch(() => null);
-
-        expect(mod).toHaveProperty('createSimulatorPreviewApi');
-        expect(builders?.createSimulatorPreviewOpenStreamEventV1).toBeTypeOf('function');
-        if (!('createSimulatorPreviewApi' in mod)) return;
-        const createOpenStreamEvent = builders?.createSimulatorPreviewOpenStreamEventV1;
-        if (typeof createOpenStreamEvent !== 'function') return;
-
+    it('dispatches typed device, lease, sideband and control actions', async () => {
         const events: unknown[] = [];
-        const api = mod.createSimulatorPreviewApi({
+        const api = createSimulatorPreviewApi({
             executeDeviceOperationAction: async () => ({ ok: true }),
             dispatch: (event: unknown) => {
                 events.push(event);
             },
-            createEventId: (kind: string) => `${kind}_event`,
         });
 
         await api.listDevices();
-        await api.openStream({ simulatorId: 'sim_1', sourceId: 'source_1' });
         await api.acquireLease({
             simulatorId: 'sim_1',
             streamId: 'stream_1',
@@ -50,13 +39,10 @@ describe('simulator preview API boundary', () => {
                 kind: 'request_keyframe',
             },
         });
-        await api.requestSnapshot({ simulatorId: 'sim_1', streamId: 'stream_1', sourceId: 'source_1' });
-        await api.closeStream({ simulatorId: 'sim_1', streamId: 'stream_1' });
         await api.releaseLease({ simulatorId: 'sim_1', streamId: 'stream_1', sourceId: 'source_1', leaseId: 'lease_1' });
 
         expect(events).toEqual([
             { type: 'simulator.devices.list' },
-            createOpenStreamEvent({ simulatorId: 'sim_1', sourceId: 'source_1' }),
             {
                 type: 'simulator.lease.acquire',
                 simulatorId: 'sim_1',
@@ -78,14 +64,6 @@ describe('simulator preview API boundary', () => {
                 control: expect.objectContaining({ kind: 'request_keyframe' }),
             },
             {
-                type: 'simulator.snapshot.request',
-                simulatorId: 'sim_1',
-                streamId: 'stream_1',
-                sourceId: 'source_1',
-                eventId: 'snapshot_event',
-            },
-            { type: 'simulator.stream.close', simulatorId: 'sim_1', streamId: 'stream_1' },
-            {
                 type: 'simulator.lease.release',
                 simulatorId: 'sim_1',
                 streamId: 'stream_1',
@@ -95,7 +73,6 @@ describe('simulator preview API boundary', () => {
         ]);
     });
     it('addresses device operations to the Machine Action route and preserves screenshot media, Session context and native failures', async () => {
-        const { createSimulatorPreviewApi } = await import('./api');
         const { createSimulatorPreviewRuntimeActionExecutor } = await import('./actions/runtimeActionExecutor');
         const requests: RuntimeActionExecuteArgs[] = [];
         const media: SimulatorDeviceOperationResultV1 = {

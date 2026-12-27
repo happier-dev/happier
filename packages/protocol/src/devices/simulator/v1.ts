@@ -9,7 +9,6 @@ import {
 import {
   MachineLiveStreamCodecIdV1Schema,
 } from '../../machines/peer/mediation/stream/codecsV1.js';
-import { BACKABLE_SIMULATOR_STREAM_CONTROLS_V1 } from './streamControlBacking.js';
 import { SimulatorDeviceHardwareButtonV1Schema, SimulatorDeviceOperationKindV1Schema } from './operationKindsV1.js';
 
 export const SimulatorPlatformV1Schema = lazyZodSchema(() => z.enum(['ios', 'android']));
@@ -88,46 +87,6 @@ const UNBACKED_VISIBLE_INPUT_KINDS_V1 = new Set<MachineLiveStreamInputControlKin
   'orientation',
 ]);
 
-function createDisabledSimulatorStreamControlsV1(): SimulatorStreamControlsV1 {
-  return {
-    requestKeyframe: false,
-    snapshot: false,
-    setQuality: false,
-    setFps: false,
-    setScale: false,
-  };
-}
-
-const SIMULATOR_STREAM_CONTROL_KEYS_V1 = [
-  'requestKeyframe',
-  'snapshot',
-  'setQuality',
-  'setFps',
-  'setScale',
-] as const satisfies readonly (keyof SimulatorStreamControlsV1)[];
-
-/**
- * Project visible stream-control bits per control: a control's advertised bit is preserved iff
- * the control has a verified producer/server-restart backing path (it appears in
- * `BACKABLE_SIMULATOR_STREAM_CONTROLS_V1`). Controls outside the backable set are forced false
- * regardless of what the resource advertises — capability-truth fail-closed for not-yet-backed
- * controls. Returns the original reference when nothing changes to preserve referential stability.
- */
-function projectVisibleStreamControlsV1(
-  controls: SimulatorStreamControlsV1 | undefined,
-): SimulatorStreamControlsV1 {
-  if (!controls) return createDisabledSimulatorStreamControlsV1();
-  let changed = false;
-  const projected: SimulatorStreamControlsV1 = { ...controls };
-  for (const key of SIMULATOR_STREAM_CONTROL_KEYS_V1) {
-    const backable = BACKABLE_SIMULATOR_STREAM_CONTROLS_V1.has(key);
-    const next = backable ? controls[key] === true : false;
-    if (next !== controls[key]) changed = true;
-    projected[key] = next;
-  }
-  return changed ? projected : controls;
-}
-
 function normalizeVisibleSupportedInputKindsV1(
   kinds: MachineLiveStreamInputControlKindV1[] | undefined,
 ): MachineLiveStreamInputControlKindV1[] | undefined {
@@ -144,7 +103,7 @@ export function normalizeSimulatorDeviceResourceVisibleCapabilitiesV1(
 ): SimulatorDeviceResourceV1 {
   if (resource.capture.status === 'unavailable') return resource;
   const supportedInputKinds = normalizeVisibleSupportedInputKindsV1(resource.capture.supportedInputKinds);
-  const streamControls = projectVisibleStreamControlsV1(resource.capture.streamControls);
+  const streamControls = resource.capture.streamControls ?? { ...DEFAULT_SIMULATOR_STREAM_CONTROLS_V1 };
 
   if (
     supportedInputKinds === resource.capture.supportedInputKinds

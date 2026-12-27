@@ -23,9 +23,7 @@ import {
  * resolution and keyframe cadence at launch with no in-band control channel. The only way to
  * change quality or force a fresh keyframe is to restart the server with new launch args and
  * re-establish the raw stream. This producer owns that restart lifecycle and makes
- * `set_quality` (bitrate/fps/scale), `request_keyframe` (a restart yields a fresh IDR), and a
- * `snapshot` of the current decoded frame actually work — backing
- * `BACKABLE_SIMULATOR_STREAM_CONTROLS_V1`.
+ * `set_quality` (bitrate/fps/scale) and `request_keyframe` (a restart yields a fresh IDR) work.
  *
  * UI continuity (bounded dark window, not a guaranteed seamless swap): the viewer keeps showing the
  * last decoded frame across the restart. We DO NOT forward anything from the new stream until its
@@ -90,11 +88,6 @@ export type AndroidScrcpyRestartStartInput = Omit<SimulatorCaptureFrameProducerS
     emitFrame: (frame: AndroidScrcpyRestartFrame) => void;
 }>;
 
-type LastForwardedFrame = Readonly<{
-    payload: Uint8Array;
-    keyframe: boolean;
-}>;
-
 /**
  * A queued restart carries a transform rather than a pre-resolved encoder. The transform is applied
  * to the LIVE `currentEncoder` at restart time so concurrently-queued restarts compose correctly:
@@ -134,10 +127,7 @@ export function createAndroidScrcpyServerRestartFrameProducer(
             let currentEncoder: AndroidScrcpyServerEncoderParamsV1 | undefined = input.initialEncoder;
             let stopped = false;
             let paused = false;
-            // The frame last forwarded to the viewer; held across a restart so a `snapshot` returns
-            // the visible image and so we can reason about continuity.
-            let lastForwarded: LastForwardedFrame | null = null;
-            // While a restart is in flight the viewer keeps showing `lastForwarded`; we suppress
+            // While a restart is in flight the viewer shows its last decoded frame; we suppress
             // forwarding from the OLD stream and only resume on the NEW stream's first keyframe.
             let restartGeneration = 0;
             let restartInFlight: Promise<void> | null = null;
@@ -198,7 +188,6 @@ export function createAndroidScrcpyServerRestartFrameProducer(
                                 if (frame.keyframe) gateOpen = true;
                                 else continue;
                             }
-                            lastForwarded = { payload: frame.payload, keyframe: frame.keyframe };
                             // While paused we keep draining/decoding so the converter stays in sync
                             // and the buffer never overflows, but we suppress viewer forwarding.
                             if (paused) continue;
@@ -323,11 +312,6 @@ export function createAndroidScrcpyServerRestartFrameProducer(
                 // A restart always begins with a fresh IDR, so request_keyframe is a same-params
                 // restart — it keyframes whatever encoder is live when it runs.
                 requestKeyframe: () => scheduleRestart((current) => current),
-                // The current decoded keyframe held by the viewer; the canonical snapshot source for
-                // `simulator.snapshot.request`. Null until a first keyframe has been forwarded.
-                snapshot: () => (lastForwarded
-                    ? { payload: lastForwarded.payload, keyframe: lastForwarded.keyframe }
-                    : null),
             };
         },
     };

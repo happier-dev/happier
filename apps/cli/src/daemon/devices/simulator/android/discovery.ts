@@ -14,9 +14,8 @@ import type {
  * bitrate, fps, and a longest-edge resolution cap; `setFps`/`setScale` are CAPABILITY signals for
  * that single sink, not separate methods. The daemon folds the `fps.set`/`scale.set` scalar runtime
  * actions into one `set_quality` sideband (`actions/qualityScalarTranslator.ts`). Plus
- * `request_keyframe` (a restart yields a fresh IDR) and the held-frame `snapshot`. The protocol
- * normalizer (`BACKABLE_SIMULATOR_STREAM_CONTROLS_V1`) confirms each bit is flip-eligible; this
- * advertises the resource-level truth for the Android scrcpy capture source.
+ * `request_keyframe` (a restart yields a fresh IDR). The snapshot bit advertises the separate
+ * device screenshot Action.
  */
 const ANDROID_SCRCPY_STREAM_CONTROLS_V1: SimulatorStreamControlsV1 = {
     requestKeyframe: true,

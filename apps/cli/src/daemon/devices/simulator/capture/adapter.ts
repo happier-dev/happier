@@ -40,11 +40,6 @@ export type SimulatorCaptureQualityRequest = Readonly<{
     maxHeight?: number;
 }>;
 
-export type SimulatorCaptureSnapshotV1 = Readonly<{
-    payload: Uint8Array;
-    keyframe: boolean;
-}>;
-
 export type SimulatorCaptureFrameProducerSession = Readonly<{
     stop: () => void | Promise<void>;
     pause?: (control: Extract<MachineLiveStreamControlSidebandV1, { kind: 'pause_capture' }>) => MachineLiveStreamControlApplyResult;
@@ -53,8 +48,6 @@ export type SimulatorCaptureFrameProducerSession = Readonly<{
     setQuality?: (
         control: Extract<MachineLiveStreamControlSidebandV1, { kind: 'set_quality' }>,
     ) => MachineLiveStreamControlApplyResult;
-    /** The current decoded keyframe held by the viewer; the snapshot source. Null until first keyframe. */
-    snapshot?: () => SimulatorCaptureSnapshotV1 | null;
 }>;
 
 export type SimulatorCaptureFrameProducerStartInput = Readonly<{
