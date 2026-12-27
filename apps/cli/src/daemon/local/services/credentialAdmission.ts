@@ -42,9 +42,14 @@ type LocalServiceCredentialScope = Readonly<{
 export async function assertLocalServiceReadCustody(
     input: LocalServiceCredentialScope,
     /** Read-only scope; credential-bearing callers retain the strict default. */
-    readScope?: 'requester_managed_services' | 'machine_inventory' | Readonly<{ sessionProgramSummaryId: string }>,
+    readScope?: 'requester_managed_services' | 'machine_inventory' | 'restricted_runner_workspace' | Readonly<{ sessionProgramSummaryId: string }>,
 ): Promise<string | undefined> {
     const context = input.context;
+    // The restricted Runner relay already admitted the Session. Its projected reads use no Account credentials.
+    if (readScope === 'restricted_runner_workspace') {
+        context?.signal.throwIfAborted();
+        return;
+    }
     // Local calls use the daemon's own credentials. Transport authority is host-private.
     if (!context?.machineAdmission && !context?.authorization && !context?.transportRequestId) return;
     const admission = context.machineAdmission;

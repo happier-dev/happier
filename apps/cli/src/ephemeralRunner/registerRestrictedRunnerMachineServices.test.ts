@@ -2,13 +2,22 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { resolveEphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/rpc';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { VerifiedEphemeralSessionRunnerPrincipalSchema } from '@happier-dev/protocol/ephemeralRunner/principal';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import {
+  DaemonLocalServiceInventoryRefreshResponseV1Schema,
+  DaemonLocalServiceInventorySnapshotResponseV1Schema,
+  DaemonLocalServiceInventoryWatchResponseV1Schema,
+} from '@happier-dev/protocol/local/services/inventory/v1';
+import { DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { RpcHandlerContext, RpcHandlerRegistrar, RpcRequest } from '@/api/rpc/types';
 import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyProcess } from '@/terminal/pty/provider';
@@ -17,6 +26,7 @@ import { LocalServicePreviewResourceV1Schema, LocalServicePreviewSnapshotRowV1Sc
 import * as serverProfiles from '@/server/serverProfiles';
 import { registerRestrictedRunnerMachineServices } from './registerRestrictedRunnerMachineServices';
 import { createRestrictedRunnerLocalServicesRoutes } from './restrictedRunnerLocalServices';
+import { createEphemeralRunnerRestrictedRpcAdmission } from './restrictedTransportAdmission';
 
 type Handler = (input: unknown, context?: RpcHandlerContext) => Promise<unknown>;
 
@@ -338,11 +348,28 @@ describe('restricted Runner ordinary Machine services', () => {
   it('reuses the ordinary local-service owners through an exact Session/workspace projection', async () => {
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-runner-local-services-'));
     temporaryDirectories.push(workingDirectory);
+    const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
+      kind: 'ephemeral_session_runner',
+      authority: 'session_runtime',
+      accountId: 'runner-account',
+      activationId: '00000000-0000-4000-8000-000000000013',
+      sessionId: 'runner-session',
+      machineId: 'runner-machine',
+      installationId: 'runner-installation',
+      installationPublicKey: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
+      creatorTokenEpoch: 1,
+    });
+    const rpc = new RpcHandlerManager({
+      scopePrefix: principal.machineId,
+      encryptionMode: 'plain',
+      authorizeRequest: createEphemeralRunnerRestrictedRpcAdmission({ principal }).authorizeRpc,
+    });
     const handlers = new Map<string, Handler>();
     const registrar: RpcHandlerRegistrar = {
       registerHandler(method, handler) {
         if (handlers.has(method)) throw new Error(`duplicate_handler:${method}`);
         handlers.set(method, handler as Handler);
+        rpc.registerHandler(method, handler);
       },
     };
     const localServicesRuntime = createLocalServicesDaemonRuntime({
@@ -436,18 +463,51 @@ describe('restricted Runner ordinary Machine services', () => {
       },
     });
 
-    const inventory = await handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT)?.({
-      machineId: 'runner-machine',
-    }) as { snapshot: { entries: Array<{ port: number }> } };
-    expect(inventory.snapshot.entries.map((entry) => entry.port)).toEqual([4317]);
+    // At the Home socket boundary the relay supplies a Session grant only.
+    const authorization = { kind: 'session.write', sessionId: principal.sessionId } as const;
+    const call = (method: string, params: unknown, grant: RpcRequest['authorization']) => rpc.handleRequest({
+      method: `${principal.machineId}:${method}`,
+      params,
+      authorization: grant,
+      callerAuthority: 'present_user',
+    });
+    const target = { machineId: principal.machineId };
+    const scopedInventory = { protocolVersion: 1, snapshot: { entries: [expect.objectContaining({ port: 4317 })] } };
+    const snapshots = [
+      [RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT, target, DaemonLocalServiceInventorySnapshotResponseV1Schema],
+      [RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH, target, DaemonLocalServiceInventoryRefreshResponseV1Schema],
+      [RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH, { ...target, sinceGeneratedAt: 0 }, DaemonLocalServiceInventoryWatchResponseV1Schema],
+    ] as const;
+    for (const [method, request, schema] of snapshots) {
+      const response = await call(method, request, authorization);
+      expect.soft(response).toMatchObject(scopedInventory);
+      expect.soft(schema.safeParse(response).success).toBe(true);
+    }
 
-    const launcher = await handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT)?.({
+    const launcherRequest = {
       machineId: 'runner-machine',
-      sessionId: 'sibling-session',
+      sessionId: principal.sessionId,
       scope: 'machine',
-    }) as { snapshot: { sessionId?: string; targets: Array<{ port?: number; inventoryEntryId?: string }> } };
-    expect(launcher.snapshot.sessionId).toBe('runner-session');
-    expect(launcher.snapshot.targets).toHaveLength(1);
+    };
+    const launcher = await call(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT, launcherRequest, authorization);
+    expect.soft(launcher).toMatchObject({ protocolVersion: 1, snapshot: {
+      sessionId: principal.sessionId, targets: [expect.objectContaining({ cwd: join(workingDirectory, 'web') })],
+    } });
+    expect.soft(DaemonLocalServiceLauncherSnapshotResponseV1Schema.safeParse(launcher).success).toBe(true);
+
+    for (const [method, request] of [...snapshots, [RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT, launcherRequest]] as const) {
+      for (const grant of [undefined, { ...authorization, sessionId: 'sibling-session' }]) {
+        expect(await call(method, request, grant)).toMatchObject({
+          errorCode: RPC_ERROR_CODES.FORBIDDEN,
+          effectAttempted: false,
+        });
+      }
+    }
+    expect(await call(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
+      { ...launcherRequest, sessionId: 'sibling-session' }, authorization)).toMatchObject({
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      effectAttempted: false,
+    });
 
     const inventoryEntryId = localServicesRuntime.inventoryRegistry.getSnapshot().entries
       .find((entry) => entry.port === 4317)?.id;

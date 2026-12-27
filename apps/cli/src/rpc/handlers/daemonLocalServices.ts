@@ -36,6 +36,8 @@ export type DaemonLocalServicesMachineRpcRoutes = Pick<DaemonLocalServicePreview
     'projectManagedServices' | 'machineId' | 'serverId'> & Readonly<{
     /** Actual Account of this connection's daemon credential, never a caller-supplied actor. */
     accountId?: string;
+    /** These inventory and launcher routes project an already-admitted restricted Session's workspace. */
+    readScope?: 'restricted_runner_workspace';
     localServicesInventory?:
         & Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'>
         & Partial<Pick<LocalServiceInventoryRoutes, 'watchSnapshot' | 'watchLauncherSnapshot' | 'watchSessionProgramSummary' | 'getSummary'>>
@@ -158,13 +160,14 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
 ): void {
     const assertRequesterRead = (context?: RpcHandlerContext) => assertLocalServiceReadCustody({
         accountId: options.accountId, machineId: options.machineId ?? '', context,
-    }, 'machine_inventory');
+    }, options.readScope ?? 'machine_inventory');
     const guestSessionRpc: RpcHandlerRegistrar = { registerHandler: (method, handler) => rpc.registerHandler(method,
         (raw, context) => withGuestSession(options, raw, context, handler)) };
     const readLauncher = (ingress?: RpcHandlerContext, requesterOnly?: true,
         request?: Pick<DaemonLocalServiceLauncherSnapshotRequestV1, 'scope' | 'sessionId' | 'workspaceRoot' | 'workspaceRef'>) => createLocalServiceLauncherSnapshotReader({
         feed: requireLauncherRoutes(options), accountId: options.accountId, machineId: options.machineId ?? '',
-        serverId: options.serverId, ingress, ...(requesterOnly ? { readScope: 'requester_managed_services' as const } : {}),
+        serverId: options.serverId, ingress,
+        readScope: requesterOnly ? options.readScope ?? 'requester_managed_services' : undefined,
         // On their own Project's page a guest whose own work runs in this Machine's folders reads what its files declare.
         ...(ingress && request?.workspaceRef && request.workspaceRoot && !request.sessionId && request.scope !== 'machine'
             && worksInMachineFolders(ingress, options)
