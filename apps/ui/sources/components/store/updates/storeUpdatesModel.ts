@@ -210,16 +210,19 @@ export function buildStoreUpdates(
       continue;
     }
     if (row.kind === 'plugin') {
+      // Plugins that ship with Happier update with it and never take part in the check.
+      const installations = row.installations.filter(({ materialization }) => materialization.sourceClass !== 'bundledFirstParty');
+      if (row.installations.length > 0 && installations.length === 0) continue;
       tracked += 1;
       const updates = pluginUpdates.get(row.key);
       if (!updates?.some(update => update.observation)) {
-        if (attemptedAt !== null) unchecked += row.installations.length || 1;
+        if (attemptedAt !== null) unchecked += installations.length || 1;
         complete = false;
         continue;
       }
       const reportedMachines = new Set(updates.flatMap(update => update.observation && update.machineId ? [update.machineId] : []));
       const missing = reportedMachines.size > 0
-        ? row.installations.filter(({ materialization }) => !reportedMachines.has(materialization.machineId)).length
+        ? installations.filter(({ materialization }) => !reportedMachines.has(materialization.machineId)).length
         : 0;
       const failedPlacements = updates.filter(update => update.state === 'unchecked').length;
       unchecked += missing + failedPlacements;

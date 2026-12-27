@@ -419,6 +419,17 @@ describe('buildStoreUpdates plugin observations', () => {
     expect(full).toMatchObject({ count: 0, unchecked: 0, freshness: { checked: 1 } });
   });
 
+  it('leaves plugins that ship with Happier out of the check', () => {
+    const added = plugin('acme.a');
+    const installation = added.installations[0]!;
+    const bundled = { ...installation, materialization: { ...installation.materialization, sourceClass: 'bundledFirstParty' as const, machineId: 'other-machine' } };
+    const current = { ...update('acme.a', 'unknown'), machineId: installation.materialization.machineId,
+      state: 'current' as const, observation: { state: 'current' as const } };
+    const view = buildStoreUpdates([{ ...plugin('happier.included'), installations: [bundled] }, { ...added, installations: [installation, bundled] }],
+      [], { checkedAt: 1, failed: false }, [update('happier.included', 'unknown'), current]);
+    expect(view).toMatchObject({ count: 0, tracked: 1, unchecked: 0, freshness: { checked: 1, tracked: 1 } });
+  });
+
   it('keeps installed plugins checkable before their first observation and does not claim complete coverage', () => {
     const cold = buildStoreUpdates(rows, [], undefined, rows.map(row => update(row.native.pluginId, 'unknown')));
     expect(cold.tracked).toBe(3);
