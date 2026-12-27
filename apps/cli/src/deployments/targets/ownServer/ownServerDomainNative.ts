@@ -408,7 +408,8 @@ export function createOwnServerDomainNative(host: Readonly<{
                 if (docker.engineRootless && !rootlessDaemonUsername)
                     return refuse('required_fact_unavailable', { requiredFact: 'daemonUsername' });
                 const prepared = host.runtime?.prepareDomainCaddy?.({ domain: domain, environment: environmentContent,
-                    replicas, retainedCaddy, privateNetworks, publicAddress: await chooseNativeCaddyPublicAddress({ privateNetworks },
+                    replicas, retainedCaddy, stoppedPublicBindings: caddy.status === 'stopped' ? caddy.publicBindings : undefined,
+                    privateNetworks, publicAddress: await chooseNativeCaddyPublicAddress({ privateNetworks },
                         { run, signal, readLocalListeners: readNativeCaddyHostListeners, readDefaultRouteAddress: readNativeDefaultRouteAddress }), daemonGroup: admin.daemonPrimaryGroup, daemonGroupId,
                     ...(rootlessDaemonUsername ? { rootlessDaemonUsername } : {}) });
                 if (!prepared) return refuse('native_route_unavailable');

@@ -203,6 +203,7 @@ async function observed(address: string, port: number, edge = false,
         failNetworkConnect?: boolean;
         retiredNetwork?: boolean;
         runningRetained?: boolean;
+        stoppedPublic?: boolean;
     }> = {}, produced?: ReturnType<NonNullable<ReturnType<typeof createOwnServerDeploymentRuntimeForHost>['prepareDomainCaddy']>>): Promise<NativeCaddyObservationResult> {
     const root = await mkdtemp('/tmp/hde-'); roots.push(root);
     if (containerNetwork.retainedSeed !== undefined) {
@@ -319,7 +320,9 @@ async function observed(address: string, port: number, edge = false,
             { Type: 'bind', Source: '/var/lib/happier/caddy/initial.json', Target: '/etc/caddy/happier.json', ReadOnly: true },
         ] });
     }
-    let recoveryRunning = containerNetwork.retainedSeed === undefined || containerNetwork.retainedPublicDomain !== undefined || containerNetwork.runningRetained === true;
+    let recoveryRunning = containerNetwork.retainedSeed === undefined
+        || containerNetwork.retainedPublicDomain !== undefined && !containerNetwork.stoppedPublic
+        || containerNetwork.runningRetained === true;
     let recreated = false;
     let removed = false;
     if (containerNetwork.retiredNetwork) {
@@ -353,10 +356,10 @@ async function observed(address: string, port: number, edge = false,
         if (args.includes('inspect')) {
             const retained = containerNetwork.retainedSeed !== undefined;
             return { exitCode: 0, stdout: JSON.stringify([{ ...container,
-                State: { Running: recoveryRunning, Status: recoveryRunning ? 'running' : 'created', ExitCode: recoveryRunning || recreated ? 0 : 128 },
+                State: { Running: recoveryRunning, Status: recoveryRunning ? 'running' : containerNetwork.stoppedPublic ? 'exited' : 'created', ExitCode: recoveryRunning || recreated ? 0 : 128 },
                 ...(retained ? { HostConfig: { ...container.HostConfig, PortBindings: recreated ? {} : containerNetwork.retainedPublicPorts },
-                    NetworkSettings: { Networks: recoveryRunning || recreated ? container.NetworkSettings.Networks : {},
-                        Ports: containerNetwork.retainedPublicDomain ? containerNetwork.retainedPublicPorts : {} } } : {}),
+                    NetworkSettings: { Networks: recoveryRunning || recreated || containerNetwork.stoppedPublic ? container.NetworkSettings.Networks : {},
+                        Ports: recoveryRunning && containerNetwork.retainedPublicDomain ? containerNetwork.retainedPublicPorts : {} } } : {}),
             }]), stderr: '' };
         }
         if (containerNetwork.failNetworkConnect && args[0] === 'network' && args[1] === 'connect')
@@ -371,6 +374,7 @@ async function observed(address: string, port: number, edge = false,
             return { exitCode: 0, stdout: container.Id, stderr: '' };
         }
         if (containerNetwork.retainedSeed !== undefined && args.includes('rm')) {
+            expect(containerNetwork.stoppedPublic).toBeFalsy();
             expect(recoveryRunning).toBe(false);
             removed = true;
             return { exitCode: 0, stdout: container.Id, stderr: '' };
@@ -664,7 +668,7 @@ it.skipIf(process.platform === 'win32')('selects one container origin common to 
         tunnelOrigin: { members: [{ machineId: 'a' }, { machineId: 'joining' }] } });
 });
 
-it.skipIf(process.platform === 'win32').each(['membership join installed', 'membership drain', 'shared', 'no active Domain members', 'Domain Environment HTTP unavailable', 'Domain Home purpose refused', 'Domain stale Link child refused', 'missing tunnel origin', 'misdirected discovery', 'administrator access off', 'administrator access not applied', 'administrator access unavailable', 'administrator elevation denied', 'administrator native check unavailable', 'administrator native outcome unknown', 'administrator native outcome unknown with fact', 'managed CLI unavailable', 'firewall prerequisite failed', 'firewall policy unavailable', 'firewall partial failure', 'daemon ACK unavailable', 'daemon ACK unknown', 'Remove native parsed output invalid', 'Remove malformed native observation', 'native cancelled', 'direct installed Caddy', 'direct installed Caddy redirect', 'incumbent receipt joining member', 'incumbent other installation', 'incumbent no serving release', 'direct installed Caddy admin write refused', 'direct installed Caddy admin unavailable', 'Tunnel review after reinstall', 'native Caddy port occupied', 'native Caddy host port occupied', ...(process.platform === 'linux' ? ['native Caddy privileged host port occupied', 'native Caddy port held by Tailscale only'] as const : []), 'Tunnel retained public seed', 'Tunnel foreign seed', 'Tunnel running public Caddy', 'Tunnel running private network failure', 'Tunnel running private retired network'] as const)(
+it.skipIf(process.platform === 'win32').each(['membership join installed', 'membership drain', 'shared', 'no active Domain members', 'Domain Environment HTTP unavailable', 'Domain Home purpose refused', 'Domain stale Link child refused', 'missing tunnel origin', 'misdirected discovery', 'administrator access off', 'administrator access not applied', 'administrator access unavailable', 'administrator elevation denied', 'administrator native check unavailable', 'administrator native outcome unknown', 'administrator native outcome unknown with fact', 'managed CLI unavailable', 'firewall prerequisite failed', 'firewall policy unavailable', 'firewall partial failure', 'daemon ACK unavailable', 'daemon ACK unknown', 'Remove native parsed output invalid', 'Remove malformed native observation', 'native cancelled', 'direct installed Caddy', 'direct installed Caddy redirect', 'incumbent receipt joining member', 'incumbent other installation', 'incumbent no serving release', 'direct installed Caddy admin write refused', 'direct installed Caddy admin unavailable', 'Tunnel review after reinstall', 'native Caddy port occupied', 'native Caddy host port occupied', ...(process.platform === 'linux' ? ['native Caddy privileged host port occupied', 'native Caddy port held by Tailscale only'] as const : []), 'Tunnel retained public seed', 'Tunnel foreign seed', 'Tunnel running public Caddy', 'Tunnel stopped public Caddy', 'Tunnel running private network failure', 'Tunnel running private retired network'] as const)(
     'carries the complete shared origin through the real controller and private child transport: %s', async scenario => {
     const noActiveDomainMembers = scenario === 'no active Domain members' || scenario === 'incumbent other installation'
         || scenario === 'incumbent no serving release';
@@ -699,7 +703,9 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
     const nativeWarnings = networkConnectFailure ? vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {}) : undefined;
     const retiredNetwork = scenario === 'Tunnel running private retired network';
     const runningPublic = scenario === 'Tunnel running public Caddy';
-    const retainedSeed = scenario === 'Tunnel retained public seed' || scenario === 'Tunnel foreign seed' || runningPublic || retiredNetwork || networkConnectFailure;
+    const stoppedPublic = scenario === 'Tunnel stopped public Caddy';
+    const retainsPublic = runningPublic || stoppedPublic;
+    const retainedSeed = scenario === 'Tunnel retained public seed' || scenario === 'Tunnel foreign seed' || retainsPublic || retiredNetwork || networkConnectFailure;
     const incumbentPublicDomain: CaddyDomainRouteInput = { domainId: 'incumbent-public',
         domain: { hostname: 'incumbent.example.test', target: { service: 'web', containerPort: 80 } },
         listener: 'public', upstreams: { kind: 'replicas', containerNames: ['deployed-web-1'] },
@@ -750,7 +756,8 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         domain: { hostname: 'qa-domain-1101-r23b.localhost', target: { service: 'web', containerPort: 80 } },
         environment: { ...environment.content, ingress: undefined },
         replicas: [{ containerName: 'deployed-web-1', networkNames: ['deployed_default'] }],
-        privateNetworks: [], publicAddress: '0.0.0.0', daemonGroup: 'happier', daemonGroupId: process.getgid!(),
+        privateNetworks: [], publicAddress: stoppedPublic ? '192.0.2.10' : '0.0.0.0',
+        daemonGroup: 'happier', daemonGroupId: process.getgid!(),
     }) : undefined;
     if (publicPrepared && publicPrepared.status !== 'ready') throw new Error('Expected producer-built public Caddy seed');
     const publicSeed = publicPrepared?.status === 'ready' ? publicPrepared.input.initialConfig : undefined;
@@ -766,12 +773,12 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             retainedPublicPorts: Object.fromEntries((publicPrepared?.status === 'ready' ? publicPrepared.input.publicBindings ?? [] : []).map(binding => [
                 `${binding.containerPort ?? binding.hostPort}/${binding.protocol}`, [{ HostIp: binding.hostAddress, HostPort: String(binding.hostPort) }],
             ])),
-            ...(runningPublic ? { retainedPublicDomain: incumbentPublicDomain } : {}),
+            ...(retainsPublic ? { retainedPublicDomain: incumbentPublicDomain, stoppedPublic } : {}),
             ...(networkConnectFailure ? { failNetworkConnect: true } : {}),
             ...(retiredNetwork ? { retiredNetwork: true } : {}),
             ...(retiredNetwork || networkConnectFailure ? { runningRetained: true, retainedPublicPorts: {} } : {}),
         }) }
-            : scenario === 'missing tunnel origin' ? { address: null } : {}, runningPublic ? publicPrepared : prepared), observed('100.70.0.3', 9381)]);
+            : scenario === 'missing tunnel origin' ? { address: null } : {}, retainsPublic ? publicPrepared : prepared), observed('100.70.0.3', 9381)]);
     let installed: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     if (installedCaddy) {
         installed = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
@@ -1244,6 +1251,14 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             }
         });
     });
+    const resumedPublicBindings = vi.fn();
+    if (stoppedPublic) {
+        // Stub the TCP bind probe after constructing the real Unix admin sockets.
+        vi.spyOn(TcpServer.prototype, 'listen').mockImplementation(function (this: TcpServer) {
+            queueMicrotask(() => this.emit('error', Object.assign(new Error('fixture address'), { code: 'EADDRNOTAVAIL' })));
+            return this;
+        });
+    }
     const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://domain-origin.test',
         machineId: 'controller', resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
         runtime: { async acquire() { throw new Error('Domain discovery cannot redeploy services'); } } });
@@ -1251,6 +1266,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         serverHttpBaseUrl: 'https://domain-origin.test', machineId: 'a', runtime: nativeRuntime,
         acquirePluginRuntimeRegistryLease: async () => installed.lease,
         captureNativeSetup: () => ({
+            ...(stoppedPublic ? { async settleCaddyFirewall({ caddy }) { resumedPublicBindings(caddy.publicBindings); } } : {}),
             readDesired: () => {
                 if (!retainedSeed && !tailscaleHoldsPort) throw new Error('Port refusal cannot read setup intent');
                 return getMachineSetupDesiredV1({
@@ -1568,15 +1584,19 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                     expect(JSON.stringify(nativeWarnings?.mock.calls)).not.toContain(retainedConnector.token);
                 } else expect(result, JSON.stringify({ result, seedChecks, nativeResults })).toMatchObject({ ok: true, domain: { state: 'active' } });
                 if (prepared?.status !== 'ready') throw new Error('Expected Tunnel seed');
-                expect(await readFile('/var/lib/happier/caddy/initial.json', 'utf8')).toBe(runningPublic ? publicSeed : prepared.input.initialConfig);
+                expect(await readFile('/var/lib/happier/caddy/initial.json', 'utf8')).toBe(retainsPublic ? publicSeed : prepared.input.initialConfig);
                 expect(await readFile('/var/lib/happier/caddy/data/incumbent-certificate', 'utf8')).toBe('retained certificate bytes');
                 expect(await readFile(retainedConnector.tokenPath, 'utf8')).toBe(retainedConnector.token);
                 expect(JSON.stringify({ result, nativeResults })).not.toContain(retainedConnector.token);
                 const docker = nativeDocker.get('/run/happier-caddy/admin.sock')!;
                 const finalContainer = JSON.parse((await docker.run(['container', 'inspect', '--', 'owned-caddy'], new AbortController().signal)).stdout)[0];
                 expect(finalContainer.State.Running).toBe(true);
-                if (!runningPublic) expect(finalContainer.HostConfig.PortBindings).toEqual({});
-                if (runningPublic) {
+                if (!retainsPublic) expect(finalContainer.HostConfig.PortBindings).toEqual({});
+                if (stoppedPublic) {
+                    expect(resumedPublicBindings).toHaveBeenCalledExactlyOnceWith(publicPrepared?.status === 'ready'
+                        ? publicPrepared.input.publicBindings : undefined);
+                }
+                if (retainsPublic) {
                     const exchange = createNativeCaddyAdminExchange('/run/happier-caddy/admin.sock');
                     const publicRoutes = await exchange({ method: 'GET', path: '/config/apps/http/servers/happier_public/routes/' });
                     expect(publicRoutes.status).toBe(200);

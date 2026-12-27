@@ -157,7 +157,8 @@ export type NativeCaddyObservationResult = Readonly<{
     /** Plain listeners reachable by a connector on the observed primary network. */
     containerOrigins?: readonly Readonly<{ serverId: string; networkName: string; service: string }>[];
     privateOrigins?: readonly Readonly<{ serverId: string; endpoint: string; network: MachinePrivateNetworkObservationV1 }>[];
-}> | Readonly<{ status: 'needs_setup' }> | Readonly<{ status: 'stopped'; containerId: string }>
+}> | Readonly<{ status: 'needs_setup' }> | Readonly<{ status: 'stopped'; containerId: string;
+    publicBindings?: readonly NativeCaddyFirewallExposure[]; }>
     | Readonly<{ status: 'unavailable'; reason: 'required_fact_unavailable' | 'foreign_effect_conflict'; details?: NativeCaddyFailureDetails }>;
 type NativeOptions = Readonly<{ run?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>; signal?: AbortSignal }>;
 type ContainerInput = Readonly<{ dockerHost?: string; containerName?: string }>;
@@ -587,7 +588,13 @@ export async function observeNativeCaddyContainer(input: ContainerInput & Readon
         const container = await inspectOwnedContainer(input, nativeDocker(input, options));
         if (container.status !== 'observed') return container.status === 'unavailable' && container.reason === 'required_fact_unavailable'
             ? caddyFactUnavailable(requiredFact) : container;
-        if (!container.running) return { status: 'stopped', containerId: container.containerId };
+        if (!container.running) {
+            const configured = container.created ? [] : publishedEndpoints(container.host.PortBindings) ?? [];
+            const publicBindings = nativeCaddyProfile.publicPortRequirements.flatMap(({ id, ...requirement }) => configured
+                .filter(endpoint => endpoint.containerPort === requirement.containerPort)
+                .map(endpoint => ({ ...requirement, ...endpoint, requirementId: id })));
+            return { status: 'stopped', containerId: container.containerId, ...(publicBindings.length ? { publicBindings } : {}) };
+        }
         const live = await readLiveCaddyConfig(container, options, fact => { requiredFact = fact; });
         if (live.status !== 'ready') return live;
         const { socketPath, servers: httpServers } = live;

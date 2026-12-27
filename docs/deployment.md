@@ -6308,7 +6308,9 @@ Before confirming native Domain Add, the controller asks the selected installed
 Machines which Caddy placements need administrator setup. The review lists those
 Machines and links the ones without administrator access to their Security
 settings. The read-only child observes existing Caddy and Machine policy.
-Domain Add prepares infrastructure only after admission.
+Domain Add prepares infrastructure only after admission. Adding a Tunnel
+Domain restarts a stopped, previously started Caddy with its saved public
+publications when those bindings are present.
 
 In unreleased 0.3 source, Caddy setup preserves the elevation owner's typed
 `native_protocol_invalid`, `native_check_unavailable`, `native_check_unsupported`

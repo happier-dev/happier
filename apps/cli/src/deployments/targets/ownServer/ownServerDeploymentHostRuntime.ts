@@ -785,12 +785,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             // public listeners/publications already serving sibling Domains.
             const servesPublicly = !request.environment.ingress || request.environment.ingress.kind === 'edgeCaddy'
                 && request.environment.ingress.edgeMachineId === host.machineId;
-            const publicIngress = servesPublicly
+            const startsPublic = servesPublicly || !!request.stoppedPublicBindings?.length;
+            const publicIngress = startsPublic
                 || request.retainedCaddy?.servers.some(server => server.tls && server.endpoints.length > 0) === true;
-            if (publicIngress) exposures.push(...nativeCaddyProfile.publicPortRequirements.map(requirement => ({
+            if (publicIngress) exposures.push(...(request.stoppedPublicBindings ?? nativeCaddyProfile.publicPortRequirements.map(requirement => ({
                 requirementId: requirement.id, exposure: requirement.exposure, protocol: requirement.protocol,
                 containerPort: requirement.containerPort, hostPort: requirement.hostPort, hostAddress: request.publicAddress,
-            })));
+            }))));
             let candidates = request.privateNetworks.filter(network => network.state === 'ready'
                 && network.interfaceName && network.networkIdentity && (!networks.length || network.networkIdentity === networks[0]));
             // Only another Machine's Caddy and telemetry need a private network here. Otherwise keep the one already served.
@@ -855,7 +856,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 // This address names the ports it is about to serve; what others serve is observed.
                                 if (input.privateBinding || input.publicBindings?.length) await setup.settleCaddyFirewall!({ machineId: host.machineId, installationId,
                                     operationId, basis, caddy: { privateBinding: input.privateBinding,
-                                        ...(servesPublicly ? { publicBindings: input.publicBindings } : {}) },
+                                        ...(startsPublic ? { publicBindings: input.publicBindings } : {}) },
                                     caddyObservation: { privateNetworks: [...request.privateNetworks] },
                                     runNative: run, native, elevation, signal });
                             } }));

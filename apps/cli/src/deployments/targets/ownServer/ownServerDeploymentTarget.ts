@@ -110,6 +110,7 @@ export type OwnServerDomainCaddyRequest = Readonly<{
     environment: DeploymentEnvironmentContentV1;
     replicas: readonly Readonly<{ containerName: string; networkNames: readonly string[] }>[];
     retainedCaddy?: Extract<import('@happier-dev/cli-common/machineSetup').NativeCaddyObservationResult, { status: 'ready' }>;
+    stoppedPublicBindings?: import('@happier-dev/cli-common/machineSetup').NativeCaddySetupInput['publicBindings'];
     privateNetworks: readonly import('@happier-dev/protocol/plugins/contributions/accessProviders').MachinePrivateNetworkObservationV1[];
     /** From `chooseNativeCaddyPublicAddress`. */
     publicAddress: string;
