@@ -1381,9 +1381,12 @@ The reviewed update binds the exact chosen account to the watcher setup Action.
 The Home attaches the PR admission listener and the receipt watcher to the
 template Environment. Settings reads the attachment for the selected Environment.
 Turning previews off keeps the pull request listener while a preview is open, so
-its close still removes it; with none open the listener is switched off, also
-when the last one closes later. An open preview takes its template's current
-plain variables with the next push. When its database never started or its first
+its close still removes it. With none open the listener and the status reports
+are switched off, which needs no GitHub account; the listener also goes off when
+the last preview closes later. An open preview takes its template's current
+variables with the next push, secret and Environment references included. A
+variable removed from the template stays, and so does a secret bound as
+`DATABASE_URL` or `DIRECT_URL`, the connection to the preview's own database. When its database never started or its first
 data copy was put back, that push starts and copies again into the same database
 and then deploys. Until the app itself runs, the preview's published status stays
 pending. Previews moved to another target start new ones there. Removing the
@@ -3413,8 +3416,9 @@ Workflow, explicit publication Workflows and visible retry. The receipt source
 observes preview application Environments and admits each publication milestone
 once per receipt. A committed receipt wake can publish pending during deployment.
 The Account change feed and reconnect reconcile retained receipts. A successful
-deployment with no attached Domain
-publishes **Preview deployed** without a URL. A deployment with an attached Domain
+deployment whose template chose no Domain
+publishes **Preview deployed** without a URL. While a chosen Domain is missing or
+not ready the status stays pending. A deployment with an attached Domain
 can publish **Preview ready** once the Domain becomes active.
 The native Account host opens the current child's private deployment content and
 returns publication evidence through the `previewStatus` receipt projection.
