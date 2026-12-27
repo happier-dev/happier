@@ -1567,8 +1567,10 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             return { result: projectMachineDetail({ id: machine.id, activeAt: machine.lastActiveAt.getTime(),
                 metadataVersion: machine.metadataVersion, metadata: metadata.data }) };
         }
-        const projection = readMachineProjection(request)
-            ?? (request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
+        const projection = request.externalActionHandoffDestinationHostFacts
+            ? 'hostFacts'
+            : readMachineProjection(request)
+                ?? (request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
         const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0] ?? null);
 
         if (!result) {

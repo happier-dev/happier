@@ -234,6 +234,7 @@ declare module 'fastify' {
         externalActionDeploymentTargetRetentionAdmission?: VerifiedExternalActionExecutionRequest['deploymentTargetRetentionAdmission'];
         externalActionDeploymentChildArtifactRead?: VerifiedExternalActionExecutionRequest['deploymentChildArtifactRead'];
         externalActionApprovalArtifactAuthorized?: VerifiedExternalActionExecutionRequest['approvalArtifactAuthorized'];
+        externalActionHandoffDestinationHostFacts?: VerifiedExternalActionExecutionRequest['handoffDestinationHostFacts'];
         externalActionArtifactPublicShare?: VerifiedExternalActionExecutionRequest['artifactPublicShare'];
         /** Exact HTTP read scope proven by this controller's accepted receipt. */
         externalActionAcceptedDeploymentRead?: NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['read'];

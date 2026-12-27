@@ -5,7 +5,9 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import {
+    API_TOKEN_FULL_GRANT_V1,
     MACHINE_PLAIN_DATA_KEY_MARKER,
+    sealEncryptedDataKeyEnvelopeV1,
     MachineOperationProtocolCapabilitiesV1Schema,
     encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
@@ -20,6 +22,9 @@ import {
     managedMachineActionEndpointPathV1,
     unwrapManagedMachineReadV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { prepareManagedMachineWakeChildren } from '@happier-dev/cli-common/machines/managed';
 import { db } from '@/storage/db';
@@ -32,6 +37,10 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { snapshotEnv, restoreEnv } from '@/testkit/env';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 
@@ -124,6 +133,100 @@ describe('session.handoff managed-wake authorization (composed)', () => {
         if (!signed.ok) throw new Error('Failed to sign external action request');
         return signed.headers;
     };
+
+    it('admits only host facts for the encrypted PAT handoff destination', async () => {
+        const actionId = 'session.handoff';
+        const { accountId, retiredContent } = await createRotatedE2eeAccount({});
+        const source = await createMachine(accountId, 'encrypted-source');
+        const destination = await createMachine(accountId, 'encrypted-destination');
+        const unrelated = await createMachine(accountId, 'encrypted-unrelated');
+        for (const machine of [source, destination, unrelated]) {
+            await db.machine.update({ where: { id: machine.machineId }, data: {
+                metadata: 'encrypted',
+                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                    dataKey: tweetnacl.randomBytes(32), recipientPublicKey: retiredContent.publicKey, randomBytes: tweetnacl.randomBytes })),
+                installationXWingPublicKey: installationXWingPublicKeyFixture(machine.keys.publicKey),
+            } });
+        }
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(),
+            encryptionMode: 'e2ee', metadata: 'encrypted', active: true } });
+        await db.accessKey.create({ data: { accountId, machineId: source.machineId,
+            sessionId: session.id, data: 'opaque-requester-custody' } });
+
+        const tokenId = randomUUID();
+        const pat = await auth.createApiToken({ accountId, tokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'encrypted handoff'),
+            grant: API_TOKEN_FULL_GRANT_V1 });
+        const daemonToken = await auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const target = { kind: 'machine' as const, machineId: source.machineId };
+        const handoffAdmission = { sessionId: session.id, sourceMachineId: source.machineId, targetMachineId: destination.machineId };
+        const input = { sessionId: session.id, targetMachineId: destination.machineId, targetPath: '/encrypted-target',
+            accountServerId: homeId, workspaceAction: { kind: 'copy_once', contentPolicy: createDefaultWorkspaceContentPolicyV1() } };
+        const seal = (id: 'session.handoff' | 'machines.list', input: unknown) => sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            binding: { serverIdentityId: homeId, accountId, credentialId: pat.tokenId,
+                actionId: id, requestId: randomUUID(), target },
+            input,
+            material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
+            randomBytes: tweetnacl.randomBytes,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        });
+
+        const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('machineDaemonPresence', createSocketRoomDiscoveryHarness(async () =>
+            [source.machineId, destination.machineId, unrelated.machineId]));
+        app.decorate('resolveCurrentSessionMachine', async (request: Readonly<{ accountId: string; sessionId: string }>) =>
+            request.accountId === accountId && request.sessionId === session.id ? source.machineId : null);
+        enableAuthentication(app);
+        enableErrorHandlers(app);
+        machinesRoutes(app);
+        registerExternalActionRoutes(app);
+        await app.ready();
+
+        try {
+            const mint = async (id: 'session.handoff' | 'machines.list', envelope: unknown) => {
+                const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(id),
+                    headers: { authorization: `Bearer ${pat.token}`, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { v: 1, machineId: source.machineId, envelope } });
+                expect(minted.statusCode, minted.body).toBe(200);
+                return ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            };
+            const readPeer = async (authorization: ExternalActionExecutionAuthorizationV1, machineId: string, accept?: string) => {
+                const path = `/v1/machines/${encodeURIComponent(machineId)}`;
+                return app.inject({ method: 'GET', url: path, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    ...await signHttpRequest({ authorization, effectActionId: authorization.binding.actionId,
+                        method: 'GET', path, daemonToken, installationId: source.installationId, privateKey: source.keys.secretKey }),
+                    ...(accept ? { accept } : {}),
+                } });
+            };
+            const root = await mint(actionId, { ...seal(actionId, input), handoffAdmission });
+            expect(root.binding).toMatchObject({ credentialId: pat.tokenId, handoffAdmission });
+
+            const sibling = await readPeer(root, unrelated.machineId);
+            expect(sibling.statusCode, sibling.body).toBe(401);
+            expect(sibling.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+            const listRoot = await mint('machines.list', seal('machines.list', {}));
+            const differentAction = await readPeer(listRoot, destination.machineId);
+            expect(differentAction.statusCode, differentAction.body).toBe(401);
+            expect(differentAction.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+            // Accept is unsigned and must never select a projection with stored content.
+            const peer = await readPeer(root, destination.machineId, MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1);
+            expect(peer.statusCode, peer.body).toBe(200);
+            const machine = peer.json().machine;
+            expect(machine).toMatchObject({ id: destination.machineId, active: true });
+            expect(machine).not.toHaveProperty('metadata');
+            expect(machine).not.toHaveProperty('dataEncryptionKey');
+            expect(machine).not.toHaveProperty('installationPublicKey');
+        } finally {
+            await app.close();
+        }
+    });
 
     it('admits managed-wake read for admitted session.handoff root and refuses cross-person and non-wake roots', async () => {
         const owner = await db.account.create({ data: { publicKey: `owner-${randomUUID()}`, encryptionMode: 'plain' } });
@@ -342,6 +445,39 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             });
             expect(strangerMinted.statusCode, strangerMinted.body).toBe(200);
             const strangerHandoffRoot = ExternalActionExecutionAuthorizationV1Schema.parse(strangerMinted.json());
+
+            const unrelated = await createMachine(stranger.id, 'stranger-unrelated');
+            const readHandoffMachine = async (machineId: string) => {
+                const path = `/v1/machines/${encodeURIComponent(machineId)}`;
+                return app.inject({
+                    method: 'GET',
+                    url: path,
+                    headers: {
+                        ...currentAccountStoredContentCompatibilityHeaders,
+                        ...await signHttpRequest({
+                            authorization: strangerHandoffRoot,
+                            effectActionId: 'session.handoff',
+                            method: 'GET',
+                            path,
+                            daemonToken: strangerToken,
+                            installationId: strangerSource.installationId,
+                            privateKey: strangerSource.keys.secretKey,
+                        }),
+                    },
+                });
+            };
+            const unrelatedRead = await readHandoffMachine(unrelated.machineId);
+            expect(unrelatedRead.statusCode, unrelatedRead.body).toBe(401);
+            expect(unrelatedRead.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+            // Even without a presentation header, the signed purpose returns only host facts.
+            const destination = await readHandoffMachine(strangerTarget.machineId);
+            expect(destination.statusCode, destination.body).toBe(200);
+            const machine = destination.json().machine;
+            expect(machine).toMatchObject({ id: strangerTarget.machineId, active: true });
+            expect(machine).not.toHaveProperty('metadata');
+            expect(machine).not.toHaveProperty('dataEncryptionKey');
+            expect(machine).not.toHaveProperty('installationPublicKey');
 
             const crossPersonRead = await app.inject({
                 method: 'POST',

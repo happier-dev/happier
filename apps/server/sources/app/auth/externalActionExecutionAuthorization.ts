@@ -1732,6 +1732,8 @@ export type WorkspaceSyncSeedAdmission = Readonly<{
 export type VerifiedExternalActionExecutionRequest = Readonly<{
     /** The verifier matched this Action's own deterministic approval Artifact. */
     approvalArtifactAuthorized?: true;
+    /** Exact destination discovery by an admitted handoff root can read only host facts. */
+    handoffDestinationHostFacts?: true;
     artifactPublicShare?: true;
     /** Home-private revocation selector verified with the scoped worker proof. */
     requesterSignInId?: string;
@@ -6830,6 +6832,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     let managedBoundSessionPurpose: boolean | null;
     let deploymentChildArtifactRead: VerifiedExternalActionExecutionRequest['deploymentChildArtifactRead'];
     let approvalArtifactAuthorized: true | undefined;
+    let handoffDestinationHostFacts: true | undefined;
     let artifactPublicLinkPurpose: Awaited<ReturnType<typeof readExternalActionArtifactPublicLinkPurpose>> = null;
     let registryAppUpdateRead: VerifiedExternalActionExecutionRequest['registryAppUpdateRead'];
     let backupHttpPurpose: DeploymentBackupHttpPurpose | undefined;
@@ -7414,22 +7417,23 @@ export async function verifyExternalActionDomainExecutionRequest(
         if (!readsSource && (proof.method.toUpperCase() !== 'POST' || !readsTrust && !opensProjectRows && !revokesTrust)) return refuse('verification_purpose');
     } else if (isOriginalAccountHandoffAction(verified.binding.actionId)) {
         const path = proof.path.split('?')[0];
-        const managedRead = verified.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1
-            && verified.binding.handoffAdmission
-            && !verified.binding.handoffPreflight
-            && !verified.binding.handoffContinuation
+        const handoff = verified.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1
+            && !verified.binding.handoffPreflight && !verified.binding.handoffContinuation
             && verified.effectActionId === SESSION_HANDOFF_ACTION_ID_V1
-            && proof.method.toUpperCase() === 'POST'
+            ? verified.binding.handoffAdmission : undefined;
+        if (handoff && isExactExecutionMachineLookup(handoff.targetMachineId, proof)) handoffDestinationHostFacts = true;
+        const managedRead = handoff && proof.method.toUpperCase() === 'POST'
             && path === managedMachineActionEndpointPathV1('machines.managed.get')
             ? ManagedResourceTargetV1Schema.safeParse(proof.body) : null;
         const managedWakeRead = managedRead?.success === true
             && managedRead.data.homeId === verified.binding.serverIdentityId;
-        const child = managedWakeRead ? null : ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
-        if (!managedWakeRead && (verified.binding.actionId !== 'session.handoff' || !verified.binding.handoffAdmission
-            || verified.binding.handoffPreflight
-            || proof.method.toUpperCase() !== 'POST' || !child?.success
-            || !(child.data.handoffContinuation && readHandoffContinuationIssuanceAction(path) !== null
-                || child.data.handoffPreflight && path === bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff')))) return refuse('verification_purpose');
+        const child = managedWakeRead || handoffDestinationHostFacts ? null : ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
+        if (!managedWakeRead && !handoffDestinationHostFacts
+            && (verified.binding.actionId !== 'session.handoff' || !verified.binding.handoffAdmission
+                || verified.binding.handoffPreflight
+                || proof.method.toUpperCase() !== 'POST' || !child?.success
+                || !(child.data.handoffContinuation && readHandoffContinuationIssuanceAction(path) !== null
+                    || child.data.handoffPreflight && path === bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff')))) return refuse('verification_purpose');
     } else if (verified.binding.actionId === 'session.agent.transition' || verified.binding.actionId === 'session.continuation.inspect') {
         if (!await isSessionAgentTransitionHttpPurpose(verified, proof)) return refuse('verification_purpose');
     } else if (isUsagePriceActionIdV1(verified.binding.actionId)) {
@@ -7669,6 +7673,7 @@ export async function verifyExternalActionDomainExecutionRequest(
         ...(registryAppUpdateRead ? { registryAppUpdateRead } : {}),
         ...(deploymentChildArtifactRead ? { deploymentChildArtifactRead } : {}),
         ...(approvalArtifactAuthorized ? { approvalArtifactAuthorized } : {}),
+        ...(handoffDestinationHostFacts ? { handoffDestinationHostFacts } : {}),
         ...(artifactPublicLinkPurpose === 'public_share' ? { artifactPublicShare: true as const } : {}), ...backupHttpPurpose };
     return snapshotBatch ? { ...result, sessionSnapshotBatchAdmitted: true,
         ...(managedGuestActivity ? { managedGuestActivity } : {}) }
