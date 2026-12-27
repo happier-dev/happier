@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 
-import { accountSettingsParse, TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { createActionExecutor, createWorkflowAccountRunActionOwner, createWorkflowActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
@@ -24,7 +24,6 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE } f
 import { scheduledPosts } from '../../../../../packages/plugins/social/src/postRecords';
 import { updateInput, updateScheduled } from '../../../../../packages/plugins/social/src/scheduled';
 
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import { createCommittedContributedActionDefinitionLister } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
@@ -267,7 +266,9 @@ it.each([
     const account = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: 'x' }, accountId: 'alice' };
     const postInput = { scheduledPostId: 'post', expectedRevision: 1, scheduledAt: nextSlot, account };
     const press = { action: { pluginId, localId: isPost ? SOCIAL_ACTIONS.scheduledUpdate : 'edit' }, input: isPost ? postInput : {} };
-    const rawSettings = { actionsSettingsV1: { v: 1, actions: ask ? { [childAction]: { approvalRequiredSurfaces: ['plugin'] } } : {} } };
+    const actionsSettings = normalizeActionsSettingsV1({
+        v: 1, actions: ask ? { [childAction]: { approvalRequiredSurfaces: ['plugin'] } } : {},
+    });
     const context: ActionExecutorContext = {
         surface: 'ui', authority: 'account_automation', mountedHostedUiAction: true,
         actionCaller: { kind: 'plugin', pluginId, contributionLocalId: isPost ? SOCIAL_POSTS_PAGE : 'roles', startedBy: 'user',
@@ -312,6 +313,8 @@ it.each([
     const actionDeps: ActionExecutorDeps = {
         ...createUnavailableActionTransportDeps(),
         actionAutomations: createEmptyActionAutomationPort(owner),
+        readActionsSettings: () => actionsSettings,
+        isApprovalExecutionOriginCurrent: async () => true,
         approvalsCreate: async ({ request }) => {
             if ('actionId' in request) approvalActions.push(request.actionId);
             stored = StoredApprovalRequestSchema.parse(request);
@@ -401,9 +404,7 @@ it.each([
         approvalRequestApprovedReplay: async ({ artifactId, decision }) =>
             daemonActions.execute('approval.request.decide', { artifactId, decision }, { ...person, surface: 'rpc' }),
     });
-    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'mounted-press', settingsVersion: 7, loadedAtMs: 1,
-        rawSettings, settings: accountSettingsParse(rawSettings), settingsSecretsReadKeys: [] });
-    const execution = executor.execute('action.invoke', press, { ...signed, signal: retirement.signal });
+    const execution = executor.execute('action.invoke', press, { ...signed, actionsSettings, signal: retirement.signal });
     try {
         if (ask) {
             const first = await Promise.race([waiting.promise.then(() => 'waiting'), execution]);
@@ -428,7 +429,6 @@ it.each([
         retirement.abort();
         coordinator.dispose();
         await execution;
-        resetActiveAccountSettingsSnapshotForTests();
         await runtime.dispose();
         await services.dispose();
     }

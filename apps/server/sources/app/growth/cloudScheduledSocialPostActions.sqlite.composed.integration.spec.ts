@@ -17,13 +17,12 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { accountSettingsParse, computeExternalActionRequestEnvelopeDigestV1, HAPPIER_CLOUD_PLANS_CONFIG_V1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
+import { computeExternalActionRequestEnvelopeDigestV1, HAPPIER_CLOUD_PLANS_CONFIG_V1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createDaemonExternalActionContributedInvoker } from '../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker';
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '../../../../cli/src/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createDeferred } from '../../../../cli/src/testkit/async/deferred';
 import { createExternalActionRuntime } from '../../../../cli/src/daemon/externalActions/externalActionRuntime.testkit';
 import { createCliWorkflowTriggerActions } from '../../../../cli/src/session/actions/workflowTriggers';
@@ -60,7 +59,7 @@ afterAll(async () => { await harness?.close(); });
 
 it.each([
     'publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign page', 'agent', 'mcp', 'background',
-    'decline cancel row', 'decline cancel schedule', 'cancel row error', 'cancel schedule error', 'running',
+    'approve cancel row', 'decline cancel row', 'decline cancel schedule', 'cancel row error', 'cancel schedule error', 'running',
     'cancel group', 'decline edit row', 'decline edit schedule', 'edit projection error', 'decline remove',
 ] as const)(
     'takes the Cloud Social %s through the Actions and Home routes', async operation => {
@@ -167,11 +166,13 @@ it.each([
                     scheduledAt: due, dueAt: due, state: 'running', startedAt: due, occurrenceKey: randomUUID(),
                 } });
             }
-            const declinedAction = operation === 'decline remove' ? SOCIAL_SCHEDULED_POST_ACTION_V1.delete
+            const approvalDecision = operation === 'approve cancel row' ? 'approve' : 'reject';
+            const heldAction = operation === 'decline remove' ? SOCIAL_SCHEDULED_POST_ACTION_V1.delete
                 : operation === 'decline cancel schedule' || operation === 'decline edit schedule' ? WORKFLOW_TRIGGER_UPDATE_ACTION_ID
-                : operation === 'decline cancel row' || operation === 'decline edit row' ? SOCIAL_SCHEDULED_POST_ACTION_V1.put
-                : null;
-            const ask = operation === 'saved Ask' ? SOCIAL_SCHEDULED_POST_ACTION_V1.put : declinedAction;
+                : operation === 'approve cancel row' || operation === 'decline cancel row' || operation === 'decline edit row'
+                    ? SOCIAL_SCHEDULED_POST_ACTION_V1.put
+                    : null;
+            const ask = operation === 'saved Ask' ? SOCIAL_SCHEDULED_POST_ACTION_V1.put : heldAction;
             const settings = normalizeActionsSettingsV1({
                 v: 1,
                 actions: ask ? { [ask]: { approvalRequiredSurfaces: ['plugin'] } } : {},
@@ -190,10 +191,12 @@ it.each([
             });
             const credentials = { token, encryption: null };
             const triggers = createCliWorkflowTriggerActions({ credentials, serverHttpBaseUrl, resolveWorkflow: unexpected });
+            const isCurrent = async () => true;
             const actionDeps: ActionExecutorDeps = {
                 ...createUnavailableActionTransportDeps(),
                 actionAutomations: createEmptyActionAutomationPort(owner.id),
                 readActionsSettings: () => settings,
+                isApprovalExecutionOriginCurrent: isCurrent,
                 workflowAction: createWorkflowActionExecutor({
                     definitions, triggers, isWorkflowFeatureEnabled: () => true, runs: { execute: unexpected },
                 }),
@@ -310,7 +313,6 @@ it.each([
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 },
             });
-            const isCurrent = async () => true;
             const projection = {
                 accountId: owner.id, serverId: 'home', accountEncryptionMode: 'plain' as const,
                 isCurrent, projectAccountRowCipher: createProjectAccountRowReaderV1({ mode: 'plain' }),
@@ -341,7 +343,7 @@ it.each([
             } satisfies ActionExecutorContext;
             let declineCode: 'approval_required' | 'approval_rejected' = 'approval_required';
             const result = await (async () => {
-                if (!declinedAction) return executeContributedAction({
+                if (!heldAction) return executeContributedAction({
                     runtimeRegistry: runtime, actionId: `${social.manifest.id}/${localId}`, input,
                     actionsSettings: settings, context: { surface, invocationSurface: surface }, approvalContext,
                     requestCurrentIntent: async request => {
@@ -350,12 +352,12 @@ it.each([
                     },
                 });
 
-                const person = { ...approvalContext, surface: 'ui', authority: 'present_user',
-                    actionCaller: { kind: 'host' } } satisfies ActionExecutorContext;
+                // Bind the App press before attaching Home's execution authorization.
+                const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    runtimeAccountId: owner.id, serverId: 'home', serverIdentityId: 'home', externalActionTarget: envelope.target,
+                    actionRequestId: envelope.requestId } satisfies ActionExecutorContext;
                 const { presentUserConfirmation } = bindPresentUserActionConfirmationV1(ACTION_INVOKE_ACTION_ID_V1, envelope.input, person);
-                const rawSettings = { actionsSettingsV1: settings };
-                setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'cloud-social-press', settingsVersion: 7,
-                    loadedAtMs: 1, rawSettings, settings: accountSettingsParse(rawSettings), settingsSecretsReadKeys: [] });
+                expect(presentUserConfirmation).toBeDefined();
                 const executor = createActionExecutor({
                     invokeContributedAction: createDaemonExternalActionContributedInvoker({
                         acquireRuntimeRegistryLease: async () => ({ registry: runtime, source: 'ephemeral',
@@ -363,23 +365,34 @@ it.each([
                     }),
                 });
                 const execution = executor.execute(ACTION_INVOKE_ACTION_ID_V1, envelope.input, {
-                    ...approvalContext, surface: 'ui', presentUserConfirmation, signal: retirement.signal,
+                    ...approvalContext, surface: 'ui', actionsSettings: settings, presentUserConfirmation, signal: retirement.signal,
                 });
                 try {
                     const first = await Promise.race([waiting.promise.then(() => 'waiting' as const), execution]);
                     if (first === 'waiting') declineCode = 'approval_rejected';
                     expect(approvals.size, JSON.stringify({ first, questions, refusals })).toBe(1);
                     const [artifactId, stored] = [...approvals][0]!;
-                    expect(stored).toMatchObject({ status: 'open', actionId: declinedAction });
-                    const decision = await daemonActions.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'reject' },
-                        { ...person, surface: 'rpc' });
-                    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
-                    expect(approvals.get(artifactId)).toMatchObject({ status: 'rejected' });
+                    expect(stored).toMatchObject({ status: 'open', actionId: heldAction });
+                    if (operation === 'approve cancel row' || operation === 'decline cancel row') {
+                        expect(first).toBe('waiting');
+                        expect(stored.approval?.flow).toBe('blocking');
+                        const heldPost = await app.inject({ method: 'GET', url: rowPath, headers });
+                        expect(heldPost.json()).toMatchObject({ revision: 2, value: { outcome: null, parts, scheduledAt } });
+                        expect(await db.automation.findUniqueOrThrow({
+                            where: { id: automation!.id }, include: { triggers: true },
+                        })).toEqual(automation);
+                    }
+                    const decision = await daemonActions.execute(
+                        APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: approvalDecision }, { ...person, surface: 'rpc' },
+                    );
+                    expect(decision, JSON.stringify(decision)).toMatchObject({
+                        ok: true,
+                        result: { status: approvalDecision === 'approve' ? 'approved' : 'rejected' },
+                    });
                     return { matched: true, result: await execution };
                 } finally {
                     retirement.abort();
                     await execution;
-                    resetActiveAccountSettingsSnapshotForTests();
                 }
             })();
 
@@ -407,13 +420,23 @@ it.each([
             const schedule = automation && await db.automation.findUniqueOrThrow({
                 where: { id: automation.id }, include: { triggers: true },
             });
-            if (declinedAction) {
-                expect.soft(questions, evidence).toContain(declinedAction);
+            if (heldAction) {
+                expect.soft(questions, evidence).toEqual([heldAction]);
             }
             if (hasSchedule && operation !== 'failed edit') {
                 expect.soft(loadedQueue?.map(row => row.id), evidence).toContain(scheduledPostId);
             }
-            if (operation === 'decline cancel row' || operation === 'cancel row error' || operation === 'running') {
+            if (operation === 'approve cancel row') {
+                expect.soft(result, evidence).toMatchObject({ matched: true, result: { ok: true, result: { cancelled: true } } });
+                expect.soft(postWrites).toBe(1);
+                expect.soft(stored.json()).toMatchObject({ revision: 3, value: { outcome: { status: 'cancelled' } } });
+                expect.soft(schedule).toMatchObject({ enabled: false });
+                expect(rereadQueue).toEqual([]);
+            } else if (operation === 'decline cancel row' || operation === 'cancel row error' || operation === 'running') {
+                if (operation === 'decline cancel row') {
+                    expect.soft(postWrites).toBe(0);
+                    expect.soft(schedule).toEqual(automation);
+                }
                 expect.soft(result, evidence).toMatchObject({ matched: true, result: { ok: false,
                     errorCode: operation === 'decline cancel row' ? declineCode
                         : operation === 'running' ? 'scheduled_post_active' : 'plugin_collection_conflict',
