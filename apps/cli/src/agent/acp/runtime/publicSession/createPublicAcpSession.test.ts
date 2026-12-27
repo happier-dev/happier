@@ -1127,12 +1127,12 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario.startsWith('gemini-request-error-')) {
               // Gemini CLI v0.60.0 acpSession.ts:453-457 (also v0.8.2 zedIntegration.ts:300-305)
               // emits numeric ACP RequestError(429), not a provider-message quota parser.
+              const countPath = ${JSON.stringify(path.join(dir, 'prompt-count'))};
+              writeFileSync(countPath, String((existsSync(countPath) ? Number(readFileSync(countPath, 'utf8')) : 0) + 1));
               send({ jsonrpc: '2.0', id: request.id, error: {
                 code: Number(scenario.slice('gemini-request-error-'.length)),
                 message: 'Fixture provider rejection', data: { token: 'private-provider-token' },
               } });
-              const countPath = process.env.PUBLIC_ACP_PROMPT_COUNT_PATH;
-              if (countPath) writeFileSync(countPath, String((existsSync(countPath) ? Number(readFileSync(countPath, 'utf8')) : 0) + 1));
             } else if (scenario === 'sidechain-kilo' || scenario === 'sidechain-kilo-legacy') {
               // Kilo v7.8.40 ACP encodes task as think and exposes the child ID on completion.
               const rawInput = { prompt: 'Check the README', description: 'Check the README', subagent_type: 'explore' };
@@ -5115,7 +5115,7 @@ describe('createPublicAcpSession', () => {
             sessionId: 'gemini-failure', directory: dir, signal, services, protocols });
           try {
             const session = await sessions.open({ kind: 'create', sessionId: 'gemini-failure', cwd: dir,
-              launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key', PUBLIC_ACP_PROMPT_COUNT_PATH: promptCountPath }, unset: [] } }, contextFixture.context);
+              launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key' }, unset: [] } }, contextFixture.context);
             return { native: session, session, disposeContext: () => contextFixture.dispose() };
           } catch (error) { await contextFixture.dispose(); throw error; }
         }
@@ -5127,7 +5127,7 @@ describe('createPublicAcpSession', () => {
           const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: 'gemini-failure', cwd: dir,
             profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' },
             input: { text: 'hello' }, localInputId: 'gemini-input',
-            launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key', PUBLIC_ACP_PROMPT_COUNT_PATH: promptCountPath }, unset: [] } };
+            launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key' }, unset: [] } };
           const native = await openFiniteConversationFixture({ request, open: () => runs(request, contextFixture.context) });
           return { native, session: null, disposeContext: () => contextFixture.dispose() };
         } catch (error) { await contextFixture.dispose(); throw error; }
