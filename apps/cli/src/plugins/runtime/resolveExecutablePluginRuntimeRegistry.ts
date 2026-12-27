@@ -50,7 +50,6 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionPresentationMetadataView, resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
-import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { SharedManagedProviderGatewayBinding } from './invocation/services/managedServicesAdapter';
@@ -5555,6 +5554,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 throw error;
             }
         };
+        const validateCheckoutPath = (source: ReturnType<typeof currentWorkspaceSource>, path: string, root: string) =>
+            source.validatePathWithinRoot ? source.validatePathWithinRoot(path, root) : validatePath(path, root);
         const readDeclaredDotenv = (scope: DotenvScope, variable?: string) => readCheckout(scope, async selected => {
             try {
                 const { accepted, serverHttpBaseUrl } = selected;
@@ -5601,29 +5602,31 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 } : undefined;
             },
             async readFiles({ paths, ...scope }) {
-                const selected = await readAcceptedWorkspace(scope);
-                if (!selected) return undefined;
-                const root = selected.accepted.workspace.rootPath;
-                return Promise.all(paths.map(async path => {
-                    const file = validatePath(path, root);
-                    if (!file.valid) return undefined;
-                    try {
-                        if (!(await stat(file.resolvedPath)).isFile()) return undefined;
-                        return await readFile(file.resolvedPath, { signal: seed.signal });
-                    } catch (error) {
-                        seed.signal.throwIfAborted();
-                        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return undefined;
-                        throw error;
-                    }
-                }));
+                return readCheckout(scope, async ({ accepted }) => {
+                    const source = currentWorkspaceSource();
+                    const root = accepted.workspace.rootPath;
+                    return await Promise.all(paths.map(async path => {
+                        try {
+                            const file = await validateCheckoutPath(source, path, root);
+                            const info = file.valid ? await source.stat(file.resolvedPath) : undefined;
+                            seed.signal.throwIfAborted();
+                            if (!file.valid || !info?.isFile()) return undefined;
+                            const bytes = await source.readFile(file.resolvedPath);
+                            seed.signal.throwIfAborted();
+                            return bytes;
+                        } catch (error) {
+                            seed.signal.throwIfAborted();
+                            if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return undefined;
+                            throw error;
+                        }
+                    }));
+                });
             },
             async resolveExistingFile({ path, ...scope }) {
                 return readCheckout(scope, async ({ accepted }) => {
                     try {
                         const source = currentWorkspaceSource();
-                        const file = source.validatePathWithinRoot
-                            ? await source.validatePathWithinRoot(path, accepted.workspace.rootPath)
-                            : validatePath(path, accepted.workspace.rootPath);
+                        const file = await validateCheckoutPath(source, path, accepted.workspace.rootPath);
                         if (!file.valid) return undefined;
                         const info = await source.stat(file.resolvedPath);
                         seed.signal.throwIfAborted();
