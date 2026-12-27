@@ -569,7 +569,8 @@ export function copyWorkflowBlocks(
 }> {
   const occupied = new Set(takenIds);
   const ids = new Map<string, string>();
-  for (const block of walkWorkflowBlocks(blocks)) {
+  const sourceBlocks = walkWorkflowBlocks(blocks);
+  for (const block of sourceBlocks) {
     for (const id of [block.id, ...(block.kind === 'parallel' ? block.branches.map((branch) => branch.id) : [])]) {
       let next = id;
       for (let suffix = 2; occupied.has(next); suffix += 1) next = `${id}-${suffix}`;
@@ -577,7 +578,7 @@ export function copyWorkflowBlocks(
       ids.set(id, next);
     }
   }
-  const sourceBlocks = new Map(walkWorkflowBlocks(blocks).map((block) => [block.id, block]));
+  const walkResultPath = createWorkflowResultPathWalker(sourceBlocks);
   const producer = (ref: WorkflowAuthoredProducerRef): WorkflowAuthoredProducerRef => ({ ...ref,
     blockId: ids.get(ref.blockId) ?? ref.blockId,
     scope: ref.scope.kind === 'item'
@@ -585,25 +586,17 @@ export function copyWorkflowBlocks(
       : ref.scope.kind === 'previous_iteration'
         ? { ...ref.scope, loopBlockId: ids.get(ref.scope.loopBlockId) ?? ref.scope.loopBlockId } : ref.scope,
   });
-  const result = (ref: WorkflowAuthoredResultReference): WorkflowAuthoredResultReference => {
-    // A loop's aggregate is keyed by its child block ids; named JSON result fields are not ids.
+  const result = <T extends WorkflowResultPathReference>(ref: T): T => {
     const path = [...ref.path];
-    const source = sourceBlocks.get(ref.producer.blockId);
-    if (source?.kind === 'loop') {
-      const childIndex = path[0] === 'last' ? 1 : path[0] === 'iterations' && typeof path[1] === 'number' ? 2 : -1;
-      const child = path[childIndex];
-      if (typeof child === 'string' && ids.has(child)) path[childIndex] = ids.get(child)!;
-    } else if (source?.kind === 'group' && typeof path[0] === 'string') {
-      path[0] = ids.get(path[0]) ?? path[0];
-    }
+    walkResultPath(ref, (id, index) => { path[index] = ids.get(id) ?? id; });
     return { ...ref, producer: producer(ref.producer), path };
   };
   const reference = (ref: WorkflowValueReference): WorkflowValueReference => {
     switch (ref.kind) {
       case 'input': return { ...ref, name: inputs.get(ref.name) ?? ref.name };
-      case 'result': return result(ref);
-      case 'workspace':
-      case 'loop_trailing_count': return { ...ref, producer: producer(ref.producer) };
+      case 'result':
+      case 'loop_trailing_count': return result(ref);
+      case 'workspace': return { ...ref, producer: producer(ref.producer) };
       default: return ref;
     }
   };
@@ -622,12 +615,11 @@ export function copyWorkflowBlocks(
 /** A place that reads a named result field: a block, or the workflow's final output. */
 export type WorkflowResultFieldConsumer = Readonly<{ blockId: string }> | Readonly<{ finalOutput: true }>;
 
-/** Resolve an authored result path through container outputs to its leaf field. */
-export function createWorkflowResultFieldLocator(
-  blocks: readonly WorkflowBlock[],
-): (reference: WorkflowValueReference) => Readonly<{ producerBlockId: string; field: string; pathIndex: number }> | null {
+type WorkflowResultPathReference = Extract<WorkflowValueReference, { kind: 'result' | 'loop_trailing_count' }>;
+
+function createWorkflowResultPathWalker(blocks: Iterable<WorkflowBlock>) {
   const producers = new Map<string, WorkflowBlock | WorkflowParallelBranch>();
-  for (const block of walkWorkflowBlocks(blocks)) {
+  for (const block of blocks) {
     producers.set(block.id, block);
     if (block.kind === 'parallel') for (const branch of block.branches) producers.set(branch.id, branch);
   }
@@ -641,13 +633,18 @@ export function createWorkflowResultFieldLocator(
     }
     return undefined;
   };
-  return (ref) => {
-    if (ref.kind !== 'result' && ref.kind !== 'loop_trailing_count') return null;
+  return (ref: WorkflowResultPathReference, visitChild?: (id: string, index: number) => void) => {
     let producer = producers.get(ref.producer.blockId);
     let pathIndex = 0;
+    const selectChild = (blocks: readonly WorkflowBlock[]) => {
+      const index = pathIndex++;
+      const selected = child(blocks, ref.path[index]);
+      if (selected !== undefined) visitChild?.(selected.id, index);
+      return selected;
+    };
     while (producer !== undefined && pathIndex < ref.path.length) {
       if (!('kind' in producer)) {
-        producer = child(producer.blocks, ref.path[pathIndex++]);
+        producer = selectChild(producer.blocks);
         continue;
       }
       switch (producer.kind) {
@@ -655,7 +652,7 @@ export function createWorkflowResultFieldLocator(
           const iteration = ref.path[pathIndex++];
           if (typeof iteration !== 'number' && iteration !== 'last') return null;
           if (producer.repetition.kind === 'items' && ref.path[pathIndex++] !== 'results') return null;
-          producer = child(producer.body, ref.path[pathIndex++]);
+          producer = selectChild(producer.body);
           break;
         }
         case 'parallel': {
@@ -665,10 +662,10 @@ export function createWorkflowResultFieldLocator(
           break;
         }
         case 'if':
-          producer = child([...producer.then, ...producer.otherwise], ref.path[pathIndex++]);
+          producer = selectChild([...producer.then, ...producer.otherwise]);
           break;
         case 'group':
-          producer = child(workflowGroupInvocationBlocksV1(producer), ref.path[pathIndex++]);
+          producer = selectChild(workflowGroupInvocationBlocksV1(producer));
           break;
         default: {
           const field = ref.path[pathIndex];
@@ -678,6 +675,14 @@ export function createWorkflowResultFieldLocator(
     }
     return null;
   };
+}
+
+/** Resolve an authored result path through container outputs to its leaf field. */
+export function createWorkflowResultFieldLocator(
+  blocks: readonly WorkflowBlock[],
+): (reference: WorkflowValueReference) => Readonly<{ producerBlockId: string; field: string; pathIndex: number }> | null {
+  const walkResultPath = createWorkflowResultPathWalker(walkWorkflowBlocks(blocks));
+  return (ref) => ref.kind === 'result' || ref.kind === 'loop_trailing_count' ? walkResultPath(ref) : null;
 }
 
 function readsResultField(locate: ReturnType<typeof createWorkflowResultFieldLocator>, producerBlockId: string, field: string) {

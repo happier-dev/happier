@@ -4,13 +4,15 @@ import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './wo
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
+import {
+  createActionExecutor, createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations,
+} from '@happier-dev/protocol/actions';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { InternalTaskReadInputSchema, InternalTaskTransitionInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
-import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { duplicateWorkflowBlock, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -1985,6 +1987,64 @@ describe('workflow coordinator', () => {
       },
     });
   });
+
+  it.each(['count loop', 'item loop', 'parallel'] as const)(
+    'runs a duplicated Group with a child selected by position in a %s', async (kind) => {
+      const leaf = { ...freshStep('check'), result: { kind: 'json' as const, schema: {
+        type: 'object' as const, properties: { check: { type: 'string' as const } }, required: ['check'],
+      } } };
+      const indexed: WorkflowDefinitionV1['blocks'][number] = kind === 'parallel'
+        ? { kind: 'parallel', id: 'indexed', failurePolicy: 'fail_stop', branches: [{ id: 'first', blocks: [leaf] }] }
+        : { kind: 'loop', id: 'indexed', repetition: kind === 'count loop'
+          ? { kind: 'count', count: { kind: 'literal', value: 1 } }
+          : { kind: 'items', items: { kind: 'literal', value: ['first'] }, execution: 'sequential', failurePolicy: 'fail_stop' },
+        body: [leaf] };
+      const selected = {
+        kind: 'result', producer: { blockId: indexed.id, scope: { kind: 'current' } },
+        path: kind === 'count loop' ? [0, 'check'] : [0, 'results', 'check'],
+      } satisfies WorkflowValueReference;
+      const reader = { ...freshStep('reader'), input: [selected, { ...selected, path: [...selected.path, 'check'] }] };
+      const group = { kind: 'group', id: 'checks', body: [indexed, reader] } as const;
+      const workflow = definition([{ ...group, body: [...group.body] }]);
+      const copy = duplicateWorkflowBlock(workflow, group.id);
+      if (copy.blockId === null) throw new Error('Expected a duplicated Group');
+      const copiedGroup = copy.draft.blocks.find(block => block.id === copy.blockId);
+      if (copiedGroup?.kind !== 'group') throw new Error('Expected a copied Group body');
+      const copiedReader = copiedGroup.body[1]!;
+      let stored: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
+      const definitions = createWorkflowDefinitionActions({
+        encodeListCursor: () => '',
+        artifactStore: {
+          create: async ({ artifactId, header, body }) => {
+            stored = { artifactId, header, body, access: 'owner', ownerAccountId: 'owner',
+              revision: { headerVersion: 1, bodyVersion: 1 } };
+            return { acknowledged: stored };
+          },
+          read: async artifactId => stored?.artifactId === artifactId ? stored : null,
+          list: async () => ({ items: [] }),
+          update: async () => { throw new Error('Expected to create a Workflow definition'); },
+          delete: async () => { throw new Error('Expected to retain the Workflow definition'); },
+        },
+      });
+      const definitionId = '11111111-1111-4111-8111-111111111111';
+      await definitions.create({
+        definitionId, metadata: { title: 'Checks' },
+        definition: { ...copy.draft, finalOutput: {
+          kind: 'result', producer: { blockId: copy.blockId, scope: { kind: 'current' } }, path: [copiedReader.id],
+        } },
+      }, undefined, { surface: 'ui' });
+      const { definition: reopened } = await definitions.get({ definitionId });
+      const coordinator = createWorkflowCoordinator({
+        store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+        executeStep: async ({ step: current, input }) => ({ kind: 'completed',
+          result: current.id === reader.id || current.id === copiedReader.id
+            ? JSON.stringify(input.values) : JSON.stringify({ check: 'kept' }) }),
+      });
+
+      await expect(coordinator.run({ runId: 'copied-group', definition: reopened, inputs: {}, executionTarget, authorization }))
+        .resolves.toMatchObject({ state: 'succeeded', finalOutput: JSON.stringify([{ check: 'kept' }, 'kept']) });
+    },
+  );
 
   it('retains a top-level container final output with its exact producer invocation', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
