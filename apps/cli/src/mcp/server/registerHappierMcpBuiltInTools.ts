@@ -217,6 +217,7 @@ function readBrowserResultMedia(value: unknown): readonly BrowserScreenshotMedia
 export function prepareHappierMcpToolInventory(params: Readonly<{
     inventory: HappierToolInventory;
     sessionId?: string;
+    sessionServerId?: string | null;
     sessionMachineId?: string | null;
     sessionRootPath?: string | null;
     sessionWorkspace?: WorkspaceAddressV1 | null;
@@ -230,7 +231,7 @@ export function prepareHappierMcpToolInventory(params: Readonly<{
                 description: tool.description,
                 title: tool.title,
                 inputSchema: toMcpToolInputSchema({
-                    actionId, inputSchema: tool.inputSchema, sessionId: params.sessionId,
+                    actionId, inputSchema: tool.inputSchema, sessionId: params.sessionId, sessionServerId: params.sessionServerId,
                     sessionMachineId: params.sessionMachineId, sessionRootPath: params.sessionRootPath,
                     sessionWorkspace: params.sessionWorkspace, contextualDefaults: tool.contextualDefaults,
                 }),
@@ -279,6 +280,7 @@ export function registerHappierMcpBuiltInTools(
     params: Readonly<{
         sessionId?: string;
         workingDirectory?: string | null;
+        sessionServerId?: string | null;
         sessionMachineId?: string | null;
         sessionWorkspace?: WorkspaceAddressV1 | null;
         getSessionWorkspace?: (() => WorkspaceAddressV1 | null) | null;
@@ -319,6 +321,7 @@ export function registerHappierMcpBuiltInTools(
         requiredDirectActionIds: readonly ActionId[] | undefined,
     ) => (params.happierToolsEnabled !== false && params.toolInventory ? params.toolInventory : prepareHappierMcpToolInventory({
         sessionId: params.sessionId,
+        sessionServerId: params.sessionServerId,
         sessionMachineId: params.sessionMachineId,
         sessionRootPath: params.workingDirectory,
         sessionWorkspace,
@@ -382,6 +385,7 @@ export function registerHappierMcpBuiltInTools(
                         toolName: tool.name,
                         args,
                         sessionId,
+                        sessionServerId: params.sessionServerId,
                         sessionMachineId: params.sessionMachineId,
                         sessionRootPath: params.workingDirectory,
                         sessionWorkspace: currentSessionWorkspace,

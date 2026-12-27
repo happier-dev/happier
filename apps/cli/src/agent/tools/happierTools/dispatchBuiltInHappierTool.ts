@@ -118,6 +118,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
   toolName: string;
   args: unknown;
   sessionId?: string;
+  sessionServerId?: string | null;
   sessionMachineId?: string | null;
   sessionRootPath?: string | null;
   sessionWorkspace?: WorkspaceAddressV1 | null;
@@ -244,6 +245,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
           inputSchema: actionSpec.inputSchema,
           context: {
             defaultSessionId: params.sessionId,
+            defaultSessionServerId: params.sessionServerId,
             defaultSessionMachineId: params.sessionMachineId,
             defaultSessionRootPath: params.sessionRootPath,
             defaultSessionWorkspace: params.sessionWorkspace,

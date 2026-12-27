@@ -12,6 +12,7 @@ import {
 
 export type SessionBoundActionToolContext = Readonly<{
   defaultSessionId?: string | null;
+  defaultSessionServerId?: string | null;
   defaultSessionMachineId?: string | null;
   defaultSessionRootPath?: string | null;
   defaultSessionWorkspace?: WorkspaceAddressV1 | null;
@@ -68,7 +69,8 @@ export function bindContextualActionToolInput(params: Readonly<{
     if (value) additions.sessionId = value;
   }
   if (defaults?.serverId === 'current_session_server' && !Object.prototype.hasOwnProperty.call(input, 'serverId')) {
-    const value = normalizeContextValue(params.context.defaultSessionWorkspace?.serverId);
+    const value = normalizeContextValue(params.context.defaultSessionServerId)
+      ?? normalizeContextValue(params.context.defaultSessionWorkspace?.serverId);
     if (value) additions.serverId = value;
   }
   if (defaults?.machineId === 'current_session_machine' && normalizeContextValue(input.machineId) === null) {

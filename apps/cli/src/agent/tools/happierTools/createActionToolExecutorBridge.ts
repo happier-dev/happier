@@ -399,6 +399,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
   getActionToolNameToId?: (() => ReadonlyMap<string, string> | undefined) | null;
   defaultSessionMachineId?: string | null;
   defaultSessionRootPath?: string | null;
+  defaultSessionServerId?: string | null;
   defaultSessionWorkspace?: WorkspaceAddressV1 | null;
   getDefaultSessionWorkspace?: (() => WorkspaceAddressV1 | null) | null;
   /** The Session's Project as its host already holds it. */
@@ -443,6 +444,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
       const defaultSessionWorkspace = readDefaultSessionWorkspace();
       const currentActionsSettings = readActionsSettings();
       const toolContext = { ...(surface === 'voice' ? {} : { defaultSessionId }),
+        defaultSessionServerId: params.defaultSessionServerId,
         defaultSessionMachineId: params.defaultSessionMachineId, defaultSessionRootPath: params.defaultSessionRootPath,
         defaultSessionWorkspace };
       if (toolName === 'action_execute') {
