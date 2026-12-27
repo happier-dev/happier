@@ -59,13 +59,12 @@ diff --git a/dist/chunks/index.C7Nn66Gy.js b/dist/chunks/index.C7Nn66Gy.js
 diff --git a/dist/chunks/index.6pLw0FLK.js b/dist/chunks/index.6pLw0FLK.js
 --- a/dist/chunks/index.6pLw0FLK.js
 +++ b/dist/chunks/index.6pLw0FLK.js
-@@ -997,6 +997,9 @@
+@@ -997,6 +997,8 @@
  			return cachedModule;
  		}
  		const result = await this.fetchAndProcess(environment, url, importer, moduleGraphModule, options);
-+		// Vite read the file again. If it was edited since the key was made, the result does not belong to that key.
-+		this.fsCache.invalidateCachePath(environment, moduleGraphModule.id);
-+		if (await this.getCachePath(environment, moduleGraphModule) !== cachePath) return result;
++		// Vite and the cache key read the file at different times. If it changed since this run started, they may not belong together.
++		if (moduleGraphModule.file && (await promises.stat(moduleGraphModule.file).catch(() => null))?.ctimeMs > performance.timeOrigin) return result;
  		const imports = this.getCachedImports(environment, moduleGraphModule);
  		const map = moduleGraphModule.transformResult?.map;
  		const mappings = map && !("version" in map) && map.mappings === "";
