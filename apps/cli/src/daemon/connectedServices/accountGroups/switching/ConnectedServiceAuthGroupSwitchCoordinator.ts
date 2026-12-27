@@ -231,6 +231,7 @@ type ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> = Readonly<{
     replayedFailureObservedAtMs?: number;
     usageLimitRecoveryStartedAtMs?: number;
     allowUnprovenUsageLimitRetry?: boolean;
+    usageLimitRefusedProfileIds?: ReadonlySet<string>;
     limitCategory?: string | null;
     quotaScope?: string | null;
     providerLimitId?: string | null;
@@ -869,6 +870,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         requireFreshQuotaEvidence?: boolean;
         quotaProbeIsAdvisory?: boolean;
         usageLimitRecoveryStartedAtMs?: number;
+        usageLimitRefusedProfileIds?: ReadonlySet<string>;
         providerLimitId?: string | null;
     }>): Promise<ReturnType<typeof selectConnectedServiceAuthGroupCandidate>> {
         const memberStatesByProfileId = new Map(
@@ -893,6 +895,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
                 quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
                 usageLimitRecoveryStartedAtMs: input.usageLimitRecoveryStartedAtMs,
+                usageLimitRefusedProfileIds: input.usageLimitRefusedProfileIds,
                 ...(input.providerLimitId === undefined
                     ? {}
                     : { providerLimitId: input.providerLimitId }),
@@ -936,6 +939,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             retryAtMs?: number | null; retryAfterMs?: number | null; resetsAtMs?: number | null;
             rejectedStart?: boolean; limitCategory?: string | null; quotaScope?: string | null;
             usageLimitRecoveryStartedAtMs?: number; allowUnprovenUsageLimitRetry?: boolean;
+            usageLimitRefusedProfileIds?: ReadonlySet<string>;
             expectedFailureSource?: ConnectedServiceAuthGroupExpectedFailureSource;
             providerLimitId?: string | null; observedProfileId?: string | null;
         }>;
@@ -952,12 +956,13 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         policyResult: ConnectedServiceAuthGroupSwitchResult | null;
     }>> {
         let loaded = input.loaded;
-        const { usageLimitRecoveryStartedAtMs, allowUnprovenUsageLimitRetry } = input.request;
+        const { allowUnprovenUsageLimitRetry, usageLimitRecoveryStartedAtMs, usageLimitRefusedProfileIds } = input.request;
+        const recoveryScope = { usageLimitRecoveryStartedAtMs, usageLimitRefusedProfileIds };
         let selected = await this.selectPreparedCandidate({ modelId: input.request.modelId, state: loaded, activeProfileId: input.activeProfileId,
             requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
             quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
             signal: input.request.signal,
-            usageLimitRecoveryStartedAtMs,
+            ...recoveryScope,
             reason: input.request.reason, allowCurrentProfileRetry: input.allowCurrentProfileRetry,
             providerLimitId: input.request.providerLimitId });
         let quotaRecovery = input.allowCurrentProfileRetry === true
@@ -972,7 +977,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 signal: input.request.signal,
                 state: loaded,
                 activeProfileId: input.activeProfileId,
-                usageLimitRecoveryStartedAtMs,
+                ...recoveryScope,
                 reason: input.request.reason,
                 providerLimitId: input.request.providerLimitId,
             });
@@ -980,7 +985,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         let policyResult: ConnectedServiceAuthGroupSwitchResult | null = null;
         const unavailableProfileIds = new Set(selected.excluded.filter((entry) => entry.reason === 'credential_unavailable').map((entry) => entry.profileId));
         const selectionInput = () => ({ modelId: input.request.modelId, providerLimitId: input.request.providerLimitId,
-            usageLimitRecoveryStartedAtMs,
+            ...recoveryScope,
             requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
             quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
             requiredModelIds: loaded.requiredModelIds, reason: input.request.reason, nowMs: this.deps.nowMs(),
@@ -998,7 +1003,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
                 quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
                 signal: input.request.signal,
-                reason: input.request.reason, allowCurrentProfileRetry: true, unavailableProfileIds, usageLimitRecoveryStartedAtMs,
+                reason: input.request.reason, allowCurrentProfileRetry: true, unavailableProfileIds, ...recoveryScope,
                 providerLimitId: input.request.providerLimitId });
             for (const entry of selected.excluded) if (entry.reason === 'credential_unavailable') unavailableProfileIds.add(entry.profileId);
             const chosen = selected.selected;
@@ -1013,7 +1018,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
                     quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
                     signal: input.request.signal,
-                    reason: input.request.reason, unavailableProfileIds, usageLimitRecoveryStartedAtMs,
+                    reason: input.request.reason, unavailableProfileIds, ...recoveryScope,
                     providerLimitId: input.request.providerLimitId });
             }
         };
@@ -1393,6 +1398,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         requireFreshQuotaEvidence?: boolean;
         quotaProbeIsAdvisory?: boolean;
         usageLimitRecoveryStartedAtMs?: number;
+        usageLimitRefusedProfileIds?: ReadonlySet<string>;
         error: unknown;
         serviceId: TServiceIdentity;
         groupId: string;
@@ -1431,6 +1437,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             nowMs: this.deps.nowMs(),
             activeProfileId: failedProfileId,
             usageLimitRecoveryStartedAtMs: input.usageLimitRecoveryStartedAtMs,
+            usageLimitRefusedProfileIds: input.usageLimitRefusedProfileIds,
             policy: observed.policy,
             lastSwitchReason: observed.lastSwitchReason,
             lastSwitchAt: observed.lastSwitchAt,
@@ -1668,6 +1675,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         groupId: string;
         observedProfileId: string | null;
         modelId?: string | null;
+        usageLimitRefusedProfileIds?: ReadonlySet<string>;
         failure?: Pick<ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>,
             'reason' | 'retryAtMs' | 'retryAfterMs' | 'resetsAtMs' | 'replayedFailureObservedAtMs'
             | 'usageLimitRecoveryStartedAtMs' | 'allowUnprovenUsageLimitRetry' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'planType'>;
@@ -1688,6 +1696,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             modelId: input.modelId, reason: request.reason, requiredModelIds: loaded.requiredModelIds,
             providerLimitId: input.failure?.providerLimitId,
             usageLimitRecoveryStartedAtMs: request.usageLimitRecoveryStartedAtMs,
+            usageLimitRefusedProfileIds: input.usageLimitRefusedProfileIds,
             quotaProbeDeferredUntilMsByProfileId: loaded.quotaProbeDeferredUntilMsByProfileId,
             nowMs: this.deps.nowMs(),
             activeProfileId: loaded.activeProfileId, allowCurrentProfileRetry: true,
@@ -1740,7 +1749,11 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         if (!requestedSwitch) return await this.switchSelection(request, 'classified_failure');
         // The pool is read again several times during one move; each read answers for the request.
         return await new ConnectedServiceAuthGroupSwitchCoordinator<TServiceIdentity>({ ...this.deps,
-            loadState: async read => asRequestedSwitchState(await this.deps.loadState(read)) }).switchSelection(request, 'classified_failure');
+            loadState: async read => asRequestedSwitchState(await this.deps.loadState(read)) }).switchSelection({
+                ...request,
+                // Switch looks for another available account using what the pool already knows.
+                usageLimitRecoveryStartedAtMs: 0,
+            }, 'classified_failure');
     }
 
     private async switchSelection(request: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> & Readonly<{
@@ -1786,7 +1799,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             }
             if (isLeaseResultCompletion(observed)
                 || (normalizeProfileId(input.observedProfileId)
-                    && normalizeProfileId(input.observedProfileId) === normalizeProfileId(observed.activeProfileId))) {
+                    && normalizeProfileId(input.observedProfileId) === normalizeProfileId(observed.activeProfileId))
+                || (observed.activeProfileId && input.usageLimitRefusedProfileIds?.has(observed.activeProfileId))) {
                 // A peer refusal is request-specific; a failure on its selected member
                 // is a distinct failure. Acquire selection without replaying this request.
                 lease = this.deps.leases.acquire({ ...input, accountScope: this.deps.accountScope });
@@ -1839,6 +1853,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     nowMs: this.deps.nowMs(),
                     activeProfileId: preloaded.activeProfileId, policy: loaded.policy,
                     usageLimitRecoveryStartedAtMs: input.usageLimitRecoveryStartedAtMs,
+                    usageLimitRefusedProfileIds: input.usageLimitRefusedProfileIds,
                     members: loaded.members, memberStatesByProfileId: loaded.memberStatesByProfileId,
                     lastSwitchReason: loaded.lastSwitchReason, lastSwitchAt: loaded.lastSwitchAt,
                     providerLimitId: input.providerLimitId,
@@ -1942,6 +1957,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     nowMs: this.deps.nowMs(),
                     activeProfileId: selectionActiveProfileId,
                     usageLimitRecoveryStartedAtMs: input.usageLimitRecoveryStartedAtMs,
+                    usageLimitRefusedProfileIds: input.usageLimitRefusedProfileIds,
                     policy: loaded.policy,
                     lastSwitchReason: loaded.lastSwitchReason,
                     lastSwitchAt: loaded.lastSwitchAt,
@@ -2227,6 +2243,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                         requireFreshQuotaEvidence: !input.allowUnprovenUsageLimitRetry && probeResult?.status === 'incomplete',
                         quotaProbeIsAdvisory,
                         usageLimitRecoveryStartedAtMs: input.usageLimitRecoveryStartedAtMs,
+                        usageLimitRefusedProfileIds: input.usageLimitRefusedProfileIds,
                         error,
                         serviceId: input.serviceId,
                         groupId: input.groupId,
@@ -2263,6 +2280,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                             state: commitLoaded,
                             activeProfileId: commitSelectionActiveProfileId,
                             usageLimitRecoveryStartedAtMs: input.usageLimitRecoveryStartedAtMs,
+                            usageLimitRefusedProfileIds: input.usageLimitRefusedProfileIds,
                             reason: input.reason,
                             providerLimitId: input.providerLimitId,
                             allowCurrentProfileRetry: trigger === 'pre_turn'

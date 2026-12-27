@@ -9034,6 +9034,42 @@ describe('startDaemonSessionControlRuntime', () => {
         }, true, agent);
     }, 30_000);
 
+    it('parks again when a fresh allowance reading is followed by another refusal', async () => {
+        await withSessionsOnPool('gateway', false, async ({ refuseCurrentAccount, reportFailedTurn, readLimitWait, readActive,
+            enableLimitWait, refreshPoolQuota }) => {
+            await refuseCurrentAccount();
+            expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
+            await refreshPoolQuota('second', true);
+            await refuseCurrentAccount();
+            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up' });
+            await refreshPoolQuota('first', true);
+            await refreshPoolQuota('second', true);
+            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            sendSessionMessageMock.mockClear();
+
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'cancelled', resetAtMs: null }), { timeout: 5000 });
+            await expect(enableLimitWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'waiting', nextCheckAtMs: null }), { timeout: 5000 });
+            const previousIssue = readLimitWait()?.issueFingerprint;
+
+            await refreshPoolQuota('second', false);
+            await vi.waitFor(() => expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation)), { timeout: 5000 });
+            // The vendor still refuses the key even though its usage endpoint says it is usable.
+            await refuseCurrentAccount();
+            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up' });
+            await vi.waitFor(() => {
+                expect(readLimitWait()).toMatchObject({ nextCheckAtMs: null, issueFingerprint: expect.any(String) });
+                expect(readLimitWait()?.issueFingerprint).not.toBe(previousIssue);
+            }, { timeout: 5000 });
+            expect(readActive()).toBe('second');
+
+            // Repeated reports of that allowance leave the refused turn stopped.
+            await refreshPoolQuota('second', false);
+            await refreshPoolQuota('second', false);
+            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+        }, true, 'claude');
+    }, 30_000);
+
     it('sends the refused message again once its pool moved, and stops when every account is used up', async () => {
         await withSessionOnPool(false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
             await refuseCurrentAccount();
@@ -9057,26 +9093,26 @@ describe('startDaemonSessionControlRuntime', () => {
     it('tries each account once for a message, also when the first may be used again meanwhile, and names the earliest reset', async () => {
         await withSessionOnPool(false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
             const resetsAtMs = Date.now() + 3 * 60 * 60_000;
-            await refuseCurrentAccount();
+            await refuseCurrentAccount(Date.now() + DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.cooldownMs);
             await reportFailedTurn();
             const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.cooldownMs + 1_000);
             try {
                 await refuseCurrentAccount(resetsAtMs);
                 expect(readActive()).toBe('first');
                 expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs });
+                expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+                await vi.waitFor(() => expect(staged).toEqual([
+                    expect.objectContaining({ data: expect.objectContaining({ type: 'connected-service-account-switch', toProfileId: 'second' }) }),
+                    expect.objectContaining({ data: expect.objectContaining({ type: 'connected-service-runtime-auth-recovery',
+                        status: 'cancelled', terminal: true, reason: 'pool_used_up', nextRetryAtMs: resetsAtMs }) }),
+                ]), { timeout: 5_000 });
+
+                // The person's next message starts afresh.
+                await refuseCurrentAccount();
+                expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs });
             } finally {
                 now.mockRestore();
             }
-            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
-            await vi.waitFor(() => expect(staged).toEqual([
-                expect.objectContaining({ data: expect.objectContaining({ type: 'connected-service-account-switch', toProfileId: 'second' }) }),
-                expect.objectContaining({ data: expect.objectContaining({ type: 'connected-service-runtime-auth-recovery',
-                    status: 'cancelled', terminal: true, reason: 'pool_used_up', nextRetryAtMs: resetsAtMs }) }),
-            ]), { timeout: 5_000 });
-
-            // The person's next message starts afresh.
-            await refuseCurrentAccount();
-            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs });
         });
     });
 
@@ -9086,7 +9122,7 @@ describe('startDaemonSessionControlRuntime', () => {
     ] as const)('counts the accounts already tried against %s: %s', async (turn, status) => {
         await withSessionOnPool(false, async ({ readActive, refuseCurrentAccount, reportFailedTurn, startTurn, stopTurn }) => {
             await startTurn('asked');
-            await refuseCurrentAccount();
+            await refuseCurrentAccount(Date.now() + DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.cooldownMs);
             await stopTurn('asked');
             await reportFailedTurn();
             await startTurn('repeat');
