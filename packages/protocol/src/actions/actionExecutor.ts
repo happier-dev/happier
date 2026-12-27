@@ -9127,7 +9127,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               runId: target.runId,
               ...(options.condition.kind === 'terminal' ? {} : { condition: options.condition.kind }),
               ...(target.sessionId ? { sessionId: target.sessionId } : { target: { kind: 'detached' } }),
-              ...(options.timeoutMs === null ? {} : { timeoutSeconds: options.timeoutMs / 1000 }),
+              ...(options.timeoutMs === null ? {} : { timeoutSeconds: Math.ceil(options.timeoutMs / 1000) }),
             }, { ...ctx, executionRunTargetMachineId: target.machineId,
               ...(options.onSnapshot ? { onWaitSnapshot: options.onSnapshot } : {}),
               ...(options.signal ? { signal: options.signal } : {}) })),
@@ -9135,7 +9135,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               runId: target.runId,
               conditions: options.condition.kind === 'terminal' ? ['terminal']
                 : options.condition.kind === 'needs_attention' ? ['attention'] : ['terminal', 'attention'],
-              ...(options.timeoutMs === null ? {} : { timeoutSeconds: options.timeoutMs / 1000 }),
+              ...(options.timeoutMs === null ? {} : { timeoutSeconds: Math.ceil(options.timeoutMs / 1000) }),
             }, { ...ctx, ...(options.onSnapshot ? { onWaitSnapshot: options.onSnapshot } : {}),
               ...(options.signal ? { signal: options.signal } : {}) })),
             ...(deps.invokeContributedAction ? {
