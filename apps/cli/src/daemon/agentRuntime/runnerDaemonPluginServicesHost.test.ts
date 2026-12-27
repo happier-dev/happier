@@ -1566,18 +1566,20 @@ describe('runner daemon PluginServices host', () => {
         await host.dispose().catch(() => undefined);
     });
 
-    it('disposes a created invocation that settles after host retirement without installing it', async () => {
+    it.each(['host retirement', 'a disconnected prepare'] as const)('disposes a created invocation that settles after %s', async ending => {
         const services = createUnavailablePluginServices();
         let releaseCreation!: () => void;
         const creationGate = new Promise<void>((resolve) => {
             releaseCreation = resolve;
         });
         const creation = { signal: null as AbortSignal | null };
+        const acquired = Promise.withResolvers<void>();
         const dispose = vi.fn(async () => undefined);
         const createInvocation = vi.fn(async (params: Readonly<{
             signal: AbortSignal;
         }>) => {
             creation.signal = params.signal;
+            acquired.resolve();
             await creationGate;
             return {
                 services,
@@ -1598,33 +1600,38 @@ describe('runner daemon PluginServices host', () => {
         const host = createRunnerDaemonPluginServicesHost({
             createInvocation,
         });
-        const preparation = host.dispatch({
-            ...direct,
-            operation: {
-                kind: 'plugin_services.prepare_v1',
-                ...requestBase(),
-            },
-        });
-        await vi.waitFor(() => expect(createInvocation).toHaveBeenCalledOnce());
+        const request = new AbortController();
+        const prepare = (signal?: AbortSignal) => host.dispatch({ ...direct, signal,
+            operation: { kind: 'plugin_services.prepare_v1', ...requestBase() } });
+        const preparation = prepare(request.signal);
+        const settled = preparation.then(value => value, (error: unknown) => error);
+        try {
+            await acquired.promise;
+            const reason = new Error('Prepare disconnected');
+            const retirement = ending === 'host retirement' ? host.dispose() : null;
+            if (!retirement) request.abort(reason);
+            const acquisitionAborted = creation.signal?.aborted;
+            releaseCreation();
 
-        const hostDisposal = host.dispose();
-        releaseCreation();
-
-        await expect(preparation).rejects.toMatchObject({
-            code: 'plugin_services_host_disposed',
-        });
-        await expect(hostDisposal).resolves.toBeUndefined();
-        expect(creation.signal?.aborted).toBe(true);
-        expect(dispose).toHaveBeenCalledOnce();
-        await expect(host.dispatch({
-            ...direct,
-            operation: {
-                kind: 'plugin_services.prepare_v1',
-                ...requestBase(),
-            },
-        })).rejects.toMatchObject({
-            code: 'plugin_services_host_disposed',
-        });
+            if (retirement) {
+                expect(await settled).toMatchObject({ code: 'plugin_services_host_disposed' });
+                await expect(retirement).resolves.toBeUndefined();
+                await expect(prepare()).rejects.toMatchObject({ code: 'plugin_services_host_disposed' });
+            } else {
+                expect(await settled).toBe(reason);
+                const next = new AbortController();
+                expect(dispose).toHaveBeenCalledOnce();
+                await prepare(next.signal);
+                expect(createInvocation).toHaveBeenCalledTimes(2);
+                next.abort();
+                expect(creation.signal?.aborted).toBe(false);
+            }
+            expect(acquisitionAborted).toBe(true);
+            expect(dispose).toHaveBeenCalledOnce();
+        } finally {
+            releaseCreation();
+            await host.dispose();
+        }
     });
 
     it('settles External Sessions follow delivery and close through the subscription carrier', async () => {

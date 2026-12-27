@@ -1057,6 +1057,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 );
             }
             const controller = new AbortController();
+            const cancelPendingCreation = () => controller.abort(signal?.reason);
+            signal?.addEventListener('abort', cancelPendingCreation, { once: true });
             let pending = true;
             let settlePendingCreation!: () => void;
             const pendingCreation = new Promise<void>((resolve) => {
@@ -1066,11 +1068,13 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             const completePendingCreation = (): void => {
                 if (!pending) return;
                 pending = false;
+                signal?.removeEventListener('abort', cancelPendingCreation);
                 pendingCreations.delete(controller);
                 settlePendingCreation();
             };
             let created: Awaited<ReturnType<typeof input.createInvocation>>;
             try {
+                signal?.throwIfAborted();
                 created = await input.createInvocation({
                     sessionId,
                     ...(dispatchInput.trackedSession ? { trackedSession: dispatchInput.trackedSession } : {}),
@@ -1093,7 +1097,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         : {}),
                     ...(operation.providerTransition ? { providerTransition: {
                         selection: operation.providerTransition,
-                        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
+                        signal: controller.signal,
                     } } : {}),
                     signal: controller.signal,
                 });
@@ -1128,8 +1132,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             let managedProvider: ManagedProviderInvocation | null;
             let providerTransition: RunnerDaemonProviderTransitionPreparationV1 | undefined;
             try {
+                signal?.throwIfAborted();
                 if (operation.providerTransition) {
-                    signal?.throwIfAborted();
                     providerTransition = RunnerDaemonProviderTransitionPreparationV1Schema.parse(created.providerTransition);
                 }
                 managedProvider = created.managedProvider ? {
@@ -1139,6 +1143,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 if (managedProvider && !await managedProvider.isCurrent()) {
                     throw createManagedProviderAuthorityError('host_initial_currentness');
                 }
+                signal?.throwIfAborted();
             } catch (error) {
                 await disposeRejectedCreation();
                 throw error;
@@ -1148,6 +1153,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             if (replacesRun && existing) {
                 try {
                     await disposeInvocation(existing);
+                    signal?.throwIfAborted();
                 } catch (error) {
                     await disposeRejectedCreation();
                     throw error;
