@@ -63,7 +63,7 @@ it('names Review attention by its decision and subject in Installed Needs you', 
     families: { app: { ...empty, navigation }, theme: { ...empty, appliesToScope: true },
       asset: { ...empty, appliesToScope: true }, browserExtension: empty, mcpServer: empty, skill: empty,
       agent: empty, provider: empty, plugin: { ...empty, rows }, software: empty },
-    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty,
+    operationalFamilies: { watchedService: empty, configuredCheck: empty,
       configuredBackup: { ...empty, navigation } },
   };
   const screen = await renderScreen(
@@ -96,7 +96,7 @@ it('returns from a Skill detail to the expanded Installed row after releasing hi
     families: { app: { ...empty, navigation: pagination }, theme: { ...empty, appliesToScope: true },
       asset: { ...empty, appliesToScope: true }, browserExtension: empty, mcpServer: empty,
       skill: { ...empty, rows }, agent: empty, provider: empty, plugin: empty, software: empty },
-    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty,
+    operationalFamilies: { watchedService: empty, configuredCheck: empty,
       configuredBackup: { ...empty, navigation: pagination } },
     rows, coverage: 'complete', loading: false, attention: [], noticeSource: null,
   };
@@ -155,7 +155,7 @@ it.each([false, true])('offers Docker removal only for manageable installations 
   const inventory: ManagedInventoryView = {
     families: { app: { ...empty, navigation: appNavigation }, theme: { ...empty, appliesToScope: !machineDoor }, asset: { ...empty, appliesToScope: !machineDoor }, browserExtension: empty, mcpServer: empty, skill: empty, agent: empty,
       provider: empty, plugin: empty, software: { rows: [row], coverage: 'available' } },
-    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty, configuredBackup: { ...empty, navigation: appNavigation } },
+    operationalFamilies: { watchedService: empty, configuredCheck: empty, configuredBackup: { ...empty, navigation: appNavigation } },
     rows: [row], coverage: 'complete', loading: false, attention: [], noticeSource: null,
   };
   const input = { scope, projectKey: null,
@@ -202,7 +202,7 @@ it.each([1, 2] as const)('windows all installed theme listings in the physical p
   const inventory: ManagedInventoryView = {
     families: { app: { ...empty, navigation }, theme: { rows, coverage: 'available', appliesToScope: true }, asset: { ...empty, appliesToScope: true }, browserExtension: empty,
       mcpServer: empty, skill: empty, agent: empty, provider: empty, plugin: empty, software: empty },
-    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty, configuredBackup: { ...empty, navigation } },
+    operationalFamilies: { watchedService: empty, configuredCheck: empty, configuredBackup: { ...empty, navigation } },
     rows, coverage: 'complete', loading: false, attention: [], noticeSource: null,
   };
   const input = { scope, machine: null, projectKey: null };
@@ -248,7 +248,7 @@ it('does not reserve empty family sections while the cold inventory is unknown o
       asset: { rows: [], coverage: loading ? 'loading' : 'available', appliesToScope: true },
       browserExtension: { ...empty, continuation: async () => {} },
       mcpServer: empty, skill: empty, agent: empty, provider: empty, plugin: empty, software: empty },
-    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty, configuredBackup: { ...empty, navigation } },
+    operationalFamilies: { watchedService: empty, configuredCheck: empty, configuredBackup: { ...empty, navigation } },
     rows: [], coverage: loading ? 'partial' : 'complete', loading, attention: [], noticeSource: null,
   });
   const render = (loading: boolean) => <ManagedInventorySections inventory={inventory(loading)} input={input}

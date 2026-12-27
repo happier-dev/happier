@@ -669,9 +669,9 @@ the App page without exposing unrequested App rows. Store Installed asks for
 neither checks nor backups: checks are listed in Monitoring and on the Services
 tab of the Machine they watch, backups in the Environment's Settings and under
 the Machine's Agents & tools. Check lists read through
-`useManagedConfiguredCheckInventory`. Attached setups stay in Installed, because a
-Machine's Setup tab lists them only for people who manage that Machine, while it
-is online.
+`useManagedConfiguredCheckInventory`. Attached presets are listed on the Machine's
+Setup tab. People who can't change its setup, and everyone while it is offline,
+see the presets the Machine last published there (`useManagedSetup`), read-only.
 
 Configured checks expose `lastResults` from the saved health observer's existing
 encrypted Account KV checkpoint. Each result retains its check id, status and

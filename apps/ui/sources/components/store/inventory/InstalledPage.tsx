@@ -64,9 +64,9 @@ const GROUPS: readonly ManagedInventoryGroupBy[] = [
   'machine',
   'project',
 ];
-/** Checks are listed in Monitoring, Backups in their Environment's Settings. */
+/** Checks are listed in Monitoring, Backups in their Environment's Settings, attached presets on their Machine's Setup page. */
 const INSTALLED_KINDS = [
-  'app', 'theme', 'asset', 'browserExtension', 'software', 'setup', 'watchedService',
+  'app', 'theme', 'asset', 'browserExtension', 'software', 'watchedService',
   'mcpServer', 'agent', 'skill', 'provider', 'plugin',
 ] as const satisfies readonly ManagedInventoryKind[];
 const KINDS = new Set<string>(INSTALLED_KINDS);

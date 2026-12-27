@@ -23,7 +23,7 @@ import { MachineManagedInventorySection } from './MachineManagedInventorySection
 const NO_OPEN = () => {};
 const OVERVIEW_INVENTORY_KINDS = [
   'app', 'browserExtension', 'mcpServer', 'skill', 'agent', 'provider', 'plugin',
-  'software', 'watchedService', 'setup', 'configuredBackup',
+  'software', 'watchedService', 'configuredBackup',
 ] as const satisfies readonly ManagedInventoryKind[];
 
 /** Which of the block's sections a host shows (Agents & tools' filter). */

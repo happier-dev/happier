@@ -21,6 +21,8 @@ const account = createProviderSettingsAccountHarness();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
 const { useManagedConfiguredCheckInventory, useManagedInventory } = await import('./useManagedInventory');
+const { useManagedSetup } = await import('./managedOperationalInventory');
+const { useInstalledScope } = await import('../catalog/storeAccountAdmission');
 const { presentInventoryRow } = await import('./inventoryRows');
 const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
 const { buildServiceCheckHref } = await import('@/components/projects/deployments/deploymentNavigation');
@@ -263,7 +265,7 @@ async function healthCheckDetail(id: string, enabled = true, encryption?: Readon
         })) }] });
 }
 
-it('lists each attached preset as Setup on its Machine, including one that has never run, without a Software duplicate for direct installs', async () => {
+it('names each preset attached to a Machine for its Setup page, including one that has never run, without a Software duplicate for direct installs', async () => {
     const identity = 'srv_inventory_setup';
     const setup = setupField([
         { kind: 'bundledPreset', ref: { pluginId: 'happier.machine.recipes', localId: 'web-host', revision: '1' }, setup: { items: [] } },
@@ -274,14 +276,15 @@ it('lists each attached preset as Setup on its Machine, including one that has n
     await account.restore({ serverIdentityId: identity, machines: [machine] });
     const scope = storage.getState().settingsScope!;
     const query: ManagedInventoryQuery = { scope, machine: null, projectKey: null, presented: true };
-    const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
-    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.setup.rows).toHaveLength(1));
-    expect(hook.getCurrent().operationalFamilies.setup.coverage).toBe('available');
-    const row = hook.getCurrent().operationalFamilies.setup.rows[0]!;
+    const hook = await renderHook(() => ({ inventory: useManagedInventory(query),
+        setup: useManagedSetup(query, query, useInstalledScope(query)) }), { wrapper: Boundary });
+    await vi.waitFor(() => expect(hook.getCurrent().setup.rows).toHaveLength(1));
+    expect(hook.getCurrent().setup.coverage).toBe('available');
+    const row = hook.getCurrent().setup.rows[0]!;
     expect(row).toMatchObject({ kind: 'setup', machineId: 'setup-machine' });
     expect(row.source.kind).toBe('bundledPreset');
-    expect(presentInventoryRow(row, query).home.href).toBe(machinePageHref({ door: 'rail', target: { serverId: scope.serverId, machineId: 'setup-machine' }, tab: { id: 'setup' } }));
-    expect(hook.getCurrent().rows.some(candidate => candidate.kind === 'setup')).toBe(true);
+    // The Machine's own toolchain is all Installed lists of it.
+    expect(hook.getCurrent().inventory.rows.map(candidate => candidate.kind)).toEqual(['software']);
     expect(rpc.state.requests).toHaveLength(0);
 });
 

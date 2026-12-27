@@ -423,8 +423,6 @@ export function RowMark(
         bundledPluginId: row.subject === 'recipe' ? row.native.ref.pluginId : null, iconToken: row.presentation.icon ?? null }} size={MARK_PX} />;
     case 'watchedService':
       return <Icon name="eye" size={GLYPH_PX} color={theme.colors.text.secondary} />;
-    case 'setup':
-      return <Icon name="stack" size={GLYPH_PX} color={theme.colors.text.secondary} />;
     case 'configuredCheck':
       return <Icon name="pulse" size={GLYPH_PX} color={theme.colors.text.secondary} />;
     case 'configuredBackup':

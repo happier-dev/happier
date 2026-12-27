@@ -31,7 +31,6 @@ export type ManagedInventoryField = typeof inventoryColumnAdapter.fields[number]
 function inventoryKindLabel(kind: InstalledRow['kind'], presentation: 'title' | 'word'): string {
     switch (kind) {
         case 'watchedService': return t('machineServices.groups.watched');
-        case 'setup': return t('capabilities.store.setupFamilyTitle');
         case 'configuredCheck': return t('capabilities.store.checksFamilyTitle');
         case 'configuredBackup': return t('projects.deployments.sectionBackups');
         default: return presentation === 'title' ? kindCopy(kind).title : storeKindWord(kind);
@@ -261,12 +260,6 @@ function presentInventoryRowInternal(
             title = row.native.name;
             href = machinePageHref({ door: 'rail', target: { serverId: row.scope.serverId, machineId: row.machineId },
                 tab: { id: 'services', page: 'service', service: row.native.watchId } });
-            machines = portable(row.machineId) ? [portable(row.machineId)!] : null;
-            break;
-        case 'setup':
-            title = row.name;
-            context = row.itemCount > 0 ? t('machinePresets.setup.itemCount', { count: row.itemCount }) : null;
-            href = machinePageHref({ door: 'rail', target: { serverId: row.scope.serverId, machineId: row.machineId }, tab: { id: 'setup' } });
             machines = portable(row.machineId) ? [portable(row.machineId)!] : null;
             break;
         case 'configuredCheck': {

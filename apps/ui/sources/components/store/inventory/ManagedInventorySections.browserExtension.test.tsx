@@ -66,7 +66,7 @@ it('gives Installed browser extensions their own section, with refusing Machines
       theme: emptyAccountFamily,
       asset: emptyAccountFamily,
     },
-    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty, configuredBackup: empty },
+    operationalFamilies: { watchedService: empty, configuredCheck: empty, configuredBackup: empty },
     rows: [row],
     coverage: 'partial',
     loading: false,
@@ -109,7 +109,7 @@ it('keeps an unanswered empty browser family in coverage without a second empty 
   };
   const inventory = {
     families: { app: empty, browserExtension, mcpServer: empty, skill: empty, agent: empty, provider: empty, plugin: empty, software: empty, theme: emptyAccountFamily, asset: emptyAccountFamily },
-    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty, configuredBackup: empty },
+    operationalFamilies: { watchedService: empty, configuredCheck: empty, configuredBackup: empty },
     rows: [], coverage: 'partial', loading: false, attention: [], noticeSource: null,
   } as unknown as ManagedInventoryView; // Shape-only fixture, as above.
   const input = { scope, machine: null, projectKey: null };

@@ -60,7 +60,6 @@ export function ManagedInventorySections(props: SectionsProps): React.ReactNode 
             asset: { kind: 'asset', result: native.asset },
             browserExtension: { kind: 'browserExtension', result: native.browserExtension },
             software: { kind: 'software', result: native.software },
-            setup: { kind: 'setup', result: props.inventory.operationalFamilies.setup },
             watchedService: { kind: 'watchedService', result: props.inventory.operationalFamilies.watchedService },
             configuredCheck: { kind: 'configuredCheck', result: props.inventory.operationalFamilies.configuredCheck },
             configuredBackup: { kind: 'configuredBackup', result: props.inventory.operationalFamilies.configuredBackup },

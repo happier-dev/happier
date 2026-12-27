@@ -157,7 +157,7 @@ it('keeps the active Machine filter clearable when only an included skill remain
         families: { app: { ...empty, navigation }, theme: { ...empty, appliesToScope: true },
             asset: { ...empty, appliesToScope: true }, browserExtension: empty, mcpServer: empty, agent: empty,
             provider: empty, plugin: empty, software: empty, skill: { ...empty, rows } },
-        operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty,
+        operationalFamilies: { watchedService: empty, configuredCheck: empty,
             configuredBackup: { ...empty, navigation } },
     };
     function FilteredPage() {
@@ -709,7 +709,7 @@ it('moves the App family by its native pages and keeps each Environment home rea
     expect(page.findByTestId('store.installed.section.app.next')).toBeNull();
 });
 
-it('lists what is installed and leaves saved Checks and Backups to their own homes', async () => {
+it('lists what is installed and leaves saved Checks, Backups and Setups to their own homes', async () => {
     const { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
     const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
@@ -754,7 +754,7 @@ it('lists what is installed and leaves saved Checks and Backups to their own hom
         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' }, body: JSON.stringify(detail.content) });
     account.home.answer(home.serverId, '/v1/deployments/environments', { body: {
         ok: true, items: [environment], runtimeTargetLinks: [], coverage: 'complete', nextCursor: null } });
-    // Only used, not managed: its Setup tab names no preset to this person, so Installed keeps listing it.
+    // Its Setup page names the attached preset, also to a person who only uses it.
     const admitted = storage.getState().machines[machine.id]!;
     await act(async () => {
         storage.getState().applyMachines([{ ...admitted, access: { role: 'use', custodian: { accountId: 'other-person', displayName: 'Other' },
@@ -762,15 +762,13 @@ it('lists what is installed and leaves saved Checks and Backups to their own hom
         storage.setState({ isDataReady: true });
     });
     const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
-    await waitForHomeGovernance(() => {
-        expect(page.findHostByTestId('store.installed.section.app')).not.toBeNull();
-        expect(page.findHostByTestId('store.installed.section.setup')).not.toBeNull();
-    });
+    await waitForHomeGovernance(() => expect(page.findHostByTestId('store.installed.section.app')).not.toBeNull());
     await flushHookEffects();
     const inventory = page.findAllByType(FilteredManagedInventorySections)[0]!.props.inventory as ReturnType<typeof useManagedInventory>;
     expect(inventory.families.app.rows[0]?.native.backupConfigured).toBe(true);
     // Rows feed the groups, the header count and the filter's Kind values alike.
-    expect(inventory.rows.map(row => row.kind).sort()).toEqual(['app', 'setup']);
+    expect(inventory.rows.map(row => row.kind).sort()).toEqual(['app']);
+    expect(page.findHostByTestId('store.installed.section.setup')).toBeNull();
     expect(page.findHostByTestId('store.installed.section.configuredBackup')).toBeNull();
     expect(page.findHostByTestId('store.installed.section.configuredCheck')).toBeNull();
     expect(account.home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')).toEqual([]);
