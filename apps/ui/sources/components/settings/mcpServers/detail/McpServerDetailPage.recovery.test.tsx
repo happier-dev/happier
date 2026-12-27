@@ -3,6 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
+import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { resolveReachV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 as service, MCP_OAUTH_CALLBACK_URL_V1 as callbackUrl } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -182,6 +186,47 @@ describe('saved MCP detail recovery wiring', () => {
     await waitForHomeGovernance(() => expect(current.tree.findByType(McpServerWhereAndTools).props.detail.reach.status).toBe('ready'));
     const agent = resolveAgentCatalogProjection('coderabbit', { enabledAgentIds: ['coderabbit'] }).title;
     expect(current.tree.getTextContent()).toContain(t('capabilities.where.cantTake', { agent, kind: 'mcp_server', count: 1 }));
+  });
+
+  it('shows the saved folder for a server brought in from Found', async () => {
+    const machineId = 'mcp-machine';
+    const workspaceRoot = '/work/client-app';
+    let catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] };
+    const execute = createMcpServerActionExecuteV1({
+      readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
+        readRow: async () => ({ status: 'present', revision: catalogRevision, content: { t: 'plain', v: catalog } }) }),
+      mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog, revision: catalogRevision, change, scope: null,
+        writeCatalog: async candidate => {
+          expect(candidate.expectedRevision).toBe(expectedRevision);
+          catalog = candidate.catalog;
+          return { status: 'updated', revision: ++catalogRevision, cursor: catalogRevision };
+        } }),
+      machine: async () => { throw new Error('Already discovered'); },
+    });
+    const adopted = await execute({ actionId: 'mcp.found.adopt',
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+      input: { machineId, items: [{ provider: 'claude', name: 'client-tools', transport: 'stdio',
+        stdio: { command: './tool', args: [] }, envKeys: [], enabled: true,
+        source: { kind: 'project', path: '/home/user/.claude.json', workspaceRoot } }] },
+    });
+    expect(adopted).toMatchObject({ ok: true });
+    catalogBindings = catalog.bindings;
+    const enabled = (directory: string) => resolveReachV1(catalogBindings,
+      { machineId, directory, machinePlatform: 'posix', projectKey: null, agentId: 'claude' }).enabled;
+    expect(enabled('/work/client-app/src')).toBe(true);
+    expect(enabled('/work/client-app-copy')).toBe(false);
+    const current = await page(catalog.servers[0]!);
+    await waitForHomeGovernance(() => {
+      const detail = current.tree.findByType(McpServerWhereAndTools).props.detail;
+      expect(detail.reach.status).toBe('ready');
+      expect(detail.onMachines).toEqual([]);
+      expect(current.tree.getTextContent()).not.toContain(t('capabilities.mcp.detail.onNowhere'));
+      expect(current.tree.getTextContent()).not.toContain(t('capabilities.where.availableNowhere'));
+      const machineScope = current.tree.findByTestId('mcp.server.machines:none');
+      expect(machineScope).not.toBeNull();
+      expect(current.tree.getTextContent(machineScope!)).toContain(workspaceRoot);
+      expect(current.tree.getTextContent()).toContain(workspaceRoot);
+    });
   });
 
   it('explicit Test reaches an unreachable enabled machine and settles its deadline failure without an automatic probe', async () => {

@@ -57,7 +57,7 @@ export type WhereItsOnControlProps = Omit<
     valueAvailable?: boolean;
     /** Read-only default decided by the capability owner; never becomes a stored rule. */
     defaultEnabled?: boolean;
-    projection: NonNullable<HappierWhereItsOnControlProps['projection']> | null;
+    projection: HappierWhereItsOnControlProps['projection'];
     /** One change = one call carrying the whole next value. */
     onChange: (change: WhereItsOnReplaceChange) => Promise<WhereItsOnChangeResult>;
     /** Accepted from the detail pages but not drawn: the control has never offered Undo (pre-existing, unchanged). */

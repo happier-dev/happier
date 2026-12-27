@@ -13,6 +13,7 @@ import {
   type CapabilityStatus,
 } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { WhereItsOnControl } from '@/components/capabilities/where/WhereItsOnControl';
+import { formatWhereItsOnSentence, sayWhereItsOn } from '@/components/capabilities/where/whereItsOnPresentation';
 import { useWhereItsOnNames } from '@/components/capabilities/where/useWhereItsOnNames';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import {
@@ -72,6 +73,7 @@ export function useMcpServerDetail(
   recovery?: McpServerRecovery,
 ): {
   reach: ReturnType<typeof useReachRules>;
+  folderScopeLabel: string | null;
   projection: ReturnType<typeof useReachProjection>;
   placeMachines: { machineId: string; name: string; online: boolean | null }[];
   projects: ReturnType<typeof useWhereItsOnNames>['projects'];
@@ -145,6 +147,15 @@ export function useMcpServerDetail(
       }));
   }, [machines, projection]);
 
+  // The machine projection has no session folder, so use the saved scope when it is folder-only.
+  const folderScopeLabel = React.useMemo(() => {
+    if (reach.status !== 'ready' || onMachines.length > 0) return null;
+    const sentence = sayWhereItsOn(reach.rules, names);
+    if (sentence.headStatement?.place.t !== 'workspace' ||
+        sentence.clauses.some(clause => clause.state === 'on' && clause.place.t !== 'workspace')) return null;
+    return formatWhereItsOnSentence(sentence);
+  }, [reach.status, reach.rules, names, onMachines.length]);
+
   const signIn = useMcpServerSignIn(server, placeMachines, { authenticationRequired:
     Object.values(tests.results).some(result => result?.ok === false && result.errorCode === 'mcp_sign_in_required'),
   });
@@ -206,6 +217,7 @@ export function useMcpServerDetail(
   return {
     reach,
     projection,
+    folderScopeLabel,
     placeMachines,
     projects,
     agentIds,
@@ -336,7 +348,7 @@ export function McpServerWhereAndTools(
         rules={detail.reach.rules}
         status={detail.reach.status}
         valueAvailable={detail.reach.valueAvailable}
-        projection={detail.reach.status === 'ready' ? detail.projection : null}
+        projection={detail.folderScopeLabel ? undefined : detail.reach.status === 'ready' ? detail.projection : null}
         places={places}
         agentTakes={detail.agentTakes}
         onChange={detail.reach.change}
@@ -449,7 +461,7 @@ export function McpServerMachinesAndDetails(
         rows={rows}
         summary={t('capabilities.mcp.detail.summary', counts)}
         summaryNote={detail.onMachines.some(machine => machine.online === null) ? t('common.unknown') : undefined}
-        emptyLabel={t('capabilities.mcp.detail.onNowhere')}
+        emptyLabel={detail.folderScopeLabel ?? t('capabilities.mcp.detail.onNowhere')}
         defaultExpanded={rows.length > 0 && rows.length <= 6}
         sectionAction={{
           label: t('capabilities.mcp.detail.test'),
