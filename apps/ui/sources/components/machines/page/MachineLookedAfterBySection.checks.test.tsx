@@ -179,11 +179,11 @@ it('says each response is off until it is saved, and opens it filled in for this
     expect(route.pathname).toBe('/workflows/[id]');
     return readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, scope);
   };
-  const offline = { eventRef: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'machine-offline' },
-    setupInput: { v: 1, serverId: scope.serverId, machineId: MACHINE_ID } };
-  expect(await opened('machine-detail.response.tellYou')).toMatchObject({ eventSeed: offline,
+  // The Machine's own event: Save sets it up with this Machine as its subject, which is how this page finds it again.
+  const offline = { kind: 'machine', machineId: MACHINE_ID, event: 'offline' };
+  expect(await opened('machine-detail.response.tellYou')).toMatchObject({ nativeEvent: offline,
     definition: { blocks: [{ kind: 'action', actionId: 'notifications.notify_me' }] } });
-  expect(await opened('machine-detail.response.investigate')).toMatchObject({ eventSeed: offline,
+  expect(await opened('machine-detail.response.investigate')).toMatchObject({ nativeEvent: offline,
     definition: { blocks: [{ kind: 'step', document: { text: t(`${section}.investigatePrompt`, { machine: 'hetzner-vps' }) } }] } });
 });
 

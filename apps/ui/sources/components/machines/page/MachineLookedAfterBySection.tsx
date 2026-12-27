@@ -220,8 +220,7 @@ function AddMachineCheck(props: Readonly<{
     );
 }
 
-const MACHINE_OFFLINE_EVENT = { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'machine-offline' };
-const DOWN_EVENTS: ReadonlySet<string> = new Set([MACHINE_OFFLINE_EVENT.localId, HEALTH_CHECK_EVENT_REFS_V1.failed.localId,
+const DOWN_EVENTS: ReadonlySet<string> = new Set(['machine-offline', HEALTH_CHECK_EVENT_REFS_V1.failed.localId,
     HOME_MONITOR_EVENT_REFS_V1.failed.localId, HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId]);
 type SavedResponse = Readonly<{ automationId: string; triggerId: string; on: boolean; workflow: string | null }>;
 
@@ -302,9 +301,10 @@ function MachineDownResponses(props: Readonly<{
             router.push(resolveTriggerEditorHref({ serverId, automationId: automation.automationId, triggerId: automation.triggerId }) as never);
             return;
         }
-        const route = definition && lifetime ? prepareWorkflowSentenceEditorEntry({ name, definition, eventSeed: {
-            eventRef: MACHINE_OFFLINE_EVENT,
-            setupInput: { v: 1, serverId: lifetime.scope.serverId, machineId } } }, lifetime) : null;
+        // The entry the Events page uses for a Machine's own event: Save sets it up with this Machine as its subject.
+        const route = definition && lifetime ? prepareWorkflowSentenceEditorEntry({ name, definition, nativeEvent: {
+            key: `machine:${machineId}`, kind: 'machine', machineId, event: 'offline', coverage: 'live',
+            occurredAt: Date.now(), sourceRevision: 0 } }, lifetime) : null;
         if (route) router.push(route as never);
     };
     const wentOffline = formatWorkflowMachineEventTitle({ event: 'offline' }, machineName);
