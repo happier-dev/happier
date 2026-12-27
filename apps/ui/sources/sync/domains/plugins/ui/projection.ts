@@ -1124,6 +1124,7 @@ export function normalizePluginUiProjection(
     if (previous && previousInput && projection.installedPackagesById === previousInput.installedPackagesById
         && projection.actionsById === previousInput.actionsById && projection.resourcesById === previousInput.resourcesById
         && projection.familiesById === previousInput.familiesById
+        && projection.contributionIntrospection === previousInput.contributionIntrospection
         && coverage?.resourceDeclarations === coverage?.previousResourceDeclarations) {
         return (projection.generation === null) === (previous.generation === null) && diagnostics === previous.diagnostics ? previous
             : Object.freeze({ ...previous, generation: projection.generation, diagnostics });
