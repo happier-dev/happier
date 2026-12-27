@@ -2787,15 +2787,13 @@ jobs:
 
       - name: Run unit tests
         run: |
-          (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB available, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,comm= --sort=-rss | head -3; done) &
-          trap "kill $!" EXIT
+          source scripts/ci/watch-runner-memory.sh
           pnpm --dir apps/stack run test:unit --shard=${{ matrix.part }}/4
 
       - name: Run integration tests
         if: ${{ !cancelled() }}
         run: |
-          (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB available, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,comm= --sort=-rss | head -3; done) &
-          trap "kill $!" EXIT
+          source scripts/ci/watch-runner-memory.sh
           pnpm --dir apps/stack run test:integration --shard=${{ matrix.part }}/4
 
   release-contracts:
@@ -3909,9 +3907,10 @@ jobs:
       - name: Verify Sapling CLI
         run: sl --version
 
-      - name: Install dependencies
+      - &install-core-dependencies
+        name: Install dependencies
         env:
-          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
+          HAPPIER_INSTALL_SCOPE: cli,ui,docs
           npm_config_production: "false"
         uses: ./.github/actions/install-pnpm-dependencies
         with:
@@ -3932,10 +3931,10 @@ jobs:
         env:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
         run: |
-          pnpm --filter @happier-dev/server run build:shared --first-required-failure
+          # The CLI dependency graph includes the server and journey workspace dependencies.
+          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/cli
+          node apps/server/scripts/preparePublicRendererAssets.mjs
           HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers
-          # Publish the CLI runtime closure after the server finishes writing shared outputs.
-          pnpm --filter @happier-dev/cli run build:shared --source-dev
 
       - name: Run core e2e suite
         if: ${{ needs.journey-select.result != 'success' || github.event_name == 'workflow_dispatch' || needs.journey-select.outputs.fast != '' }}
@@ -3950,6 +3949,7 @@ jobs:
           AFFECTED_ONLY: ${{ needs.journey-select.result == 'success' && github.event_name != 'workflow_dispatch' }}
           FILES: ${{ needs.journey-select.outputs.fast }}
         run: |
+          source scripts/ci/watch-runner-memory.sh
           read -r -a files <<< "$FILES"
           if [ "$AFFECTED_ONLY" = true ]; then
             pnpm --dir packages/tests run test:core:fast "${files[@]}"
@@ -3976,6 +3976,7 @@ jobs:
           HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS: ${{ contains(needs.journey-select.outputs.slow, 'suites/core-e2e/deployments.journey.slow.e2e.test.ts') && 'happier.machine.vercel,happier.deploy.vercel,happier.deploy.cloudflare,happier.deploy.neon' || '' }}
           FILES: ${{ needs.journey-select.outputs.slow }}
         run: |
+          source scripts/ci/watch-runner-memory.sh
           read -r -a selected <<< "$FILES"
           files=()
           for file in "${selected[@]}"; do
@@ -4070,13 +4071,7 @@ jobs:
       - name: Verify Sapling CLI
         run: sl --version
 
-      - name: Install dependencies
-        env:
-          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
-          npm_config_production: "false"
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          args: --frozen-lockfile
+      - *install-core-dependencies
 
       - *setup-process-custody-go
 
@@ -4106,6 +4101,7 @@ jobs:
           HAPPIER_TEST_SANDBOX_IMAGE: happier-test-scm-devcontainer:git
           HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS: happier.machine.vercel,happier.deploy.vercel,happier.deploy.cloudflare,happier.deploy.neon
         run: |
+          source scripts/ci/watch-runner-memory.sh
           docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
           export HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS="${HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS:+$HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS,}happier.provider.openai"
           read -r -a extended_db_files <<< "$CORE_SLOW_EXTENDED_DB_FILES"
