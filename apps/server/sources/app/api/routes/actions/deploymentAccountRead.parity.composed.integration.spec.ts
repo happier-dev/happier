@@ -2,16 +2,17 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import { Server } from 'socket.io';
 
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import {
     DEPLOYMENT_DATA_PAGE_ACTION_ID_V1,
+    DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1,
     DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1,
     DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1,
@@ -20,7 +21,11 @@ import {
     DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
     DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import {
+    DeploymentDataPageSuccessV1Schema,
+    DeploymentDomainPageSuccessV1Schema,
+    DeploymentEnvironmentListResultV1Schema,
+} from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MCP_PROTOCOL_VERSION_2025_11_25 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -104,9 +109,13 @@ describe('targetless PAT Deployment Environment reads', () => {
         try { await app?.close(); } finally { await harness?.close(); }
     });
 
-    async function executeHttp(token: string, id: string, input: object) {
-        const response = await app.inject({ method: 'POST', url: `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${id}`,
+    function injectAction(token: string, id: string, input: object) {
+        return app.inject({ method: 'POST', url: `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${id}`,
             headers: { authorization: `Bearer ${token}` }, payload: { v: 1, requestId: randomUUID(), input } });
+    }
+
+    async function executeHttp(token: string, id: string, input: object) {
+        const response = await injectAction(token, id, input);
         expect(response.statusCode, response.body).toBe(200);
         return response.json().execution as { ok: boolean; result?: unknown; errorCode?: string };
     }
@@ -195,4 +204,63 @@ describe('targetless PAT Deployment Environment reads', () => {
             stdout: expect.stringContaining('"deployment_unavailable"'),
         });
     }, 120_000);
+
+    it('continues domain and data pages after Deployment opt-out and refuses a new deploy', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await issuePat(owner.id);
+        const environments = await Promise.all(['First', 'Second'].map(name => createEnvironment(owner.id, serverId, name)));
+        const domains = [];
+        for (const environment of environments) {
+            const content = async (kind: string) => {
+                const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+                    header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Page fixture' })),
+                    body: decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                    dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                });
+                if (!artifact.ok) throw new Error(artifact.error);
+                return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: artifact.artifact.headerVersion,
+                    contentBodyVersion: artifact.artifact.bodyVersion };
+            };
+            const link = await db.deploymentTargetLink.create({ data: {
+                environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+                hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+                ...await content('deployment-target-link.v1'),
+            } });
+            domains.push(await db.deploymentDomain.create({ data: {
+                environmentId: environment.id, targetLinkId: link.id, createdByAccountId: owner.id, state: 'pending',
+                ...await content('deployment-domain.v1'),
+            } }));
+        }
+        const first = { serverId, limit: 1 };
+        const domainPage = DeploymentDomainPageSuccessV1Schema.parse((await executeHttp(token, DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1, first)).result);
+        const dataPage = DeploymentDataPageSuccessV1Schema.parse((await executeHttp(token, DEPLOYMENT_DATA_PAGE_ACTION_ID_V1, first)).result);
+        if (!domainPage.nextCursor || !dataPage.nextCursor) throw new Error('Expected both first pages to return a cursor');
+
+        vi.stubEnv('HAPPIER_FEATURE_DEPLOYMENTS__ENABLED', '0');
+        try {
+            const start = await injectAction(token, DEPLOYMENT_DEPLOY_ACTION_ID_V1, {
+                serverId, environmentId: environments[0].id, requestKey: randomUUID(),
+            });
+            expect(start.statusCode).toBe(409);
+            expect(ExternalActionHttpErrorSchema.parse(start.json())).toMatchObject({ code: 'target_unavailable' });
+            const [nextDomains, nextData] = await Promise.all([
+                injectAction(token, DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1, { ...first, cursor: domainPage.nextCursor }),
+                injectAction(token, DEPLOYMENT_DATA_PAGE_ACTION_ID_V1, { ...first, cursor: dataPage.nextCursor }),
+            ]);
+            expect.soft(nextDomains.statusCode, nextDomains.body).toBe(200);
+            expect.soft(nextData.statusCode, nextData.body).toBe(200);
+            if (nextDomains.statusCode === 200) {
+                const page = DeploymentDomainPageSuccessV1Schema.parse(nextDomains.json().execution.result);
+                expect(page.nextCursor).toBeNull();
+                expect([...domainPage.items, ...page.items].map(item => item.domain.id).sort()).toEqual(domains.map(domain => domain.id).sort());
+            }
+            if (nextData.statusCode === 200) {
+                const page = DeploymentDataPageSuccessV1Schema.parse(nextData.json().execution.result);
+                expect(page.nextCursor).toBeNull();
+                expect([...dataPage.items, ...page.items].map(item => item.environment.id).sort()).toEqual(environments.map(environment => environment.id).sort());
+            }
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
 });
