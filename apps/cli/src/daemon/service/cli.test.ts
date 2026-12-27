@@ -5,7 +5,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
-import { resolveDesiredShimTargets, resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveDesiredShimTargets, resolveInstalledFirstPartyComponentPaths, resolveRelayRuntimeDefaults } from '@happier-dev/cli-common/firstPartyRuntime';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildWindowsScheduledTaskLauncherAction, buildLaunchdPlistXml, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -3268,28 +3268,33 @@ describe('runDaemonServiceCliCommand', () => {
     }
   });
 
-  it('keeps install --local-relay JSON output machine-readable', async () => {
+  it('pins the local relay selected by install and leaves the selection alone for help', async () => {
     await withConfiguredDaemonTestHome({
       prefix: 'happier-service-local-relay-json-',
       env: {
         HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
         HAPPIER_DAEMON_SERVICE_NODE_PATH: '/usr/local/bin/happier',
         HAPPIER_DAEMON_SERVICE_ENTRY_PATH: '',
+        HAPPIER_PUBLIC_RELEASE_CHANNEL: 'preview',
+        HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined,
+        HAPPIER_PUBLIC_SERVER_URL: undefined,
+        HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined,
         PATH: '/usr/bin',
       },
     }, async ({ homeDir }) => {
-      vi.doMock('@/utils/localRelay', async (importOriginal) => {
-        const actual = await importOriginal<typeof import('@/utils/localRelay')>();
-        return {
-          ...actual,
-          resolveLocalRelay: vi.fn(async () => ({
-            channel: 'preview',
-            url: 'http://127.0.0.1:53545',
-          })),
-        };
+      onTestFinished(() => { vi.doUnmock('node:os'); });
+      vi.doMock('node:os', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('node:os')>();
+        return { ...actual, homedir: () => homeDir };
       });
+      doMockChildProcessSpawnSync(() => ({ status: 1, stdout: '', stderr: '' }));
+      const { installRoot } = resolveRelayRuntimeDefaults({ platform: process.platform, mode: 'user', channel: 'preview', homeDir });
+      mkdirSync(installRoot, { recursive: true });
+      writeFileSync(join(installRoot, 'self-host-state.json'), JSON.stringify({ version: '0.3.0', baseUrl: 'http://127.0.0.1:53545' }));
       await writeDaemonSettingsFixture(homeDir, {
-        activeServerId: 'local-preview',
+        activeServerId: 'cloud',
         servers: {
           cloud: {
             id: 'cloud',
@@ -3314,16 +3319,33 @@ describe('runDaemonServiceCliCommand', () => {
       vi.resetModules();
 
       const { runDaemonServiceCliCommand } = await loadCliModule();
+      const settingsPath = join(homeDir, 'settings.json');
+      const settingsBeforeHelp = readFileSync(settingsPath, 'utf8');
+      const helpOutput = captureStdout();
+      try {
+        await runDaemonServiceCliCommand({ argv: ['install', '--help', '--local-relay'] });
+        expect(readFileSync(settingsPath, 'utf8')).toBe(settingsBeforeHelp);
+      } finally {
+        helpOutput.restore();
+      }
       const output = captureStdoutJsonOutput<{
         ok: boolean;
         plan: { files: Array<{ path: string; content: string }> };
       }>();
       try {
-        await runDaemonServiceCliCommand({ argv: ['install', '--dry-run', '--json', '--local-relay'] });
+        await runDaemonServiceCliCommand({ argv: ['install', '--dry-run', '--json', '--local-relay', '--instance', 'office'] });
 
         const payload = output.json();
         expect(payload.ok).toBe(true);
-        expect(payload.plan.files[0]?.path).toContain('happier-daemon.default');
+        expect(payload.plan.files[0]?.path).toContain('happier-daemon.preview.office.service');
+        for (const [key, value] of Object.entries({
+          HAPPIER_ACTIVE_SERVER_ID: 'local-preview',
+          HAPPIER_SERVER_URL: 'http://127.0.0.1:53545',
+          HAPPIER_PUBLIC_SERVER_URL: 'http://127.0.0.1:53545',
+          HAPPIER_WEBAPP_URL: 'http://127.0.0.1:53545',
+        })) {
+          expect(payload.plan.files[0]?.content).toContain(`Environment=${key}=${value}`);
+        }
         expect(output.chunks.join('').trim().startsWith('{')).toBe(true);
       } finally {
         output.restore();

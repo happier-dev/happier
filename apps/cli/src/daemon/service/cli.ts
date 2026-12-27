@@ -1551,8 +1551,6 @@ export async function resolveDaemonServiceInventoryEntries(params: Readonly<{
  * channel's local relay URL and ensure it's the active server profile before
  * the install runs (install uses the active profile to bake `HAPPIER_ACTIVE_SERVER_ID`
  * for pinned services, or as the default-follow target for default-following).
- *
- * Returns the argv with `--local-relay` stripped.
  */
 async function handleLocalRelayFlag(params: Readonly<{
   argv: readonly string[];
@@ -1598,6 +1596,10 @@ export async function runDaemonServiceCliCommand(params: Readonly<{
   const ownershipDeadlineMs = flags.waitTimeoutMs === null ? undefined : serviceCommandStartedAtMs + flags.waitTimeoutMs;
   const mode = parsed.mode;
   const systemUser = parsed.systemUser;
+  const action = parsed.action;
+  if (!flags.help && action === 'install') {
+    await handleLocalRelayFlag({ argv: params.argv, json: flags.json });
+  }
   const targetMode: DaemonServiceTargetMode =
     flags.ring || flags.instanceId
       ? 'pinned'
@@ -1615,22 +1617,9 @@ export async function runDaemonServiceCliCommand(params: Readonly<{
     assertDaemonServiceModeSupported(runtime.platform, mode);
   }
   const paths = resolveDaemonServicePaths(runtime, { mode });
-  const action = parsed.action;
   const commandPath = params.commandPath ?? `${resolveInvokerName() ?? 'happier'} service`;
 
-  if (action === 'install' && params.argv.includes('--local-relay')) {
-    await handleLocalRelayFlag({
-      argv: params.argv,
-      json: flags.json,
-    });
-  }
-
-  if (
-    !flags.help
-    && action !== 'list'
-    && action !== 'paths'
-    && !(action === 'install' && params.argv.includes('--local-relay'))
-  ) {
+  if (!flags.help && action !== 'list' && action !== 'paths') {
     const homeTarget = await resolveCurrentCliHomeTarget();
     if (homeTarget.profileId && homeTarget.profileId !== runtime.activeServerId) {
       throw new Error(
