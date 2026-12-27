@@ -101,7 +101,7 @@ export function createPlatformFailureNotices(host: PlatformFailureNoticeHost) {
                 ].join(' '), signal: input.signal,
             }));
             try {
-                if (committed.healthOpening) {
+                if (committed.changed && committed.healthOpening) {
                     const delivery = await readEnvironmentAlertDeliveryForHost(host, environment.id, input.signal);
                     if (delivery.kind === 'available') await deliver({ receipt: committed, signal: input.signal,
                         controllerMachineId: environment.controllerMachineId, alerts: delivery.alerts });
