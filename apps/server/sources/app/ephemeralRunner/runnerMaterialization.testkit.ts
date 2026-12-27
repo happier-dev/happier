@@ -292,6 +292,7 @@ export async function materializationFixture(
     /** Enroll the creator before review when the test later acts as that person. */
     creator?: Readonly<{ recoverySecret: Uint8Array; content: tweetnacl.BoxKeyPair }>,
     brokerCustodianAccountId?: string,
+    prepareCredentialSource?: (resource: Awaited<ReturnType<typeof materializationCredentialFixture>>['resource']) => Promise<void>,
 ) {
     const { account, draftId, draft, request: activationRequest, options, activationKey, accountSigningKey, contentPublicKey } = await activationFixture(mode,
         creator?.content.publicKey, creator && tweetnacl.sign.keyPair.fromSeed(creator.recoverySecret));
@@ -354,6 +355,7 @@ export async function materializationFixture(
         brokerCustodianAccountId ?? account.id,
         activationRequest.activationId,
     );
+    await prepareCredentialSource?.(resource);
     if (brokerCustodianAccountId) {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
     }

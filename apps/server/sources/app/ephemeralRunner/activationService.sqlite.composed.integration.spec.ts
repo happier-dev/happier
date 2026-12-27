@@ -1637,7 +1637,7 @@ describe('Runner activation and draft lifecycle', () => {
                 authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
             },
             env: process.env,
-        })).resolves.toEqual({ status: 'unavailable', reason: 'readiness_required' });
+        })).resolves.toEqual({ status: 'conflict', reason: 'binding_mismatch' });
         await expect(db.session.count({ where: { id: omitted.created.activation.sessionId } })).resolves.toBe(0);
     });
 
@@ -1671,17 +1671,25 @@ describe('Runner activation and draft lifecycle', () => {
                 operationProtocolCapabilitiesRevision: { increment: 1 },
             } });
         }],
-    ] as const)('revalidates %s before writing any materialized rows', async (_name, change) => {
+    ] as const)('reports a reviewed binding conflict for changed %s before writing any materialized rows', async (_name, change) => {
         const fixture = await materializationFixture();
         const request = materializationRequest(fixture);
         await change(fixture);
 
-        await expect(materializeEphemeralRunner({
-            creatorAccountId: fixture.account.id,
-            request,
-            authentication: presentUserAuthentication,
-            env: process.env,
-        })).resolves.toEqual({ status: 'unavailable', reason: 'readiness_required' });
+        const app = await activationRouteApp();
+        try {
+            const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const response = await app.inject({
+                method: 'PUT',
+                url: `/v1/ephemeral-runners/activations/${request.activationId}/session`,
+                headers: { authorization: `Bearer ${token}` },
+                payload: request,
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ status: 'conflict', reason: 'binding_mismatch' });
+        } finally {
+            await app.close();
+        }
         await expect(db.session.count({ where: { id: fixture.created.activation.sessionId } })).resolves.toBe(0);
         await expect(db.machine.count({ where: { id: fixture.created.activation.machineId } })).resolves.toBe(0);
         await expect(db.accessKey.count({ where: {
@@ -1691,6 +1699,50 @@ describe('Runner activation and draft lifecycle', () => {
         } })).resolves.toBe(0);
         await expect(db.ephemeralRunnerActivation.findUnique({ where: { id: request.activationId } }))
             .resolves.toMatchObject({ state: 'consented', sealedBootstrap: null });
+    });
+
+    it('can retry the same reviewed binding after its credential reconnects', async () => {
+        const { createQualifiedConnectedAccountIdentityDigest, createQualifiedConnectedAccountServiceDigest } =
+            await import('@/app/api/routes/connect/qualifiedConnectedAccounts/identity');
+        const { createConnectedServiceCredentialRevision } = await import('@/app/api/routes/connect/credentials/credentialRevision');
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const account = { service, accountId: 'runner-reconnect' };
+        const metadata = { v: 4, storage: 'stored_envelope_v1', credentialRevision: createConnectedServiceCredentialRevision(), values: {} };
+        const fixture = await materializationFixture('plain', false, false, undefined, undefined, async resource => {
+            const credential = await db.serviceAccountToken.create({ data: {
+                accountId: resource.custodianAccountId, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+                qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service), connectedAccountId: account.accountId,
+                qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account), authenticationModeId: 'api-key',
+                token: Buffer.from('constructed-test-credential'), metadata,
+            } });
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sourceBindingJson: JSON.stringify({
+                v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: credential.id,
+            }) } });
+        });
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: fixture.account.id } });
+        const request = materializationRequest(fixture);
+        const sessionId = fixture.created.activation.sessionId;
+        const app = await activationRouteApp();
+        try {
+            const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const submit = () => app.inject({
+                method: 'PUT', url: `/v1/ephemeral-runners/activations/${request.activationId}/session`,
+                headers: { authorization: `Bearer ${token}` }, payload: request,
+            });
+            await db.serviceAccountToken.update({ where: { id: credential.id }, data: {
+                metadata: { ...metadata, health: { v: 1, status: 'needs_reauth', reconnectRequired: true } },
+            } });
+            expect((await submit()).json()).toEqual({ status: 'unavailable', reason: 'readiness_required' });
+            await expect(db.session.count({ where: { id: sessionId } })).resolves.toBe(0);
+
+            await db.serviceAccountToken.update({ where: { id: credential.id }, data: { metadata } });
+            const recovered = (await submit()).json();
+            expect(recovered).toMatchObject({ status: 'materialized', result: { activationId: request.activationId, sessionId } });
+            expect((await submit()).json()).toEqual(recovered);
+            await expect(db.session.count({ where: { accountId: fixture.account.id } })).resolves.toBe(1);
+        } finally {
+            await app.close();
+        }
     });
 
     describe('protected Runner birth', () => {

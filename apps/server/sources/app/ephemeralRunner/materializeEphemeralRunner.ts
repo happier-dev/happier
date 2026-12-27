@@ -251,13 +251,15 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 env: params.env,
             });
             if (!currentBroker
-                || currentBroker.readiness.kind !== "available"
                 || !pluginJsonValuesEqual(
                     currentBroker.credentialSelectionBinding,
                     review.credentialSelectionBinding,
                 )
                 || brokerRequest.target.machineId !== currentBroker.credentialSelectionBinding.brokerMachineId
                 || brokerRequest.target.endpointId !== currentBroker.target.endpointId) {
+                return { status: "conflict", reason: "binding_mismatch" };
+            }
+            if (currentBroker.readiness.kind !== "available") {
                 return { status: "unavailable", reason: "readiness_required" };
             }
 

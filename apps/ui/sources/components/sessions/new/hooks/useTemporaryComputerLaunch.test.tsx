@@ -7,12 +7,14 @@ import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephe
 import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeBase64 } from '@/encryption/base64';
 
-import { createDeferred, renderHook } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import {
     createRunnerActivationClient,
     RunnerActivationClientError,
@@ -842,6 +844,82 @@ describe('useTemporaryComputerLaunch', () => {
         });
         await act(async () => { await hook.getCurrent().retry(); });
         expect(materialize).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the mounted composer cancel a changed target and launch a fresh package on the same draft', async () => {
+        const { NewSessionLaunchSurface } = await import('../components/NewSessionLaunchSurface');
+        const { activeTemporaryLaunch } = await import('../components/activeTemporaryLaunchFixture');
+        const { launch, controlRef } = activeTemporaryLaunch();
+        const consent = signRunnerConsentV1({
+            payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true,
+                claim: activationClaim.payload, launchManifestCommitment: LAUNCH_MANIFEST_COMMITMENT },
+            activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
+        });
+        const original = { ...projection('consented', { reviewed: true, ready: true }), consent };
+        const activationId = '00000000-0000-4000-8000-000000000002';
+        const replacement = { ...projection('pending'), activationId, sessionId: 'session-2', machineId: 'machine-2' };
+        const response = createDeferred<Response>();
+        let current: RunnerActivationProjectionV1 = original;
+        const submitted: string[] = [];
+        const canceled: string[] = [];
+        const created: string[] = [];
+        const client = createRunnerActivationClient(async (path, init) => {
+            switch (init?.method) {
+                case 'PUT':
+                    submitted.push(JSON.parse(String(init.body)).activationId);
+                    return response.promise;
+                case 'DELETE':
+                    canceled.push(path.split('/').at(-1) ?? '');
+                    current = { ...current, state: 'closed', closeReason: 'canceled' };
+                    return Response.json(current);
+                case 'POST':
+                    created.push(JSON.parse(String(init.body)).activationId);
+                    current = replacement;
+                    return Response.json({ status: 'created', activation: current });
+                default:
+                    return Response.json(current);
+            }
+        });
+        const onMaterialized = vi.fn();
+        const screen = await renderScreen(<NewSessionLaunchSurface presentation="embedded" temporaryComputerLaunch={{
+            ...launch,
+            input: {
+                ...launch.input, client, onMaterialized,
+                prepareActivation: async () => ({ createdOnDeviceLabel: 'This device', request: {
+                    v: 1, activationId, draftId: replacement.draftId, homeServerIdentityId: replacement.homeServerIdentityId,
+                    activationSigningPublicKey: replacement.activationSigningPublicKey, activationExpiresAt: replacement.activationExpiresAt,
+                    workspace: replacement.workspace, authoringCommitment: replacement.authoringCommitment, artifact: replacement.artifact,
+                    endpointFactsRecipient: replacement.endpointFactsRecipient,
+                } }),
+                materialize: (next) => client.materialize({
+                    v: 1, activationId: next.activationId, launchManifestCommitment: LAUNCH_MANIFEST_COMMITMENT,
+                    consent, readiness: reviewedReadiness, sealedBootstrap: 'sealed-bootstrap', accessKeyData: 'sealed-access-key',
+                    session: { tag: 'runner', metadata: '{}', ownerMetadata: { t: 'plain', v: { v: 1 } },
+                        agentState: null, dataEncryptionKey: null, requestedEncryptionMode: 'plain' },
+                    machine: { metadata: encodePlainMachineStoredContent({ v: 1 }), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                        runnerContentKeyBinding: null },
+                }),
+            },
+        }}>{null}</NewSessionLaunchSurface>);
+        try {
+            await vi.waitFor(() => expect(controlRef.current?.status).toBe('creating_session'));
+            await act(async () => { response.resolve(Response.json({ status: 'conflict', reason: 'binding_mismatch' })); });
+            await vi.waitFor(() => expect(controlRef.current?.status).toBe('failed'));
+            expect(screen.findByTestId('temporary-computer-retry')).toBeNull();
+            await screen.pressByTestIdAsync('temporary-computer-cancel');
+            await screen.pressByTestIdAsync('temporary-computer-terminal-done');
+            expect(screen.findByTestId('new-session-launch-overlay')).toBeNull();
+
+            await act(async () => { await controlRef.current?.start(); });
+            await vi.waitFor(() => expect(controlRef.current?.status).toBe('waiting_for_computer'));
+            expect(controlRef.current?.projection).toMatchObject({ activationId, draftId: original.draftId, state: 'pending', review: null });
+            expect(canceled).toEqual([original.activationId]);
+            expect(created).toEqual([activationId]);
+            expect(submitted).toEqual([original.activationId]);
+            expect(onMaterialized).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('reconciles a terminal materialization result through the canonical activation projection', async () => {
