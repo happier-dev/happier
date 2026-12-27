@@ -1153,6 +1153,25 @@ describe('updateAccountSettingsV2WithRetry', () => {
     });
   });
 
+  it.each([updateAccountSettingsV2OnceAgainstLatest, updateAccountSettingsV2WithRetry])(
+    'reports a confirmed Settings write refusal as retryable (%#)', async update => {
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({
+        status: 200,
+        data: new URL(url).pathname === '/v1/account/encryption/currentness'
+          ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
+          : { version: 5, content: { t: 'plain', v: accountSettingsParse({ schemaVersion: 6 }) } },
+      }));
+      const post = vi.spyOn(axios, 'post').mockResolvedValue({
+        status: 503, data: { error: 'account_settings_storage_unavailable' },
+      });
+      await expect(update({
+        credentials: createTokenOnlyCredentialsStub(),
+        prepareMutation: () => ({ operations: [{ op: 'set', key: 'analyticsOptOut', value: true }] }),
+      })).resolves.toEqual({ status: 'unavailable', retryable: true, reason: 'account_settings_storage_unavailable' });
+      expect(post).toHaveBeenCalledOnce();
+    },
+  );
+
   it('does not present an unexpected refusal payload as a Settings reason', async () => {
     vi.spyOn(axios, 'get').mockResolvedValueOnce({
       status: 502,

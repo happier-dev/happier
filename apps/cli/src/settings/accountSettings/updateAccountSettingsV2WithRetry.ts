@@ -531,6 +531,12 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
     if (response.status === 404) {
       throw Object.assign(new Error('settings_v2_not_supported'), { code: 'settings_v2_not_supported' });
     }
+    const refusalCode = readBoundaryRefusalCode(response.data);
+    if (response.status === 503 && refusalCode === 'account_settings_storage_unavailable') {
+      throw new AccountSettingsBoundaryUnavailableError(Object.assign(new Error('Account Settings write refused'), {
+        status: response.status, [BOUNDARY_REFUSAL_CODE_PROPERTY]: refusalCode,
+      }));
+    }
     const parsed = AccountSettingsV2UpdateResponseSchema.safeParse(response.data);
     if (!parsed.success) {
       throw new Error(`Failed to parse account settings v2 update response (${response.status})`);
@@ -1003,7 +1009,8 @@ async function updateAccountSettingsV2Retry(
     let response: AccountSettingsV2UpdateResponse;
     try {
       response = await deps.updateSettings(updateRequest);
-    } catch {
+    } catch (error) {
+      if (error instanceof AccountSettingsBoundaryUnavailableError) return unavailableResultForBoundaryError(error);
       return await settleSubmittedImmutableWrite({
         credentials: params.credentials,
         deps,
@@ -1105,7 +1112,8 @@ async function updateAccountSettingsV2OnceAdmitted(
   let response: AccountSettingsV2UpdateResponse;
   try {
     response = await deps.updateSettings(updateRequest);
-  } catch {
+  } catch (error) {
+    if (error instanceof AccountSettingsBoundaryUnavailableError) return unavailableResultForBoundaryError(error);
     return Object.freeze({ status: 'outcomeUnknown', lastKnownVersion: fetched.version });
   }
   if (response.success === false && response.error === 'invalid') {
