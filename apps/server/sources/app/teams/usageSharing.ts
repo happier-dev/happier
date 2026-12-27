@@ -224,8 +224,9 @@ const UNREAD_USAGE: TeamSharedUsageV1 = {
 };
 
 /** Removes what names a record or shows one Session's context; the serializer refuses a missed field. */
-function cutToTotals<T extends { cost: UsageObservationCost; context?: unknown }>(value: T) {
-    const { context: _context, cost, ...shared } = value;
+function cutToTotals<T extends { cost: UsageObservationCost; context?: unknown;
+    latestContextUsedTokens?: unknown; latestContextWindowTokens?: unknown }>(value: T) {
+    const { context: _context, latestContextUsedTokens: _used, latestContextWindowTokens: _window, cost, ...shared } = value;
     const { reportedTotalId: _total, reportedTotalContributionIds: _scope, breakdown: _parts, ...money } = serializeUsageCostBasis(cost, 'auto');
     return { ...shared, cost: money };
 }

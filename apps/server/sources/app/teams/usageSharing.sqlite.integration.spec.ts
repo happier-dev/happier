@@ -45,7 +45,7 @@ describe('Team usage sharing', () => {
         memberships: { create: Object.entries(members).map(([accountId, role]) => ({ accountId, role })) } } });
     const share = (actor: string, teamId: string, level = 'totals', includeOutside = false) =>
         post('/v1/teams/usage/sharing/set', actor, { v: 1, teamId, level, includeOutside });
-    const readShared = async (actor: string, teamId: string, period = days) => {
+    const readShared = async (actor: string, teamId: string, period: typeof days & { accountId?: string } = days) => {
         const response = await post('/v1/teams/usage/shared', actor, { v: 1, teamId, ...period });
         expect(response.statusCode, response.body).toBe(200);
         return { text: response.body, members: new Map(TeamSharedUsageResponseV1Schema.parse(response.json()).members
@@ -107,6 +107,19 @@ describe('Team usage sharing', () => {
         const after = await readShared(owner.id, teamId);
         expect([...after.members.values()].map(member => member.usage)).toEqual([null, null, null]);
         expect(after.text).not.toMatch(/tokens|cost|3300/);
+    });
+
+    it('lists one member\'s Sessions without their context', async () => {
+        const [owner, sharing] = [await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [sharing.id]: 'member' });
+        await recordUsage(sharing.id);
+        expect((await share(sharing.id, teamId, 'sessions')).statusCode).toBe(200);
+
+        const shown = await readShared(owner.id, teamId, { ...days, accountId: sharing.id });
+
+        expect(shown.members.get(sharing.id)?.usage?.sessions).toEqual([expect.objectContaining({
+            tokens: expect.objectContaining({ total: 3300 }) })]);
+        expect(shown.text).not.toMatch(/latestContext|"context"|77777/);
     });
 
     it('reads the sharing member across portions with the same unknown cost as their own page', async () => {
