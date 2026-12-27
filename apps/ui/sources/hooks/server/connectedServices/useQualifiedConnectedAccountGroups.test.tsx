@@ -18,7 +18,7 @@ import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/c
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountGroupRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountGroupRequestsV4';
-import { QualifiedConnectedAccountGroupMemberAddV4Schema, type QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupMemberAddV4Schema, type QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -69,7 +69,7 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-async function poolHome(mode: 'plain' | 'e2ee' = 'plain', sharingEnabled = false, hasKey = true) {
+async function poolHome(mode: 'plain' | 'e2ee' = 'plain', sharingEnabled = false, hasKey = true, accountGroupsEnabled = false) {
     const home = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(home);
     setRuntimeFetch(home.request);
@@ -85,7 +85,10 @@ async function poolHome(mode: 'plain' | 'e2ee' = 'plain', sharingEnabled = false
     const serverId = await home.addHome({ name: 'Pool races', serverUrl, accountId, currentAccount: true,
         accountEncryptionMode: mode, credentials });
     const features = createRootLayoutFeaturesResponse({
-        features: { teams: { enabled: sharingEnabled, credentialResources: { enabled: sharingEnabled, externalApi: { enabled: false } } } },
+        features: {
+            connectedServices: { accountGroups: { enabled: accountGroupsEnabled } },
+            teams: { enabled: sharingEnabled, credentialResources: { enabled: sharingEnabled, externalApi: { enabled: false } } },
+        },
         capabilities: {
         connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } },
     } });
@@ -217,6 +220,56 @@ async function renderPoolAdd(fixture: Awaited<ReturnType<typeof sharedPoolHome>>
 }
 
 describe('useQualifiedConnectedAccountGroups', () => {
+    it.each([
+        { name: 'Team backup', id: 'team-backup', refuse: true },
+        { name: '工作账号', id: 'group-2', refuse: false },
+    ])('creates the pool named $name from the draft', async ({ name, id, refuse }) => {
+        const fixture = await poolHome('plain', false, true, true);
+        fixture.setGroups([wireGroup('group')]);
+        const { ConnectedAccountServiceContent } = await import('@/components/settings/connectedServices/account/ConnectedAccountServiceContent');
+        const { t } = await import('@/text');
+        const { useRouter } = await import('expo-router');
+        const routerReplaceSpy = vi.mocked(useRouter().replace);
+        routerReplaceSpy.mockClear();
+        const creates: Array<{ groupId: string; displayName?: string | null }> = [];
+        fixture.home.answer(fixture.serverId, 'POST /v4/connect/qualified/groups', {
+            select(input) {
+                const { group } = QualifiedConnectedAccountGroupCreateV4Schema.parse(input);
+                creates.push(group);
+                if (refuse && creates.length === 1) {
+                    return { status: 409, body: { error: 'connect_group_already_exists' } };
+                }
+                const stored = { ...wireGroup(group.groupId), displayName: group.displayName ?? group.groupId };
+                fixture.setGroups([...fixture.groups(), stored]);
+                return { body: { group: stored } };
+            },
+        });
+
+        function Draft() {
+            const pools = fixture.useQualifiedConnectedAccountGroups({ serverId: fixture.serverId, service });
+            return pools.execution?.ready ? <ConnectedAccountServiceContent isControllerCurrent={() => true}
+                serverId={fixture.serverId} title="Codex" service={service} focus={{ kind: 'newPool' }}
+                modes={[]} accounts={[]} groups={pools} busy={false} /> : null;
+        }
+        const screen = await renderScreen(<Draft />);
+        const draft = 'connected-services-pool-draft';
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(draft + ':name:field')).toBeTruthy());
+        await act(async () => screen.changeTextByTestId(draft + ':name:field', name));
+        await screen.pressByTestIdAsync(draft + ':create');
+        if (refuse) {
+            await waitForHomeGovernance(() => expect(creates).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('connectedServices.errors.groupAlreadyExists')));
+            expect(screen.findHostByTestId(draft + ':name:field')?.props.value).toBe(name);
+            expect(routerReplaceSpy).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync(draft + ':create');
+        }
+        await waitForHomeGovernance(() => expect(routerReplaceSpy).toHaveBeenCalledWith(expect.objectContaining({
+            params: expect.objectContaining({ groupId: id }),
+        })));
+        expect(creates).toHaveLength(refuse ? 2 : 1);
+        expect(creates.at(-1)).toMatchObject({ groupId: id, displayName: name });
+    });
+
     it('records only the pressed account before adding it, even when another device ends a share', async () => {
         const fixture = await sharedPoolHome({ mode: 'e2ee' });
         const { pressAdd } = await renderPoolAdd(fixture);

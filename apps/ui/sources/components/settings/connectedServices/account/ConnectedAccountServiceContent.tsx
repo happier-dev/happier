@@ -367,6 +367,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 accountLabels={accountLabels}
                 sharedCandidates={sharedPoolCandidates}
                 creating={creatingPool}
+                error={groups.error}
                 onCreate={(draft) => { void createPoolFromDraft(draft); }}
                 onDiscard={leaveFocusedScreen}
             />

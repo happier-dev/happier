@@ -6,6 +6,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -52,6 +53,7 @@ export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView
     serviceLabel: string;
     accounts: readonly QualifiedPoolDraftAccount[];
     creating: boolean;
+    error?: string | null;
     sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
     onCreate: (input: QualifiedPoolDraftSubmission) => void;
     onDiscard: () => void;
@@ -107,6 +109,9 @@ export const QualifiedPoolDraftView = React.memo(function QualifiedPoolDraftView
                     <PageHeaderMarkIcon name="stack" />
                 )}
             />
+            {props.error ? (
+                <AttentionBanner testID={TEST_ID + ':error'} title={t('common.error')} description={props.error} />
+            ) : null}
             <ItemGroup>
                 <FieldValueItem
                     testID={`${TEST_ID}:name`}
@@ -165,6 +170,7 @@ export const QualifiedPoolDraft = React.memo(function QualifiedPoolDraft(props: 
     accounts: ReadonlyArray<QualifiedConnectedAccountPresentationAccount>;
     accountLabels: Readonly<Record<string, string | undefined>>;
     creating: boolean;
+    error?: string | null;
     sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
     onCreate: (input: QualifiedPoolDraftSubmission) => void;
     onDiscard: () => void;
@@ -190,6 +196,7 @@ export const QualifiedPoolDraft = React.memo(function QualifiedPoolDraft(props: 
             accounts={draftAccounts}
             sharedCandidates={props.sharedCandidates}
             creating={props.creating}
+            error={props.error}
             onCreate={props.onCreate}
             onDiscard={props.onDiscard}
         />

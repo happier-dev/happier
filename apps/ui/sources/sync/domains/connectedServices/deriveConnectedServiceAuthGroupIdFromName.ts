@@ -15,8 +15,9 @@ export function deriveConnectedServiceAuthGroupIdFromName(params: Readonly<{
     name: string;
     existingGroupIds?: ReadonlyArray<string>;
 }>): string | null {
-    const base = slugifyGroupName(params.name.trim());
-    if (!base) return null;
+    const name = params.name.trim();
+    if (!name) return null;
+    const base = slugifyGroupName(name) || 'group';
 
     const existing = new Set((params.existingGroupIds ?? []).map((groupId) => groupId.trim()).filter(Boolean));
     if (!existing.has(base) && ConnectedServiceAuthGroupIdSchema.safeParse(base).success) return base;
