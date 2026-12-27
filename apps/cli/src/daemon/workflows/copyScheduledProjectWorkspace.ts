@@ -14,6 +14,7 @@ import { configuration } from '@/configuration';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
 import type { AutomationRunCredentials } from '@/daemon/automation/automationWorker';
+import { logger } from '@/ui/logger';
 import type { WorkspaceSyncMachineTunnelOpen } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { receiveScheduledProjectFiles, scheduledProjectFilesUnavailable } from './scheduledProjectFilesTransfer';
@@ -91,6 +92,9 @@ export function createScheduledProjectWorkspaceCopy(input: Readonly<{
     } catch (error) {
       signal?.throwIfAborted();
       const code = readActionErrorCodeV1(error) ?? undefined;
+      // The Run keeps only the plain refusal; this file is where somebody finds out what broke.
+      logger.warnLocalFile('[Workflow] Project files copy failed', { runId: claim.runId, sourceMachineId: source.machineId,
+        errorName: error instanceof Error ? error.name : typeof error, ...(code ? { errorCode: code } : {}) });
       if (code === 'automation_rearm_required' || isWorkflowProjectFilesCopyRefusalV1(code)) {
         return { ok: false, code };
       }

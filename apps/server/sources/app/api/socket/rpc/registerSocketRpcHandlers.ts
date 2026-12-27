@@ -1451,7 +1451,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
                 machineAdmission = admission.source;
                 forwardStartedAt = Date.now();
-                const forwarded = await forwardRpcCall({ io: params.io, targetUserId: params.userId, method, callParams, timeoutMs,
+                const forwarded = await forwardRpcCall({ scope: 'machine', io: params.io, targetUserId: params.userId, method, callParams, timeoutMs,
                     machineAdmission, targetGuard: createExactMachineInstallationTargetGuard(machineAdmission),
                     workflowProjectFilesCopyAdmission: admission.request, callerAuthority: 'account_automation', callerSocketId: params.socket.id,
                     ...(cancellation ? { cancellation: { targetRequestId: cancellation.targetRequestId,
