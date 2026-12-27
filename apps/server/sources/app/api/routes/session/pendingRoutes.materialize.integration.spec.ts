@@ -48,9 +48,13 @@ vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ scheduleTra
 vi.mock("@/storage/inTx", () => ({
     inTx: vi.fn(async (fn: (tx: unknown) => unknown) => await fn({})),
 }));
-vi.mock("@/storage/db", () => ({
-    db: { session: { findUnique: sessionFindUnique }, sessionPendingMessage: { findMany: vi.fn(async () => []) } },
-}));
+vi.mock("@/storage/db", async () => {
+    const { createPrismaRuntimeMock } = await import("@/app/api/testkit/dbMocks");
+    return {
+        ...await createPrismaRuntimeMock(),
+        db: { session: { findUnique: sessionFindUnique }, sessionPendingMessage: { findMany: vi.fn(async () => []) } },
+    };
+});
 
 vi.mock("@/app/session/pending/pendingMessageService", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/app/session/pending/pendingMessageService")>();

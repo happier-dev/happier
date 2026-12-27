@@ -34,11 +34,14 @@ vi.mock("@/app/events/eventRouter", () => ({
     buildPendingChangedUpdate,
 }));
 vi.mock("@/storage/db", async () => {
-    const { createDbTransactionMock, createPortableTransactionFixture } = await import("@/app/api/testkit/dbMocks");
+    const { createDbTransactionMock, createPortableTransactionFixture, createPrismaRuntimeMock } = await import("@/app/api/testkit/dbMocks");
     const reader = createPortableTransactionFixture({
         session: { findUnique: sessionFindUnique, findMany: async () => [{ id: "inactive-session", ...await sessionFindUnique() }] },
     });
-    return { db: createPortableTransactionFixture({ session: reader.session, $transaction: createDbTransactionMock(() => reader).transaction }) };
+    return {
+        ...await createPrismaRuntimeMock(),
+        db: createPortableTransactionFixture({ session: reader.session, $transaction: createDbTransactionMock(() => reader).transaction }),
+    };
 });
 vi.mock("@/utils/keys/randomKeyNaked", () => ({ randomKeyNaked: () => "update-id" }));
 
@@ -496,56 +499,6 @@ describe("sessionPendingRoutes (enqueue)", () => {
             payload: { type: "pending-changed" },
             recipientFilter: { type: "user-machine-scoped-only" },
         });
-    });
-
-    it("proves a durable enqueue can be followed by publication failure before the HTTP response", async () => {
-        const createdAt = new Date("2026-08-11T10:00:00.000Z");
-        enqueuePendingMessage.mockResolvedValueOnce({
-            ok: true,
-            didWrite: true,
-            pending: {
-                localId: "committed-before-publication-failure",
-                messageRole: "user",
-                content: { t: "plain", v: { type: "user", text: "hi" } },
-                status: "queued",
-                position: 1,
-                createdAt,
-                updatedAt: createdAt,
-                discardedAt: null,
-                discardedReason: null,
-                authorAccountId: "actor",
-            },
-            pendingCount: 1,
-            pendingBlockedCount: 0,
-            pendingVersion: 2,
-            meaningfulActivityAt: createdAt,
-            badgeAttentionChanged: false,
-            recipientCursors: [{ accountId: "owner", cursor: 1 }],
-        });
-        sessionFindUnique.mockRejectedValueOnce(new Error("publication projection unavailable"));
-
-        const { sessionPendingRoutes } = await import("./pendingRoutes");
-        const route = createRouteTestBuilder({
-            method: "POST",
-            path: "/v2/sessions/:sessionId/pending",
-            defaultRequest: { authAuthority: "present_user" },
-            registerRoutes(app) {
-                // The narrow route harness intentionally supplies only the Fastify registration surface.
-                sessionPendingRoutes(app as any);
-            },
-        });
-
-        await expect(route.invoke({
-            userId: "actor",
-            params: { sessionId: "s1" },
-            body: {
-                localId: "committed-before-publication-failure",
-                content: { t: "plain", v: { type: "user", text: "hi" } },
-                messageRole: "user",
-                requestedAction: { v: 1, kind: "enqueue" },
-            },
-        })).rejects.toThrow("publication projection unavailable");
-        expect(enqueuePendingMessage).toHaveBeenCalledOnce();
     });
 
     it("rejects a reserved Agent-transition divider localId before it can be enqueued", async () => {

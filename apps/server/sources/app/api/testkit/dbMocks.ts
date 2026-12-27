@@ -1,5 +1,10 @@
 import { vi, type Mock } from "vitest";
 
+export async function createPrismaRuntimeMock() {
+    const { Prisma } = await import("@prisma/client");
+    return { getActivePrismaRuntime: () => Prisma };
+}
+
 type MockFn = Mock;
 type DbMockLeaf = readonly string[];
 type DbMockValue = DbMockLeaf | DbMockShape;

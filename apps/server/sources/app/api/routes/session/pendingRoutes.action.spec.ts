@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { posePortableDbProvider } from "../../testkit/dbMocks";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import type { Fastify } from "../../types";
 
@@ -35,13 +36,19 @@ vi.mock("@/app/events/eventRouter", async (importOriginal) => {
     };
 });
 vi.mock("@/utils/keys/randomKeyNaked", () => ({ randomKeyNaked: () => "k" }));
-vi.mock("@/storage/db", () => ({
-    db: { session: { findUnique: sessionFindUnique }, sessionPendingMessage: { findMany: vi.fn(async () => []) } },
-}));
+vi.mock("@/storage/db", async () => {
+    const { createPrismaRuntimeMock } = await import("@/app/api/testkit/dbMocks");
+    return {
+        ...await createPrismaRuntimeMock(),
+        db: { session: { findUnique: sessionFindUnique }, sessionPendingMessage: { findMany: vi.fn(async () => []) } },
+    };
+});
 vi.mock("@/app/session/pending/pendingMessageService", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/app/session/pending/pendingMessageService")>();
     return { ...actual, updatePendingRequestedAction, markPendingActivationFailed };
 });
+
+posePortableDbProvider();
 
 describe("sessionPendingRoutes requested action", () => {
     it.each([

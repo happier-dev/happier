@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeSocket, getSocketHandler } from "../testkit/socketHarness";
-import { createDbTransactionMock, inTxPostgresControlStatementMock } from '../testkit/dbMocks';
+import { createDbTransactionMock, createPrismaRuntimeMock, inTxPostgresControlStatementMock } from '../testkit/dbMocks';
 
 const createSessionMessage = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ ok: false, error: "invalid-params" }));
 const enqueuePendingMessage = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ ok: false, error: "invalid-params" }));
@@ -112,7 +112,10 @@ vi.mock("@/storage/db", async () => {
         // No queued Execution Run targets in these publication fixtures.
         sessionPendingMessage: { findMany: vi.fn(async () => []) },
     };
-    return { db: createDbTransactionMock(() => tables).wrapDb(tables) };
+    return {
+        ...await createPrismaRuntimeMock(),
+        db: createDbTransactionMock(() => tables).wrapDb(tables),
+    };
 });
 // Substitute SQLite's separate persistent reader while keeping inReadSnapshot real.
 vi.mock("@/storage/prisma", async importOriginal => {
