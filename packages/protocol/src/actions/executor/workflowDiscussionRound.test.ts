@@ -297,6 +297,23 @@ describe('Discussion round projection demand', () => {
     expect(f.cost.historyPages).toBe(0);
   });
 
+  it.each([false, true])('projects grouped Debate answers and passes (all passed: %s)', async allPassed => {
+    const f = await fixture('grouped-replies');
+    const round = f.rounds[0]!;
+    const expectedOutcomes = round.replies.map((reply, index) => {
+      if (!allPassed && index === 0) return { invocationRecordId: reply.invocationRecordId, kind: 'answer', result: reply.result };
+      const row = f.row(reply.invocationRecordId);
+      row.progress.replyOutcome = { kind: 'pass' };
+      delete row.progress.result;
+      f.seal(row);
+      return { invocationRecordId: reply.invocationRecordId, kind: 'pass' };
+    });
+    await expect(f.executor.execute('workflow.discussion.round.project',
+      { collections: ['speakers'], preparationBlockId: 'context' }, f.context(round.complete)))
+      .resolves.toMatchObject({ ok: true, result: { allPassed, hasNext: !allPassed, outcomeReferences: expectedOutcomes,
+        nextParticipants: allPassed ? [] : [round.replies[0]!.participant] } });
+  });
+
   it('inherits the selected IF branch after structural recovery', async () => {
     const f = await fixture('collection-in-if');
     f.recover(f.recover(f.rounds[2]!.collectionParent));

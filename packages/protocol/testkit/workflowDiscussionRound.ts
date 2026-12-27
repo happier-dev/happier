@@ -13,26 +13,31 @@ import { StrictJsonValueSchema } from '../src/json/strictJsonValue.js';
 
 const runId = '11111111-1111-4111-8111-111111111111';
 
-type ConditionalShape = 'collection-in-if' | 'projector-in-if';
+type DebateShape = 'collection-in-if' | 'projector-in-if' | 'grouped-replies';
 
-export async function createWorkflowDiscussionRoundFixture(conditionalShape?: ConditionalShape, participantCount = 2, consumer: 'round' | 'review' = 'round', framePath?: 'item' | 'parallel' | 'workflow') {
+export async function createWorkflowDiscussionRoundFixture(shape?: DebateShape, participantCount = 2, consumer: 'round' | 'review' = 'round', framePath?: 'item' | 'parallel' | 'workflow') {
   const conditional = (id: string, blocks: WorkflowBlock[]): WorkflowBlock => ({ kind: 'if', id,
     when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } },
     then: blocks, otherwise: [] });
-  let definition: WorkflowDefinitionV1 = conditionalShape ? { ...DEBATE_WORKFLOW_V1,
+  const replyInNestedScope = (reply: WorkflowBlock): WorkflowBlock => {
+    if (reply.kind !== 'step') return reply;
+    return { ...reply, input: reply.input.map(reference => reference.kind === 'result' && reference.producer.blockId === 'context'
+      ? { ...reference, producer: { ...reference.producer, scope: { kind: 'outer', levels: 2 } } } : reference) };
+  };
+  let definition: WorkflowDefinitionV1 = shape ? { ...DEBATE_WORKFLOW_V1,
     blocks: DEBATE_WORKFLOW_V1.blocks.map(block => block.kind === 'loop' ? { ...block,
-      body: block.body.flatMap(child => conditionalShape === 'collection-in-if' && child.kind === 'loop'
+      body: block.body.flatMap(child => shape === 'collection-in-if' && child.kind === 'loop'
         && child.id === 'speakers' && child.repetition.kind === 'items' && child.repetition.items.kind === 'result'
         ? [conditional('conditional-speakers', [{ ...child,
           repetition: { ...child.repetition, items: { ...child.repetition.items,
             producer: { ...child.repetition.items.producer, scope: { kind: 'outer', levels: 1 } } } },
-          body: child.body.map(reply => reply.kind === 'step' ? { ...reply, input: reply.input.map(reference =>
-            reference.kind === 'result' && reference.producer.blockId === 'context'
-              ? { ...reference, producer: { ...reference.producer, scope: { kind: 'outer', levels: 2 } } } : reference) } : reply),
+          body: child.body.map(replyInNestedScope),
         }])]
-        : conditionalShape === 'projector-in-if' && child.kind === 'action' && child.id === 'outcomes'
+        : shape === 'projector-in-if' && child.kind === 'action' && child.id === 'outcomes'
           ? [child, conditional('conditional-outcomes', [{ ...child, id: 'nested-outcomes' }])]
-          : [child]),
+          : shape === 'grouped-replies' && child.kind === 'loop' && child.id === 'speakers'
+            ? [{ ...child, body: [{ kind: 'group', id: 'grouped-answer', body: child.body.map(replyInNestedScope) }] }]
+            : [child]),
     } : block),
   } : DEBATE_WORKFLOW_V1;
   const address = { serverId: 'home', sessionId: 'review-target' };
@@ -138,10 +143,10 @@ export async function createWorkflowDiscussionRoundFixture(conditionalShape?: Co
     const result = WorkflowDiscussionRoundProjectResultV1Schema.parse({ allPassed: false, hasNext: true,
       nextParticipants: participants, outcomeReferences: [], throughSeq: round + 1 });
     const prepare = add(frame, 0, { blockKind: 'action', invocationPath: { blockId: 'context', scope }, result: StrictJsonValueSchema.parse(result) });
-    const collectionParent = conditionalShape === 'collection-in-if'
+    const collectionParent = shape === 'collection-in-if'
       ? add(frame, 1, { blockKind: 'if', invocationPath: { blockId: 'conditional-speakers', scope }, container: { kind: 'if', selected: 'then', nextBlockOrdinal: '1' } })
       : frame;
-    const collection = add(collectionParent, conditionalShape === 'collection-in-if' ? 0 : 1, { blockKind: 'loop', invocationPath: { blockId: 'speakers', scope },
+    const collection = add(collectionParent, shape === 'collection-in-if' ? 0 : 1, { blockKind: 'loop', invocationPath: { blockId: 'speakers', scope },
       container: { kind: 'loop', mode: 'items', source: { kind: 'result', recordId: prepare, path: ['nextParticipants'] },
         itemCount: String(participants.length), nextMemberIndex: String(participants.length), nextBodyBlockOrdinal: '0' } });
     const replies = [];
@@ -152,11 +157,14 @@ export async function createWorkflowDiscussionRoundFixture(conditionalShape?: Co
         frame: { ownerBlockId: 'speakers', source: { kind: 'item', index: String(item) } } });
       itemFrames.push(itemFrame);
       const reply = { kind: 'answer' as const, result: { sessionId: participants[item]!.session.sessionId, messageId: `answer-${round}-${item}` } };
-      const id = add(itemFrame, 0, { blockKind: 'step', invocationPath: { blockId: 'reply', scope: itemScope }, replyOutcome: reply, result: `answer ${item}` });
+      const replyParent = shape === 'grouped-replies'
+        ? add(itemFrame, 0, { blockKind: 'group', invocationPath: { blockId: 'grouped-answer', scope: itemScope } })
+        : itemFrame;
+      const id = add(replyParent, 0, { blockKind: 'step', invocationPath: { blockId: 'reply', scope: itemScope }, replyOutcome: reply, result: `answer ${item}` });
       replies.push({ runId, invocationRecordId: id, participant: participants[item]!, kind: 'answer' as const, result: `answer ${item}`, reply });
     }
     let complete = add(frame, 2, { blockKind: 'action', invocationPath: { blockId: 'outcomes', scope }, result: StrictJsonValueSchema.parse({ ...result, outcomeReferences: replies }) });
-    if (conditionalShape === 'projector-in-if') {
+    if (shape === 'projector-in-if') {
       const projectorParent = add(frame, 3, { blockKind: 'if', invocationPath: { blockId: 'conditional-outcomes', scope }, container: { kind: 'if', selected: 'then', nextBlockOrdinal: '1' } });
       complete = add(projectorParent, 0, { blockKind: 'action', invocationPath: { blockId: 'nested-outcomes', scope } });
     }
