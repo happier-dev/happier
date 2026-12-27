@@ -173,7 +173,7 @@ export function projectWorkspaceSyncRelationshipSummaries(input: Readonly<{
 function endpointMatchesScope(
     endpoint: WorkspaceSyncRelationshipEndpoint,
     scope: WorkspaceScopeBase,
-    options?: Readonly<{ allowScopeDescendantOfEndpointRoot?: boolean }>,
+    endpointRole: 'source' | 'target',
 ): boolean {
     const endpointScope = endpoint.workspaceRef
         ? normalizeWorkspaceScopeBase(endpoint.workspaceRef)
@@ -182,16 +182,15 @@ function endpointMatchesScope(
         && endpointScope.serverId === scope.serverId
         && endpointScope.machineId === scope.machineId
         && (
-            options?.allowScopeDescendantOfEndpointRoot
+            endpointRole === 'source'
                 ? resolvePathRelativeToRoot({ path: scope.rootPath, root: endpointScope.rootPath }) !== null
                 : endpointScope.rootPath === scope.rootPath
         );
 }
 
 /**
- * Existing handoff choices must match both concrete endpoints. A Git worktree
- * source session may run below its WorkspaceRef root; all-files sources and the
- * requested target root remain exact. One-way modes preserve their alpha-to-beta
+ * A Session may run below the source workspace root. The requested target must
+ * match its workspace root exactly. One-way modes preserve their alpha-to-beta
  * direction; only the bidirectional mode can be selected with source and target reversed.
  */
 export function selectWorkspaceSyncRelationshipSummariesForHandoff(
@@ -205,15 +204,13 @@ export function selectWorkspaceSyncRelationshipSummariesForHandoff(
     return summaries.filter((summary) => {
         if (!summary.relationship.enabled) return false;
         if (!summary.alpha.workspaceRef || !summary.beta.workspaceRef) return false;
-        const allowSourceDescendant = summary.relationship.contentPolicy.selection === 'git_worktree';
-
-        const forward = endpointMatchesScope(summary.alpha, source, { allowScopeDescendantOfEndpointRoot: allowSourceDescendant })
-            && endpointMatchesScope(summary.beta, target);
+        const forward = endpointMatchesScope(summary.alpha, source, 'source')
+            && endpointMatchesScope(summary.beta, target, 'target');
         if (forward) return true;
 
         return summary.relationship.mode === 'keep_both_in_sync'
-            && endpointMatchesScope(summary.beta, source, { allowScopeDescendantOfEndpointRoot: allowSourceDescendant })
-            && endpointMatchesScope(summary.alpha, target);
+            && endpointMatchesScope(summary.beta, source, 'source')
+            && endpointMatchesScope(summary.alpha, target, 'target');
     });
 }
 
@@ -230,8 +227,8 @@ export function isWorkspaceSyncHandoffAgainstOneWayLink(
     const source = normalizeWorkspaceScopeBase(scopes.source);
     const target = normalizeWorkspaceScopeBase(scopes.target);
     return source !== null && target !== null && oneWay.some((summary) => summary.relationship.enabled
-        && endpointMatchesScope(summary.alpha, target)
-        && endpointMatchesScope(summary.beta, source, { allowScopeDescendantOfEndpointRoot: true }));
+        && endpointMatchesScope(summary.alpha, target, 'target')
+        && endpointMatchesScope(summary.beta, source, 'source'));
 }
 
 /** Uses the Protocol topology owner for the linked route; this UI projection
@@ -247,8 +244,8 @@ export function selectWorkspaceSyncLinkedHandoffChoice(
         .filter((endpoint) => endpoint.workspaceRef !== null
             && normalizeWorkspaceScopeBase(endpoint.workspaceRef)?.serverId === source.serverId)
         .map((endpoint) => [endpoint.workspaceRefId, endpoint] as const)).values()];
-    const sourceEndpoints = endpoints.filter((endpoint) => endpointMatchesScope(endpoint, source, { allowScopeDescendantOfEndpointRoot: true }));
-    const targetEndpoints = endpoints.filter((endpoint) => endpointMatchesScope(endpoint, target));
+    const sourceEndpoints = endpoints.filter((endpoint) => endpointMatchesScope(endpoint, source, 'source'));
+    const targetEndpoints = endpoints.filter((endpoint) => endpointMatchesScope(endpoint, target, 'target'));
     const relationships = [...new Map(summaries.map((summary) => [summary.relationshipId, summary.relationship] as const)).values()];
     const workspaceRefs = endpoints.flatMap((endpoint) => endpoint.workspaceRef ? [endpoint.workspaceRef] : []);
     const choices = sourceEndpoints.flatMap((sourceEndpoint) => targetEndpoints.flatMap((targetEndpoint) => {

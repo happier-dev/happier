@@ -412,16 +412,15 @@ describe('projectWorkspaceSyncRelationships', () => {
             source: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo' },
             target: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'c:/repos/target' },
         }).map((summary) => summary.relationshipId)).toEqual(['forward-one-way', 'reverse-two-way']);
-        for (const scopes of [
-            {
-                source: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo/packages/app' },
-                target: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'c:/repos/target' },
-            },
-            {
-                source: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'C:\\Repos\\Target\\packages\\app' },
-                target: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo' },
-            },
-        ]) {
+        expect(selectWorkspaceSyncRelationshipSummariesForHandoff(allFilesSummaries, {
+            source: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo/packages/app' },
+            target: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'c:/repos/target' },
+        }).map((summary) => summary.relationshipId)).toEqual(['forward-one-way', 'reverse-two-way']);
+        expect(selectWorkspaceSyncRelationshipSummariesForHandoff(allFilesSummaries, {
+            source: { serverId: 'server-1', machineId: 'machine-target', rootPath: 'C:\\Repos\\Target\\packages\\app' },
+            target: { serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo' },
+        }).map((summary) => summary.relationshipId)).toEqual(['reverse-one-way', 'reverse-two-way']);
+        for (const scopes of nonMatchingScopes) {
             expect(selectWorkspaceSyncRelationshipSummariesForHandoff(allFilesSummaries, scopes)).toEqual([]);
         }
     });
