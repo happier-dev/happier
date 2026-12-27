@@ -15,6 +15,7 @@ import {
 import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { saveSiteInput, sites } from '../sites.js';
 import { plugin } from '../manifest.js';
@@ -1789,22 +1790,70 @@ describe('the site surface', () => {
     expect(await mounted.queryByRole('button', { name: 'Re-crawl' })).toBeUndefined();
   });
 
-  it('shows a Cloud Site\u2019s crawls while its Machine is offline', async () => {
+  it.each(['plain', 'e2ee'] as const)('shows the built commit on a Cloud Site with an offline Machine (%s)', async (mode) => {
     const boundary = handlers(true, []);
-    mounted = await mountSeo(
-      () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
-      { ...boundary, executeAction: async (call: { action: unknown }) => {
-        const localId = typeof call.action === 'object' && call.action !== null && 'localId' in call.action
-          ? String(call.action.localId) : '';
+    const builtSha = 'b'.repeat(40);
+    const requestedSha = 'a'.repeat(40);
+    const readReceipt = vi.fn((input: unknown) => json({
+      ok: true, investigation: {
+        source: { kind: 'repository', sha: requestedSha },
+        ...((input as { deploymentId: string }).deploymentId === 'dpl-142'
+          ? { sourceLabel: { kind: 'repository', sha: builtSha } } : {}),
+      },
+    }));
+    const open = () => mountSeoSurface(defineUiSurface(() => <SeoSiteSurface siteId="site-fathom" now={NOW} />), {
+      ...boundary,
+      executeAction: async (call) => {
+        if (call.action === 'deployments.receipts.get') return readReceipt(call.input);
+        const localId = typeof call.action === 'object' ? call.action.localId : '';
+        if (localId === SEO_ACTION_IDS.sitePlacement) return json({ placement: { revision: 1, placement: { kind: 'cloud' } } });
         if (localId === SEO_ACTION_IDS.gscReport) return json(REPORT);
         if (localId === SEO_ACTION_IDS.audit) return json(AUDIT);
-        if (localId === SEO_ACTION_IDS.crawlsList) return json({ items: CRAWLS, searchSyncedAt: null });
+        if (localId === SEO_ACTION_IDS.crawlDiff) return json({
+          crawlId: 'crawl-142', previousCrawlId: 'crawl-weekly', banners: [], nextCursor: null,
+          counts: { critical: 0, warning: 0, info: 0 }, changes: [],
+        });
+        if (localId === SEO_ACTION_IDS.crawlsList) return json({
+          items: [
+            { ...CRAWLS[0], commitSha: mode === 'plain' ? builtSha : null },
+            { ...CRAWLS[2], commitSha: null },
+            CRAWLS[1],
+          ],
+          searchSyncedAt: null,
+        });
         return boundary.executeAction(call);
-      } } as never,
-    );
+      },
+    }, undefined, mode);
+
+    mounted = await open();
     await settle(mounted, 'From the crawl of');
-    expect(mounted.byTestId('seo-site-health')?.textContent).toContain('From the crawl of');
+    expect(mounted.text()).toContain('From the crawl of');
+    await settle(mounted, 'After bbbbbbb deploy');
+    expect(mounted.text()).toContain('After bbbbbbb deploy');
+    expect(mounted.text()).toContain('After a deploy');
+    expect(mounted.text()).not.toContain('After aaaaaaa deploy');
     expect(mounted.text()).not.toContain('currently offline');
+
+    await mounted.dispose();
+    readReceipt.mockClear();
+    mounted = await open();
+    await settle(mounted, 'After bbbbbbb deploy');
+    expect(mounted.text()).toContain('After bbbbbbb deploy');
+    const row = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('After bbbbbbb deploy'));
+    expect(row).toBeDefined();
+    await act(async () => mounted!.kit.press(row!));
+    await vi.waitFor(() => {
+      const audit = mounted?.byTestId('seo-audit-tab')?.textContent;
+      expect(audit).toContain('bbbbbbb');
+      expect(audit).toContain('the crawl before');
+    });
+    if (mode === 'e2ee') {
+      expect(readReceipt).toHaveBeenCalledWith(expect.objectContaining({
+        deploymentId: 'dpl-142', projection: 'investigation', serverId: 'server-main',
+      }));
+    } else {
+      expect(readReceipt).not.toHaveBeenCalled();
+    }
   });
 
   it('opens direct site setup when Growth opens from the rail with no sites yet', async () => {

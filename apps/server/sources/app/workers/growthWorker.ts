@@ -15,7 +15,7 @@ import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admit
 import type { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import type { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import type { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
@@ -171,6 +171,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     crawlProgress.current = { attempt, usedPages: 0, persistedPages: 0 };
                     try {
                         const { baseUrl, maxPages, noSitemapPageLimit, indexNowKey } = claim.seoTarget;
+                        const deployment = claim.deployment;
+                        let commitSha: string | null = null;
+                        if (deployment) {
+                            const { readPlainDeploymentReceiptCommitInTx } = await import('@/app/deployments/deploymentStoredContent');
+                            commitSha = await inReadSnapshot(tx =>
+                                readPlainDeploymentReceiptCommitInTx(tx, attempt.accountId, deployment.deploymentId), { signal: attemptSignal });
+                        }
                         const startedAt = Date.now();
                         const input = { kind: 'seo_crawl' as const, baseUrl, maxPages, noSitemapPageLimit };
                         const value = await selectVerifiedCloudGrowthJob('seo_crawl').execute(input, attemptSignal, total => {
@@ -179,12 +186,11 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         });
                         attemptSignal.throwIfAborted();
                         const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
-                        const deployment = claim.deployment;
                         const crawl = createCrawlRecord(claim.runId, {
                             servingUrl: baseUrl, trigger: deployment ? 'deploy' : claim.schedule ? 'schedule' : 'manual',
                             environmentId: deployment?.environmentId ?? null, deploymentId: deployment?.deploymentId ?? null,
                             receiptRevision: deployment?.receiptRevision ?? null, deploymentObservedAt: deployment?.observedAt ?? null,
-                            commitSha: null, startedAt, finishedAt: Date.now(),
+                            commitSha, startedAt, finishedAt: Date.now(),
                         }, value);
                         return { ok: true as const, value, crawl, rows: cloudCrawlRows(crawl), indexNowKey };
                     } catch (error) {

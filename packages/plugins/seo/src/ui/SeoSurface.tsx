@@ -13,6 +13,7 @@ import {
   useExecutePluginAction,
   usePluginHostApi,
   usePluginHostReadiness,
+  useSurfaceContext,
   LoadingState,
   Action,
   ErrorState,
@@ -51,6 +52,7 @@ import {
   searchPageRow,
   siteHealth,
   siteHeader,
+  shortSha,
   type SeoAgentIntent,
   type SeoAuditRead,
   type SeoCrawlList,
@@ -70,7 +72,7 @@ import {
 } from './Overview.js';
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
-import { mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeRevision, type SeoSpeedDemand } from './historyReads.js';
+import { mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeRevision, useSeoPrivateDeployLabels, type SeoSpeedDemand } from './historyReads.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoSiteForm, siteSettings } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
@@ -151,6 +153,7 @@ export function SeoSiteSurface(
   const { text } = words;
   const hostApi = usePluginHostApi();
   const { revision: machineReadmission } = usePluginHostReadiness();
+  const { accountEncryptionMode } = useSurfaceContext();
   const { siteId, initialSite } = props;
   const now = props.now ?? Date.now();
   const exec = React.useCallback(
@@ -227,6 +230,10 @@ export function SeoSiteSurface(
     [exec, site?.id, homeRevision],
   );
   const crawlsFromHome = readsFromHome && homeCrawls.kind === 'ready' ? homeCrawls.value : null;
+  const deployLabels = useSeoPrivateDeployLabels(site?.serverId,
+    cloud && accountEncryptionMode === 'e2ee' ? crawlsFromHome?.items : undefined);
+  const deployVersion = (deploymentId: string | null, commitSha: string | null) =>
+    (deploymentId ? deployLabels?.[deploymentId]?.version : undefined) ?? shortSha(commitSha);
   const dailyAutomationId = site?.syncGscDaily ? site.workflowTriggers?.daily?.automationId : undefined;
   const [dailySync] = useSeoRead(
     dailyAutomationId ? signal => hostApi.executeAction('workflow.run.summaries', { automationIds: [dailyAutomationId] }, { signal }) : null,
@@ -471,7 +478,7 @@ export function SeoSiteSurface(
         kind: 'ready',
         kpis: overviewKpis(observations, period, words, retainedDays),
         days,
-        markers: deployMarkers(chartReport, days, { now, hideImpressions: !!country && !selectedReport }, words),
+        markers: deployMarkers(chartReport, days, { now, labels: deployLabels, hideImpressions: !!country && !selectedReport }, words),
         finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate, words.locale) : null,
         health: audit ? siteHealth(audit, issues) : null,
         ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, failure: auditRead.failure, onRetry: retryAudit } }
@@ -481,7 +488,7 @@ export function SeoSiteSurface(
         healthLine: latest ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
           time: inSentence(formatMoment(latest.startedAt, now, words), words.locale), pages: pagesText(latest.pagesTotal, words) })
           : offline ? '' : text('plugins.seo.ui.healthShowsAfterTheFirst', 'No finished crawl yet. Health shows after the first crawl.'),
-        crawls: crawlRows(crawls?.items ?? [], { now }, words),
+        crawls: crawlRows(crawls?.items ?? [], { now, labels: deployLabels }, words),
       }
     : offline
       ? { kind: 'offline', machine: machineName, lastSeen: null }
@@ -604,7 +611,7 @@ export function SeoSiteSurface(
   const speedMarkers = (report?.deploys ?? []).map((deploy) => ({
     id: deploy.crawlId,
     at: deploy.deploymentObservedAt ?? deploy.startedAt,
-    version: deploy.commitSha?.slice(0, 7) ?? text('plugins.seo.ui.deploy', 'Deploy'),
+    version: deployVersion(deploy.deploymentId, deploy.commitSha) ?? text('plugins.seo.ui.deploy', 'Deploy'),
   }));
   const inspection = inspectUrl ? (
     <SeoUrlInspection
@@ -778,7 +785,7 @@ export function SeoSiteSurface(
           }}
           diff={{
             deploy: diff
-              ? (diffCrawl?.commitSha?.slice(0, 7) ?? text('plugins.seo.ui.thisCrawl', 'This crawl'))
+              ? ((diffCrawl && deployVersion(diffCrawl.deploymentId, diffCrawl.commitSha)) ?? text('plugins.seo.ui.thisCrawl', 'This crawl'))
               : text('plugins.seo.ui.latestCrawl', 'Latest crawl'),
             comparedWith: diff?.previousCrawlId ? text('plugins.seo.ui.theCrawlBefore', 'the crawl before') : null,
             banners: diff ? diffBanners(diff.banners, words, diffCrawl?.pagesTotal) : [],

@@ -80,7 +80,7 @@ export function formatMoment(
   return `${day} · ${time}`;
 }
 
-const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
+export const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
 export const pagesText = (count: number, { text, locale }: SeoWords) =>
   count === 1 ? text('plugins.seo.ui.1Page', '1 page') : text('plugins.seo.ui.pages2', '{count} pages', { count: formatSeoNumber(count, locale) });
 

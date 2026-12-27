@@ -7,13 +7,14 @@ import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/
 import { deploymentArtifactReadFailureV1,
     hasDeploymentArtifactContentV1, type DeploymentArtifactReadFailureV1, type RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readArtifactForCallerInTx, readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, type ArtifactForCaller } from '@/app/artifacts/artifactAccessService';
-import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourceOwnerInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { createArtifactTx, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentSourceLabelV1';
 import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactReadResultV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { eventRouter, buildUpdateArtifactUpdate } from '@/app/events/eventRouter';
@@ -336,4 +337,22 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
 export function readPlainDeploymentReceiptContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1, reference: DeploymentContentReference) {
     return readPlainDeploymentContentInTx(tx, actorAccountId, owner, reference,
         DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, readDeploymentReceiptArtifactV1);
+}
+
+/** Resolve the built commit of an admitted deployment only when Home can open its receipt. */
+export async function readPlainDeploymentReceiptCommitInTx(tx: Tx, actorAccountId: string, deploymentId: string): Promise<string | null> {
+    const reference = await tx.deployment.findUnique({
+        where: { id: deploymentId },
+        select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
+            environment: { select: { projectSourceId: true } } },
+    });
+    if (!reference || !hasDeploymentArtifactContentV1(reference)) return null;
+    const owner = await readProjectSourceOwnerInTx(tx, reference.environment.projectSourceId);
+    if (!owner) return null;
+    const [receipt] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{
+        owner, reference, expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+        access: 'read', open: readDeploymentReceiptArtifactV1,
+    }]);
+    const built = receipt.ok && receipt.content ? projectDeploymentReviewRevisionV1(receipt.content) : null;
+    return built?.kind === 'repository' ? built.sha : null;
 }

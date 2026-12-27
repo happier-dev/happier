@@ -280,7 +280,7 @@ describe('Growth worker SQLite execution', () => {
         expect(await crawl).toMatchObject({ state: 'succeeded' });
         expect(await store.listSiteRows(siteId, 'crawl', { take: 1 })).toMatchObject([{
             id: crawlId, kind: 'crawl', value: {
-                header: { trigger: 'manual', startedAt: expect.any(Number), finishedAt: expect.any(Number) },
+                header: { trigger: 'manual', commitSha: null, startedAt: expect.any(Number), finishedAt: expect.any(Number) },
                 summary: {
                     pagesTotal: 1, pages2xx: 1, pages3xx: 0, pages4xx: 0, pages5xx: 0,
                     pagesFetchError: 0, pagesNoindex: 0, graphObserved: true,

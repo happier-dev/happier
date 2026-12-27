@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { SEO_PLUGIN_ID } from '../seoActionIds.js';
-import type { SeoCrawlList, SeoDiff } from './model.js';
+import { shortSha, type SeoCrawl, type SeoCrawlList, type SeoDeployLabel, type SeoDiff } from './model.js';
+import { useSeoRead } from './useSeoRead.js';
 import type { SeoFormFactor } from './Speed.js';
 import type { SeoCwvRead } from './speedModel.js';
 
@@ -85,6 +86,36 @@ export function useSeoHistory(siteId: string, cloud: boolean, speed: SeoSpeedDem
   const machineUnavailable = !pending && (ready === false || resource.error !== undefined);
   // What the page already read stays; the App says when the computer behind it went away.
   return { resource, refresh: entry.refresh, machineUnavailable, machineOffline: !pending && ready === false };
+}
+
+/** The App opens private deploy receipts through the Account that can read them. */
+export function useSeoPrivateDeployLabels(serverId: string | undefined, crawls: readonly SeoCrawl[] | undefined) {
+  const host = usePluginHostApi();
+  const receipts = useMemo(() => {
+    const byId = new Map<string, string | null>();
+    for (const crawl of crawls ?? []) {
+      if (crawl.trigger === 'deploy' && crawl.deploymentId && crawl.commitSha === null) {
+        byId.set(crawl.deploymentId, crawl.environmentId);
+      }
+    }
+    return byId;
+  }, [crawls]);
+  const [read] = useSeoRead(serverId && receipts.size > 0 ? async signal => {
+    const results = await Promise.allSettled([...receipts].map(async ([deploymentId, environmentId]) => {
+      const receipt = await host.executeAction('deployments.receipts.get', {
+        serverId, deploymentId, ...(environmentId ? { environmentId } : {}), projection: 'investigation',
+      }, { signal });
+      const built = receipt.ok ? receipt.investigation?.sourceLabel : null;
+      const version = built?.kind === 'repository' ? shortSha(built.sha) : null;
+      return version ? [deploymentId, { version }] as const : null;
+    }));
+    const labels: Readonly<Record<string, SeoDeployLabel>> = Object.fromEntries(
+      results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []),
+    );
+    return { host, serverId, receipts, labels };
+  } : null, [host, serverId, receipts]);
+  return read.kind === 'ready' && read.value.host === host && read.value.serverId === serverId
+    && read.value.receipts === receipts ? read.value.labels : undefined;
 }
 
 export function mergeCrawlDiff(previous: SeoDiff, next: SeoDiff): SeoDiff {
