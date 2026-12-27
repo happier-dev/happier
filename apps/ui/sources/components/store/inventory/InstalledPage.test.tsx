@@ -492,6 +492,8 @@ it.each([
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
         const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
         onTestFinished(() => { actionOperationStore.reset(); actionOperationPresentationCoordinator.reset(); });
+        // The window loads its content on demand; loading it here keeps a busy computer out of the wait below.
+        await import('@/components/inbox/actionOperations/ActionOperationDetailModal');
         try {
             await modal.pressByTestIdAsync('store.software.review.remove');
             await waitForHomeGovernance(() => expect(removals).toEqual([reviewedInput]));
@@ -559,6 +561,10 @@ it('labels a Project placement with its admitted Project name', async () => {
     await vi.waitFor(() => expect(page.findByTestId('store.installed.section.mcpServer')).not.toBeNull());
     await page.pressByTestIdAsync('store.installed.group.project');
     expect(page.findAllByTestId('store.installed.section.atlas').find(node => typeof node.props.title === 'string')?.props.title).toBe('Atlas platform');
+    const { router } = await import('expo-router');
+    await act(async () => { router.setParams({ group: undefined, filters: JSON.stringify({ project: { include: ['atlas'], exclude: [] } }) }); });
+    await vi.waitFor(() => expect(page.getTextContent()).toContain('Atlas platform'));
+    expect(page.findByTestId('store.installed.section.atlas')).toBeNull();
     expect(rpc.state.requests).toHaveLength(0);
 });
 

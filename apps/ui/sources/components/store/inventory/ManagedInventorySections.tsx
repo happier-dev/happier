@@ -7,6 +7,7 @@ import type { ManagedInventoryView, ManagedInventoryRow as InstalledRow } from '
 import { inventoryColumnAdapter, inventoryMachineKey, matchesInventoryQuery, presentInventoryAttention, presentInventoryRows,
     type ManagedInventoryField, type ManagedInventoryRowPresentation } from './inventoryRows';
 import { inventoryFamilyPageContinuation } from './inventoryCoverage';
+import { useReachProjects } from '@/sync/domains/capabilities/reach/useReachProjection';
 
 export type ManagedInventoryGroupBy = 'kind' | 'machine' | 'project';
 type AllFamilies = ManagedInventoryView['families'] & ManagedInventoryView['operationalFamilies'];
@@ -14,6 +15,7 @@ type FamilySection = { [Kind in keyof AllFamilies]: Readonly<{ kind: Kind; resul
 export type ManagedInventorySectionsState = Readonly<{
     rows: readonly InstalledRow[];
     presentations: ReadonlyMap<string, ManagedInventoryRowPresentation>;
+    projectNames?: ReadonlyMap<string, string>;
     /** Empty unavailable/loading/partial families remain present, with their original reason and continuation. */
     families: readonly FamilySection[];
     groups: readonly Readonly<{ key: string; rows: readonly InstalledRow[]; families: readonly FamilySection[] }>[];
@@ -107,19 +109,35 @@ export function ManagedInventorySections(props: SectionsProps): React.ReactNode 
 export function FilteredManagedInventorySections(props: Omit<SectionsProps, 'query' | 'matches' | 'children'> & Readonly<{
     presented: boolean;
     draft: ManagedInventoryDraft;
-    fields: Readonly<Record<ManagedInventoryField, SettingsColumnFilterField>>;
+    fields: Readonly<Record<Exclude<ManagedInventoryField, 'project'>, SettingsColumnFilterField> & {
+        project: Omit<SettingsColumnFilterField, 'valueLabel'>;
+    }>;
     children: (state: ManagedInventorySectionsState & Readonly<{ filter: ReturnType<typeof useSettingsColumnFilter<ManagedInventoryField>> }>) => React.ReactNode;
 }>): React.ReactNode {
     const presentations = React.useMemo(() => presentInventoryRows(props.inventory.rows, props.input, props.inventory.attention),
         [props.inventory.rows, props.inventory.attention, props.input]);
     const facts = React.useMemo(() => [...presentations.values()].map(row => row.facts)
         .filter(facts => matchesInventoryQuery(facts, props.draft.query)), [presentations, props.draft.query]);
+    const { projects } = useReachProjects(props.input.scope?.serverId);
+    const projectNames = React.useMemo(() => {
+        const names = new Map(projects.map(project => [project.projectKey, project.name]));
+        for (const row of props.inventory.rows) {
+            if ((row.kind === 'app' || row.kind === 'configuredBackup') && row.projectSource) {
+                names.set(row.projectSource.id, row.projectSource.name);
+            }
+        }
+        return names;
+    }, [projects, props.inventory.rows]);
+    const fields = React.useMemo(() => ({
+        ...props.fields,
+        project: { ...props.fields.project, valueLabel: (value: string) => projectNames.get(value) ?? value },
+    }), [props.fields, projectNames]);
     const filter = useSettingsColumnFilter({ column: 'store', presented: props.presented, testIDPrefix: 'installed.filter',
-        adapter: inventoryColumnAdapter, fields: props.fields, facts, draft: props.draft,
+        adapter: inventoryColumnAdapter, fields, facts, draft: props.draft,
         search: { value: props.draft.query, set: props.draft.setQuery }, corpusCoverage: props.inventory.coverage });
     const matchesAttention = React.useCallback((entry: ManagedInventoryView['attention'][number]) =>
         filter.matchesFacts(presentInventoryAttention(entry, props.input)), [filter.matchesFacts, props.input]);
     return <ManagedInventorySections {...props} presentations={presentations} query={props.draft.query} matches={filter.matches} matchesAttention={matchesAttention}>
-        {state => props.children({ ...state, filter })}
+        {state => props.children({ ...state, filter, projectNames })}
     </ManagedInventorySections>;
 }

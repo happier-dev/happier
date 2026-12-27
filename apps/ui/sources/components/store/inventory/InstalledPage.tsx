@@ -149,7 +149,6 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
       project: {
         label: t('storeInstalled.groupProject'),
         icon: 'board' as const,
-        valueLabel: (value) => value,
       },
     };
   }, [reach.machines, reach.scope, contributedKinds, localize]);

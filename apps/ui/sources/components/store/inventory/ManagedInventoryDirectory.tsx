@@ -31,7 +31,7 @@ import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { PROVIDER_CONNECTION_STATUS_KEY } from '@/providers/connection/presentation';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { useReachMachines, useReachProjects } from '@/sync/domains/capabilities/reach/useReachProjection';
+import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
@@ -162,7 +162,6 @@ function ManagedInventoryDirectoryContent(
     : pageWidth - 2 * (props.nested ? 0 : resolveItemGroupContentHorizontalInsetPx());
   const go = useGo(state.rows.length > 0);
   const names = useMachineNames(input.machine?.machineId);
-  const { projects } = useReachProjects(input.scope?.serverId);
   // What ships with Happier (decided once in the row presentation) is its own group, never mixed into what the person added.
   const { added, included } = React.useMemo(
     () => partitionIncludedRows(state.rows, state.presentations),
@@ -207,15 +206,6 @@ function ManagedInventoryDirectoryContent(
         ];
       });
     }
-    const projectNames = new Map<string, string>();
-    if (groupBy === 'project') {
-      for (const project of projects) projectNames.set(project.projectKey, project.name);
-      for (const row of state.rows) {
-        if ((row.kind === 'app' || row.kind === 'configuredBackup') && row.projectSource) {
-          projectNames.set(row.projectSource.id, row.projectSource.name);
-        }
-      }
-    }
     return state.groups.flatMap((group) => {
       const rows = own(group.rows);
       return rows.length === 0 && !group.families.some(family => inventoryFamilyPageContinuation(family.result)) ? [] : [{ ...group, rows }];
@@ -239,14 +229,14 @@ function ManagedInventoryDirectoryContent(
           : {
               key: group.key,
               title: groupBy === 'project'
-                ? projectNames.get(group.key) ?? t('storeInstalled.noProjectGroup')
+                ? state.projectNames?.get(group.key) ?? t('storeInstalled.noProjectGroup')
                 : names.byKey.get(group.key) ?? t('storeInstalled.machineFallback'),
               ...(groupBy === 'machine' ? { machineGroupKey: group.key } : {}),
               rows: group.rows,
               families: group.families,
             },
     );
-  }, [added, groupBy, included, kindSections, names.byKey, needle, projects, state.families, state.groups, state.presentations, state.rows]);
+  }, [added, groupBy, included, kindSections, names.byKey, needle, state.families, state.groups, state.presentations, state.projectNames]);
   const lines = React.useMemo(() => groupManagedInventoryAttention(state.attention), [state.attention]);
   const mixed = groupBy !== 'kind' || kindSections !== undefined;
   const pluginFolded =
