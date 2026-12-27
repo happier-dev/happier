@@ -65,6 +65,10 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
     turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
   }),
   zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('transcript-message-retracted'),
+    messageIds: zArray(providerIdentity()),
+  }),
+  zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('sdk-turn-checkpoint'),
     inputId: zOptional(providerIdentity()),
     providerCheckpoint: ClaudeSdkTurnCheckpointSchema,

@@ -2608,6 +2608,20 @@ export function createClaudeAgentSdkTurnOperations(
                     ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
                     : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 observeSessionWorkStateMessage(message);
+                if (isSdkSystemMessage(message) && message.subtype === 'model_refusal_fallback'
+                    && isClaudePrimaryNativeActivity(message)) {
+                    const turnId = readForegroundTurnId();
+                    const messageIds = Array.isArray(message.retracted_message_uuids)
+                        ? message.retracted_message_uuids.flatMap(uuid => {
+                            const id = readString(uuid);
+                            const localId = id && buildClaudeJsonlProviderFactLocalIdFromParts({ type: 'assistant', id });
+                            return localId ? [localId] : [];
+                        }) : [];
+                    if (turnId && messageIds.length) publishRuntimeEvent({
+                        kind: 'transcript-message-retracted', messageIds, turnId,
+                        sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(),
+                    });
+                }
                 const isSessionNotice = (systemSubtype === 'informational' || systemSubtype === 'session_writes_lost'
                     || systemSubtype === 'model_refusal_fallback')
                     && isSdkSystemMessage(message);

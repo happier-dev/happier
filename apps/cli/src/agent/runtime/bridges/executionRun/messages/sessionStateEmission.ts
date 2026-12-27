@@ -25,6 +25,7 @@ import type { ExecutionRunPermissionCapability } from '../executionRunHostRuntim
 import { createExecutionRunCodedError } from '../errors';
 import { createExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
+import { ASSISTANT_MESSAGE_GAP, createAssistantTurnOutput } from './assistantTurnOutput';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
 
 /**
@@ -155,13 +156,6 @@ type FailClosedPermissionReason =
   | 'unknown_request'
   | 'transport_error';
 
-const ASSISTANT_MESSAGE_GAP = '\n\n';
-
-/** One result made of several messages keeps them apart as paragraphs. */
-function joinAssistantMessages(earlier: string, next: string): string {
-  return earlier && next ? earlier + ASSISTANT_MESSAGE_GAP + next : earlier + next;
-}
-
 export function createExecutionRunControllerMessageHandler(args: Readonly<{
   ctrl: ExecutionRunBackendController;
   runId: string;
@@ -208,14 +202,15 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   });
   let permissionCapability: ExecutionRunPermissionCapability = args.ctrl.backend.permissionCapability ?? 'static';
   let outputTurnEpoch = args.ctrl.turnEpoch;
-  let currentMessageId: string | null = null;
-  const committedMessageIds = new Set<string>();
-  let hasAnonymousDraft = false;
-  let completedAssistantPrefix = '';
-  let currentAssistantText = '';
+  let assistantOutput = createAssistantTurnOutput();
   let completedStreamPrefix = '';
   let messageGapUnstreamed = false;
   let streamedSourceLength: number | undefined;
+
+  function readTurnOutput(): string {
+    const contract = args.ctrl.turnResultContract;
+    return contract && contract.kind !== 'text' ? assistantOutput.readFinal() : assistantOutput.read();
+  }
 
   function createFailClosedPermissionRequestError(
     reason: FailClosedPermissionReason,
@@ -473,59 +468,35 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
     }
 
-    if (msg.type !== 'model-output') {
+    if (msg.type !== 'model-output' && msg.type !== 'model-output-retracted') {
       forwarder.forward(msg);
       return;
     }
     if (outputTurnEpoch !== args.ctrl.turnEpoch) {
       outputTurnEpoch = args.ctrl.turnEpoch;
-      currentMessageId = null;
-      committedMessageIds.clear();
-      hasAnonymousDraft = false;
-      completedAssistantPrefix = '';
-      currentAssistantText = '';
+      assistantOutput = createAssistantTurnOutput();
       completedStreamPrefix = '';
       messageGapUnstreamed = false;
       streamedSourceLength = undefined;
     }
-    // A native commit is authoritative even when a pending draft event arrives later.
-    if (msg.messageId) {
-      if (typeof msg.fullText === 'string') committedMessageIds.add(msg.messageId);
-      else if (committedMessageIds.has(msg.messageId)) return;
+    if (msg.type === 'model-output-retracted') {
+      assistantOutput.retract(msg.messageIds);
+      args.ctrl.buffer = readTurnOutput();
+      args.onModelOutput?.();
+      return;
     }
-    // Some native codecs learn the stable message id only at commit. That
-    // commit replaces the current anonymous draft; it does not start a row.
-    const startsMessage = Boolean(msg.messageId && msg.messageId !== currentMessageId && !hasAnonymousDraft)
-      || (!msg.messageId && typeof msg.fullText !== 'string' && currentMessageId !== null);
-    const prefix = startsMessage ? joinAssistantMessages(completedAssistantPrefix, currentAssistantText) : completedAssistantPrefix;
-    const nextFullText = typeof msg.fullText === 'string'
-      ? msg.fullText
-      : (startsMessage ? '' : currentAssistantText) + (msg.textDelta ?? '');
-    const transcriptText = typeof msg.fullText === 'string' && !msg.messageId
-      ? nextFullText : joinAssistantMessages(prefix, nextFullText);
+    const output = assistantOutput.push(msg);
+    if (!output) return;
+    const { startsMessage, transcriptText } = output;
     forwarder.forward(msg);
     if (startsMessage) {
       args.ctrl.streamWriter?.flushAll({ reason: 'tool-call-boundary' });
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
       messageGapUnstreamed = true;
-      completedAssistantPrefix = prefix;
     }
-    if (msg.messageId) {
-      currentMessageId = msg.messageId;
-      hasAnonymousDraft = false;
-    } else if (typeof msg.fullText === 'string') {
-      currentMessageId = null;
-      completedAssistantPrefix = '';
-      hasAnonymousDraft = false;
-    } else {
-      currentMessageId = null;
-      hasAnonymousDraft = true;
-    }
-    currentAssistantText = nextFullText;
-    // Plain-text results retain all artifacts. A structured contract applies
-    // only to the final assistant message, while the transcript keeps both.
+    // A structured contract applies to the final assistant message only.
+    args.ctrl.buffer = readTurnOutput();
     const contract = args.ctrl.turnResultContract;
-    args.ctrl.buffer = contract && contract.kind !== 'text' ? nextFullText : transcriptText;
 
     // Streaming: emit best-effort sidechain transcript updates.
     const streamWriter = args.ctrl.streamWriter;
@@ -583,6 +554,15 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   };
   return (message) => {
     if (args.ctrl.delegatedTurn) return;
+    if ((message.type === 'model-output' || message.type === 'model-output-retracted') && message.autonomousReportTurnId) {
+      const report = args.ctrl.detachedReport;
+      if (report?.turn.turnId === message.autonomousReportTurnId) {
+        if (message.type === 'model-output-retracted') report.output.retract(message.messageIds);
+        else report.output.push(message);
+        args.onModelOutput?.();
+      }
+      return;
+    }
     const inputTurn = args.ctrl.currentInputTurn;
     const acceptance = args.ctrl.pendingInputAcceptance;
     if (message.type === 'tool-progress') {

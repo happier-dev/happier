@@ -1080,42 +1080,47 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           this.emitPublicStateUpdated(runId);
         }
       }) : undefined;
+    const publishDetachedReport = async (
+      turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number }>,
+      failure?: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }>,
+      cancelled = false,
+    ): Promise<void> => {
+      if (controller.kind !== 'backend') return;
+      const published = !cancelled && await publishExecutionRunTurn({
+        ...turn, runId, controller, runs: this.runs, controllers: this.controllers,
+        profileCatalog: controller.profileCatalog ?? this.executionRunProfileCatalog,
+        parentProvider: this.parentProvider, sendAcp: this.sendAcp,
+        ...(failure ? { diagnostic: failure.diagnostic } : {}),
+        onPublicStateUpdated: id => this.emitPublicStateUpdated(id),
+      });
+      const current = this.runs.get(runId);
+      if (published || current?.status !== 'running' || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })) return;
+      const report = redactTranscriptSecrets(turn.rawText.trim());
+      if (report) {
+        await this.sendAcp(this.parentProvider, { type: 'message', message: report, sidechainId: current.sidechainId },
+          { meta: { runtimeTurnId: turn.turnId } });
+      }
+      if (failure) {
+        const error = projectExecutionRunError(createExecutionRunDiagnosticError(
+          failure.diagnostic, failure.emittedAtMs, current.backendId,
+        ), { runId });
+        const latest = this.runs.get(runId);
+        if (latest?.status !== 'running' || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })) return;
+        this.runs.set(runId, { ...latest, error, summary: error.message, ...(report ? { latestToolResult: report } : {}) });
+        this.emitPublicStateUpdated(runId);
+      }
+    };
     const run = this.runs.get(runId);
     const detachedTurns = controller.kind === 'backend' && run?.sessionId === null && run.runClass === 'long_lived'
-      ? observeRetainedExecutionRunTurns({
+      ? runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => observeRetainedExecutionRunTurns({
         runId, controller, autonomousOnly: true,
         onInputTurnUpdated: () => this.emitPublicStateUpdated(runId),
-        onTurnComplete: async turn => {
-          await controller.streamWriter?.flushAll({ reason: 'turn-end' });
-          await publishExecutionRunTurn({
-            ...turn, runId, controller, runs: this.runs, controllers: this.controllers,
-            profileCatalog: controller.profileCatalog ?? this.executionRunProfileCatalog,
-            parentProvider: this.parentProvider, sendAcp: this.sendAcp,
-            onPublicStateUpdated: id => this.emitPublicStateUpdated(id),
-          });
-        },
-        onTurnFailed: async ({ failure, ...turn }) => {
-          await controller.streamWriter?.flushAll({ reason: 'turn-end' });
-          const published = await publishExecutionRunTurn({
-            ...turn, runId, controller, runs: this.runs, controllers: this.controllers, diagnostic: failure.diagnostic,
-            profileCatalog: controller.profileCatalog ?? this.executionRunProfileCatalog,
-            parentProvider: this.parentProvider, sendAcp: this.sendAcp,
-          });
-          const current = this.runs.get(runId);
-          if (current?.status !== 'running' || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })) return;
-          const error = projectExecutionRunError(createExecutionRunDiagnosticError(
-            failure.diagnostic, failure.emittedAtMs, current.backendId,
-          ), { runId });
-          const report = turn.rawText.trim();
-          if (!published && report && !(controller.streamWriter && controller.sidechainStreamBuffer.trim())) {
-            await this.sendAcp(this.parentProvider, { type: 'message', message: report, sidechainId: current.sidechainId },
-              { meta: { runtimeTurnId: turn.turnId } });
-          }
-          this.runs.set(runId, { ...current, error,
-            ...(!published ? { summary: error.message, ...(report ? { latestToolResult: report } : {}) } : {}) });
-          this.emitPublicStateUpdated(runId);
-        },
-      }) : undefined;
+        onTurnComplete: turn => publishDetachedReport(turn),
+        onTurnFailed: ({ failure, ...turn }) => publishDetachedReport(turn, failure),
+        onTurnCancelled: (event, turn) => publishDetachedReport({
+          ...turn, turnId: event.turnId, finishedAtMs: event.emittedAtMs,
+        }, undefined, true),
+      })) : undefined;
     return () => { detachedTurns?.dispose(); unsubscribeRuntimeEvents?.(); occurrence.dispose(); };
   }
 
@@ -1276,6 +1281,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       controller,
       controllers: this.controllers,
     });
+    const publishAutonomousReport = async (turn: Readonly<{ turnId: string; rawText: string; finishedAtMs: number }>,
+      reason: 'turn-end' | 'abort'): Promise<void> => {
+      const admission = readExecutionRunAnswerAdmission(controller);
+      const flushed = await controller.streamWriter?.flushAll({ reason, admission,
+        ...(reason === 'abort' ? { interruptedReason: 'turn-cancelled' } : {}) });
+      if (flushed?.segments.some(segment => segment.sidechainId === sidechainId
+        && segment.kind === 'assistant' && segment.sawText && segment.didDurablyFlush)) return;
+      const run = this.runs.get(runId);
+      const text = turn.rawText.trim();
+      if (!text || !run || !isCurrent()
+        || resolveExecutionRunIntentProfileFromCatalog(profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
+          .transcriptMaterialization !== 'full') return;
+      await this.commitRunCompletionMessage({ runId, controller, provider: this.parentProvider,
+        body: { type: 'message', message: text, sidechainId }, meta: { runtimeTurnId: turn.turnId }, finishedAtMs: turn.finishedAtMs });
+    };
     const publishTurn = async (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
       resultContract?: ExecutionRunBackendController['turnResultContract'];
       failure?: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }> }>): Promise<void> => {
@@ -1306,7 +1326,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ? { status: result.status, code: result.code } : { status: 'accepted' };
         },
       });
-      if (!turn.inputIds?.length || !isCurrent()) return;
+      if (!isCurrent()) return;
+      if (!turn.inputIds?.length) {
+        if (!published) await publishAutonomousReport(turn, 'turn-end');
+        return;
+      }
       if (failure) {
         await controller.streamWriter?.flushAll({ reason: 'turn-end', admission: readExecutionRunAnswerAdmission(controller) });
         await this.commitRunFailure(runId, controller, failure, turn.rawText, published);
@@ -1357,8 +1381,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(bounded ? { prepareNextBoundedTurn: bounded.prepareNextTurn } : {
         onTurnComplete: publishTurn, onTurnFailed: publishTurn,
         // Somebody stopped this turn and the Run goes on. The marker settles whoever waits for its answer.
-        onTurnCancelled: async (event) => {
+        onTurnCancelled: async (event, turn) => {
           if (!isCurrent()) return;
+          if (!turn.inputIds?.length) {
+            await publishAutonomousReport({ turnId: event.turnId, rawText: turn.rawText, finishedAtMs: event.emittedAtMs }, 'abort');
+            return;
+          }
           await controller.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'turn-cancelled' });
           const transcript = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
           if (!transcript) throw createExecutionRunTranscriptCustodyError();
@@ -4487,59 +4515,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
     }
 
-    if (params.resume === true && run.runClass !== 'bounded') {
-      // Long-lived recovery remains centralized in the retained sender. Bounded
-      // recovery above couples controller creation to its terminalizing input.
-      const resolution = await this.resolveExecutionRunProfileCatalog(run.backendTarget, runId, true);
-      const runtimeSnapshot = this.bindExecutionRunRuntimeSnapshot(
-        resolution,
-        (opts) => this.createResumeExecutionRunRuntime({ ...opts,
-          resolveAccountSettingsSnapshot: accountSnapshotResolver,
-          ...(startEnvironment ? { startEnvironment } : {}),
-          ...(params.projectLaunchContext ? { projectLaunchContext: params.projectLaunchContext } : {}) }),
-      );
-      try {
-        result = await sendBackendLongLivedRun({
-          runId,
-          reviewComments: this.reviewComments,
-          params,
-          runs: this.runs,
-          controllers: this.controllers,
-          budgetRegistry: this.budgetRegistry,
-          createRuntime: runtimeSnapshot.createRuntime,
-          maxTurns: this.maxTurns,
-          getNowMs: this.getNowMs,
-          finishRun: this.finishRun.bind(this),
-          sendAcp: this.sendAcp,
-          parentProvider: this.parentProvider,
-          streamedTranscriptSession: this.streamedTranscriptSession,
-          getPermissionRequestStore: this.resolvePermissionRequestStore.bind(this),
-          writeActivityMarker: this.writeActivityMarker.bind(this),
-          onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
-          profileCatalog: resolution.profileCatalog,
-          readNativeOfferedModel: resolution.readNativeOfferedModel,
-          nativeModelRegistry: resolution.nativeModelRegistry,
-          authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
-          ...turnInteraction,
-        });
-        if (result.ok) {
-          await this.emitLifecycleHookEvent({
-            eventId: 'executionRun.messageSent',
-            runId,
-            payload: {
-              sessionId: run.sessionId,
-              runId,
-              message: params.message,
-              resume: true,
-            },
-          });
-        }
-        return result;
-      } finally {
-        await runtimeSnapshot.releaseOwner();
-      }
-    }
-
     if (run.runClass === 'bounded') {
       const ctrl = this.controllers.get(runId) ?? null;
       if (!ctrl || ctrl.kind !== 'backend' || !ctrl.runtimeId) {
@@ -4637,31 +4612,27 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       params,
       runs: this.runs,
       controllers: this.controllers,
-      budgetRegistry: this.budgetRegistry,
-      createRuntime: ({ runId: resumedRunId, controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration }) =>
-        this.createResumeExecutionRunRuntime({
+      ...(params.resume === true ? {
+        ensureForInput: () => this.ensureInRunSecretScope(runId, {
+          resume: true,
+          inputFollowsResume: true,
+          admittedRun: run,
+          signal: params.signal,
           resolveAccountSettingsSnapshot: accountSnapshotResolver,
+          ...(startEnvironment ? { startEnvironment } : {}),
           ...(params.projectLaunchContext ? { projectLaunchContext: params.projectLaunchContext } : {}),
-          runId: resumedRunId,
-          controllerOccurrenceId,
-          backendId,
-          backendTarget,
-          permissionMode,
-          ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
-          accountSettings,
-          onConnectedServicesSelection,
-          onConnectedServicesRegistration,
+          ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
+          ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
         }),
+      } : {}),
       maxTurns: this.maxTurns,
       getNowMs: this.getNowMs,
       finishRun: this.finishRun.bind(this),
       sendAcp: this.sendAcp,
       parentProvider: this.parentProvider,
-      streamedTranscriptSession: this.streamedTranscriptSession,
-      getPermissionRequestStore: this.resolvePermissionRequestStore.bind(this),
       writeActivityMarker: this.writeActivityMarker.bind(this),
       onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
-      profileCatalog: this.readRunProfileCatalog(runId),
+      profileCatalog: this.executionRunProfileCatalog,
       authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
       ...turnInteraction,
     });
@@ -4673,7 +4644,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           sessionId: run.sessionId,
           runId,
           message: params.message,
-          resume: false,
+          resume: params.resume === true,
         },
       });
     }

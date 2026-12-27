@@ -547,14 +547,11 @@ describe('execution run start transcript custody', () => {
       params: { message: 'Follow-up after exact admission recovery.' },
       runs,
       controllers,
-      budgetRegistry: null,
-      createRuntime: () => runtime,
       maxTurns: null,
       getNowMs: () => 1_700_000_000_001,
       finishRun: async () => {},
       sendAcp: async () => {},
       parentProvider: 'claude',
-      streamedTranscriptSession: null,
       writeActivityMarker: async () => {},
     })).resolves.toEqual({ ok: true });
 

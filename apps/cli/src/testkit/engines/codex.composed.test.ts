@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
+import { ExecutionRunCancelTurnResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
@@ -11,7 +12,7 @@ import { withCodexEngine } from './codex';
 import childApprovalRecording from './recordings/codex-child-approval.json';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
-import { createRunParentSession, openSession, startRun } from './host';
+import { createRunParentSession, openSession, startRun, withLostSecondSendResponse } from './host';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { splitDurableSessionToolOutput } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -571,6 +572,94 @@ describe('Codex automatic review in a Session', () => {
       }
     });
   });
+});
+
+describe('Stop after the scripted Agent loses a response without exiting', () => {
+  it('lets a Session answer the next message after Stop releases the uncertain delivery', () => withCodexEngine(async engine => {
+    const received: string[] = [];
+    const scripted = withLostSecondSendResponse(engine, ({ input }) => received.push(input.text));
+    const session = await openSession(scripted, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      await session.send('Uncertain message');
+      await vi.waitFor(() => expect(session.readOutcomes()).toContainEqual({
+        status: 'failed', reason: 'It is unknown whether the message arrived',
+      }));
+
+      await session.stop();
+      await session.send('Next message');
+      await vi.waitFor(() => expect(received).toEqual([
+        expect.stringContaining('First message'), expect.stringContaining('Uncertain message'), expect.stringContaining('Next message'),
+      ]));
+      expect(engine.vendor.running).toBe(1);
+      expect(engine.vendor.stops).toBe(0);
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      await engine.vendor.finishTurn();
+      await vi.waitFor(() => expect(session.readOutcomes().at(-1)).toMatchObject({ status: 'completed' }));
+    } finally {
+      await session.dispose();
+    }
+  }));
+
+  for (const action of ['Stop response', 'Stop Run'] as const) {
+    it(`honors ${action} in a background Run after uncertain delivery`, () => withCodexEngine(async engine => {
+      const received: string[] = [];
+      const scripted = withLostSecondSendResponse(engine, ({ input }) => received.push(input.text));
+      const run = await startRun(scripted, 'First message');
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        await engine.vendor.finishTurn();
+        expect(await run.outcome()).toMatchObject({ status: 'completed' });
+        const first = run.readRun()!.inputTurns!.last!;
+        await expect(run.sendAppRun('Uncertain message')).resolves.toMatchObject({
+          ok: false, errorCode: 'execution_run_send_outcome_unknown',
+        });
+        expect(run.working).toBe(true);
+        const { runId, inputTurns } = run.readRun()!;
+        const turn = { runId, occurrenceId: inputTurns!.occurrenceId, turnId: inputTurns!.current!.turnId };
+
+        await expect(run.sendAppRun('Premature message')).resolves.toMatchObject({
+          ok: false, errorCode: 'execution_run_not_allowed',
+        });
+        expect(received).toEqual([expect.stringContaining('First message'), 'Uncertain message']);
+        expect(engine.vendor.running).toBe(1);
+
+        if (action === 'Stop Run') {
+          expect(ExecutionRunStopResponseSchema.parse(await run.stopAppRun())).toMatchObject({ ok: true });
+          await run.waitForRunTerminal();
+          expect(run.readRun()).toMatchObject({ status: 'cancelled' });
+          expect(received).toHaveLength(2);
+          return;
+        }
+
+        const [staleStop, currentStop] = await Promise.all([
+          run.stopAppResponse({ ...turn, turnId: first.turnId }),
+          run.stopAppResponse(turn),
+        ]);
+        expect(ExecutionRunCancelTurnResponseSchema.parse(staleStop))
+          .toMatchObject({ ok: false, errorCode: 'execution_run_turn_not_active' });
+        expect(ExecutionRunCancelTurnResponseSchema.parse(currentStop))
+          .toMatchObject({ ok: true, status: 'requested' });
+        expect(await run.outcome()).toMatchObject({ status: 'cancelled' });
+        expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false });
+        expect(engine.vendor.running).toBe(1);
+        expect(engine.vendor.stops).toBe(0);
+
+        await expect(run.sendAppRun('Next message')).resolves.toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(received).toEqual([
+          expect.stringContaining('First message'), 'Uncertain message', 'Next message',
+        ]));
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+        expect(new Set(engine.vendor.prompts.map(prompt => prompt.conversation)).size).toBe(1);
+        await engine.vendor.finishTurn();
+        expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      } finally {
+        await run.dispose();
+      }
+    }));
+  }
 });
 
 it('continues the same Session after Stop releases an uncertain delivery', async () => {

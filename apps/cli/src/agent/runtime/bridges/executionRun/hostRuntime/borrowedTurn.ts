@@ -19,7 +19,8 @@ export function borrowExecutionRunRuntimeTurn(
         readInteraction: () => runtime.interaction,
         readCancelActiveTurn() {
             const cancelActiveTurn = runtime.cancelActiveTurn?.bind(runtime);
-            return cancelActiveTurn && (async (_runtimeId, inputIds) => isCurrent() && await cancelActiveTurn(runtimeId, inputIds));
+            return cancelActiveTurn && (async (_runtimeId, turnId, onRequest) =>
+                isCurrent() && await cancelActiveTurn(runtimeId, turnId, onRequest));
         },
         readExecuteAction: () => runtime.executeAction?.bind(runtime),
         readToolNormalizationSource: () => runtime.toolNormalizationSource,

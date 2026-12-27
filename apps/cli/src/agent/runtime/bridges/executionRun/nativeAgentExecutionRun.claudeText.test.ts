@@ -123,8 +123,8 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
             computeSidechainStreamText: text => text, sendAcp, parentProvider: 'claude', runs,
             backendSupportsResume: true, writeActivityMarker, getNowMs: nowMs }));
         const send = (params: Parameters<typeof sendBackendLongLivedRun>[0]['params']) => sendBackendLongLivedRun({
-            runId, params, runs, controllers, budgetRegistry: null, createRuntime: () => host, maxTurns: null,
-            getNowMs: nowMs, finishRun, sendAcp, parentProvider: 'claude', streamedTranscriptSession: null, writeActivityMarker,
+            runId, params, runs, controllers, maxTurns: null,
+            getNowMs: nowMs, finishRun, sendAcp, parentProvider: 'claude', writeActivityMarker,
         });
         await expect(send({ message: 'Keep working once', localInputId: 'original-input' })).resolves.toEqual({ ok: true });
         const [first] = sdk.processes;
@@ -590,8 +590,8 @@ it.each([
     const releaseLaunch = secret ? registerTranscriptSecret(secret) : undefined;
     try {
         const admission = await sendBackendLongLivedRun({ runId, params: { message: 'Return the marker', localInputId: 'exact-input' },
-            runs, controllers, budgetRegistry: null, createRuntime: () => host, maxTurns: null, getNowMs: () => 2,
-            finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'claude', streamedTranscriptSession: null,
+            runs, controllers, maxTurns: null, getNowMs: () => 2,
+            finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'claude',
             writeActivityMarker: async () => {},
         });
         expect(admission, JSON.stringify(admission)).toEqual({ ok: true });

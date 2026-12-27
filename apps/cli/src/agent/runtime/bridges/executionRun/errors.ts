@@ -74,7 +74,7 @@ export function readExecutionRunRejectedStartDiagnostic(diagnostic: unknown): Ex
 
 /** The native conversation reported cancellation of the observed turn. */
 export class ExecutionRunTurnCancelledError extends Error {
-  constructor(cause: Error | undefined) {
+  constructor(cause: Error | undefined, readonly outcome?: 'stopped_by_person' | 'cancelled_by_agent' | 'failed') {
     super('Native Agent turn cancelled', { cause });
     this.name = 'AbortError';
   }

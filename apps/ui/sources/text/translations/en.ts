@@ -2637,6 +2637,7 @@ const enRuns = {
     ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} is an Agent you set up yourself, and this computer can’t read its settings.` : 'This computer can’t read the settings of an Agent you set up yourself.'} Start a new run, or choose another Agent.`,
     httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
     latestToolResultTitle: 'Latest tool result',
+    unfinishedAnswer: 'Unfinished answer',
     latestToolResultRaw: 'Raw payload',
     cancelTurn: 'Cancel response',
     resumeRun: 'Resume conversation',

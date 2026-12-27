@@ -134,6 +134,15 @@ async function withHandedOffTask(
 
 const answer = (summary: string) => JSON.stringify({ summary, deliverables: [] });
 
+it('keeps the answer empty when a one-task Run in a Session finishes without assistant text', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ first: { intent: 'agent', instructions: 'Finish without replying.', intentInput: undefined } }, async task => {
+        task.native.complete(null);
+        await task.waitForEnd();
+        expect(task.readRun()?.status).toBe('succeeded');
+        expect(task.sent('Completed.')).toEqual([]);
+    });
+});
+
 it.each([
     { reply: '{"fixed":true}', turn: { state: 'completed', result: { kind: 'json', value: { fixed: true } } } },
     { reply: 'It is fixed.', turn: { state: 'failed', error: { code: 'invalid_output' } } },

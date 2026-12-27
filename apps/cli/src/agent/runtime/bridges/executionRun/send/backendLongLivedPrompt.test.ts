@@ -8,12 +8,14 @@ import {
   type TestExecutionRunHostRuntimeActions,
 } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
-import { sendBackendLongLivedRun } from '@/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt';
+import { sendBackendLongLivedRun as sendToBackend } from '@/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { failureSignal } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { createRuntimeTurnFailureAlreadySurfacedError } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { ensureExecutionRun } from '../ensureExecutionRun';
 import { settleExecutionRunController } from '../settleExecutionRunController';
 import { projectExecutionRunPublicState } from '../publicState';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
@@ -22,6 +24,26 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeAgentRuntime } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { managedServiceHandle, withUnsetAccountSettings } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
+
+function sendBackendLongLivedRun(args: Parameters<typeof sendToBackend>[0] & Pick<
+  Parameters<typeof ensureExecutionRun>[0], 'budgetRegistry' | 'createRuntime' | 'streamedTranscriptSession'
+>) {
+  return sendToBackend({
+    ...args,
+    ...(args.params.resume ? {
+      ensureForInput: () => ensureExecutionRun({
+        ...args,
+        params: {
+          resume: true,
+          inputFollowsResume: true,
+          causalPermissionAuthority: args.params.causalPermissionAuthority,
+          actionRequestAttributionV1: args.params.actionRequestAttributionV1,
+        },
+        voiceAgentManager: new VoiceAgentManager({ createRuntime: args.createRuntime }),
+      }),
+    } : {}),
+  });
+}
 
 function createResumableBackendHarness(): Readonly<{
   runtime: ExecutionRunHostRuntime;

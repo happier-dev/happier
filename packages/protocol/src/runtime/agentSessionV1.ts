@@ -301,6 +301,11 @@ const OutputSchemas = [
   })),
   lazyZodSchema(() => z.strictObject({
     ...TurnEventBaseShape,
+    kind: z.literal('transcript-message-retracted'),
+    messageIds: z.array(ProviderIdSchema),
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...TurnEventBaseShape,
     turnId: z.optional(HostIdSchema),
     kind: z.literal('tool-call'),
     toolCallId: ProviderIdSchema,

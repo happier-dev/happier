@@ -4197,6 +4197,9 @@ export class AcpBackend implements CatalogAcpBackend {
       }
     } catch (error) {
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
+      // A one-task Run can retire as soon as it receives the cancelled turn. Its backend no
+      // longer needs to reopen, and that teardown must not replace the completed cancellation.
+      if (this.disposed) return;
       // Cleanup detaches the process/connection observers; explicitly retire unrecoverable runtimes.
       this.options.onConnectionLost?.({ detail: error instanceof Error ? error.message : String(error) });
       throw error;

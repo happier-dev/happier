@@ -404,6 +404,16 @@ export type AgentSessionRuntimeEvent =
       sequence: number;
       sessionId: string;
       emittedAtMs: number;
+      kind: 'transcript-message-retracted';
+      turnId: string;
+      agentTurnId?: string;
+      /** The native messages the Agent explicitly withdrew from this turn. */
+      messageIds: string[];
+    }>
+  | Readonly<{
+      sequence: number;
+      sessionId: string;
+      emittedAtMs: number;
       /** Omit for Session output that does not belong to a foreground host turn. */
       turnId?: string;
       agentTurnId?: string;

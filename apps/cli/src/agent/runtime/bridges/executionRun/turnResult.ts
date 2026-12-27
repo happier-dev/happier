@@ -28,3 +28,10 @@ export function readExecutionRunTurnResult(
     ? { result: buildExecutionRunTurnResult(contract, redactExecutionRunResultValue(decoded.value, contract)) }
     : { error: projectExecutionRunError(describeInvalidProfileResult(decoded)) };
 }
+
+/** An interrupted turn retains prose under its existing failed or cancelled state. */
+export function readUnfinishedExecutionRunTurnResult(rawText: string | undefined): Pick<ExecutionRunInputTurnV1, 'result'> {
+  const text = rawText?.trim();
+  const result = text ? readExecutionRunTurnResult(text, undefined).result : undefined;
+  return result ? { result } : {};
+}

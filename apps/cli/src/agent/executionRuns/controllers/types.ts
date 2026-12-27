@@ -99,6 +99,13 @@ export type ExecutionRunBackendController = {
   delegatedTurn?: Readonly<{ admission: Promise<string | null>; settled: Promise<void> }>;
   /** Native evidence for the current and most recently settled input turn, never a history ledger. */
   currentInputTurn?: ExecutionRunHostInputTurn;
+  /** A detached provider's report can overlap input admission. It owns its own answer until published. */
+  detachedReport?: Readonly<{
+    turn: ExecutionRunHostInputTurn;
+    output: ReturnType<typeof import('@/agent/runtime/bridges/executionRun/messages/assistantTurnOutput').createAssistantTurnOutput>;
+    publication: Promise<void>;
+    published: () => void;
+  }>;
   /** The live standalone Run's store. Its turn binding owns response dispatch. */
   standalonePermissionRequestStore?: ExecutionRunPermissionRequestStore;
   /** Host-private exact input binding, retained through initial provisioning before a turn exists. */

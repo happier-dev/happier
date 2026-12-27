@@ -2752,14 +2752,11 @@ describe('startExecutionRun', () => {
       params,
       runs,
       controllers,
-      budgetRegistry: null,
-      createRuntime: () => runtime,
       maxTurns: null,
       getNowMs: () => 1_700_000_000_001,
       finishRun,
       sendAcp: async () => {},
       parentProvider: TEST_BACKEND_ID,
-      streamedTranscriptSession: null,
       writeActivityMarker: async () => {},
     });
     const voiceAgentManager = new VoiceAgentManager({

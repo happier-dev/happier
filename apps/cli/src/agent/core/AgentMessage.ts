@@ -37,6 +37,8 @@ export interface ModelOutputMessage {
   fullText?: string;
   /** Stable identity shared by a message's streamed deltas and final snapshot. */
   messageId?: string;
+  /** Host routing for an autonomous Run report. */
+  autonomousReportTurnId?: string;
   /** This output belongs to the conversation outside its foreground prompt. */
   sessionScoped?: true;
   /** Provider classification of an assistant delta. The turn lifecycle carries settlement. */
@@ -195,6 +197,7 @@ export interface PatchApplyEndMessage {
  */
 export type AgentMessage =
   | ModelOutputMessage
+  | Readonly<{ type: 'model-output-retracted'; messageIds: readonly string[]; autonomousReportTurnId?: string }>
   | Readonly<{ type: 'native-subagent-chunk'; launchToolCallId: string; channel: 'assistant' | 'reasoning'; text: string }>
   | StatusMessage
   | ToolCallMessage

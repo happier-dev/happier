@@ -2,17 +2,14 @@ import type { NotifyExecutionRunPublicStateUpdate } from '../publicState';
 import { randomUUID } from 'node:crypto';
 import { stopExecutionRunTurnForReplacement, waitForPublishedExecutionRunTurn } from '../pending/retainedExecutionRunInputDelivery';
 
-import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import type {
-  BackendTargetRefV1,
   ExecutionRunResultContractV1,
   SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 
-import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
-import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
+import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunState } from '../executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import {
@@ -23,22 +20,19 @@ import {
 } from '@/agent/executionRuns/controllers/failureSignal';
 import type { FinishExecutionRun } from '../executionRunFinishRun';
 import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
-import type { ExecutionRunEnsureFailureDetails } from '../ensureExecutionRun';
-import { resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from '../resumeBackendController';
+import type { ExecutionRunEnsureFailureDetails, ExecutionRunEnsureResult } from '../ensureExecutionRun';
 import { createRunSteerUnavailable, isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
-import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
 import {
   bindExecutionRunInputPermissionStore,
   createStandaloneExecutionRunPermissionStore,
   type ExecutionRunPermissionRequestStore,
-  type ExecutionRunPermissionRequestStoreProvider,
 } from '../executionRunPermissionResponseTarget';
 import type { AgentStateResponseTargetDispatch } from '@/agent/permissions/agentStateRequestStore';
 import { resolveExecutionRunIntentProfile, resolveExecutionRunIntentProfileFromCatalog, type ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
-import { createExecutionRunDiagnosticError, createExecutionRunRefusedToolDiagnostic, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
+import { createExecutionRunDiagnosticError, createExecutionRunRefusedToolDiagnostic, ExecutionRunTurnCancelledError, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart, type ExecutionRunWorkflowObservationSink } from '../executionRunWorkflowObservation';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
@@ -47,7 +41,7 @@ import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/rev
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
-import { readExecutionRunTurnResult } from '../turnResult';
+import { readExecutionRunTurnResult, readUnfinishedExecutionRunTurnResult } from '../turnResult';
 import { logger } from '@/ui/logger';
 
 export async function sendBackendLongLivedRun(args: Readonly<{
@@ -66,35 +60,20 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     effectiveCallerPermissionMode?: string;
     workflowObservationSink?: ExecutionRunWorkflowObservationSink;
-    projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
   }>;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
-  budgetRegistry: ExecutionBudgetRegistry | null;
-  createRuntime: (opts: ExecutionRunResumeMaterializationHooks & {
-    runId?: string;
-    controllerOccurrenceId: string;
-    backendId: string;
-    backendTarget?: BackendTargetRefV1;
-    permissionMode: string;
-    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
-    actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
-    accountSettings?: Readonly<Record<string, unknown>> | null;
-  }) => ExecutionRunHostRuntime;
+  ensureForInput?: () => Promise<ExecutionRunEnsureResult>;
   maxTurns: number | null;
   getNowMs: () => number;
   finishRun: FinishExecutionRun;
   sendAcp: ExecutionRunTranscriptPublisher;
   parentProvider: ACPProvider;
-  streamedTranscriptSession: StreamedTranscriptWriterSession | null;
-  getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider | null;
   permissionRequestStore?: ExecutionRunPermissionRequestStore;
   handlePermissionResponseTarget?: (dispatch: AgentStateResponseTargetDispatch) => Promise<boolean>;
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean; resumed?: boolean }>) => Promise<void>;
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
-  readNativeOfferedModel?: ExecutionRunController['readNativeOfferedModel'];
-  nativeModelRegistry?: ExecutionRunController['nativeModelRegistry'];
   authorizeProviderEffect?: () => Promise<{ ok: boolean; errorCode?: string; error?: string }>;
   }>): Promise<{ ok: boolean; errorCode?: string; error?: string; details?: ExecutionRunEnsureFailureDetails }
     & Pick<NonNullable<ExecutionRunState['error']>, 'failureCause' | 'runtimeIssueV1'>> {
@@ -102,17 +81,17 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     requestId: args.params.actionRequestId ?? args.params.actionRequestAttributionV1?.requestRef };
   const admittedController = args.controllers.get(args.runId) ?? null;
   if (
-    args.params.resume !== true
+    !args.ensureForInput
     && admittedController?.kind === 'backend'
     && !admittedController.runtimeId
     && admittedController.provisioningPromise
   ) {
     await admittedController.provisioningPromise;
   }
-  const run = args.runs.get(args.runId);
-  if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
-  if (run.sessionId === null) {
-    const authority = resolveExecutionRunInputAuthority({ permissionMode: run.permissionMode,
+  let admittedRun = args.runs.get(args.runId);
+  if (!admittedRun) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+  if (admittedRun.sessionId === null) {
+    const authority = resolveExecutionRunInputAuthority({ permissionMode: admittedRun.permissionMode,
       ...(Object.hasOwn(args.params, 'causalPermissionAuthority') ? { causalPermissionAuthority: args.params.causalPermissionAuthority } : {}),
       ...(args.params.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: args.params.effectiveCallerPermissionMode } : {}),
     });
@@ -120,62 +99,25 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     args = { ...args, params: { ...args.params, causalPermissionAuthority: authority.causalPermissionAuthority,
       effectiveCallerPermissionMode: authority.effectiveCallerPermissionMode } };
   }
-  const wantsResume = args.params.resume === true;
   let delivery = normalizeExecutionRunSendDelivery(args.params.delivery);
-  if (run.status !== 'running' && !(wantsResume && run.retentionPolicy === 'resumable')) {
-    return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
-  }
-  if (run.runClass !== 'long_lived' && !(wantsResume && run.retentionPolicy === 'resumable')) {
+  if (admittedRun.runClass !== 'long_lived' || admittedRun.intent === 'voice_agent') {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not supported' };
   }
 
-  const ctrl = args.controllers.get(args.runId) ?? null;
-  if (ctrl && ctrl.kind === 'voice_agent') {
-    return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not supported' };
-  }
-
-  const backendCtrl = ctrl && ctrl.kind === 'backend' ? ctrl : null;
-
-  // Terminal publication precedes controller settlement; only a running occurrence
-  // can be reused. Recovery must load the retained native identity into a new one.
-  if (run.status !== 'running' || !backendCtrl || !backendCtrl.runtimeId) {
-    if (wantsResume && run.retentionPolicy === 'resumable') {
-      const resumed = await resumeBackendControllerForResumableRun({
-        runId: args.runId,
-        run,
-        runs: args.runs,
-        controllers: args.controllers,
-        budgetRegistry: args.budgetRegistry,
-        createRuntime: args.createRuntime,
-        sendAcp: args.sendAcp,
-        parentProvider: args.parentProvider,
-        streamedTranscriptSession: args.streamedTranscriptSession,
-        getPermissionRequestStore: args.getPermissionRequestStore,
-        writeActivityMarker: args.writeActivityMarker,
-        getNowMs: args.getNowMs,
-        profileCatalog: args.profileCatalog,
-        readNativeOfferedModel: args.readNativeOfferedModel,
-        nativeModelRegistry: args.nativeModelRegistry,
-        ...(args.params.projectLaunchContext ? { projectLaunchContext: args.params.projectLaunchContext } : {}),
-        ...(args.params.causalPermissionAuthority
-          ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
-          : {}),
-        ...(args.onPublicStateUpdated ? { onPublicStateUpdated: args.onPublicStateUpdated } : {}),
-        requireReplayCapture: run.runClass === 'long_lived',
-        onModelOutput: () => {
-          void args.writeActivityMarker(args.runId, args.getNowMs());
-        },
-      });
-      if (!resumed.ok) return resumed;
-    } else {
+  let liveController = args.controllers.get(args.runId);
+  if (admittedRun.status !== 'running' || liveController?.kind !== 'backend' || !liveController.runtimeId) {
+    if (!args.ensureForInput) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
+    const ensured = await args.ensureForInput();
+    if (!ensured.ok) return ensured;
+    admittedRun = args.runs.get(args.runId);
+    liveController = args.controllers.get(args.runId);
+    if (!admittedRun || admittedRun.status !== 'running' || liveController?.kind !== 'backend' || !liveController.runtimeId) {
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
     }
   }
-
-  const ctrl2 = args.controllers.get(args.runId) ?? null;
-  if (!ctrl2 || ctrl2.kind !== 'backend' || !ctrl2.runtimeId) {
-    return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
-  }
+  const profileCatalog = liveController.profileCatalog ?? args.profileCatalog;
+  const run = admittedRun;
+  const ctrl2 = liveController;
   if (ctrl2.cancelled) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   if (ctrl2.delegatedTurn) return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
   if (ctrl2.initialPendingInputAdmission) {
@@ -233,7 +175,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}) }
     : undefined;
   const dispatchTarget = { runs: args.runs, runId: args.runId, backend: ctrl2.backend };
-  const arrivedDuringTurn = ctrl2.turnInFlight;
+  const arrivedDuringTurn = ctrl2.turnInFlight || ctrl2.detachedReport !== undefined;
   const inputAdmission = Promise.withResolvers<void>();
   const settleInputAdmission = () => {
     if (ctrl2.directTurnAdmission?.settled === inputAdmission.promise) ctrl2.directTurnAdmission = undefined;
@@ -243,7 +185,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     raceWithAbort(Promise.race([settled, ctrl2.terminalPromise]), args.params.signal);
   const busy = { ok: false as const, errorCode: 'execution_run_busy', error: 'Run is busy' };
   const cancelled = { ok: false as const, errorCode: 'cancelled', error: 'Execution run send cancelled' };
-  while (ctrl2.turnInFlight || ctrl2.directTurnAdmission) {
+  while (ctrl2.turnInFlight || ctrl2.detachedReport || ctrl2.directTurnAdmission) {
     const exactRefusal = readExactInFlightRunInputRefusal(args.params);
     if (exactRefusal) return exactRefusal;
     if (ctrl2.turnCancelReason === 'outcome_unknown') return busy;
@@ -259,7 +201,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       if (retired) return retired;
       continue;
     }
-    const completion = ctrl2.directTurnCompletion;
+    const directCompletion = ctrl2.directTurnCompletion;
+    const report = ctrl2.detachedReport;
+    const activeTurn = report?.turn ?? ctrl2.currentInputTurn;
+    const completion = report?.publication ?? (directCompletion?.epoch === activeEpoch ? directCompletion.settled : undefined);
     const action = resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' });
     if (args.params.signal?.aborted) {
       return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
@@ -285,7 +230,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           return { ok: true };
         }
         // Refused for now: unless asked for this very turn, it waits for its own, where a lasting refusal is shown.
-        if (delivery === 'steer' || completion?.epoch !== activeEpoch) {
+        if (delivery === 'steer' || !completion) {
           const error = projectExecutionRunError(createExecutionRunDiagnosticError(
             result.diagnostic, args.getNowMs(), run.backendId,
           ), { ...failureContext, inputRejected: true });
@@ -310,16 +255,17 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       }
     }
 
-    if (completion?.epoch !== activeEpoch) return busy;
+    if (!completion) return busy;
     const interrupt = action === 'cancel_and_send';
     try {
       if (interrupt) {
         ctrl2.turnCancelReason = 'steer';
         ctrl2.turnCancelEpoch = activeEpoch;
         ctrl2.directTurnAdmission = { epoch: activeEpoch, settled: inputAdmission.promise };
-        await stopExecutionRunTurnForReplacement(ctrl2, ctrl2.runtimeId, ctrl2.currentInputTurn?.turnId ?? ctrl2.lastInputTurn?.turnId);
+        await stopExecutionRunTurnForReplacement(ctrl2, ctrl2.runtimeId,
+          activeTurn?.turnId ?? ctrl2.lastInputTurn?.turnId, report?.publication, report !== undefined);
       }
-      await waitUntilReady(completion.settled);
+      await waitUntilReady(completion);
     } catch (cause) {
       settleInputAdmission();
       if (args.params.signal?.aborted) return cancelled;
@@ -333,7 +279,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       }
     }
     const retired = readRetiredRefusal();
-    if (retired || (ctrl2.turnInFlight && ctrl2.turnEpoch === activeEpoch) || (interrupt && ctrl2.turnEpoch !== activeEpoch)) {
+    if (retired || (!report && ctrl2.turnInFlight && ctrl2.turnEpoch === activeEpoch) || (interrupt && ctrl2.turnEpoch !== activeEpoch)) {
       settleInputAdmission();
       return retired ?? busy;
     }
@@ -377,7 +323,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   ctrl2.sidechainStreamBuffer = '';
   ctrl2.sidechainStreamKey = '';
   if (localInputId) {
-    ctrl2.inputTurnOccurrenceId ??= randomUUID();
+    ctrl2.inputTurnOccurrenceId ??= ctrl2.controllerOccurrenceId;
     ctrl2.currentInputTurn = {
       turnId,
       inputIds: [localInputId],
@@ -441,7 +387,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   let providerSendInvoked = false;
   const sendPromise = Promise.resolve().then(async () => {
     const resultPrompt = buildExecutionRunResultContractPrompt(args.params.resultContract);
-    const profile = args.profileCatalog ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog,
+    const profile = profileCatalog ? resolveExecutionRunIntentProfileFromCatalog(profileCatalog,
       run.intent, run.profileId, run.profileSourceCustody) : resolveExecutionRunIntentProfile(run.intent);
     if (submittedInputId) await profile.onBeforeRetainedInput?.({ start: run, localId: submittedInputId });
     const initialContext = ctrl2.turnCount === 1 ? profile.buildInitialInputContext?.({ start: run, structuredMeta: run.structuredMeta }) : '';
@@ -517,8 +463,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       const observedTurn = ctrl2.lastInputTurn?.turnId !== previousTurnId
         && (!localInputId || ctrl2.lastInputTurn?.inputIds.includes(localInputId))
         ? ctrl2.lastInputTurn : undefined;
-      const completedTurnId = observedTurn?.turnId ?? turnId;
-      const consumedWorkflowImageCount = ctrl2.currentInputTurn?.consumedWorkflowImageCount;
+      const openTurn = ctrl2.currentInputTurn;
+      const acceptedTurn = localInputId && openTurn?.inputIds.includes(localInputId) ? openTurn : undefined;
+      const completedTurnId = observedTurn?.turnId ?? acceptedTurn?.turnId ?? turnId;
+      const consumedWorkflowImageCount = acceptedTurn?.consumedWorkflowImageCount;
       releaseTurnInteraction();
       if (localInputId) {
         const error = observedTurn?.error ?? answered.error;
@@ -548,8 +496,13 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       if (!structuredPublished && !streamed && !observedTurn?.committedResultLocalId && rawText.length > 0) {
         const localId = randomUUID();
         // The retained Session may finish this turn later. It finds the answer noted here and doesn't write it again.
+        const completedTurn = ctrl2.lastInputTurn;
         const openTurn = ctrl2.currentInputTurn;
-        if (nativeInputId && openTurn?.inputIds.includes(nativeInputId)) ctrl2.currentInputTurn = { ...openTurn, committedResultLocalId: localId };
+        if (localInputId && completedTurn?.turnId === completedTurnId && completedTurn.inputIds.includes(localInputId)) {
+          ctrl2.lastInputTurn = { ...completedTurn, committedResultLocalId: localId };
+        } else if (nativeInputId && openTurn?.inputIds.includes(nativeInputId)) {
+          ctrl2.currentInputTurn = { ...openTurn, committedResultLocalId: localId };
+        }
         await args.sendAcp(args.parentProvider, { type: 'message', message: rawText, sidechainId: run.sidechainId }, { localId });
       }
     } catch (e) {
@@ -565,7 +518,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         endTurnOnceAnswerIsStored();
         releaseTurnInteraction();
         if (localInputId && ctrl2.currentInputTurn) {
-          ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error: projectExecutionRunError(e, failureContext) };
+          ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error: projectExecutionRunError(e, failureContext),
+            ...readUnfinishedExecutionRunTurnResult(ctrl2.buffer) };
           ctrl2.currentInputTurn = undefined;
           clearWorkflowObservation();
           publishInputTurns();
@@ -579,7 +533,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         }) || refusedTool || replacedTurnFailed) return;
         answerStored.resolve();
       }
-      if (isAbortLikeError(e)) {
+      if (e instanceof ExecutionRunTurnCancelledError ? e.outcome !== 'failed' || replacing : isAbortLikeError(e)) {
         if (
           ctrl2.turnCancelReason === 'outcome_unknown'
           && ctrl2.turnCancelEpoch === thisEpoch
@@ -597,7 +551,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           ctrl2.turnInFlight = false;
           releaseTurnInteraction();
           if (localInputId && ctrl2.currentInputTurn?.turnId === turnId) {
-            ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'cancelled' };
+            ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(ctrl2.buffer) };
             ctrl2.currentInputTurn = undefined;
             clearWorkflowObservation();
             publishInputTurns();
@@ -619,7 +573,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       if (ctrl2.turnEpoch === thisEpoch) ctrl2.turnInFlight = false;
       releaseTurnInteraction();
       if (localInputId && ctrl2.currentInputTurn) {
-        ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error };
+        ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error, ...readUnfinishedExecutionRunTurnResult(ctrl2.buffer) };
         ctrl2.currentInputTurn = undefined;
         clearWorkflowObservation();
         // Exact-input waiters settle on this publication, before finishRun's

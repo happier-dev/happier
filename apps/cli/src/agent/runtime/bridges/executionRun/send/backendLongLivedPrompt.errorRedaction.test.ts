@@ -79,14 +79,11 @@ it('masks a registered value that a failed exact-input turn error echoes, only i
         params: { message: 'Do it', localInputId: 'workflow-input' },
         runs,
         controllers: new Map([[run.runId, controller]]),
-        budgetRegistry: null,
-        createRuntime: () => backend,
         maxTurns: null,
         getNowMs: () => 2,
         finishRun,
         sendAcp: async () => {},
         parentProvider: 'codex',
-        streamedTranscriptSession: null,
         writeActivityMarker: async () => {},
       });
       await vi.waitFor(() =>

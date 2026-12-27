@@ -3398,6 +3398,7 @@ export const pl: TranslationStructure = {
           ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} to agent skonfigurowany przez Ciebie, a ten komputer nie może odczytać jego ustawień.` : 'Ten komputer nie może odczytać ustawień agenta skonfigurowanego przez Ciebie.'} Rozpocznij nowe uruchomienie albo wybierz innego agenta.`,
           httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
           latestToolResultTitle: "Ostatni wynik narzędzia",
+          unfinishedAnswer: "Niedokończona odpowiedź",
           latestToolResultRaw: "Surowe dane",
           cancelTurn: 'Anuluj odpowiedź',
           resumeRun: 'Wznów rozmowę',

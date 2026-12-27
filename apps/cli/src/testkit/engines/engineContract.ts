@@ -9,6 +9,7 @@ import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/s
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { removeTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
 import { canSteer, createRunParentSession, openCloudSession, openSession, startRun, withFailingClose, type BusyChoice, type CloudHome, type EngineConversation } from './host';
@@ -367,7 +368,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   // The retained Run host reinterprets native completion or cancellation after a denied tool.
   'Claude, background Run: settles after the vendor ends a refused tool turn': '43',
   'Codex, background Run: settles after the vendor ends a refused tool turn': '43',
-  'OpenCode, background Run: settles after the vendor ends a refused tool turn': '43',
   'Muse, background Run: settles after the vendor ends a refused tool turn': '43',
 };
 
@@ -767,6 +767,54 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await finishWithFixtureAnswer(vendor);
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
+
+    for (const ending of ['Stop response', 'usage limit', 'Stop Run'] as const) {
+      for (const kind of (surface === 'Session' ? ['Session'] : ['kept Run', 'one-task Run']) as readonly string[]) {
+        if (kind === 'Session' && ending === 'Stop Run') continue;
+        check(`keeps an unfinished answer after ${ending} in a ${kind}`, async ({ vendor, ...engine }) => {
+          const partial = 'This is only the first part of the answer.';
+          let streamed = '';
+          const conversation = kind === 'Session'
+            ? await openSession({ ...engine, vendor }, 'First message')
+            : await startRun({ ...engine, vendor }, 'First message', {
+              ...(kind === 'one-task Run' ? { bounded: true } : {}),
+              observeMessage(message) {
+                if (message.type === 'model-output') streamed = message.fullText ?? (streamed + (message.textDelta ?? ''));
+              },
+            });
+          try {
+            await waitFor(() => expect(vendor.prompts).toHaveLength(1));
+            await vendor.say(partial);
+            await waitFor(() => expect('readRunResponse' in conversation ? streamed : conversation.shown()).toContain(partial));
+
+            if (ending === 'usage limit') await vendor.hitUsageLimit();
+            else if (ending === 'Stop Run' && 'readRunResponse' in conversation) await conversation.stopRun();
+            else await conversation.stop();
+
+            if ('readRunResponse' in conversation) {
+              await waitFor(async () => {
+                const { run } = await conversation.readRunResponse();
+                const turn = run.inputTurns?.last;
+                expect(turn?.state).toMatch(/^(failed|cancelled)$/);
+                expect(turn?.result).toEqual({ kind: 'text', value: preamble + partial });
+                expect(run.status).not.toBe('succeeded');
+              });
+              const { runId } = (await conversation.readRunResponse()).run;
+              const observed = await observeWorkflowDetachedExecutionRunInput({
+                runId, localInputId: 'input-1', get: conversation.readRunResponse,
+              });
+              expect(observed.kind).toMatch(ending === 'usage limit' ? /^(failed|needs_attention)$/ : /^(failed|cancelled)$/);
+            } else {
+              await conversation.outcome();
+              expect(conversation.shown()).toContain(partial);
+            }
+            expect(vendor.prompts).toHaveLength(1);
+          } finally {
+            await conversation.dispose();
+          }
+        });
+      }
+    }
 
     for (const [name, { personReads, frames }] of Object.entries(recording?.cases ?? {})) {
       scenario(`says so and goes on when ${name} (recorded with ${agent} ${recording!.cli})`, async ({ vendor }, conversation) => {

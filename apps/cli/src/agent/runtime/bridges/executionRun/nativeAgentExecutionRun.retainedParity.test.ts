@@ -456,9 +456,9 @@ describe('native Session Run parity', () => {
             await host.provisionRuntime();
             await host.deliverInput(runId, { text: 'Start the incumbent input' }, { localId: 'incumbent-input' });
             const send = { runId, params: { message: 'Please steer this input once', delivery: 'steer_if_supported', actionRequestId },
-                runs: new Map([[runId, run]]), controllers: new Map([[runId, controller]]), budgetRegistry: null,
-                createRuntime: () => host, maxTurns: null, getNowMs: () => 1, finishRun: async () => {},
-                sendAcp: async () => {}, parentProvider: 'claude' as const, streamedTranscriptSession: null, writeActivityMarker: async () => {} };
+                runs: new Map([[runId, run]]), controllers: new Map([[runId, controller]]),
+                maxTurns: null, getNowMs: () => 1, finishRun: async () => {},
+                sendAcp: async () => {}, parentProvider: 'claude' as const, writeActivityMarker: async () => {} };
             const result = await sendBackendLongLivedRun(send);
             expect(result).toMatchObject({ ok: false, errorCode: scenario.actionCode,
                 failureCause: { phase: 'agent.turn', errorCode: scenario.code, requestId: actionRequestId } });

@@ -603,7 +603,7 @@ const recoveries = [
 const shapes = [['one task', 'bounded'], ['a kept Run', 'long_lived']] as const;
 const cases = recoveries.flatMap(([when, reach]) => shapes.map(([shape, runClass]) => ({ when, reach, shape, runClass })));
 
-it.each(cases)('stops only the current message $when ($shape)', ({ reach, runClass }) =>
+it.each(cases)('stops only the current message $when ($shape)', ({ when, reach, runClass }) =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const { vendor } = engine;
     const { ask, runId } = await reach(computer, engine, runClass);
@@ -611,16 +611,19 @@ it.each(cases)('stops only the current message $when ($shape)', ({ reach, runCla
     const { inputTurns } = (await readRun(ask, runId)).run;
     expect(await ask('execution.run.cancelTurn.v1', { runId, occurrenceId: inputTurns!.occurrenceId, turnId: inputTurns!.current!.turnId }))
       .toMatchObject({ ok: true });
+    const unfinishedAnswer = when === 'after the login changed'
+      ? { kind: 'text', value: 'Half the build is repaired' }
+      : undefined;
     if (runClass === 'bounded') {
       // The task had only this message, so it ends here, and never as done.
       expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: expect.not.stringMatching(/succeeded|running/) });
-      expect(turnResult((await readRun(ask, runId)).run)).toBeUndefined();
+      expect(turnResult((await readRun(ask, runId)).run)).toEqual(unfinishedAnswer);
       expect(vendor.prompts).toHaveLength(asked);
       return;
     }
     await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({ status: 'running', turnInFlight: false,
       inputTurns: { last: { state: 'cancelled' } } }), { timeout: 5_000 });
-    expect(turnResult((await readRun(ask, runId)).run)).toBeUndefined();
+    expect(turnResult((await readRun(ask, runId)).run)).toEqual(unfinishedAnswer);
     expect(await ask('execution.run.send', { runId, message: 'Also run the tests', delivery: 'prompt', localInputId: 'next' })).toMatchObject({ ok: true });
     await prompted(ask, engine, runId, asked + 1);
     expect(vendor.prompts.at(-1)).toMatchObject({ text: 'Also run the tests', conversation: vendor.prompts[0]!.conversation });

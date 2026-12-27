@@ -16,7 +16,7 @@ export type ExecutionRunPublicStateUpdateOptions =
 export type NotifyExecutionRunPublicStateUpdate = (runId: string, options?: ExecutionRunPublicStateUpdateOptions) => void;
 
 export function readBackendExecutionRunTurnInFlight(controller: ExecutionRunBackendController): boolean | undefined {
-  return controller.runtimeId ? controller.turnInFlight || controller.initialInputPending === true
+  return controller.runtimeId ? controller.turnInFlight || controller.detachedReport !== undefined || controller.initialInputPending === true
     || controller.hostWorkPending === true || Boolean(controller.pendingHostInput) : undefined;
 }
 

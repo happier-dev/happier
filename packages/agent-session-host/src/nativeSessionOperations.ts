@@ -615,13 +615,16 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             settleTurnCompletion();
         }
     };
-    const settleUnstartedUnknownSend = (inputId: string): void => {
+    const readUnstartedUnknownSend = (inputId: string) => {
         const completion = turnCompletion;
         if (!completion || completion.settled || completion.observedTurnIds.size > 0
             || completion.dispatchedInput?.inputId !== inputId
-            || (!completion.dispatchedInput.admitted && !completion.cancelRequested)
-            || !uncertainInputIds.has(inputId) || acceptedInputIds.has(inputId)) return;
-        settleUnstartedTurn();
+            || !uncertainInputIds.has(inputId) || acceptedInputIds.has(inputId)) return null;
+        return completion;
+    };
+    const settleUnstartedUnknownSend = (inputId: string): void => {
+        const completion = readUnstartedUnknownSend(inputId);
+        if (completion && (completion.dispatchedInput?.admitted || completion.cancelRequested)) settleUnstartedTurn();
     };
     let onRollbackBoundary = interactionLifecycle?.onRollbackBoundary;
     let publishCanonicalEvent: ((event: AgentSessionRuntimeEvent) => void) | null = (event) => {
@@ -1844,6 +1847,65 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const observeCloudTranscript: NativeSessionOperations['observeCloudTranscript'] =
         !directFacets?.createCloudTranscriptProjection ? undefined
             : cloudTranscript ? cloudTranscript.observe : async () => ({ status: 'unsupported', code: 'unsupported_operation' });
+    async function cancelTurn(
+        reason: NativeTurnCancelReason, expectedTurnId?: string, onRequest?: () => boolean,
+    ): ReturnType<NativeSessionOperations['cancelTurnById']> {
+        if (disposeStarted || invariant.read().runtimeEnded) return false;
+        ensureSubscription();
+        const withdrawUnreadInput = (input: NativeInputCorrelation) => {
+            inputCorrelations.delete(input.inputId);
+            input.admissionAbortController?.abort(
+                new DOMException('Native Agent input stopped before dispatch', 'AbortError'),
+            );
+            emitDeliveryOutcome({
+                type: 'input-rejected',
+                localInputId: input.inputId,
+                userMessageSeq: input.userMessageSeq,
+                ...(input.userMessageSeqs ? { userMessageSeqs: input.userMessageSeqs } : {}),
+                diagnostic: { code: INPUT_STOPPED_BEFORE_READ, severity: 'warning' },
+                retryable: false,
+            });
+        };
+        const startedTurnId = invariant.read().activeTurnId;
+        const turnId = startedTurnId ?? readPendingNewTurnId();
+        const dispatchedInput = !turnId ? turnCompletion?.dispatchedInput : null;
+        const unstarted = dispatchedInput && readUnstartedUnknownSend(dispatchedInput.inputId);
+        const targetId = turnId ?? (unstarted ? dispatchedInput?.turnId : undefined);
+        if (expectedTurnId !== undefined && expectedTurnId !== targetId) return false;
+        if (onRequest?.() === false) return 'requested';
+        if (reason === 'user') {
+            stopWaitingGoals();
+            const waiting = startedTurnId
+                ? [...inputCorrelations.values()].find(correlation => isPendingNewTurn(correlation)
+                    && correlation.turnId !== startedTurnId && correlation.admissionAbortController)
+                : undefined;
+            if (waiting) withdrawUnreadInput(waiting);
+        }
+        if (turnCompletion) turnCompletion.cancelRequested ??= true;
+        if (!turnId) {
+            compactionStop.abort();
+            compactionStop = new AbortController();
+            if (unstarted) {
+                settleUnstartedTurn();
+                if (unstarted.settled) return 'cancelled_before_start';
+            }
+            return false;
+        }
+        const pendingAdmission = [...inputCorrelations.values()]
+            .find((correlation) =>
+                correlation.deliveryKind === 'newTurn'
+                && correlation.turnId === turnId
+                && correlation.admissionAbortController
+            );
+        if (pendingAdmission) {
+            withdrawUnreadInput(pendingAdmission);
+            settleUnstartedTurn();
+            return 'requested';
+        }
+        await requestTurnCancellation(turnId, reason, startedTurnId === turnId);
+        return 'requested';
+    }
+
     const operations: NativeSessionOperations = Object.freeze({
         ...directHostControls,
         ...(observeCloudTranscript ? { observeCloudTranscript } : {}),
@@ -2036,6 +2098,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             return rollbackTurns.find((turn) => turn.turnId === turnId)?.localId ?? null;
         },
         readActiveTurnAdmissionWitness,
+        readActiveTurnId: () => invariant.read().activeTurnId ?? readPendingNewTurnId(),
         readCurrentTurnAuthorityInput,
         subscribeRuntimeEvents(handler) {
             if (disposeStarted) return () => undefined;
@@ -2601,54 +2664,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         },
         ...(controls.cancellation.declared === false && controls.cancellation.explicitCancellationUnsupported
             ? { explicitTurnCancellationSupported: false } : {}),
-        async cancelTurn(reason = 'user') {
-            if (disposeStarted || invariant.read().runtimeEnded) return;
-            ensureSubscription();
-            const withdrawUnreadInput = (input: NativeInputCorrelation) => {
-                inputCorrelations.delete(input.inputId);
-                input.admissionAbortController?.abort(
-                    new DOMException('Native Agent input stopped before dispatch', 'AbortError'),
-                );
-                emitDeliveryOutcome({
-                    type: 'input-rejected',
-                    localInputId: input.inputId,
-                    userMessageSeq: input.userMessageSeq,
-                    ...(input.userMessageSeqs ? { userMessageSeqs: input.userMessageSeqs } : {}),
-                    diagnostic: { code: INPUT_STOPPED_BEFORE_READ, severity: 'warning' },
-                    retryable: false,
-                });
-            };
-            const startedTurnId = invariant.read().activeTurnId;
-            const turnId = startedTurnId ?? readPendingNewTurnId();
-            if (reason === 'user') {
-                stopWaitingGoals();
-                const waiting = startedTurnId
-                    ? [...inputCorrelations.values()].find(correlation => isPendingNewTurn(correlation)
-                        && correlation.turnId !== startedTurnId && correlation.admissionAbortController)
-                    : undefined;
-                if (waiting) withdrawUnreadInput(waiting);
-            }
-            if (turnCompletion) turnCompletion.cancelRequested ??= true;
-            if (!turnId) {
-                compactionStop.abort();
-                compactionStop = new AbortController();
-                const dispatchedInput = turnCompletion?.dispatchedInput;
-                if (dispatchedInput) settleUnstartedUnknownSend(dispatchedInput.inputId);
-                return;
-            }
-            const pendingAdmission = [...inputCorrelations.values()]
-                .find((correlation) =>
-                    correlation.deliveryKind === 'newTurn'
-                    && correlation.turnId === turnId
-                    && correlation.admissionAbortController
-                );
-            if (pendingAdmission) {
-                withdrawUnreadInput(pendingAdmission);
-                settleUnstartedTurn();
-                return;
-            }
-            await requestTurnCancellation(turnId, reason, startedTurnId === turnId);
-        },
+        async cancelTurn(reason = 'user') { await cancelTurn(reason); },
+        cancelTurnById: (turnId, onRequest) => cancelTurn('user', turnId, onRequest),
         readSessionCompactionCapability: () => compaction?.capability ?? null,
         ...(compact ? { compact } : {}),
         ...(compaction?.capability?.manual === true && compact

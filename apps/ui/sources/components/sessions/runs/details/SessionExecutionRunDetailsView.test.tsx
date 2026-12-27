@@ -1410,6 +1410,23 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(vi.mocked(router.push)).toHaveBeenCalledWith(`/inbox/approvals/run-send-approval?serverId=${encodeURIComponent(serverId)}`);
         expect(close.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(router.push).mock.invocationCallOrder[0]!);
     });
+    it.each(['running', 'cancelled', 'failed'] as const)('shows the unfinished answer of a detached %s Run after opening its page', async status => {
+        const partial = 'This is only the first part of the answer.';
+        runState = createRun({
+            status,
+            ...(status === 'running' ? {} : { finishedAtMs: 2 }),
+            ...(status === 'failed' ? { error: { code: 'usage_limit', message: 'Usage limit reached.' } } : {}),
+            inputTurns: { occurrenceId: 'occurrence-1', last: {
+                turnId: 'turn-1', inputIds: ['input-1'], state: status === 'failed' ? 'failed' : 'cancelled', result: { kind: 'text', value: partial },
+            } },
+        });
+        latestToolResult = 'An older, completed answer.';
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } }); await loaded();
+        expect(screen.getTextContent()).toContain(partial);
+        expect(screen.getTextContent()).toContain('runs.runDetails.unfinishedAnswer');
+        expect(screen.getTextContent()).not.toContain(latestToolResult);
+        if (status === 'failed') expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
+    });
     it('says a failed Run\'s typed cause once, with its account action, instead of a raw tool-result block', async () => {
         const preview = 'Codex usage limit reached. Try another connected account or try again after your limit resets.';
         runState = createRun({ status: 'failed', finishedAtMs: 2, error: { code: 'usage_limit', message: preview, runtimeIssueV1: {
@@ -2372,8 +2389,9 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             } finally { release(); }
         },
     );
-    it('cancels only the witnessed current turn through the rendered Run menu, not the whole Run', async () => {
-        runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', current: { turnId: 'turn-1', inputIds: ['input-1'], state: 'active' } } });
+    it.each([{ inputIds: ['input-1'], label: 'a reply' }, { inputIds: [], label: 'an autonomous report' }])(
+        'cancels $label through the rendered Run menu', async ({ inputIds }) => {
+        runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', current: { turnId: 'turn-1', inputIds, state: 'active' } } });
         await mount(); await loaded(); await menu();
         expect(screen.findByTestId('session-run-details-resume')).toBeNull();
         await screen.pressByTestIdAsync('session-run-details-cancel-turn');

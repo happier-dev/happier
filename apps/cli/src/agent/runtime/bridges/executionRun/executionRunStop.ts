@@ -5,6 +5,8 @@ import type { ExecutionRunBackendController, ExecutionRunController } from '@/ag
 import type { FinishExecutionRun } from './executionRunFinishRun';
 import { isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
 import { projectInterruptedExecutionRun } from './retainedState';
+import { logger } from '@/ui/logger';
+import { readUnfinishedExecutionRunTurnResult } from './turnResult';
 import { endExecutionRunHomeDeliveryWait } from './executionRunTranscriptPublisher';
 import { readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurn, projectExecutionRunInputTurns } from './runOccurrenceWitness';
@@ -86,6 +88,8 @@ export async function stopExecutionRun(args: Readonly<{
   }
   const interrupted = args.intent === 'dispose' ? projectInterruptedExecutionRun(run, args.getNowMs()) : null;
   const turnState = interrupted ? 'failed' : 'cancelled';
+  const report = ctrl?.kind === 'backend' ? ctrl.detachedReport : undefined;
+  const stoppingTurn = ctrl?.kind === 'backend' ? report?.turn ?? ctrl.currentInputTurn : undefined;
   if (ctrl) {
     // Read the exact-input occurrence before cancellation revokes a retained
     // Run's live witness; it labels the terminal turn retained below.
@@ -98,12 +102,14 @@ export async function stopExecutionRun(args: Readonly<{
     })?.occurrenceId;
     ctrl.cancelled = true;
     if (ctrl.kind === 'backend') ctrl.heldChildJobs?.close();
-    if (ctrl.kind === 'backend' && ctrl.currentInputTurn) {
-      ctrl.lastInputTurn = { ...ctrl.currentInputTurn, state: turnState, ...(interrupted ? { error: interrupted.error } : {}) };
+    if (ctrl.kind === 'backend' && stoppingTurn) {
+      ctrl.lastInputTurn = { ...stoppingTurn, state: turnState, ...(interrupted ? { error: interrupted.error } : {}) };
       // Retain the exact interaction binding until controller settlement
       // unregisters its responder and aborts the runtime's pending permissions.
       // Native detached runtimes resolve the durable store through this field.
       ctrl.currentInputTurn = undefined;
+      ctrl.detachedReport = undefined;
+      report?.published();
       if (occurrenceId) {
         args.runs.set(args.runId, {
           ...run,
@@ -157,6 +163,14 @@ export async function stopExecutionRun(args: Readonly<{
       const pendingWorkflowFacts = readExecutionRunControllerHostBarrier(ctrl);
       // What an ended turn could not store is told where it failed. The Run ends all the same.
       if (pendingWorkflowFacts) await pendingWorkflowFacts.catch(() => undefined);
+      if (stoppingTurn && ctrl.lastInputTurn?.turnId === stoppingTurn.turnId) {
+        ctrl.lastInputTurn = { ...ctrl.lastInputTurn, ...readUnfinishedExecutionRunTurnResult(report?.output.read() ?? ctrl.buffer) };
+      }
+      try {
+        await ctrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'cancel' });
+      } catch (error) {
+        logger.debug('[ExecutionRuns] stopped Run stream could not be flushed', error);
+      }
     }
     if (interrupted) {
       const { latestToolResult, ...next } = interrupted;

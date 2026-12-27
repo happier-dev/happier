@@ -81,14 +81,11 @@ async function runTypedStep(
       },
       runs,
       controllers: new Map([[run.runId, controller]]),
-      budgetRegistry: null,
-      createRuntime: () => backend,
       maxTurns: null,
       getNowMs: () => 2,
       finishRun: vi.fn(async () => {}),
       sendAcp: async () => {},
       parentProvider: 'codex',
-      streamedTranscriptSession: null,
       writeActivityMarker: async () => {},
     });
     await vi.waitFor(() =>

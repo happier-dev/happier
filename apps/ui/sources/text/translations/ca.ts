@@ -3394,6 +3394,7 @@ export const ca: TranslationStructure = {
             ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} és un agent que has configurat tu, i aquest ordinador no en pot llegir la configuració.` : 'Aquest ordinador no pot llegir la configuració d’un agent que has configurat tu.'} Inicia una execució nova o tria un altre agent.`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: 'Últim resultat de l\'eina',
+            unfinishedAnswer: 'Resposta inacabada',
             latestToolResultRaw: 'Càrrega bruta',
             cancelTurn: 'Cancel·la la resposta',
             resumeRun: 'Reprèn la conversa',

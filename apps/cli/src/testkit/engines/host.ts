@@ -828,6 +828,16 @@ export const withRefusedSteers = (engine: SimulatedEngine, onRefused: () => void
   return { status: 'rejected', retryable: true, diagnostic: { code: 'fixture_steer_refused', severity: 'warning' } };
 });
 
+/** The audit's scripted vendor loses its second send response before publishing any turn events, without exiting. */
+export function withLostSecondSendResponse(engine: SimulatedEngine, received: (input: AgentSessionSendRequest) => void): SimulatedEngine {
+  let sent = 0;
+  return withConversationCall(engine, 'send', send => async (...args) => {
+    received(args[0] as AgentSessionSendRequest);
+    if (++sent === 2) throw new Error('socket hang up');
+    return await send(...args);
+  });
+}
+
 function withConversationCall(engine: SimulatedEngine, name: string, replace: (call: NativeCall) => NativeCall): SimulatedEngine {
   // The runtime objects are frozen, so the stand-in answers for them instead of wrapping them.
   const standIn = <T extends object>(target: T): T => new Proxy({} as T, { has: (_, key) => key in target, get(_, key) {

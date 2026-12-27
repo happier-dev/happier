@@ -3372,6 +3372,7 @@ export const zhHans: TranslationStructure = {
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} 是你自己设置的智能体，这台电脑无法读取它的设置。` : '这台电脑无法读取你自己设置的智能体的设置。'}请开始新的运行，或选择其他智能体。`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "最新工具结果",
+      unfinishedAnswer: "未完成的回答",
       latestToolResultRaw: "原始负载",
       cancelTurn: '取消回复',
       resumeRun: '继续对话',

@@ -37,7 +37,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
         watch(listener) {
             return runtime.watch(event => {
                 if (event.kind === 'runtime-ended') {
-                    runtimeEndedDuringTurn = operations.readActiveTurnAdmissionWitness?.() != null;
+                    runtimeEndedDuringTurn = operations.readActiveTurnId() !== null;
                 }
                 // The old SDK wire format calls its event routing key sessionId.
                 // This stream has only a conversation identity scoped to this port.
@@ -122,12 +122,10 @@ export function createNativeAgentRunConversation(params: Readonly<{
 
     return {
         readActiveTurnAdmissionWitness: operations.readActiveTurnAdmissionWitness,
+        readActiveTurnId: operations.readActiveTurnId,
         async send(input: AgentSessionInput, meta: RuntimeTurnPromptMeta, options: AgentExecutionRunConversationSendOptionsV1,
             delivery: 'newTurn' | 'steer' = 'newTurn'): Promise<AgentSessionSendResult> {
-            if (delivery === 'steer' && !operations.readActiveTurnAdmissionWitness?.()) return {
-                status: 'unsupported', diagnostic: { code: 'execution_run_steer_unsupported', severity: 'warning' }, retryable: false,
-            };
-            if (dispatch || (delivery === 'newTurn' && !operations.canStartNewTurn?.())) return {
+            if (dispatch) return {
                 status: 'unavailable', diagnostic: { code: 'agent_runtime_turn_already_active', severity: 'warning' }, retryable: true,
             };
             const attempt: InputDispatch = { options: meta.localId ? { ...options, localInputId: meta.localId } : options };
@@ -158,11 +156,14 @@ export function createNativeAgentRunConversation(params: Readonly<{
                 dispatch = null;
             }
         },
-        async cancel(inputIds?: readonly string[]): Promise<boolean> {
-            // Stopping the whole Run also stops a turn the Agent started itself, which answers no input.
-            if (inputIds && (inputIds.length !== 1 || inputIds[0] !== operations.readActiveTurnAdmissionWitness?.()?.inputId)) return false;
-            await operations.cancelTurn();
-            return true;
+        async cancel(turnId?: string, onRequest?: () => boolean): Promise<boolean> {
+            if (turnId === undefined) {
+                await operations.cancelTurn();
+                return true;
+            }
+            const result = await operations.cancelTurnById(turnId, onRequest);
+            if (result === 'cancelled_before_start') params.publish({ kind: 'turn-cancelled', turnId, cause: 'user' });
+            return result !== false;
         },
         dispose: () => operations.resetOrDisposeRuntime('runtime_recovery'),
     };

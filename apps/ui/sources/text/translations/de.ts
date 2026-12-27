@@ -3233,6 +3233,7 @@ export const de: TranslationStructure = {
             ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} ist ein Agent, den du selbst eingerichtet hast, und dieser Computer kann seine Einstellungen nicht lesen.` : 'Dieser Computer kann die Einstellungen eines Agenten nicht lesen, den du selbst eingerichtet hast.'} Starte einen neuen Lauf oder wähle einen anderen Agenten.`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: 'Letztes Tool-Ergebnis',
+            unfinishedAnswer: 'Unvollständige Antwort',
             latestToolResultRaw: 'Rohdaten',
             cancelTurn: 'Antwort abbrechen',
             resumeRun: 'Unterhaltung fortsetzen',

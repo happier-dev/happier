@@ -568,7 +568,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         });
         if (decision === 'canceled') {
           await runtime.cancel(runtimeId);
-          await runtime.waitForTurnCompletion?.();
+          await expect(runtime.waitForTurnCompletion!()).rejects.toMatchObject({ name: 'AbortError' });
         } else {
           await expect(settleFromProvider!()).resolves.toBe(true);
           const completion = runtime.waitForTurnCompletion!();

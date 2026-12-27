@@ -21,6 +21,8 @@ import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/re
 import { projectExecutionRunPublicState } from '../publicState';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
 import { createExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
+import { cancelCurrentExecutionRunTurn } from '../cancelCurrentExecutionRunTurn';
+import { createExecutionRunOccurrenceWitnessRegistry } from '../runOccurrenceWitness';
 import { reloadConfiguration } from '@/configuration';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { createExecutionRunControllerMessageHandler } from '../messages/sessionStateEmission';
@@ -76,8 +78,8 @@ function createRuntime(params: Partial<ExecutionRunHostRuntime>): ExecutionRunHo
 }
 
 describe('executeBoundedBackendRun', () => {
-    it('settles an invalid Delegate repair without waiting for a reply to the host prompt', async () => {
-      const boundary = createNativeSessionBoundary();
+    it.each(['invalid result', 'person stops', 'Agent cancels after tool refusal'] as const)('settles the attached Delegate after %s', async ending => {
+      const boundary = createNativeSessionBoundary(undefined, undefined, 'providerCancelled');
       const state: ExecutionRunState = {
         runId: 'delegate-repair', callId: 'delegate-call', sidechainId: 'delegate-side', sessionId: 'session',
         depth: 0, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
@@ -94,7 +96,8 @@ describe('executeBoundedBackendRun', () => {
         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
       });
       const { runtimeId } = await host.provisionRuntime();
-      const ctrl = createController(host, runtimeId);
+      const ctrl = createController(ending === 'Agent cancels after tool refusal'
+        ? { ...host, toolNormalizationSource: { protocol: 'acp', agent: { pluginId: 'acme.boundary', localId: 'default' } } } : host, runtimeId);
       const runs = new Map([[state.runId, state]]);
       const controllers = new Map([[state.runId, ctrl]]);
       const sendAcp = async () => {};
@@ -107,12 +110,17 @@ describe('executeBoundedBackendRun', () => {
       const replyAttempted = new Promise<void>(resolve => { signalReplyAttempt = resolve; });
       let releaseReply!: () => void;
       const homeReply = new Promise<void>(resolve => { releaseReply = resolve; });
+      const witness = createExecutionRunOccurrenceWitnessRegistry(controllers);
+      const occurrence = witness.register({
+        ...state, controller: ctrl, runtimeLifetimeSignal: host.getRuntimeLifetimeSignal(),
+        readActiveTurnAdmissionWitness: () => null,
+      });
       const run = executeBoundedBackendRun({
-        ...state, params: state, runs, controllers, sendAcp, parentProvider: 'codex', getNowMs: Date.now, boundedTimeoutMs: null,
+        ...state, params: ending === 'invalid result' ? state : { ...state, localInputId: 'delegated-task' }, runs, controllers, sendAcp, parentProvider: 'codex', getNowMs: Date.now, boundedTimeoutMs: null,
         attachFollowUpInput: () => {
           stopObserving = observeRetainedExecutionRunTurns({ controller: ctrl, runId: state.runId }).dispose;
         },
-        publishInputReply: async () => { signalReplyAttempt(); await homeReply; },
+        publishInputReply: async () => { if (ending === 'invalid result') { signalReplyAttempt(); await homeReply; } },
         finishRun: async (runId, next, toolResult, structuredMeta) => {
           await finishExecutionRun({ runId, next, toolResult, structuredMeta, runs, controllers, budgetRegistry: null,
             parentProvider: 'codex', sendAcp, terminalMarkerWritePromises: new Map(), enqueueMarkerWrite: async () => {} });
@@ -120,6 +128,26 @@ describe('executeBoundedBackendRun', () => {
       });
       try {
         await boundary.waitForInputs(1);
+        if (ending !== 'invalid result') {
+          if (ending === 'person stops') {
+            await expect(cancelCurrentExecutionRunTurn({
+              runId: state.runId, occurrenceId: occurrence.occurrence.occurrenceId, turnId: ctrl.currentInputTurn!.turnId,
+              runs, controllers, occurrenceReader: witness.reader,
+            })).resolves.toMatchObject({ ok: true, status: 'requested' });
+          } else {
+            // The ACP prompt returns cancelled after the tool request is refused.
+            boundary.cancelled();
+          }
+          await Promise.race([boundary.waitForInputs(2), run]);
+          if (boundary.inputs.length === 2) boundary.complete('Unexpected repair.');
+          await run;
+          expect(runs.get(state.runId)).toMatchObject({
+            status: 'cancelled', inputTurns: { last: { state: 'cancelled', inputIds: ['delegated-task'] } },
+          });
+          expect(runs.get(state.runId)?.error).toBeUndefined();
+          expect(boundary.inputs).toHaveLength(1);
+          return;
+        }
         boundary.complete('The tool checked the links.');
         await Promise.race([boundary.waitForInputs(2), run]);
         expect(boundary.inputs).toHaveLength(2);

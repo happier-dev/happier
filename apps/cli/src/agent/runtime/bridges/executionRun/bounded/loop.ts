@@ -30,7 +30,7 @@ import {
 } from '../errors';
 import { logger } from '@/ui/logger';
 import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
-import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, readExecutionRunAnswerAdmission, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, endExecutionRunHomeDeliveryWait, readExecutionRunAnswerAdmission, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -40,7 +40,7 @@ import { readExecutionRunWorkflowReviewContext, writesOwnReviewResult } from '..
 import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
 import type { ExecutionRunNativeInputContext } from '../executionRunHostRuntime';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
-import { buildExecutionRunTurnResult } from '../turnResult';
+import { readUnfinishedExecutionRunTurnResult, buildExecutionRunTurnResult } from '../turnResult';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { stopExecutionRunTurnForReplacement, waitForPublishedExecutionRunTurn } from '../pending/retainedExecutionRunInputDelivery';
 
@@ -190,7 +190,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         replacement?.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
         throw error;
       }
-      await waitForPublishedExecutionRunTurn(backendCtrl);
+      await waitForPublishedExecutionRunTurn(backendCtrl, 'bounded');
     }
 
     const allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
@@ -229,10 +229,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.buffer = '';
       const finishedAtMs = args.getNowMs();
       const streamed = streamedAnswer?.turnId === turnId ? streamedAnswer : null;
+      const text = shouldMaterializeInTranscript && !streamed?.localId
+        ? describeAnswer(rawText, profile.onBoundedComplete({ start, rawText, finishedAtMs })) : '';
       await args.publishInputReply?.({ turnId, finishedAtMs, result: streamed?.localId
         ? { kind: 'streamed', localId: streamed.localId, ...(streamed.awaitsHome ? { awaitsHome: true } : {}) }
-        : !shouldMaterializeInTranscript ? { kind: 'terminal_no_result' }
-        : { kind: 'message', text: describeAnswer(rawText, profile.onBoundedComplete({ start, rawText, finishedAtMs })) } });
+        : text ? { kind: 'message', text } : { kind: 'terminal_no_result' } });
     }
 
     function completeAnswer(rawText: string, finishedAtMs: number) {
@@ -243,6 +244,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     function describeAnswer(rawText: string, completion: ReturnType<typeof profile.onBoundedComplete>): string {
       const prose = profile.computeSidechainStreamText?.({ fullText: rawText })?.trim() ?? '';
       if (prose) return prose;
+      if (completion.status === 'succeeded' && completion.toolResultOutput === '') return '';
       const summary = String(completion.summary ?? '').trim();
       return summary || (completion.status === 'succeeded' ? 'Completed.' : 'Failed.');
     }
@@ -298,6 +300,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
       await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
       if (recoveredTurnOpen && exactTurnId) closeInputTurn(exactTurnId, 'cancelled');
+      else if (!backendCtrl.boundedInput?.attachment && backendCtrl.currentInputTurn) {
+        backendCtrl.lastInputTurn = { ...backendCtrl.currentInputTurn, state: 'cancelled',
+          ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer) };
+        backendCtrl.currentInputTurn = undefined;
+      }
       const last = backendCtrl.lastInputTurn;
       if (last?.state === 'cancelled') {
         await args.publishInputReply?.({ turnId: last.turnId, finishedAtMs: args.getNowMs(), result: { kind: 'cancelled' } });
@@ -349,6 +356,38 @@ export async function executeBoundedBackendRun(args: Readonly<{
           waitForLiveIntervention(waitingFollowUps).then(() => ({ t: 'external' as const })),
         ]);
 
+        if (backendCtrl.cancelled) return;
+        if (raced.t === 'error' && raced.e instanceof ExecutionRunTurnCancelledError && raced.e.outcome !== 'failed') {
+          backendCtrl.cancelled = true;
+          endExecutionRunHomeDeliveryWait(backendCtrl);
+          backendCtrl.boundedInput = undefined;
+          backendCtrl.turnInFlight = false;
+          const inputTurn = backendCtrl.currentInputTurn;
+          if (inputTurn) {
+            backendCtrl.lastInputTurn = { ...inputTurn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer) };
+            backendCtrl.currentInputTurn = undefined;
+          }
+          const finishedAtMs = args.getNowMs();
+          const last = backendCtrl.lastInputTurn;
+          if (last?.state === 'cancelled' && last.turnId !== repliedTurnId) {
+            try {
+              await args.publishInputReply?.({ turnId: last.turnId, finishedAtMs, result: { kind: 'cancelled' } });
+            } catch (error) {
+              logger.debug('[ExecutionRuns] cancelled input reply is unavailable', error);
+            }
+          }
+          try {
+            await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'cancel' });
+          } catch (error) {
+            logger.debug('[ExecutionRuns] cancelled Run stream could not be flushed', error);
+          }
+          const summary = 'Cancelled';
+          await args.finishRun(runId, { status: 'cancelled', summary, finishedAtMs }, {
+            output: { status: 'cancelled', summary, runId, callId, sidechainId, backendTarget: params.backendTarget,
+              intent: params.intent, startedAtMs, finishedAtMs },
+          });
+          return;
+        }
         const drainSessionInput = backendCtrl.boundedInput?.attachment?.drain;
         const replacingFailedTurn = raced.t === 'error' && !drainSessionInput
           && readRuntimeTurnFailureAlreadySurfacedEvent(raced.e)
@@ -470,7 +509,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           if (!completed) {
             try {
               await stopExecutionRunTurnForReplacement(backendCtrl, backendCtrl.runtimeId!,
-                backendCtrl.currentInputTurn?.turnId ?? backendCtrl.lastInputTurn?.turnId, completionPromise);
+                backendCtrl.currentInputTurn?.turnId, completionPromise);
             } catch (error) {
               next.reject(error instanceof Error ? error : new Error('Execution run cancel failed'));
               continue;
@@ -500,7 +539,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       await flushEndedTurn();
     }
 
-    const occurrenceId = params.localInputId ? (backendCtrl.inputTurnOccurrenceId ??= randomUUID()) : null;
+    const occurrenceId = params.localInputId ? (backendCtrl.inputTurnOccurrenceId ??= backendCtrl.controllerOccurrenceId) : null;
     const exactTurnId = occurrenceId ? `${occurrenceId}-turn-${backendCtrl.turnEpoch + 1}` : null;
     if (params.localInputId && occurrenceId && exactTurnId) {
       backendCtrl.currentInputTurn = {
@@ -694,7 +733,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         });
       }
     };
-    if (shouldMaterializeInTranscript && (!publishReply || completion.status === 'failed') && publishFinalLine) {
+    if (sidechainMessage && shouldMaterializeInTranscript && (!publishReply || completion.status === 'failed') && publishFinalLine) {
       const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
       await storeAnswer(() => args.sendAcp(args.parentProvider,
         { type: 'message', message: sidechainMessage, sidechainId }, meta ? { meta } : undefined));
@@ -732,7 +771,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           .find(turn => turn?.turnId === exactTurnId)?.inputIds ?? [params.localInputId],
         state: completion.status === 'succeeded' ? 'completed' : 'failed',
         ...(completionError ? { error: completionError } : {}),
-        ...(result ? { result } : {}),
+        ...(result ? { result } : readUnfinishedExecutionRunTurnResult(rawText)),
       };
       backendCtrl.currentInputTurn = undefined;
       const run = args.runs?.get(runId);
@@ -750,7 +789,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         let result: Parameters<typeof publishReply>[0]['result'];
         if (completion.status === 'failed') {
           result = { kind: 'failed' };
-        } else if (!shouldMaterializeInTranscript) {
+        } else if (!shouldMaterializeInTranscript || (!sidechainMessage && !streamed)) {
           result = { kind: 'terminal_no_result' };
         } else if (streamed && (recoveredTurnOpen || streamedAnswer) && (!publishFinalLine || backendCtrl.sidechainStreamBuffer.trim() === sidechainMessage)) {
           if (!streamedAnswer?.localId) throw createExecutionRunTranscriptCustodyError();
@@ -790,6 +829,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         ...backendCtrl.currentInputTurn,
         state: 'failed',
         error,
+        ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer),
       };
       backendCtrl.currentInputTurn = undefined;
       const run = args.runs?.get(runId);

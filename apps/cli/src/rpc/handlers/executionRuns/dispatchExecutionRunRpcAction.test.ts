@@ -30,6 +30,8 @@ import { SessionTeamCredentialBindingRejectedError } from '@/api/session/session
 import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { sendBackendLongLivedRun } from '@/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt';
+import { resumeBackendControllerForResumableRun } from '@/agent/runtime/bridges/executionRun/resumeBackendController';
+import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { ExecutionRunTransportErrorCodeSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -527,10 +529,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
     const deps = createExecutionRunRpcActionDeps({
       manager: createUnusedExecutionRunBridge({ get: id => id === run.runId ? run : null,
         send: (id, params) => sendBackendLongLivedRun({ runId: id, params,
-          runs: new Map([[run.runId, run]]), controllers: new Map(), budgetRegistry: null,
-          createRuntime: () => { throw new Error('Refused input must not open a provider'); },
+          runs: new Map([[run.runId, run]]), controllers: new Map(),
+          ensureForInput: async () => { throw new Error('Refused input must not open a provider'); },
           maxTurns: null, getNowMs: () => 1, finishRun: async () => {}, sendAcp: async () => {},
-          parentProvider: 'codex', streamedTranscriptSession: null, writeActivityMarker: async () => {},
+          parentProvider: 'codex', writeActivityMarker: async () => {},
         }),
       }), context: { sessionId: null, cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null,
@@ -557,12 +559,19 @@ describe('createExecutionRunRpcActionExecutor', () => {
       ioMode: 'request_response', status: 'cancelled', startedAtMs: 1,
       resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
         providerSessionId: 'native-conversation' } };
+    const runs = new Map([[run.runId, run]]);
+    const controllers = new Map<string, ExecutionRunController>();
+    const getNowMs = () => 1;
+    const writeActivityMarker = async () => {};
+    const sendAcp = async () => {};
     const executor = createExecutionRunRpcActionExecutor({
-      manager: createUnusedExecutionRunBridge({ get: id => id === run.runId ? run : null,
-        send: (id, params) => sendBackendLongLivedRun({ runId: id, params,
-          runs: new Map([[run.runId, run]]), controllers: new Map(), budgetRegistry: null, createRuntime: () => runtime,
-          maxTurns: null, getNowMs: () => 1, finishRun: async () => {}, sendAcp: async () => {},
-          parentProvider: 'codex', streamedTranscriptSession: null, writeActivityMarker: async () => {},
+      manager: createUnusedExecutionRunBridge({ get: id => runs.get(id) ?? null,
+        send: (id, params) => sendBackendLongLivedRun({ runId: id, params, runs, controllers,
+          ensureForInput: () => resumeBackendControllerForResumableRun({ runId: id, run, runs, controllers,
+            budgetRegistry: null, createRuntime: () => runtime, sendAcp, parentProvider: 'codex',
+            streamedTranscriptSession: null, getNowMs, writeActivityMarker,
+          }),
+          maxTurns: null, getNowMs, finishRun: async () => {}, sendAcp, parentProvider: 'codex', writeActivityMarker,
         }),
       }), context: { sessionId: null, cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null,

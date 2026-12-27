@@ -1,6 +1,6 @@
 import type { ExecutionRunCancelTurnResponse } from '@happier-dev/protocol';
 
-import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunOccurrenceWitnessReaderV1 } from './runOccurrenceWitness';
@@ -28,42 +28,37 @@ export async function cancelCurrentExecutionRunTurn(params: Readonly<{
   ) {
     return { ok: false, errorCode: 'execution_run_not_current', error: 'Execution run occurrence is no longer current' };
   }
-  const turn = controller.currentInputTurn;
-  const turnNotActive = { ok: false, errorCode: 'execution_run_turn_not_active', error: 'Execution run turn is no longer active' } as const;
-  if (!controller.turnInFlight || !turn || turn.state !== 'active' || turn.turnId !== params.turnId) {
-    return turnNotActive;
-  }
   const { backend, runtimeId, turnEpoch } = controller;
   const cancelActiveTurn = backend.cancelActiveTurn;
+  const turnNotActive = { ok: false, errorCode: 'execution_run_turn_not_active', error: 'Execution run turn is no longer active' } as const;
+  if (!cancelActiveTurn) {
+    const turn = controller.detachedReport?.turn ?? controller.currentInputTurn;
+    if ((!controller.turnInFlight && !controller.detachedReport) || turn?.state !== 'active' || turn.turnId !== params.turnId) {
+      return turnNotActive;
+    }
+  }
   if ((!cancelActiveTurn && backend.interaction?.capabilities.cancel !== true) || !runtimeId) {
     return { ok: false, errorCode: 'execution_run_cancel_unsupported', error: 'Execution run turn cancellation is unavailable' };
   }
-  if (controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === controller.turnEpoch) {
-    return {
-      ok: true,
-      status: 'already_requested',
-      runId: params.runId,
-      occurrenceId: params.occurrenceId,
-      turnId: params.turnId,
-    };
-  }
-  controller.turnCancelReason = 'cancel';
-  controller.turnCancelEpoch = turnEpoch;
-  const clearRequest = () => {
-    if (controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === turnEpoch) {
-      controller.turnCancelReason = null;
-      controller.turnCancelEpoch = null;
-    }
+  let alreadyRequested = false;
+  let previous: Pick<ExecutionRunBackendController, 'turnCancelReason' | 'turnCancelEpoch'> | undefined;
+  const markRequest = () => {
+    alreadyRequested = controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === turnEpoch;
+    if (alreadyRequested) return false;
+    previous = { turnCancelReason: controller.turnCancelReason, turnCancelEpoch: controller.turnCancelEpoch };
+    controller.turnCancelReason = 'cancel';
+    controller.turnCancelEpoch = turnEpoch;
+    return true;
   };
   try {
     if (cancelActiveTurn) {
-      if (!await cancelActiveTurn(runtimeId, turn.inputIds)) {
-        clearRequest();
-        return turnNotActive;
-      }
-    } else await backend.cancel(runtimeId);
+      if (!await cancelActiveTurn(runtimeId, params.turnId, markRequest)) return turnNotActive;
+    } else if (markRequest()) await backend.cancel(runtimeId);
   } catch (error) {
-    clearRequest();
+    if (previous && controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === turnEpoch) {
+      controller.turnCancelReason = previous.turnCancelReason;
+      controller.turnCancelEpoch = previous.turnCancelEpoch;
+    }
     return {
       ok: false,
       errorCode: 'execution_run_cancel_failed',
@@ -72,7 +67,7 @@ export async function cancelCurrentExecutionRunTurn(params: Readonly<{
   }
   return {
     ok: true,
-    status: 'requested',
+    status: alreadyRequested ? 'already_requested' : 'requested',
     runId: params.runId,
     occurrenceId: params.occurrenceId,
     turnId: params.turnId,

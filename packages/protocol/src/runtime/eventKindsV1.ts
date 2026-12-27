@@ -26,6 +26,7 @@ export const AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 = Object.freeze([
   'tool-progress',
   'tool-result',
   'transcript-message-committed',
+  'transcript-message-retracted',
   'file-edit',
   'usage-observed',
   'turn-rollback-boundary',

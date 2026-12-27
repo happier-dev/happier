@@ -3399,6 +3399,7 @@ export const ru: TranslationStructure = {
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} — агент, которого вы настроили сами, и этот компьютер не может прочитать его настройки.` : 'Этот компьютер не может прочитать настройки агента, которого вы настроили сами.'} Начните новый запуск или выберите другого агента.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Последний результат инструмента",
+      unfinishedAnswer: "Незавершённый ответ",
       latestToolResultRaw: "Сырые данные",
       cancelTurn: 'Отменить ответ',
       resumeRun: 'Продолжить разговор',

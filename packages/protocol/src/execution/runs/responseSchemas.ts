@@ -316,7 +316,8 @@ export type ExecutionRunTurnResultV1 = z.infer<typeof ExecutionRunTurnResultV1Sc
 
 const executionRunInputTurnWitnessFields = () => ({
   turnId: z.string().check(z.minLength(1)),
-  inputIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+  // An Agent-started turn has no originating message.
+  inputIds: z.array(z.string().check(z.minLength(1))),
   state: z.enum(['active', 'completed', 'failed', 'cancelled']),
 });
 

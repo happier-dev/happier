@@ -3561,6 +3561,7 @@ export const es: TranslationStructure = {
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} es un agente que configuraste tú, y este ordenador no puede leer su configuración.` : 'Este ordenador no puede leer la configuración de un agente que configuraste tú.'} Inicia una nueva ejecución o elige otro agente.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Último resultado de la herramienta",
+      unfinishedAnswer: "Respuesta incompleta",
       latestToolResultRaw: "Carga sin procesar",
       a11y: {
         refreshRun: "Actualizar ejecución",

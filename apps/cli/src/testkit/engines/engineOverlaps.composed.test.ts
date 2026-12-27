@@ -350,11 +350,12 @@ describe.each(surfaces)('%s', surface => {
     const reportEngines = engines.filter(([agent]) => agent === 'Codex' || (agent === 'Claude' && surface !== 'Run in a Session'));
     describe.each(reportEngines)('%s', (agent, withEngine) => {
         if (agent === 'Claude') {
-            const fault = surface === 'background Run';
-            (fault ? it.fails : it)(
-                `keeps the Claude report when Claude starts an overlapping message after its report${fault ? ' [open fault 46]' : ''}`,
+            it.each([
+                ['report first', 0], ['report first', 400], ['reply first', 0],
+            ] as const)(
+                'keeps one Claude report and reply (%s, acknowledgment delay %i ms)',
                 { timeout: 60_000 },
-                async () => {
+                async (order, delay) => {
                     // Claude's command_lifecycle frame decides when the vendor takes the person's message.
                     claudeSdk.acknowledgePrompts = false;
                     try {
@@ -368,15 +369,25 @@ describe.each(surfaces)('%s', surface => {
                                 await startClaudeBackgroundTask(vendor);
                                 await finishAnswer(vendor, conversation, 'The work is running in the background.');
                                 const reportFrames = claudeBackground.steps[1]!.frames;
-                                await vendor.replay!(reportFrames.filter(frame => frame.type === 'system' && frame.subtype === 'task_notification'));
+                                const notify = () => vendor.replay!(reportFrames.filter(
+                                    frame => frame.type === 'system' && frame.subtype === 'task_notification'));
+                                const finishReport = async () => {
+                                    await vendor.say(report);
+                                    await vendor.replay!(reportFrames.filter(frame => frame.type === 'result'));
+                                };
+                                if (order === 'report first') await notify();
                                 const send = conversation.send(second);
                                 void send.catch(() => undefined);
                                 await prompts(vendor, first, second);
-                                await vendor.say(report);
-                                await vendor.replay!(reportFrames.filter(frame => frame.type === 'result'));
+                                if (order === 'report first') await finishReport();
+                                if (delay) await new Promise(resolve => setTimeout(resolve, delay));
                                 await reaches();
                                 await send;
-                                await finishAnswer(vendor, conversation, 'Answer after the overlapping report.');
+                                await finishAnswer(vendor, conversation, 'Answer to the overlapping message.');
+                                if (order === 'reply first') {
+                                    await notify();
+                                    await finishReport();
+                                }
                                 const readReportTexts = conversation.readReportTexts ?? conversation.readTexts!;
                                 await vi.waitFor(() => expect(readReportTexts().filter(text => text.includes(report))).toEqual([report]), waiting);
                                 const nextSend = conversation.send(third);
@@ -404,8 +415,7 @@ describe.each(surfaces)('%s', surface => {
             );
         }
         for (const choice of choices) {
-            const fault = surface === 'background Run' || (surface === 'Run in a Session' && choice === 'Stop');
-            (fault ? it.fails : it)(`autonomous report, then ${choice}${fault ? ' [open fault 44]' : ''}`, { timeout: 60_000 }, () => withEngine(engine => {
+            it(`autonomous report, then ${choice}`, { timeout: 60_000 }, () => withEngine(engine => {
                 const exercise = async (conversation: ReportConversation) => {
                     const { vendor } = engine;
                     const finish = await startReport(conversation, vendor, agent);
@@ -440,4 +450,23 @@ describe.each(surfaces)('%s', surface => {
             }));
         }
     });
+});
+
+describe('Codex reports from a Run in a Session', () => {
+    it.each(['wait for turn', 'add to turn', 'stop and send'] as const)(
+        'keeps the report in the transcript after %s',
+        { timeout: 60_000 },
+        choice => withCodexEngine(engine => withQueuedSessionRun(engine, async conversation => {
+            const { vendor } = engine;
+            const finish = await startReport(conversation, vendor, 'Codex');
+            await conversation.send(second, choice);
+            if (choice !== 'stop and send') await finish();
+            await prompts(vendor, first, second);
+            await finishAnswer(vendor, conversation, 'Answer after the background report.');
+            await vi.waitFor(() => {
+                expect(conversation.readTexts!().filter(text => text.includes(report))).toEqual([report]);
+            }, waiting);
+            await prompts(vendor, first, second);
+        })),
+    );
 });

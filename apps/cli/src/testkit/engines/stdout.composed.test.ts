@@ -63,7 +63,7 @@ describe.each([
   { engine: 'Pi', start: pi, oversized: largePiRecord },
   { engine: 'Claude', start: claude, oversized: largeClaudeRecord },
 ])('$engine Run controls after child exit', ({ start, oversized }) => {
-  it.each(['fatal stdout', 'clean exit'] as const)('reports the expected Stop response refusal and still stops the Run after %s', exit =>
+  it.each(['fatal stdout', 'clean exit'] as const)('stops a response in the Run reopened after %s', exit =>
     start(async engine => {
       const { vendor } = engine;
       const run = await startRun(engine, 'Establish a provider session');
@@ -112,9 +112,8 @@ describe.each([
         expect(later.occurrenceId).toBe(resumed.occurrenceId);
         expect(later.turnId).not.toBe(resumed.turnId);
         const response = ExecutionRunCancelTurnResponseSchema.parse(await run.stopAppResponse(later));
-        expect(await run.stopAppRun()).toMatchObject({ ok: true, status: 'cancelled' });
-        // Expected failure until message-triggered resume registers its new controller occurrence.
-        expect(response).toMatchObject({ ok: false, errorCode: 'execution_run_not_current' });
+        expect(response).toMatchObject({ ok: true, status: 'requested' });
+        await expect(run.outcome()).resolves.toMatchObject({ status: 'cancelled' });
       } finally {
         await run.dispose();
       }

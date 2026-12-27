@@ -89,6 +89,7 @@ it('explains an ACP cancellation with the redacted Agent error', () => withCusto
 describe.each([
   ['Session', openSession],
   ['detached kept Run', startRun],
+  ['one-task Run', (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text, { bounded: true })],
 ] as const)('an ACP Agent that ends a %s after a tool answer', (_surface, start) => {
   it.each([
     ['refuses it', ['denied'], 'cancelled', /^$/],

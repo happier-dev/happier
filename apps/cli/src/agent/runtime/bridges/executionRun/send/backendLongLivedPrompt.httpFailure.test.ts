@@ -90,8 +90,8 @@ it.each([
   try {
     await runtime.provisionRuntime();
     const admission = await sendBackendLongLivedRun({ runId: run.runId, params: { message: 'private-prompt', localInputId: 'workflow-input' },
-      runs, controllers, budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 3,
-      finishRun: finish, sendAcp: async () => {}, parentProvider: 'codex', streamedTranscriptSession: null,
+      runs, controllers, maxTurns: null, getNowMs: () => 3,
+      finishRun: finish, sendAcp: async () => {}, parentProvider: 'codex',
       writeActivityMarker: async () => {} });
     await vi.waitFor(() => expect(finish, JSON.stringify({ admission, nativeAdmissions, requests })).toHaveBeenCalled());
     expect(nativeAdmissions).toBe(1);

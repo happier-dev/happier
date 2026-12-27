@@ -38,6 +38,7 @@ export function createNativeSessionBoundary(
     let disposal = Promise.resolve();
     let readDisposed = () => false;
     let emitCurrent: ((output: Output) => void) | undefined;
+    let cancelCurrent: (() => void) | undefined;
     let completeCurrent: ((text: string | null, modelId?: string) => void) | undefined;
     type TurnFailure = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
     let failCurrent: ((diagnostic: TurnFailure) => void) | undefined;
@@ -87,6 +88,11 @@ export function createNativeSessionBoundary(
                 listener?.({ ...base(), kind: 'turn-complete', turnId });
                 currentInput = null;
             };
+            cancelCurrent = () => {
+                if (!currentInput) throw new Error('The external Agent has no admitted input');
+                listener?.({ ...base(), kind: 'turn-cancelled', turnId: currentInput.delivery.turnId, cause: 'providerCancelled' });
+                currentInput = null;
+            };
             failCurrent = diagnostic => {
                 if (!currentInput) throw new Error('The external Agent has no admitted input');
                 listener?.({ ...base(), kind: 'turn-failed', turnId: currentInput.delivery.turnId, diagnostic });
@@ -130,6 +136,10 @@ export function createNativeSessionBoundary(
         complete(text: string | null = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
             if (!completeCurrent) throw new Error('The external Agent has not opened');
             completeCurrent(text, modelId);
+        },
+        cancelled() {
+            if (!cancelCurrent) throw new Error('The external Agent has not opened');
+            cancelCurrent();
         },
         fail(diagnostic: TurnFailure = { code: 'fixture_provider_failed', severity: 'error' }) {
             if (!failCurrent) throw new Error('The external Agent has not opened');

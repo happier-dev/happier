@@ -12,6 +12,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     const notice = 'Opus could not answer this request. Switched to Sonnet 5.5.';
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.say('Earlier retained answer.');
       await engine.vendor.replay!([
         {
           type: 'assistant', uuid: withdrawnId, session_id: '$conversation', parent_tool_use_id: null,
@@ -34,8 +35,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       });
       if ('readRun' in conversation) {
         const result = conversation.readRun()?.inputTurns?.last?.result;
-        expect(result).toEqual({ kind: 'text', value: expect.stringContaining('Answer of Sonnet') });
-        expect(result?.value).not.toContain(notice);
+        expect(result).toEqual({ kind: 'text', value: 'Earlier retained answer.\n\nAnswer of Sonnet' });
       }
     } finally { await conversation.dispose(); }
   }));

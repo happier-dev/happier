@@ -25,12 +25,15 @@ import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/t
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
 import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../executionRunTypes';
 import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
+import { bindToTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { logger } from '@/ui/logger';
+import { createAssistantTurnOutput } from '../messages/assistantTurnOutput';
 import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import {
     appendExecutionRunControllerHostBarrier, raceExecutionRunControllerFailure, throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
-import { readExecutionRunTurnResult } from '../turnResult';
+import { readExecutionRunTurnResult, readUnfinishedExecutionRunTurnResult } from '../turnResult';
 import { createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, ExecutionRunTurnCancelledError, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
 
 import type {
@@ -85,7 +88,8 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
         resultContract?: ExecutionRunBackendController['turnResultContract'] }>) => Promise<void>;
     onTurnFailed?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
         failure: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }> }>) => Promise<void>;
-    onTurnCancelled?: (event: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-cancelled' }>) => Promise<void>;
+    onTurnCancelled?: (event: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-cancelled' }>,
+        turn: Readonly<{ inputIds?: readonly string[]; rawText: string }>) => Promise<void>;
     sessionRunContext?: SessionRunPromptContextV1;
     readInitialProfileContext?: () => string;
     /** The input the Run starts with: the task as the Agent reads it, and the form only this input's turn answers in. */
@@ -134,10 +138,11 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
 }>) {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
-    const beginTurn = (turnId: string) => {
+    const beginTurn = (turnId: string, autonomous = false) => {
         if (activeTurnId === turnId) return;
         controller.initialInputPending = false;
         activeTurnId = turnId;
+        if (autonomous) controller.currentInputTurn = { turnId, inputIds: [], state: 'active' };
         // A bounded command can be admitted before the Agent emits its first event.
         if (options.prepareNextBoundedTurn && controller.turnInFlight) return;
         beginExecutionRunTurn(controller, options.takeResultContract?.());
@@ -149,25 +154,57 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
         const answered = readExecutionRunTurnResult(rawText.trim(), resultContract);
         controller.lastInputTurn = { ...turn, ...(answered.error ? { state: 'failed' as const } : {}), ...answered };
     };
+    const settleDetachedReport = (event: ExecutionRunHostRuntimeEvent): void => {
+        if (event.kind === 'turn-start' && event.startedBy === 'provider') {
+            const publication = Promise.withResolvers<void>();
+            controller.detachedReport = {
+                turn: { turnId: event.turnId, inputIds: [], state: 'active' },
+                output: createAssistantTurnOutput(),
+                publication: publication.promise,
+                published: publication.resolve,
+            };
+            options.onInputTurnUpdated?.();
+            return;
+        }
+        if (event.kind !== 'turn-complete' && event.kind !== 'turn-failed' && event.kind !== 'turn-cancelled') return;
+        const report = controller.detachedReport;
+        if (report?.turn.turnId !== event.turnId) return;
+        controller.detachedReport = undefined;
+        const rawText = report.output.read();
+        const turn = { turnId: event.turnId, inputIds: report.turn.inputIds, rawText, finishedAtMs: event.emittedAtMs };
+        // A report may finish while another input is in flight. Its result has its own identity.
+        controller.lastInputTurn = event.kind === 'turn-complete'
+            ? { ...report.turn, state: 'completed', ...readExecutionRunTurnResult(rawText.trim(), undefined) }
+            : event.kind === 'turn-cancelled'
+                ? { ...report.turn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(rawText) }
+                : { ...report.turn, state: 'failed', ...readUnfinishedExecutionRunTurnResult(rawText),
+                    error: projectExecutionRunError(createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, options.agentId), { runId }) };
+        const stoppedByPerson = controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === controller.turnEpoch;
+        if (stoppedByPerson) {
+            controller.turnCancelReason = null;
+            controller.turnCancelEpoch = null;
+        }
+        const publish = async () => {
+            if ('reportCleanup' in event) await event.reportCleanup;
+            if (event.kind === 'turn-complete') await options.onTurnComplete?.(turn);
+            else if (event.kind === 'turn-failed') await options.onTurnFailed?.({ ...turn, failure: event });
+            else await options.onTurnCancelled?.(nameTurnStoppedByPerson(event, stoppedByPerson), turn);
+        };
+        // This is the report's publication, independent of the pending person's input.
+        void publish().catch(() => {
+            logger.warnLocalFile('[EXECUTION RUN] Could not publish autonomous report', { runId, turnId: turn.turnId });
+        }).finally(() => {
+            report.published();
+            options.onInputTurnUpdated?.();
+        });
+        options.onInputTurnUpdated?.();
+    };
+    const reportInSecretScope = options.autonomousOnly ? bindToTranscriptSecretScope(settleDetachedReport) : undefined;
     const unsubscribeRuntimeEvents = controller.backend.subscribeRuntimeEvents?.((event) => {
         if (controller.cancelled || controller.delegatedTurn) return;
-        if (options.autonomousOnly) {
-            if (event.kind === 'turn-start') {
-                if (event.startedBy !== 'provider') return;
-                if ('waitForPreviousPublication' in event && event.waitForPreviousPublication) {
-                    event.waitForPreviousPublication((async () => {
-                        if (!controller.directTurnCompletion) await controller.directTurnAdmission?.settled;
-                        await controller.directTurnCompletion?.settled;
-                        await controller.pendingHostBarrier;
-                        if (!controller.cancelled) {
-                            beginTurn(event.turnId);
-                            options.onInputTurnUpdated?.();
-                        }
-                    })());
-                    return;
-                }
-            } else if (event.kind !== 'turn-complete' && event.kind !== 'turn-failed' && event.kind !== 'turn-cancelled') return;
-            else if (activeTurnId !== event.turnId) return;
+        if (reportInSecretScope) {
+            reportInSecretScope(event);
+            return;
         }
         if (event.kind === 'input-accepted') {
             if (controller.pendingHostInput && event.inputIds.includes(controller.pendingHostInput)) {
@@ -192,10 +229,11 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
             options.onInputTurnUpdated?.();
         } else if (event.kind === 'turn-start') {
             projectExecutionRunWorkflowTurnStart(controller, runId, event);
-            beginTurn(event.turnId);
+            beginTurn(event.turnId, event.startedBy === 'provider');
             options.onInputTurnUpdated?.();
         } else if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') {
-            const acceptedInput = controller.currentInputTurn?.turnId === event.turnId ? controller.currentInputTurn : undefined;
+            const acceptedInput = controller.currentInputTurn?.turnId === event.turnId ? controller.currentInputTurn
+                : controller.lastInputTurn?.turnId === event.turnId ? controller.lastInputTurn : undefined;
             // Earlier model deltas can still be queued behind input acceptance on this barrier.
             if (event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete) {
                 const completed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
@@ -221,12 +259,14 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                     controller, () => options.onTurnFailed!({ ...failed, rawText: controller.buffer }), options.onInputTurnUpdated,
                 );
             }
-            if (event.kind === 'turn-cancelled' && acceptedInput && options.onTurnCancelled) {
+            if (event.kind === 'turn-cancelled' && activeTurnId === event.turnId && options.onTurnCancelled) {
                 const cancelled = nameTurnStoppedByPerson(event, event.turnId === options.readInterruptedTurnId?.()
                     || (controller.turnCancelEpoch === controller.turnEpoch
                         && (controller.turnCancelReason === 'cancel' || controller.turnCancelReason === 'steer')));
                 controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
-                    controller, () => options.onTurnCancelled!(cancelled), options.onInputTurnUpdated,
+                    controller, () => options.onTurnCancelled!(cancelled, {
+                        inputIds: acceptedInput?.inputIds, rawText: controller.buffer,
+                    }), options.onInputTurnUpdated,
                 );
             }
             if (controller.currentInputTurn?.turnId === event.turnId) {
@@ -240,14 +280,17 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                     ) } : {}),
                 };
                 controller.currentInputTurn = undefined;
+                if (event.kind !== 'turn-complete') {
+                    controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(controller, async () => {
+                        if (controller.lastInputTurn?.turnId === event.turnId) {
+                            controller.lastInputTurn = { ...controller.lastInputTurn, ...readUnfinishedExecutionRunTurnResult(controller.buffer) };
+                        }
+                    }, options.onInputTurnUpdated);
+                }
             }
             if (activeTurnId === event.turnId) {
                 activeTurnId = null;
                 controller.turnInFlight = false;
-            }
-            if (controller.turnCancelReason === 'cancel') {
-                controller.turnCancelReason = null;
-                controller.turnCancelEpoch = null;
             }
             options.onInputTurnUpdated?.();
         }
@@ -256,15 +299,32 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
 }
 
 /** Provider usage and resume identity are written before the result is available to the next turn. */
-export async function waitForPublishedExecutionRunTurn(controller: ExecutionRunBackendController): Promise<void> {
+export async function waitForPublishedExecutionRunTurn(
+    controller: ExecutionRunBackendController,
+    runClass: 'bounded' | 'long_lived' = 'long_lived',
+): Promise<void> {
+    const epoch = controller.turnEpoch;
+    const takePersonStop = () => {
+        if (controller.turnCancelEpoch !== epoch || controller.turnCancelReason !== 'cancel') return false;
+        controller.turnCancelReason = null;
+        controller.turnCancelEpoch = null;
+        return true;
+    };
     try {
         if (controller.backend.waitForTurnCompletion) {
             await raceExecutionRunControllerFailure(controller, controller.backend.waitForTurnCompletion());
         }
     } catch (error) {
+        const stopped = takePersonStop();
         await controller.pendingHostBarrier?.catch(() => {});
-        throw error;
+        if (!(error instanceof ExecutionRunTurnCancelledError) || error.outcome !== undefined) throw error;
+        // ACP reports a diagnostic for an unexplained interruption.
+        const outcome = stopped ? 'stopped_by_person'
+            : error.cause === undefined && (runClass === 'long_lived' || controller.backend.toolNormalizationSource?.protocol === 'acp')
+                ? 'cancelled_by_agent' : 'failed';
+        throw new ExecutionRunTurnCancelledError(error.cause instanceof Error ? error.cause : undefined, outcome);
     }
+    takePersonStop();
     await controller.pendingHostBarrier;
     throwIfExecutionRunControllerFailed(controller);
 }
@@ -273,8 +333,12 @@ export async function waitForPublishedExecutionRunTurn(controller: ExecutionRunB
 export async function stopExecutionRunTurnForReplacement(
     controller: ExecutionRunBackendController, runtimeId: string, turnId: string | null | undefined,
     completion?: Promise<void>,
+    exactReport = false,
 ): Promise<void> {
-    await controller.backend.cancel(runtimeId);
+    const cancelActiveTurn = controller.backend.cancelActiveTurn;
+    if (exactReport && cancelActiveTurn && turnId) {
+        await cancelActiveTurn(runtimeId, turnId);
+    } else await controller.backend.cancel(runtimeId);
     try {
         await (completion ?? waitForPublishedExecutionRunTurn(controller));
     } catch (error) {

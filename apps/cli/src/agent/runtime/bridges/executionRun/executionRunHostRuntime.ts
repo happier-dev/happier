@@ -32,13 +32,10 @@ export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => v
 export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
     | Readonly<{ kind: 'recovery-waiting'; turnId: string; recovery: SessionUsageLimitRecoveryV1; reason: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>['reason'] }>
     | Readonly<{ kind: 'recovery-wait-ended'; turnId: string }>
-    | (Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>, 'sessionId' | 'sequence'> & Readonly<{
-        /** The prior host answer still owns the output buffer until its publication ends. */
-        waitForPreviousPublication?: (published: Promise<void>) => void;
-    }>)
-    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>, 'sessionId' | 'sequence'>
-    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, 'sessionId' | 'sequence'>
-    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>, 'sessionId' | 'sequence'>
+    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>, 'sessionId' | 'sequence'>
+    | (Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>, 'sessionId' | 'sequence'> & DetachedReportCleanup)
+    | (Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, 'sessionId' | 'sequence'> & DetachedReportCleanup)
+    | (Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>, 'sessionId' | 'sequence'> & DetachedReportCleanup)
     | (Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-accepted' }>, 'sessionId' | 'sequence'> & Readonly<{
         /** This provider input belongs to the host prompt and has no Session sender. */
         hostPromptInputId?: string;
@@ -47,6 +44,9 @@ export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-custody-unknown' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'config-options' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'sessionId' | 'sequence'>;
+
+/** Settlement of report-owned permission requests before publishing its result. */
+type DetachedReportCleanup = Readonly<{ reportCleanup?: Promise<void> }>;
 
 export type ExecutionRunRuntimeProvisionOptions = Readonly<{
     initialPrompt?: string;
@@ -125,8 +125,8 @@ export type ExecutionRunHostRuntime = Readonly<{
     /** Validated native turn evidence; generic Run status is not exact completion proof. */
     subscribeRuntimeEvents?: (handler: (event: ExecutionRunHostRuntimeEvent) => void) => () => void;
     readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null;
-    /** Detached conversation cancellation targets the exact admitted input, independent of Run Stop. */
-    cancelActiveTurn?: (runtimeId: string, inputIds: readonly string[]) => Promise<boolean>;
+    /** Exact turn cancellation. A false result from onRequest skips a duplicate request. */
+    cancelActiveTurn?: (runtimeId: string, turnId: string, onRequest?: () => boolean) => Promise<boolean>;
     cancel: (runtimeId: string) => Promise<void>;
     /** Closes native launch admission and verifies exit of this Run's owned processes. */
     stopOwnedProcesses?: () => Promise<void>;

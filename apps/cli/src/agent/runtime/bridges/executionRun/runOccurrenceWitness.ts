@@ -106,9 +106,10 @@ export function projectExecutionRunInputTurns(params: Readonly<{
     if (!controller) return params.retained;
     const occurrenceId = readExecutionRunInputOccurrenceId(controller, params.reader.readCurrentRunOccurrence(params.runId));
     if (!occurrenceId) return params.retained;
+    const active = controller.kind === 'backend' ? controller.detachedReport?.turn ?? controller.currentInputTurn : undefined;
     return {
         occurrenceId,
-        ...(controller.kind === 'backend' && controller.currentInputTurn ? { current: projectExecutionRunInputTurn(controller.currentInputTurn) } : {}),
+        ...(active ? { current: projectExecutionRunInputTurn(active) } : {}),
         ...(controller.kind === 'backend' && controller.lastInputTurn ? { last: projectExecutionRunInputTurn(controller.lastInputTurn) } : {}),
     };
 }

@@ -3596,6 +3596,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} 是你自己設定的代理，這台電腦無法讀取它的設定。` : '這台電腦無法讀取你自己設定的代理的設定。'}請開始新的執行，或選擇其他代理。`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: '最新工具結果',
+            unfinishedAnswer: '未完成的回答',
             latestToolResultRaw: '原始負載',
             a11y: {
                 refreshRun: '重新整理執行',

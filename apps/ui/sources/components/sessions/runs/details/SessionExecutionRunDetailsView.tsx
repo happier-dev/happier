@@ -601,6 +601,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         );
     }, [executionRunRecipient, hasQualifiedSession, pendingOutboxScope, pendingScopeServerId, props.sessionId]);
 
+    const lastTurn = state.status === 'loaded' ? state.run.inputTurns?.last : undefined;
+    const unfinishedAnswer = props.sessionId === null && (lastTurn?.state === 'failed' || lastTurn?.state === 'cancelled')
+        && lastTurn.result?.kind === 'text' ? lastTurn.result.value : null;
+
     /**
      * Presentation-only envelope so the Run's own result reaches the transcript's
      * structured projection owner, which reads `state` and `result` and nothing
@@ -609,8 +613,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const latestToolResultProjection = React.useMemo<ToolCall | null>(() => {
         if (state.status !== 'loaded') return null;
         const meta = state.structuredMeta;
-        const result = state.latestToolResult === undefined && props.sessionId === null
-            && meta !== null && typeof meta === 'object' && 'payload' in meta ? meta.payload : state.latestToolResult;
+        const result = unfinishedAnswer ?? (state.latestToolResult === undefined && props.sessionId === null
+            && meta !== null && typeof meta === 'object' && 'payload' in meta ? meta.payload : state.latestToolResult);
         const failure = state.run.status === 'failed' ? state.run.error : undefined;
         if (result === undefined && !failure) return null;
         return {
@@ -621,9 +625,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             startedAt: null,
             completedAt: null,
             description: null,
-            result: failure ? { status: 'failed', runId: state.run.runId, error: failure } : result,
+            result: failure && unfinishedAnswer === null ? { status: 'failed', runId: state.run.runId, error: failure } : result,
         };
-    }, [state, props.sessionId]);
+    }, [state, props.sessionId, unfinishedAnswer]);
 
     // Result first (agents lab RP1): a Run with a structured result shows that result as the page,
     // and how it got there — its transcript — waits behind one disclosure row. A Run without one
@@ -664,6 +668,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     }, [askedForm, state]);
     /** The result as text for ⋯ → Copy result: the structured summary, else the raw result. */
     const copyResultText = React.useMemo(() => {
+        if (unfinishedAnswer !== null) return unfinishedAnswer;
         const summary = (structuredMeta?.payload as { summary?: unknown } | undefined)?.summary;
         if (typeof summary === 'string' && summary.trim()) return summary.trim();
         if (state.status !== 'loaded' || state.latestToolResult === undefined || state.latestToolResult === null) return null;
@@ -673,7 +678,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         } catch {
             return null;
         }
-    }, [state, structuredMeta]);
+    }, [state, structuredMeta, unfinishedAnswer]);
     const canMutateRunViaSessionRpc = state.status === 'loaded' && state.source === 'session_rpc';
     // The run's own interaction projection is the only authority here. A transcript or
     // daemon fallback has no live retained controller behind it, so it stays readable
@@ -1027,7 +1032,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const conversationStatesFailure = failedTurn !== null && lastMessage?.kind === 'agent-text'
         && resolveTranscriptMessageDisplayText(lastMessage).text === turnFailure?.message;
     // The failure text a Run also returned as its latest result is that failure, already said above.
-    const latestResultIsFailure = (turnIssue !== undefined || runError?.refusedTool !== undefined) && state.status === 'loaded' && typeof state.latestToolResult === 'string'
+    const latestResultIsFailure = unfinishedAnswer === null && (turnIssue !== undefined || runError?.refusedTool !== undefined) && state.status === 'loaded' && typeof state.latestToolResult === 'string'
         && (state.latestToolResult === turnIssue?.sanitizedPreview || state.latestToolResult === state.run.error?.message);
     const showsConversation = props.sessionId !== null && Boolean(session) && transcriptToolId !== null && !structuredCard
         && transcriptMessage?.kind !== 'tool-call';
@@ -1278,7 +1283,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         gap: theme.space.s6,
                     }}
                 >
-                    <Text style={{ color: theme.colors.text.primary, fontWeight: '600' }}>{t('runs.runDetails.latestToolResultTitle')}</Text>
+                    <Text style={{ color: theme.colors.text.primary, fontWeight: '600' }}>
+                        {unfinishedAnswer === null ? t('runs.runDetails.latestToolResultTitle') : t('runs.runDetails.unfinishedAnswer')}
+                    </Text>
                     {latestToolResultProjection ? (
                         <StructuredResultView
                             tool={latestToolResultProjection}
@@ -1300,7 +1307,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             testID="session-run-details-latest-tool-result-raw"
                             style={{ color: theme.colors.text.secondary, fontFamily: 'Menlo' }}
                         >
-                            {JSON.stringify(state.latestToolResult !== undefined ? state.latestToolResult : state.run.error, null, 2)}
+                            {JSON.stringify(unfinishedAnswer ?? (state.latestToolResult !== undefined ? state.latestToolResult : state.run.error), null, 2)}
                         </Text>
                     ) : null}
                 </View>

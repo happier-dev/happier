@@ -886,6 +886,8 @@ function sessionEventToHostMessage(
             return event.role === 'assistant' && event.turnId !== undefined && event.sidechainId === undefined
                 ? { type: 'model-output', messageId: event.messageId, fullText: event.text }
                 : null;
+        case 'transcript-message-retracted':
+            return { type: 'model-output-retracted', messageIds: event.messageIds };
         case 'provider-session-id':
             return { type: 'event', name: 'provider_session_id', payload: { sessionId: event.providerSessionId } };
         case 'turn-start':
@@ -1283,7 +1285,6 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     /** Settles once a recovery that was stopped no longer touches the conversation. */
     let recoverySettled: Promise<void> = Promise.resolve();
     /** The message a continuation goes on with. The Run's turn keeps naming it, not the continuation. */
-    let continuedInputId: string | null = null;
     let admittedInputMeta: (NonNullable<Parameters<AgentExecutionRunRuntime['send']>[1]> & Readonly<{
         effectiveCallerPermissionMode?: string;
         actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -1393,9 +1394,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     function settleEvent(normalizedEvent: Exclude<AgentExecutionRunEvent, { kind: 'usage-observed' }>, refusedTurn?: Error,
-        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>): void {
+        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, autonomousReportTurnId?: string): void {
         const message = toHostMessage(normalizedEvent, sanitizeProviderDiagnosticText);
-        if (message) emit(message);
+        if (message) emit(message.type === 'model-output' && autonomousReportTurnId
+            ? { ...message, autonomousReportTurnId } : message);
         if (normalizedEvent.kind === 'run-complete' || normalizedEvent.kind === 'run-cancelled') {
             if (!usesSharedConversation) turnInteraction.retire();
             // A retained conversation settles this input, while its host Run
@@ -1406,7 +1408,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 const error = normalizedEvent.diagnostic
                     ? createExecutionRunDiagnosticError(normalizedEvent.diagnostic, normalizedEvent.emittedAtMs, params.lease.agentId)
                     : undefined;
-                rejectTerminal(new ExecutionRunTurnCancelledError(error));
+                rejectTerminal(refusedTurn ?? new ExecutionRunTurnCancelledError(error));
                 return;
             }
             const settleTurn = () => { if (refusedTurn) rejectTerminal(refusedTurn); else resolveTerminal(); };
@@ -1487,7 +1489,6 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 resumeNative: environment => resumeNative(nativeIdentity, environment),
                 async sendContinuation(input) {
                     recovery = null;
-                    continuedInputId ??= interruptedOriginId;
                     admittedInputMeta = {
                         ...admittedInputMeta,
                         localInputId: `runtime-continuation:${randomUUID()}`,
@@ -1523,7 +1524,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     function handleEvent(event: AgentExecutionRunEvent, allowRecovery = true, refusedTurn?: Error,
-        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>): void {
+        failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, autonomousReportTurnId?: string): void {
         const parsed = AgentExecutionRunEventSchema.safeParse(event);
         if (!parsed.success) {
             failRuntime(`Native Agent execution run '${runId}' emitted an invalid runtime event`);
@@ -1588,7 +1589,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt, failedTurn);
             return;
         }
-        settleEvent(normalizedEvent, refusedTurn, failedTurn);
+        settleEvent(normalizedEvent, refusedTurn, failedTurn, autonomousReportTurnId);
     }
 
     function handleConversationEvent(
@@ -1603,13 +1604,18 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         }
         type RunEventInput<Event = AgentExecutionRunEvent> = Event extends AgentExecutionRunEvent
             ? Omit<Event, 'sequence' | 'runId' | 'emittedAtMs'> : never;
+        const reportTurnId = 'turnId' in event && event.turnId === autonomousTurnId ? autonomousTurnId : undefined;
         // Read now: the turn's end below takes the refusal back.
         const refusedTurnEnd = readRefusedTurnEnd(event);
         const emitRunEvent = (value: RunEventInput, allowRecovery = true,
             failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>): void => {
             const emittedAtMs = event.emittedAtMs ?? Date.now();
+            const turnEndError = event.kind === 'turn-cancelled' && event.cause === 'user' ? new ExecutionRunTurnCancelledError(
+                event.diagnostic ? createExecutionRunDiagnosticError(event.diagnostic, emittedAtMs, params.lease.agentId) : undefined,
+                'stopped_by_person',
+            ) : refusedTurnEnd ? createExecutionRunDiagnosticError(refusedTurnEnd, emittedAtMs) : undefined;
             handleEvent({ ...value, runId, sequence: lastSequence + 1, emittedAtMs }, allowRecovery,
-                refusedTurnEnd ? createExecutionRunDiagnosticError(refusedTurnEnd, emittedAtMs) : undefined, failedTurn);
+                turnEndError, failedTurn, reportTurnId);
         };
         if (event.kind === 'usage-observed') {
             emitRunEvent(event);
@@ -1648,9 +1654,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         switch (event.kind) {
             case 'tool-call':
             case 'tool-progress':
-            case 'tool-result': {
+            case 'tool-result':
+            case 'transcript-message-retracted': {
                 const message = sessionEventToHostMessage(event, sanitizeProviderDiagnosticText);
-                if (message) emit(message);
+                if (message) emit(message.type === 'model-output-retracted' && reportTurnId
+                    ? { ...message, autonomousReportTurnId: reportTurnId } : message);
                 return;
             }
             case 'message-delta':
@@ -1670,8 +1678,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             case 'turn-start': {
                 const autonomous = event.startedBy === 'provider';
                 if (autonomous) autonomousTurnId = event.turnId;
-                const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now(),
-                    ...(autonomous ? { waitForPreviousPublication: finishConversationEffect } : {}) };
+                const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
                 for (const listener of runtimeEventListeners) listener(evidence);
                 emitRunEvent({ kind: 'run-progress' });
                 return;
@@ -1682,12 +1689,15 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             case 'turn-complete':
             case 'turn-cancelled':
             case 'turn-failed': {
+                const onTurnTerminal = (params.createExecutionRunContext ?? params.createSessionContext)?.onTurnTerminal;
+                const cleanup = onTurnTerminal ? cleanUpNative(() => onTurnTerminal(event.turnId)) : undefined;
+                if (reportTurnId) {
+                    autonomousTurnId = undefined;
+                    const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now(), reportCleanup: cleanup };
+                    for (const listener of runtimeEventListeners) listener(evidence);
+                    return;
+                }
                 const settle = () => {
-                    if (autonomousTurnId === event.turnId) {
-                        autonomousTurnId = undefined;
-                        for (const listener of runtimeEventListeners) listener({ ...event, emittedAtMs: event.emittedAtMs ?? Date.now() });
-                        return;
-                    }
                     emitRunEvent(event.kind === 'turn-failed'
                         ? { kind: 'run-failed', diagnostic: event.diagnostic }
                         : event.kind === 'turn-cancelled'
@@ -1696,10 +1706,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                                 ? { ...event, sessionId: runId, sequence: lastSequence + 1, emittedAtMs: event.emittedAtMs ?? Date.now() }
                                 : undefined);
                 };
-                const onTurnTerminal = (params.createExecutionRunContext ?? params.createSessionContext)?.onTurnTerminal;
-                if (onTurnTerminal) {
-                    finishConversationEffect(cleanUpNative(() => onTurnTerminal(event.turnId)).then(settle));
-                } else settle();
+                if (cleanup) finishConversationEffect(cleanup.then(settle));
+                else settle();
                 return;
             }
         }
@@ -1760,10 +1768,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         };
     }
 
-    async function cancelNative(opened: NativeRun, inputIds?: readonly string[]): Promise<boolean> {
+    async function cancelNative(opened: NativeRun, turnId?: string, onRequest?: () => boolean): Promise<boolean> {
         let result: (AgentExecutionRunStopResult & Readonly<{ diagnostic?: AgentRuntimeDiagnosticDataV1 }>) | null;
         try {
-            if (opened.kind === 'conversation') return await opened.conversation?.cancel(inputIds) ?? false;
+            if (opened.kind === 'conversation') return await opened.conversation?.cancel(turnId, onRequest) ?? false;
             result = await opened.runtime.stop({ signal });
         } catch (error) {
             logProviderFailure('stop', readExecutionRunErrorCode(error) ?? 'agent_execution_run_stop_failed');
@@ -1966,9 +1974,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         ...(request.kind === 'resume' ? { providerConversationId: request.checkpointId } : {}),
                         publish: function publish(event, runtimeEndedDuringTurn = false) {
                             if (nativeRuntime !== opened) return;
-                            if (conversationTurnSettlement) {
-                                const next = () => publish(event, runtimeEndedDuringTurn);
-                                void conversationTurnSettlement.then(next, next);
+                            // Process exit follows the turn result and any recovery it already owns.
+                            if (event.kind === 'runtime-ended' && conversationTurnSettlement) {
+                                const publishExit = () => publish(event, runtimeEndedDuringTurn);
+                                void conversationTurnSettlement.then(publishExit, publishExit);
                                 return;
                             }
                             if (event.kind === 'provider-session-id') observeVendorSessionId(request, event.providerSessionId);
@@ -2129,7 +2138,6 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 if (!nativeRuntimePromise && openRequest && checkpointId) await resumeNative(checkpointId, openRequest.launchEnvironment);
                 assertUsable();
             }
-            continuedInputId = null;
             const localId = meta?.localId ?? params.options.start?.localInputId ?? `${runId}-input`;
             // Only deferred creation may use the Start payload. An opened
             // conversation, including a resume, consumes this input's payload.
@@ -2197,7 +2205,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             if (!supportsSteer || !opened || !conversation) return undefined;
             return async (runtimeId, admittedInput, meta) => {
                 assertUsable();
-                const turnId = conversation.readActiveTurnAdmissionWitness?.()?.turnId;
+                const turnId = conversation.readActiveTurnId();
                 const localId = meta?.localId ?? randomUUID();
                 let input: AgentSessionInput;
                 try {
@@ -2205,7 +2213,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 } catch (error) {
                     return rejectStructuredInputBeforeProviderEffect(error);
                 }
-                if (!turnId || conversation.readActiveTurnAdmissionWitness?.()?.turnId !== turnId
+                if (!turnId || conversation.readActiveTurnId() !== turnId
                     || runtimeId !== runId || nativeRuntime !== opened) return {
                     status: 'unsupported', diagnostic: { code: 'execution_run_steer_unsupported', severity: 'warning' }, retryable: false,
                 };
@@ -2226,19 +2234,18 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         },
         get cancelActiveTurn() {
             const attempt = recovery;
-            if (attempt && usesSharedConversation) return async (runtimeId: string) => {
+            if (attempt && usesSharedConversation) return async (runtimeId: string, turnId: string, onRequest?: () => boolean) => {
                 assertUsable();
-                if (runtimeId !== runId || recovery !== attempt) return false;
-                cancelRecovery(attempt);
+                if (runtimeId !== runId || recovery !== attempt || admittedInputMeta?.turnId !== turnId) return false;
+                if (onRequest?.() !== false) cancelRecovery(attempt);
                 return true;
             };
             const opened = nativeRuntime;
             if (opened?.kind !== 'conversation' || !opened.runtime.cancel) return undefined;
-            return async (runtimeId: string, inputIds: readonly string[]) => {
+            return async (runtimeId: string, turnId: string, onRequest?: () => boolean) => {
                 assertUsable();
                 if (runtimeId !== runId || nativeRuntime !== opened) return false;
-                const continuation = inputIds.length === 1 && inputIds[0] === continuedInputId ? admittedInputMeta?.localInputId : undefined;
-                return await cancelNative(opened, continuation ? [continuation] : inputIds);
+                return await cancelNative(opened, turnId, onRequest);
             };
         },
         async cancel(runtimeId) {
@@ -2419,7 +2426,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     let pendingTurnTerminalSettlement: Promise<void> | null = null;
     let explainedTurnFailure: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }> | null = null;
     /** The last turn ended on a refused tool, until the next input is sent. */
-    let refusedTurnFailure: Error | null = null;
+    let retainedTurnError: Error | null = null;
     const readRefusedTurnEnd = createRefusedToolTurnEndReader({
         readRefusedTool: params.createSessionContext.readRefusedTool,
         readOnly: normalizeExecutionRunPermissionMode(params.options.permissionMode) === 'read-only',
@@ -2611,7 +2618,13 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     const refusedTurnEnd = readRefusedTurnEnd(observed);
                     const event = refusedTurnEnd && observed.kind === 'turn-complete'
                         ? { ...observed, kind: 'turn-failed' as const, diagnostic: refusedTurnEnd } : observed;
-                    if (refusedTurnEnd) refusedTurnFailure = createExecutionRunDiagnosticError(refusedTurnEnd, event.emittedAtMs);
+                    if (event.kind === 'turn-cancelled' && params.options.start?.intent !== 'voice_agent') {
+                        retainedTurnError = new ExecutionRunTurnCancelledError(event.diagnostic
+                            ? createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, params.lease.agentId)
+                            : undefined);
+                    } else if (refusedTurnEnd) {
+                        retainedTurnError = createExecutionRunDiagnosticError(refusedTurnEnd, event.emittedAtMs);
+                    }
                     if (event.kind === 'skill-usage' && !disposed && !signal.aborted && params.lease.isCurrent()
                         && sourceSession?.skillsDelivered !== false) {
                         void sessionContext.observeSkillUse?.(event).catch(() => undefined);
@@ -2678,7 +2691,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             }
         }
         if (!completionError) {
-            if (refusedTurnFailure) throw refusedTurnFailure;
+            if (retainedTurnError) throw retainedTurnError;
             return;
         }
         const surfaced = readRuntimeTurnFailureAlreadySurfacedEvent(completionError);
@@ -2837,8 +2850,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 // A never-delivered first turn has no completion to join. For
                 // delivered turns the canonical owner also retires interactions.
                 if (turnOrdinal > 0) await waitForTurnCompletion(timeoutMs).catch(error => {
-                    // A turn that ended on a refused tool leaves the conversation ready.
-                    if (error !== refusedTurnFailure) throw error;
+                    // A cancelled turn or a refused tool can leave the conversation ready.
+                    if (error !== retainedTurnError) throw error;
                 });
                 assertUsable();
                 return operations?.canStartNewTurn?.() === true;
@@ -2856,7 +2869,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     pendingTurnInputId = `${runId}-input-${turnOrdinal}`;
                     pendingTurnIsHostPrompt = true;
                     pendingTurnAdmissionFailure = null;
-                    refusedTurnFailure = null;
+                    retainedTurnError = null;
                     operations!.beginTurnLifecycle();
                     try {
                         await operations!.sendTurnPrompt(withRunSkillIndex({ text: options.initialPrompt }, skillIndex).text, {
@@ -2905,7 +2918,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             pendingTurnInputId = localId;
             pendingTurnIsHostPrompt = meta?.localId === undefined || meta.managedChildJobWake === true;
             pendingTurnAdmissionFailure = null;
-            refusedTurnFailure = null;
+            retainedTurnError = null;
             operations!.beginTurnLifecycle();
             try {
                 resolvedInput = withSupportedNativeOutputSchema(resolvedInput, params.options.selectedModelSupportsStructuredOutput);

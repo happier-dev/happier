@@ -3384,6 +3384,7 @@ export const fr: TranslationStructure = {
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} est un agent que vous avez configuré vous-même, et cet ordinateur ne peut pas lire ses réglages.` : 'Cet ordinateur ne peut pas lire les réglages d’un agent que vous avez configuré vous-même.'} Lancez une nouvelle exécution ou choisissez un autre agent.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Dernier résultat d’outil",
+      unfinishedAnswer: "Réponse inachevée",
       latestToolResultRaw: "Charge brute",
       cancelTurn: 'Annuler la réponse',
       resumeRun: 'Reprendre la conversation',
