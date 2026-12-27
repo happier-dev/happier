@@ -14,6 +14,7 @@ import { logger } from '@/ui/logger';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { LiveActivityRequestFacts } from '@/notifications/activity/activityNotificationEvent';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 export type PermissionRequestPushSender = LiveActivityRemoteSenderCandidate & SessionNotificationContextReader & ExpoPushActivityNotificationSender;
 
@@ -38,13 +39,15 @@ export async function sendAgentRequestPushNotificationAsync(params: Readonly<{
   followEvent?: FollowEventV1;
   admittedRulePolicies?: readonly FollowPolicyV1[];
   isCurrent?: () => boolean;
+  readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
 }>): Promise<AgentRequestPushNotificationResult> {
   const details = typeof params.toolDetails === 'string' && params.toolDetails.trim()
     ? params.toolDetails.trim()
     : summarizeToolInputForNotification(params.toolName, params.toolInput);
   try {
     const result = await dispatchActivityNotificationAsync({
-      settings: params.settings,
+      settings: params.readNotificationAccountOperation ? undefined : params.settings,
+      operationContext: params.readNotificationAccountOperation?.(),
       settingsSecretsReadKeys: params.settingsSecretsReadKeys,
       expoPushSender: params.pushSender,
       fetchSessionNotificationContext: params.pushSender.fetchSessionNotificationContext?.bind(params.pushSender),

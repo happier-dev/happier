@@ -13,6 +13,7 @@ import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { logger } from '@/ui/logger';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import {
   BasePermissionHandler,
   resolvePermissionRequestOwner,
@@ -50,6 +51,7 @@ type HandlerOpts = Readonly<{
   requestCoverage?: import('@happier-dev/agents').AgentStateRequestCoverageOptions;
   pushSender?: PermissionRequestPushSender | null;
   getAccountSettings?: (() => AccountSettings | null) | null;
+  readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
   getCodingPromptBehavior?: (() => CodingPromptBehaviorV1 | null) | null;
   getWorkspaceWrites?: (() => 'allow' | 'deny' | undefined) | null;
   getMcpToolContext?: (() => McpToolPolicyContext | null) | null;
@@ -85,6 +87,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       ...('requestCoverage' in params ? { requestCoverage: params.requestCoverage } : {}),
       pushSender: params.pushSender ?? null,
       getAccountSettings: params.getAccountSettings ?? null,
+      readNotificationAccountOperation: params.readNotificationAccountOperation,
       getCodingPromptBehavior: params.getCodingPromptBehavior ?? null,
       getWorkspaceWrites: params.getWorkspaceWrites ?? null,
       getAccountSettingsSecretsReadKeys: params.getAccountSettingsSecretsReadKeys ?? null,

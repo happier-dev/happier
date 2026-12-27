@@ -9,6 +9,7 @@ import { summarizeToolInputForNotification } from '@happier-dev/protocol/activit
 import { sendAgentRequestPushNotificationAsync, type PermissionRequestPushSender } from './permissionRequestPush';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { LiveActivityRequestFacts } from '@/notifications/activity/activityNotificationEvent';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 type RequestNotificationAdmission = Readonly<{
   turnId?: string;
@@ -32,6 +33,7 @@ type Entry = {
 export class PermissionRequestPushNotifier {
   private readonly pushSender: PermissionRequestPushSender;
   private readonly getSettings: () => AccountSettings | null;
+  private readonly readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
   private readonly getSettingsSecretsReadKeys: () => ReadonlyArray<Uint8Array | null | undefined>;
   private readonly getSessionTitle: () => string | null;
   private readonly getAgentDisplayName: () => string | null;
@@ -49,6 +51,7 @@ export class PermissionRequestPushNotifier {
   constructor(params: {
     pushSender: PermissionRequestPushSender;
     getSettings: () => AccountSettings | null;
+    readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
     getSettingsSecretsReadKeys?: () => ReadonlyArray<Uint8Array | null | undefined>;
     getSessionTitle?: () => string | null;
     getAgentDisplayName?: () => string | null;
@@ -63,6 +66,7 @@ export class PermissionRequestPushNotifier {
   }) {
     this.pushSender = params.pushSender;
     this.getSettings = params.getSettings;
+    this.readNotificationAccountOperation = params.readNotificationAccountOperation;
     this.getSettingsSecretsReadKeys = params.getSettingsSecretsReadKeys ?? (() => []);
     this.getSessionTitle = params.getSessionTitle ?? (() => null);
     this.getAgentDisplayName = params.getAgentDisplayName ?? (() => null);
@@ -102,6 +106,7 @@ export class PermissionRequestPushNotifier {
       kind: existing.kind,
       settings: this.getSettings(),
       settingsSecretsReadKeys: this.getSettingsSecretsReadKeys(),
+      readNotificationAccountOperation: this.readNotificationAccountOperation,
       liveActivityRequest: { cleared: true, turnStartedAtMs },
       isCurrent: () => readWorkingTurn() === turnStartedAtMs,
     });
@@ -201,6 +206,7 @@ export class PermissionRequestPushNotifier {
       kind: entry.kind,
       settings,
       settingsSecretsReadKeys: this.getSettingsSecretsReadKeys(),
+      readNotificationAccountOperation: this.readNotificationAccountOperation,
       toolInput: admission?.liveActivityRequest?.toolInput,
       toolDetails: entry.toolDetails,
       liveActivityRequest: admission?.liveActivityRequest,

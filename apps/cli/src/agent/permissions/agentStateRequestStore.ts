@@ -11,6 +11,7 @@ import {
     cloneStringKeyedRecordToNullProto,
 } from '@/api/session/agentStateRecords';
 import { PermissionRequestPushNotifier } from '@/settings/notifications/permissionRequestPushNotifier';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { PermissionRequestPushSender } from '@/agent/permissions/BasePermissionHandler';
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -544,6 +545,7 @@ export class AgentStateRequestStore {
     private readonly logPrefix: string;
     private readonly getPushSender: () => PermissionRequestPushSender | null;
     private readonly getAccountSettings: () => AccountSettings | null;
+    private readonly readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
     private readonly getAccountSettingsSecretsReadKeys: () => ReadonlyArray<Uint8Array | null | undefined>;
     private readonly getSessionTitle: () => string | null;
     private readonly getAgentDisplayName: () => string | null;
@@ -560,6 +562,7 @@ export class AgentStateRequestStore {
         pushSender?: PermissionRequestPushSender | null;
         getPushSender?: (() => PermissionRequestPushSender | null) | null;
         getAccountSettings?: (() => AccountSettings | null) | null;
+        readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
         getAccountSettingsSecretsReadKeys?: (() => ReadonlyArray<Uint8Array | null | undefined>) | null;
         getSessionTitle?: (() => string | null) | null;
         getAgentDisplayName?: (() => string | null) | null;
@@ -583,6 +586,7 @@ export class AgentStateRequestStore {
                 ? params.getPushSender
                 : (() => params.pushSender ?? null);
         this.getAccountSettings = typeof params.getAccountSettings === 'function' ? params.getAccountSettings : (() => null);
+        this.readNotificationAccountOperation = params.readNotificationAccountOperation;
         this.getAccountSettingsSecretsReadKeys =
             typeof params.getAccountSettingsSecretsReadKeys === 'function' ? params.getAccountSettingsSecretsReadKeys : (() => []);
         this.getSessionTitle = typeof params.getSessionTitle === 'function'
@@ -2034,6 +2038,7 @@ export class AgentStateRequestStore {
         this.permissionRequestPushNotifier = new PermissionRequestPushNotifier({
             pushSender,
             getSettings: () => this.getAccountSettings(),
+            readNotificationAccountOperation: this.readNotificationAccountOperation,
             getSettingsSecretsReadKeys: () => this.getAccountSettingsSecretsReadKeys(),
             getSessionTitle: () => this.getSessionTitle(),
             getAgentDisplayName: () => this.getAgentDisplayName(),

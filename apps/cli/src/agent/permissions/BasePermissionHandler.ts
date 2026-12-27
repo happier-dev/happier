@@ -93,6 +93,7 @@ import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/role
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import type { PendingNativeAnswerOutcomeV1, PendingNativeAnswerRefusalV1, PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -961,6 +962,7 @@ export abstract class BasePermissionHandler {
             requestCoverage?: import('@happier-dev/agents').AgentStateRequestCoverageOptions;
             pushSender?: PermissionRequestPushSender | null;
             getAccountSettings?: (() => AccountSettings | null) | null;
+            readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
             getCodingPromptBehavior?: (() => CodingPromptBehaviorV1 | null) | null;
             /** Canonical host resolution includes Artifact/plugin and workflow role layers. */
             getWorkspaceWrites?: (() => 'allow' | 'deny' | undefined) | null;
@@ -999,6 +1001,7 @@ export abstract class BasePermissionHandler {
             logPrefix: this.getLogPrefix(),
             pushSender: opts?.pushSender ?? null,
             getAccountSettings: this.getAccountSettingsSnapshotFn,
+            readNotificationAccountOperation: opts?.readNotificationAccountOperation,
             getAccountSettingsSecretsReadKeys:
                 typeof opts?.getAccountSettingsSecretsReadKeys === 'function'
                     ? opts.getAccountSettingsSecretsReadKeys

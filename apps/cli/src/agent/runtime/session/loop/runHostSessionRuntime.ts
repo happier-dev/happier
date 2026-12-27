@@ -2542,6 +2542,7 @@ async function runHostedSessionRuntime(
     logPrefix: config.uiLogPrefix,
     pushSender: activityPushSender,
     getAccountSettings: () => runtimeOpts.accountSettingsContext?.settings ?? null,
+    readNotificationAccountOperation: runtimeAuthority.scope === 'account' ? readSessionOpenAccountOperation : undefined,
     getCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,
     getWorkspaceWrites: sessionRoleContext.readWorkspaceWrites,
     getMcpToolContext: () => readMcpToolContext(),
