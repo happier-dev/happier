@@ -114,7 +114,7 @@ export function projectSessionAwarenessV1(
   const count = showStatus ? input.statusProgress ?? work?.taskProgress
     ?? (reports && reportTotal > 0 ? { done: reports.finished, total: reportTotal } : null) : null;
   const complete = count !== null && count.done === count.total;
-  const progress = count && (!complete || input.viewerUnread === true)
+  const progress = count
     ? { ...count, complete, dim: operational.primary !== 'working' && !runtimeFacts.backgroundActive } : null;
   const workspace = contentReadable ? normalizeAwarenessWorkspaceV1(input.workspace) : undefined;
   const workStatus = contentReadable && !runtimeUnavailable && runtimeFacts.runtime !== 'offline'

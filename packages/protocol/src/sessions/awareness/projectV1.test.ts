@@ -142,20 +142,18 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
     expect(projectSessionAwarenessV1({ ...locked, statusReason: 'Private explanation' }))
       .toEqual(projectSessionAwarenessV1(locked));
   });
-  it('keeps an authored note and explicit count through turn end, ages the note, and hides completed progress after reading', () => {
+  it('keeps an authored note and completed count through turn end and ages the note', () => {
     const settled = input({
       lifecycle: { latestTurnStatus: 'completed', latestTurnStatusObservedAtMs: NOW },
       statusReason: 'Build is ready',
       statusReasonSetAt: NOW - 1,
       statusProgress: { done: 3, total: 3, label: 'Checks' },
-      viewerUnread: true,
     });
     expect(projectSessionAwarenessV1(settled)).toMatchObject({
       nowLine: 'Build is ready',
       statusReasonSetAt: NOW - 1,
       progress: { done: 3, total: 3, label: 'Checks', complete: true, dim: true },
     });
-    expect(projectSessionAwarenessV1({ ...settled, viewerUnread: false })).not.toHaveProperty('progress');
     expect(projectSessionAwarenessV1({ ...settled, statusReasonSetAt: NOW })).not.toHaveProperty('statusReasonSetAt');
     const archived = projectSessionAwarenessV1({ ...settled, lifecycle: { ...settled.lifecycle, archivedAtMs: NOW } });
     expect(archived).not.toHaveProperty('nowLine');

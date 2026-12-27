@@ -110,8 +110,6 @@ export type ProjectSessionAwarenessV1Input = Readonly<{
   statusReasonSetAt?: number | null;
   turnRetry?: unknown;
   statusProgress?: SessionStatusProgressV1 | null;
-  /** Already decided by the viewer's personal attention owner. */
-  viewerUnread?: boolean;
   runtimeIssue?: SessionRuntimeIssueV1 | null;
   lifecycle: SessionLifecycleAwarenessInputV1;
   runtime: SessionRuntimeAwarenessInputV1;

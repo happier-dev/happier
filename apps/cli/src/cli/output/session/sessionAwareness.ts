@@ -165,7 +165,6 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     title: readText(summary?.text) ?? readText(metadata?.name),
     ...readSessionAuthoredDisplayV1(metadata?.work, params.agentState?.value),
     turnRetry: metadata?.sessionTurnProgressV1,
-    viewerUnread: row.viewer?.attention.reasons.includes('unread'),
     runtimeIssue: row.lastRuntimeIssue,
     lifecycle,
     runtime,

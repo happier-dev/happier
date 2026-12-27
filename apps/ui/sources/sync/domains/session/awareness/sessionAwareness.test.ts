@@ -3,7 +3,7 @@ import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/s
 import { createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit';
 import { buildSessionListRenderableFromSession } from '../listing/sessionListRenderable';
 import { createSessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
-import { projectUiSessionAwareness } from './sessionAwareness';
+import { projectProtocolSessionAwareness, projectUiSessionAwareness } from './sessionAwareness';
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { writeSessionAgentStatusV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
@@ -12,6 +12,22 @@ import { resolveSessionPersonalAttentionForViewer } from '../readState/sessionVi
 import { readUiSessionAwarenessWorkStatus } from '../attention/runtimePresentation';
 
 describe('UI Session awareness acquisition adapter', () => {
+    it('keeps completed progress in Action output after the row badge is read', () => {
+        const row = createSessionListRenderableSessionFixture({ encryptionMode: 'plain', metadata: {
+            host: 'dev', path: '/work', work: { statusProgress: { done: 3, total: 3 } },
+        } });
+        const read = { ...row, viewer: createSessionViewerFixture() };
+        const unread = { ...row, viewer: createSessionViewerFixture({ attention: {
+            needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full',
+        } }) };
+        const progress = { done: 3, total: 3, complete: true };
+        const unreadResult = projectProtocolSessionAwareness(unread, 1_001);
+        expect(unreadResult.progress).toMatchObject(progress);
+        expect(projectProtocolSessionAwareness(read, 1_001)).toEqual(unreadResult);
+        expect(projectUiSessionAwareness(unread, 1_001).progress).toMatchObject(progress);
+        expect(projectUiSessionAwareness(read, 1_001).progress).toBeUndefined();
+    });
+
     it('distinguishes computer deletion and Stop from a disconnected Session', () => {
         const now = 1_700_000_000_000;
         const metadata = { path: '/work', host: 'host' };

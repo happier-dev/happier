@@ -142,7 +142,6 @@ export function createUiSessionAwarenessInput(
         ...readSessionAuthoredDisplayV1(ownerWork, options.includeWork === false ? null : agentState),
         turnRetry: source ? source.metadata?.sessionTurnProgressV1 ?? source.metadataFallback?.sessionTurnProgressV1
             : session.metadata?.sessionTurnProgressV1,
-        viewerUnread: session.viewer?.attention.reasons.includes('unread'),
         work: options.includeWork === false ? null : source ? metadata ? source.metadataFromRow ? source.row.workDisplay
             : readSessionWorkStateV1FromMetadata(metadata) : null
             : hydrated ? metadata ? session.workDisplay !== undefined ? session.workDisplay : readSessionWorkStateV1FromMetadata(metadata) : null : session.workDisplay,
@@ -205,6 +204,9 @@ export function projectUiSessionAwareness(
     options?: UiSessionAwarenessOptions,
 ): UiSessionAwarenessProjection {
     const { input, awareness } = projectSessionAwarenessWithInput(session, nowMs, options);
+    if (awareness.progress?.complete && !session.viewer?.attention.reasons.includes('unread')) {
+        delete awareness.progress;
+    }
     const row = options?.presentationSource?.row ?? (!('agentState' in session) ? session : undefined);
     const asksTopic = isSessionAwarenessContentReadableV1(awareness.encryption) && awareness.operational.reasons.includes('action_required')
         ? row?.asksTopic : undefined;
