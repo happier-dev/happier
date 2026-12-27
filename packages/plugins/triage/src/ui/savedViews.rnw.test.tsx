@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cloneElement, type ReactElement } from 'react';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginClientTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -186,7 +187,7 @@ function createHarness(
         if (action === TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1) {
             if (failNextWrite) {
                 failNextWrite = false;
-                throw new Error('account write unavailable');
+                throw new PluginError({ code: 'account_storage_failed', message: 'Account write unavailable', retryable: true });
             }
             return await administerTriageSavedView(
                 TriageAdministerSavedViewInputV1Schema.parse(request.input),
@@ -244,6 +245,7 @@ async function mountShell(options: Readonly<{
     accountKv: ReturnType<typeof createTestkitAccountKv>;
     enableViewsRead: () => void;
     failNextWrite: () => void;
+    notifications: readonly string[];
     selectFromAgent: (viewId: string | null) => Promise<unknown>;
     intentPromptCount: () => number;
 }>> {
@@ -254,6 +256,7 @@ async function mountShell(options: Readonly<{
     );
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     const locations: string[] = [];
+    const notifications: string[] = [];
     let intentPrompts = 0;
     // Substitute the host boundary while keeping its shared approval policy real.
     const admitSavedView = async (input: unknown) => {
@@ -313,6 +316,7 @@ async function mountShell(options: Readonly<{
             ...(options.subPath === undefined ? {} : { subPath: options.subPath }),
             handlers: {
                 publishCurrentUiContext: () => undefined,
+                notify: ({ message }) => { notifications.push(message); },
                 executeAction: async ({ action, input }) => {
                     if (action === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1) return await invokeMounted(input, 'ui');
                     if (action === TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1 && !await admitSavedView(input)) {
@@ -340,6 +344,7 @@ async function mountShell(options: Readonly<{
         accountKv: harness.accountKv,
         enableViewsRead: harness.enableViewsRead,
         failNextWrite: harness.failNextWrite,
+        notifications,
         intentPromptCount: () => intentPrompts,
         selectFromAgent: async (viewId) => {
             if (mountId === undefined) throw new Error('Select a view from the filter menu first to obtain its mounted address');
@@ -428,14 +433,16 @@ describe('the PRs & Issues saved-view lens', () => {
         expect(await shell.queryByRole('textbox', { name: 'View name' })).toBeUndefined();
     });
 
-    it('preserves a create draft through a failed write and Account recovery', async () => {
-        const { shell, accountKv, failNextWrite } = await mountShell();
+    it('reports a failed write and preserves the create draft for retry', async () => {
+        const { shell, accountKv, failNextWrite, notifications } = await mountShell();
         await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Save current filters as a view…' })); });
         await editViewName('Retry this name');
+        const priorNotificationCount = notifications.length;
         failNextWrite();
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Save view' })); });
         expect((await shell.getByRole('textbox', { name: 'View name' })).value).toBe('Retry this name');
-        await act(async () => { accountRetryButton().click(); });
+        expect(notifications.slice(priorNotificationCount)).toEqual([expect.stringContaining('account_storage_failed')]);
+        expect(storedValue(accountKv).views.some((view) => view.label === 'Retry this name')).toBe(false);
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Save view' })); });
         expect(storedValue(accountKv).views.some((view) => view.label === 'Retry this name')).toBe(true);
     });
