@@ -679,7 +679,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             machineIds: [params.machineId],
             ...(params.discussionRoundPattern && discussionOrigin ? { discussionId: discussionOrigin.discussion.discussionId } : {}),
             sessionIds: params.origin.originSessionId ? [params.origin.originSessionId] : [],
-            ...(!executionAdmission ? { admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication,
+            ...(!executionAdmission ? { admission: { runId: params.runId, sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication,
                 artifactAuthentication: params.artifactAuthentication,
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) } } : {}),
         }));

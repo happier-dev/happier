@@ -129,6 +129,43 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
         return { accounts, runAudience, watcher, reviewSession, reviewRun, sources };
     }
 
+    it('rejoins a committed start whose receipt was lost before the Team share was withdrawn', async () => {
+        const { sources: [source] } = await fixture();
+        const accountId = source.owner.id;
+        const { machineId } = await db.automationRunAssignment.findFirstOrThrow({ where: { runId: source.run.id } });
+        const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
+            where: { id: accountId }, select: automationAccountCurrentnessSelect,
+        }));
+        if (!accountCurrentness) throw new Error('Missing fixture Account currentness');
+        const origin = { kind: 'direct' as const, originSessionId: source.session.id };
+        const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'answer',
+                document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } }] },
+            context: { source: { kind: 'inline', sourceArtifactId: source.artifact.id }, inputs: {}, machineId,
+                executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                origin, authorization: { principal: { kind: 'host' } } },
+        });
+        const request = (runId: string) => ({ accountId, runId, machineId, accountCurrentness, origin,
+            sourceArtifactId: source.artifact.id, visibleTeamId: source.run.visibleTeamId,
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot,
+            })) });
+        const submitted = request(randomUUID());
+        const dropCommittedReceipt = async () => {
+            await admitWorkflowRun(submitted);
+            throw new Error('receipt lost');
+        };
+        await expect(dropCommittedReceipt()).rejects.toThrow('receipt lost');
+        await expect(db.automationRun.findUniqueOrThrow({ where: { id: submitted.runId } }))
+            .resolves.toMatchObject({ accountId, visibleTeamId: source.run.visibleTeamId });
+        await db.artifactGrant.deleteMany({ where: { artifactId: source.artifact.id, teamId: source.run.visibleTeamId } });
+        await expect(admitWorkflowRun(submitted)).resolves.toMatchObject({ kind: 'existing', run: { id: submitted.runId } });
+        await expect(admitWorkflowRun({ ...submitted, visibleTeamId: null })).rejects.toMatchObject({ code: 'currentness_conflict' });
+        const fresh = request(randomUUID());
+        await expect(admitWorkflowRun(fresh)).rejects.toMatchObject({ code: 'visible_team_not_granted' });
+        await expect(db.automationRun.count({ where: { id: fresh.runId } })).resolves.toBe(0);
+    });
+
     it('keeps seen failures out of ORM and SQL attention across custody revisions with owner-only publication', async () => {
         const f = await fixture();
         const source = f.sources[0];

@@ -67,6 +67,7 @@ export interface WorkflowPublicationScope {
     admitsRuns?: boolean;
     machineTargets?: readonly Readonly<{ accountId: string; machineId: string }>[];
     admission?: Readonly<{
+        runId?: string;
         sourceArtifactId: string | null;
         consentFor?: WorkflowRunConsentForV1 | null;
         visibleTeamId?: string | null;
@@ -416,7 +417,9 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
             }
         }
     }
-    if (scope.admission) {
+    const rejoining = scope.admission?.runId !== undefined
+        && runsById.get(scope.admission.runId)?.accountId === scope.accountId;
+    if (scope.admission && !rejoining) {
         const visibleTeamId = await resolveWorkflowRunAdmissionVisibilityInTx(tx, {
             actorAccountId: scope.accountId, ...scope.admission,
         });
