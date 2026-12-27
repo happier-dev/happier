@@ -1,5 +1,7 @@
-import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { userRoutes } from "@/app/api/routes/user/userRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSessionLeases";
 import { db, initDbMysql, initDbPostgres, isPrismaErrorCode } from "@/storage/db";
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
@@ -96,6 +98,34 @@ describe("db portability contract", () => {
         });
 
         expect(reread.hint).toEqual(hint);
+    });
+
+    it("finds a username by a case-insensitive prefix", async () => {
+        const prefix = uniq("search");
+        const match = await db.account.create({
+            data: { publicKey: uniq("search-match-key"), username: `${prefix}-Alice` },
+            select: { id: true },
+        });
+        const caller = await db.account.create({
+            data: { publicKey: uniq("search-caller-key"), username: `other-${prefix}` },
+            select: { id: true },
+        });
+
+        vi.stubEnv("HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME", "1");
+        try {
+            await withAuthenticatedTestApp(userRoutes, async (app) => {
+                const response = await app.inject({
+                    method: "GET",
+                    url: `/v1/user/search?${new URLSearchParams({ query: prefix.toUpperCase() })}`,
+                    headers: { "x-test-user-id": caller.id },
+                });
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ users: [{ id: match.id }] });
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it("enforces unique constraints via Prisma P2002", async () => {
