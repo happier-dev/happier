@@ -2612,21 +2612,24 @@ describe('createActionExecutor (session control)', () => {
     if (result.ok) expect(getActionSpec('session.archive').outputSchema.parse(result.result)).toEqual(result.result);
   });
 
-  it('stops active reports through ordinary Stop admission and keeps an unconfirmed stop unarchived', async () => {
+  it('stops active reports of an exact lead target and preserves partial archive outcomes', async () => {
     const effects: string[] = [];
     const page = archiveReportPage(['running', 'uncertain', 'last']);
     const executor = createExecutor({
+      resolveSessionReference: async ({ sessionId }) => sessionId === 's1'
+        ? { kind: 'unique', address: { sessionId, serverId: 'home-a' } } : { kind: 'none' },
       sessionList: async () => ({ ...page, sessions: page.sessions.map(row => ({ ...row, active: row.id !== 'last' })) }),
       sessionArchiveSet: async ({ sessionId }) => { effects.push(`archive:${sessionId}`); return { ok: true }; },
       sessionStop: async ({ sessionId }) => { effects.push(`stop:${sessionId}`); return { sessionId, stopped: sessionId === 'running' }; },
     });
-    const result = await executor.execute('session.archive', { sessionId: 's1', alsoArchiveReports: true }, { surface: 'cli', serverId: 'home-a' });
-    expect(effects).toEqual(['archive:s1', 'stop:running', 'archive:running', 'stop:uncertain', 'archive:last']);
+    const result = await executor.execute('session.archive', { sessionId: { selector: 'self', of: 's1' }, alsoArchiveReports: true },
+      { surface: 'cli', serverId: 'home-a' });
     expect(result).toMatchObject({ ok: true, result: { reports: [
       { sessionId: 'running', status: 'archived' },
       { sessionId: 'uncertain', status: 'failed', errorCode: 'session_stop_unconfirmed' },
       { sessionId: 'last', status: 'archived' },
     ] } });
+    expect(effects).toEqual(['archive:s1', 'stop:running', 'archive:running', 'stop:uncertain', 'archive:last']);
     if (result.ok) expect(getActionSpec('session.archive').outputSchema.parse(result.result)).toEqual(result.result);
   });
 
