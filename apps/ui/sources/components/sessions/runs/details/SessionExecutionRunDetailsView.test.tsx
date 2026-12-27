@@ -358,6 +358,7 @@ const animationFrames = new Set<ReturnType<typeof setTimeout>>();
 beforeEach(async ({ task }) => {
     const commandSuite = task.suite?.name === 'Teammate command Action admission';
     const walkthroughConversation = task.name.startsWith('sends a walkthrough conversation through');
+    const runNotifications = task.name.startsWith('loads Notify me for a');
     const portableIdentity = 'srv_run_details_' + (sequence + 1);
     const stopPolicy = (commandSuite || task.suite?.name === 'Neighboring user Run Stop admission') && task.name.startsWith('refuses ')
         ? { actionsSettingsV1: { v: 1 as const, actions: {
@@ -441,6 +442,10 @@ beforeEach(async ({ task }) => {
                     accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 3, minimumProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } },
             }));
             if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (runNotifications && request.path === '/v2/account/follows/sources' && request.method === 'GET') {
+                httpReads.push(request);
+                return Response.json({ follow: null });
+            }
             if (request.path === managedMachineActionEndpointPathV1('machines.managed.list')) {
                 return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
             }
@@ -584,6 +589,20 @@ afterEach(async () => {
 });
 
 describe('SessionExecutionRunDetailsView — real Home, transcript and interaction owners', () => {
+    it.each([
+        { scope: 'machine', detached: true, source: { machineId: 'm1' } },
+        { scope: 'Session', detached: false, source: { sessionId: 's1' } },
+    ])('loads Notify me for a $scope Run', async ({ detached, source }) => {
+        runState = liveRun();
+        await mount(detached ? { sessionId: null, workspace: { machineId: 'm1', cwd: '/repo' } } : {});
+        await loaded();
+
+        await vi.waitFor(() => expect(screen.findByTestId('notify-run-needs_attention-switch:run_1')?.props.disabled).toBe(false));
+        expect(httpReads.filter(request => request.path === '/v2/account/follows/sources')
+            .map(request => JSON.parse(request.url.searchParams.get('sourceRef') ?? 'null')))
+            .toContainEqual({ kind: 'execution_run', runId: 'run_1', ...source });
+    });
+
     it('clears an admitted Run draft after a review follow-up page closes before the RPC acknowledgement', async () => {
         runState = liveRun({ turnInFlight: false });
         await setActionPolicy(normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'execution.run.action': ['ui'] } }));

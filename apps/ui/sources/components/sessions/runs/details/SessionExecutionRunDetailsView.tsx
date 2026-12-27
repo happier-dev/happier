@@ -31,7 +31,7 @@ import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/
 import { ExecutionRunSetupAnswerNotice } from '@/components/sessions/runs/ExecutionRunSetupAnswerNotice';
 import { useRunSetupWait } from '@/components/sessions/runs/useRunSetupWait';
 import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
-import { SessionRunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
+import { RunWorkNotifications, type RunWorkNotificationSource } from '@/components/sessions/work/RunWorkNotifications';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
 import { SessionExecutionRunInfoCard } from '@/components/sessions/runs/details/SessionExecutionRunInfoCard';
@@ -1118,6 +1118,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         <SurfaceStateCard testID="session-run-start-content-warning" size="line" kind="warning"
             title={describeRunStartContentOmissions(modelRun.startContentOmissions)} />
     ) : null;
+    const followSource: RunWorkNotificationSource | null = props.sessionId !== null
+        ? { kind: 'execution_run', runId: props.runId, sessionId: props.sessionId }
+        : props.workspace ? { kind: 'execution_run', runId: props.runId, machineId: props.workspace.machineId } : null;
     const content = state.status === 'loading' || state.status === 'loaded' && loadedRunAddressRef.current !== runAddressKey ? (
         // A named wait (agents lab ST "opening"): what is opening and where it is read from. The
         // sized loading card narrates "Still waiting · N s" by itself once the wait runs long.
@@ -1190,8 +1193,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             <View style={{ gap: theme.space.s8 }}>
                 {startContentNotice}
                 {/* A walkthrough or commit-proposal Run offers its own notification beside the output it writes. */}
-                {props.sessionId !== null && canMutateRunViaSessionRpc && state.run.status === 'running' && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary ? (
-                    <SessionRunWorkNotifications sessionId={props.sessionId} runId={props.runId} serverId={explicitServerId} sheet />
+                {followSource && canMutateRunViaSessionRpc && state.run.status === 'running' && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary ? (
+                    <RunWorkNotifications source={followSource} serverId={explicitServerId} sheet />
                 ) : null}
                 {presented && pendingOutboxScope && state.source === 'session_rpc' ? <VoiceRunWatchControl
                     key={runAddressKey}
