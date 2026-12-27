@@ -491,10 +491,15 @@ function environmentCreationIntentDigest(input: DeploymentEnvironmentCreateAdmis
     if (!('contentArtifactId' in input) || !hasCommitment) return deploymentIntentDigest(input);
     const { contentArtifactId: _contentArtifactId, contentHeaderVersion: _contentHeaderVersion,
         contentBodyVersion: _contentBodyVersion, preparedEnvironmentId: _preparedEnvironmentId, firstTargetLink, ...intent } = input;
-    if (!firstTargetLink) return deploymentIntentDigest(intent);
+    const creationIntent = { ...intent,
+        previewDataTargetLinks: intent.previewDataTargetLinks?.map(({ templateDataTargetLinkId, expectedTemplateTargetLinkRevision }) => ({
+            templateDataTargetLinkId, expectedTemplateTargetLinkRevision,
+        })),
+    };
+    if (!firstTargetLink) return deploymentIntentDigest(creationIntent);
     const { contentArtifactId: _targetArtifactId, contentHeaderVersion: _targetHeaderVersion,
         contentBodyVersion: _targetBodyVersion, ...targetIntent } = firstTargetLink;
-    return deploymentIntentDigest({ ...intent, firstTargetLink: targetIntent });
+    return deploymentIntentDigest({ ...creationIntent, firstTargetLink: targetIntent });
 }
 
 function parseEnvironmentCreationRepeatValue(value: string) {
