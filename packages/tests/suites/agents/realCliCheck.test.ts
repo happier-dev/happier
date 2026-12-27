@@ -1,10 +1,7 @@
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { selectRealCliAgentIds } from '../../src/testkit/providers/realCli/agents';
-import { summarizeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
+import { summarizeRealCliOutcomes, writeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
 import type { startRealCliCheck } from '../../src/testkit/providers/realCli/runRealCliCheck';
 import { createRunDirs } from '../../src/testkit/runDir';
 
@@ -29,9 +26,7 @@ describe.skipIf(!selection)('one short check against each real Agent CLI', () =>
   describe.for(JOURNEYS)('as a %s', (journey) => {
     const outcomes: RealCliOutcome[] = [];
     afterAll(async () => {
-      if (journey === 'session' && run) {
-        await writeFile(join(testDir, 'session-results.json'), JSON.stringify(outcomes, null, 2) + '\n');
-      }
+      if (run) await writeRealCliOutcomes(testDir, journey, outcomes);
     });
     it.for(chosen)('%s answers, stops and reopens its conversation', { timeout: 900_000 }, async (agentId, context) => {
       let outcome: RealCliOutcome;

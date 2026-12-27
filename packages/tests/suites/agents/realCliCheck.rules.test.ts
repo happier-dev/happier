@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -8,7 +12,7 @@ import {
   resolveCheckModelId,
   selectRealCliAgentIds,
 } from '../../src/testkit/providers/realCli/agents';
-import { assertCheckedRoute, isMissingAccount, readUnavailableStatus, summarizeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
+import { assertCheckedRoute, isMissingAccount, readUnavailableStatus, summarizeRealCliOutcomes, writeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
 
 const authIssue: SessionRuntimeIssueV1 = {
   v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_auth_required', source: 'auth_error', occurredAt: 1,
@@ -71,6 +75,26 @@ describe('real CLI check result', () => {
     expect(() => assertCheckedRoute('codex', 'acp')).toThrow(/acp/);
     expect(() => assertCheckedRoute('codex', undefined)).toThrow(/not recorded/);
     expect(() => assertCheckedRoute('cursor', undefined)).not.toThrow();
+  });
+
+  it('writes Run outcomes alongside Session outcomes and identifies a missing Run route', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'real-cli-outcomes-'));
+    const session = { ...outcome('codex', 'passed'), route: 'appServer' };
+    const recordedRun = { ...outcome('codex', 'passed'), route: 'appServer' };
+    const unrecordedRun = outcome('muse', 'passed');
+    const failedRun = outcome('kiro', 'failed');
+    try {
+      await writeRealCliOutcomes(dir, 'session', [session]);
+      await writeRealCliOutcomes(dir, 'run', [recordedRun, unrecordedRun, failedRun]);
+      expect(JSON.parse(await readFile(join(dir, 'session-results.json'), 'utf8'))).toEqual([session]);
+      expect(JSON.parse(await readFile(join(dir, 'run-results.json'), 'utf8'))).toEqual([
+        recordedRun,
+        { ...unrecordedRun, route: null, detail: expect.stringContaining('route not recorded') },
+        { ...failedRun, route: null, detail: expect.stringContaining('route not recorded') },
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('succeeds only when nothing failed and at least one Agent ran', () => {

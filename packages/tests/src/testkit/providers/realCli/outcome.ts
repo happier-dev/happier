@@ -1,3 +1,6 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -43,4 +46,11 @@ export function summarizeRealCliOutcomes(outcomes: readonly RealCliOutcome[], ch
   const checked = `Checked ${outcomes.length - unavailable.length} of ${outcomes.length + notRun.length}.${unchecked.length === 0 ? '' : ` NOT checked: ${unchecked.join(', ')}`}`;
   const ok = count('failed') === 0 && count('passed') > 0 && notRun.length === 0 && (options.all === true || unavailable.length === 0);
   return { ok, table: [...rows, totals, checked].join('\n') };
+}
+
+export async function writeRealCliOutcomes(testDir: string, journey: 'session' | 'run', outcomes: readonly RealCliOutcome[]): Promise<void> {
+  const report = journey === 'run' ? outcomes.map((outcome) => outcome.route == null
+    ? { ...outcome, route: null, detail: `${outcome.detail}, route not recorded` }
+    : outcome) : outcomes;
+  await writeFile(join(testDir, `${journey}-results.json`), JSON.stringify(report, null, 2) + '\n');
 }
