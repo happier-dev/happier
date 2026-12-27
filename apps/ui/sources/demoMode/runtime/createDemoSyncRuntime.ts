@@ -115,6 +115,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         getSyncTuning: () => tuning,
         markSessionListScrollActivity: noop,
         setActiveEndpointSupervisor: noop,
+        onEndpointOnline: noop,
         setMessageTransport: noop,
         resetMessageTransport: noop,
         readAppliedAccountChangesCursor: () => undefined,
