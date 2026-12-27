@@ -687,7 +687,12 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     for (const [index, candidate] of carrierRoute.endpointCandidates.entries()) {
         completionCandidate = candidate;
         const hasMoreCandidates = index + 1 < carrierRoute.endpointCandidates.length;
-        let requestingPeer = false;
+        let failedPeerRequest: unknown;
+        const requestPeer: typeof runtimeFetchJsonWithDirectTransferTimeout = (...args) =>
+            runtimeFetchJsonWithDirectTransferTimeout(...args).catch(error => {
+                failedPeerRequest = error;
+                throw error;
+            });
         try {
             const manifestHasher = createTransferManifestHasher();
             const { requestUrl, authorizationHeader } = extractDirectPeerRequestAuth(candidate, Boolean(params.httpOriginOverride || carrierRoute.releaseCarrier));
@@ -695,9 +700,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                 'x-happier-transfer-recipient-public-key': chunkReader.recipientPublicKeyBase64,
                 ...(authorizationHeader ? { authorization: authorizationHeader } : {}),
             };
-
-            requestingPeer = true;
-            const openJson = await runtimeFetchJsonWithDirectTransferTimeout(
+            const openJson = await requestPeer(
                 buildDirectExportEndpoint(requestUrl, 'open'),
                 {
                     method: 'POST',
@@ -711,7 +714,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                     request: carrierRoute.request,
                 },
             );
-            requestingPeer = false;
             if (
                 !isDirectTransferOpenResponse(openJson)
                 || openJson.transferId !== prepare.transferId
@@ -733,8 +735,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                     sizeBytes: prepare.sizeBytes,
                 }),
                 readChunk: async ({ index }) => {
-                    requestingPeer = true;
-                    const chunkJson = await runtimeFetchJsonWithDirectTransferTimeout(
+                    const chunkJson = await requestPeer(
                         buildDirectExportEndpoint(requestUrl, 'chunks', index),
                         {
                             method: 'GET',
@@ -750,7 +751,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                             request: carrierRequest,
                         },
                     );
-                    requestingPeer = false;
                     const parsedChunk = TransferChunkEnvelopeSchema.safeParse(chunkJson);
                     if (
                         !parsedChunk.success
@@ -770,7 +770,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                 finalize: async () => ({ success: true as const }),
                 openEncryptedChunk: chunkReader.openChunk,
                 writeBytes: async (bytes) => {
-                    requestingPeer = false;
                     if (writtenPlaintextBytes + bytes.byteLength > preparedSizeBytes) {
                         throw new Error('Downloaded size exceeded expected size');
                     }
@@ -804,7 +803,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
         } catch (error) {
             // A destination/verification failure is not a failed carrier, even
             // when a local adapter happens to use a connectivity-like message.
-            const transportFailure = requestingPeer && isRetryableDirectTransferEndpointError(error);
+            const transportFailure = error === failedPeerRequest && isRetryableDirectTransferEndpointError(error);
             const cause = carrierRoute.releaseCarrier && !params.signal?.aborted && transportFailure
                 ? createMachineCarrierTransportFailure(error) : error;
             failure = { error: cause instanceof Error ? cause.message : 'Direct export download unavailable',

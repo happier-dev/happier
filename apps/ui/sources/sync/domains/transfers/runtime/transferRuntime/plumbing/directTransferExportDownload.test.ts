@@ -1080,6 +1080,74 @@ describe('directTransferExportDownload', () => {
         expect(new TextDecoder().decode(Buffer.concat(writes.map((chunk) => Buffer.from(chunk))))).toBe('hello');
     });
 
+    it('restarts a destination after a prefetched chunk fails with HTTP 503', async () => {
+        const transferId = 'transfer-prefetch-503';
+        const bytes = new TextEncoder().encode('hello');
+        const manifestHash = await createManifestHash(bytes);
+        callGuardedMachineRpcWithPolicyMock.mockResolvedValueOnce({
+            success: true,
+            transferId,
+            manifestHash,
+            expiresAt: 5_000,
+            name: 'hello.txt',
+            sizeBytes: bytes.length,
+            endpointCandidates: ['first.example', 'second.example'].map(host => ({
+                kind: 'https',
+                url: `https://${host}/machine-transfers/direct/${transferId}`,
+                authorizationToken: 'export-token',
+                expiresAt: 5_000,
+            })),
+        });
+
+        const firstWrite = Promise.withResolvers<void>();
+        const destination = createBufferedTransferDestination(bytes.length);
+        const firstChunkFailed = vi.fn();
+        let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
+        const request: ExportRequest = async (input, init) => {
+            const { hostname, pathname } = new URL(String(input));
+            if (pathname.endsWith('/open')) {
+                sender ??= await startFiniteTransfer({
+                    context: { ...finiteAdmission, transferId, direction: 'download' },
+                    manifest: { transferId, manifestHash, totalChunks: 2, sizeBytes: bytes.length },
+                    recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '',
+                });
+                return Response.json(sender.manifest);
+            }
+            if (pathname.endsWith('/complete')) {
+                workspaceCompletionRequests.set(transferId, JSON.parse(String(init?.body)));
+                return Response.json({ success: true });
+            }
+            const sequence = Number(pathname.split('/').at(-1));
+            if (hostname === 'first.example' && sequence === 1) {
+                await firstWrite.promise;
+                firstChunkFailed(Array.from(destination.toBytes()));
+                return Response.json({ ok: false }, { status: 503 });
+            }
+            return Response.json({
+                transferId, kind: 'chunk', sequence,
+                payloadBase64: await sender!.sealChunk(sequence, sequence === 0 ? bytes.subarray(0, 2) : bytes.subarray(2)),
+            });
+        };
+
+        const result = await downloadBulkPayloadViaDirectExportToDestination({
+            machineId: 'machine-1',
+            acquirePreparedCarrier: async () => ({ ...await acquireFiniteCarrier(), request }),
+            request: { t: 'workspace_file_download_v1', workingDirectory: '/repo', path: 'hello.txt', asZip: false },
+            destination: {
+                ...destination.destination,
+                writeBytes: async chunk => {
+                    await destination.destination.writeBytes(chunk);
+                    firstWrite.resolve();
+                },
+            },
+        });
+
+        expect(firstChunkFailed).toHaveBeenCalledWith(Array.from(bytes.subarray(0, 2)));
+        expect(result).toEqual({ ok: true, name: 'hello.txt', sizeBytes: bytes.length });
+        expect(destination.toBytes()).toEqual(bytes);
+        expect(workspaceCompletionRequests.get(transferId)).toMatchObject({ success: true });
+    });
+
     it('treats a manifest mismatch as terminal instead of trying the next candidate', async () => {
         const badPayload = new TextEncoder().encode('bad');
         const goodPayload = new TextEncoder().encode('good');
