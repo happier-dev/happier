@@ -395,6 +395,10 @@ on it. They never see the key. Only the Home's owners can open this page.
   enter yourself. Without a price, the page says that spend is not tracked.
   When the spending limit is reached, a running computer stops once the time already
   set aside for it ends, usually within the hour, and keeps its files.
+- **Daily spending limit** in **Providers** covers all providers with a standard-hour
+  price. Leave it blank for no daily limit. Its total starts again at midnight UTC.
+  At the limit, the Home refuses new starts and wakes. A running computer keeps its
+  current time and stops when its next hourly renewal is refused.
 - **Key** can be replaced, not read. While the provider still has computers, the new
   key must belong to the same provider account.
 - **Remove** works once the provider has no computers left. It deletes the stored key

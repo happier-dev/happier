@@ -9912,6 +9912,8 @@ const zhHant: typeof en = {
         spendLimit: '每月支出上限',
         hourPrice: '標準小時價格',
         hourPriceBody: '供應商就 4 vCPU · 8 GB 向此 Home 收取的費用。不填寫則不追蹤支出。',
+        dailySpendLimit: '每日支出上限',
+        dailySpendLimitBody: '適用於所有供應商的總支出。每天在 UTC 午夜重設。未設定標準小時價格的供應商不列入計算。',
         priceFirst: '需要先填寫標準小時價格。',
         spendLimitFirst: '請先移除支出上限。',
         wholeNumber: '請輸入不小於 1 的整數。',

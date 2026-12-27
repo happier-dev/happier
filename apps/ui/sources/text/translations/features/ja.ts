@@ -9952,6 +9952,8 @@ const ja: typeof en = {
         spendLimit: '月ごとの費用の上限',
         hourPrice: '標準時間の価格',
         hourPriceBody: '4 vCPU · 8 GB について、プロバイダーがこのホームに請求する額です。設定しないと費用は記録されません。',
+        dailySpendLimit: '1日の支出上限',
+        dailySpendLimitBody: 'すべてのプロバイダーの合計に適用されます。毎日 00:00 UTC にリセットされます。標準1時間あたりの料金が未設定のプロバイダーは集計されません。',
         priceFirst: '標準時間の価格が必要です。',
         spendLimitFirst: '先に費用の上限を外してください。',
         wholeNumber: '1 以上の整数を入力してください。',

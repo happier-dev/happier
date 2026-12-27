@@ -5,8 +5,10 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import {
+    anonymizeAccountProviderSpendInTx,
     beginHostedSandboxLeaseInTx,
     extendHostedSandboxLeaseInTx,
+    readHomeProviderUsageInTx,
     recordSandboxCreditEntryInTx,
     recordHostedSandboxResourceInTx,
     readSandboxWalletInTx,
@@ -26,6 +28,97 @@ beforeEach(async () => { await db.hostedSandboxLease.deleteMany(); });
 
 /** Nobody has hours of their own here: every hour in these tests is a recorded one. */
 const none = { kind: 'disabled' } as const;
+
+it('retains the current UTC day across Account erasure and discards it at the next midnight', async () => {
+    const now = new Date('2029-02-02T00:31:00Z');
+    const env = { ...process.env, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 10 }) };
+    const outcomes = [];
+    for (const [start, end] of [
+        ['2029-02-01T23:45:00Z', '2029-02-02T00:30:00Z'],
+        ['2029-02-01T22:45:00Z', '2029-02-01T23:30:00Z'],
+    ]) {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const provider = randomUUID();
+        const startedAt = new Date(start);
+        const lease = await reserveHostedSandboxLease({ accountId: account.id, managedMachineId: randomUUID(), provider,
+            resourceTier: 'large_4vcpu_8gb', now: startedAt, env });
+        await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+            providerResourceId: lease.id, resource: { machineId: lease.id }, startedAt }));
+        const read = async (at: Date) => (await inTx(tx => readHomeProviderUsageInTx(tx, [provider], at, { includeDailySpend: true }))).get(provider);
+        const endedAt = new Date(end);
+        if (endedAt.getUTCDate() !== startedAt.getUTCDate()) {
+            expect(await read(new Date('2029-02-01T23:59:59Z'))).toMatchObject({ on: 1, dailyMillicredits: 250 });
+            expect(await read(new Date('2029-02-02T00:00:00Z'))).toMatchObject({ on: 1, dailyMillicredits: 0 });
+            expect(await read(endedAt)).toMatchObject({ on: 1, millicredits: 750, dailyMillicredits: 500 });
+        }
+        await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+            endedAt, status: 'settled' }));
+        const entries = await db.sandboxCreditEntry.findMany({
+            where: { accountId: account.id, kind: 'provider_spend' }, orderBy: { createdAt: 'asc' },
+        });
+        await inTx(async tx => {
+            await anonymizeAccountProviderSpendInTx(tx, account.id, now);
+            await tx.account.delete({ where: { id: account.id } });
+        });
+        expect(await db.sandboxCreditEntry.count({ where: { accountId: account.id } })).toBe(0);
+        expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(0);
+        expect(await read(new Date('2029-02-03T00:00:00Z'))).toMatchObject({ millicredits: 750, dailyMillicredits: 0 });
+        outcomes.push({ days: entries.map(entry => [entry.createdAt.toISOString().slice(0, 10), entry.credits]),
+            retained: await read(now) });
+    }
+    const retained = { on: 0, millicredits: 750, unusedHoldMillicredits: 0 };
+    expect(outcomes).toEqual([
+        { days: [['2029-02-01', 250], ['2029-02-02', 500]], retained: { ...retained, dailyMillicredits: 500 } },
+        { days: [['2029-02-01', 750]], retained: { ...retained, dailyMillicredits: 0 } },
+    ]);
+});
+
+it('keeps the month and treats legacy erased spend as zero for the day', async () => {
+    const provider = randomUUID();
+    await db.simpleCache.create({ data: {
+        key: `home-compute-erased-spend:${provider}`, value: JSON.stringify({ month: '2029-02', millicredits: 750 }),
+    } });
+    const usage = await inTx(tx => readHomeProviderUsageInTx(tx, [provider], new Date('2029-02-02T00:31:00Z'), { includeDailySpend: true }));
+    expect(usage.get(provider)).toMatchObject({ millicredits: 750, dailyMillicredits: 0 });
+});
+
+it.each([
+    { scenario: 'exactly at the combined daily limit', daily: '2', month: 10, refuse: true },
+    { scenario: 'just below the combined daily limit', daily: '2.001', month: 10, refuse: false },
+    { scenario: 'on the next UTC day', daily: '2', month: 10, rollover: true, refuse: false },
+    { scenario: 'with the daily limit blank', daily: undefined, month: 10, refuse: false },
+    { scenario: 'over the month with the daily limit blank', daily: undefined, month: 1, refuse: true },
+])('renews only within the configured thresholds $scenario', async ({ daily, month, rollover, refuse }) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const startedAt = new Date(rollover ? '2029-07-02T23:00:00Z' : '2029-07-02T10:00:00Z');
+    const providers = [1, 2].map(standardHourUsd => ({
+        id: randomUUID(), provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+        state: 'active' as const, standardHourUsd, monthlySpendUsd: standardHourUsd === 1 ? month : 10,
+    } satisfies HomeComputeProviderV1));
+    const env = {
+        ...process.env,
+        HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 10 }),
+        HAPPIER_COMPUTE_PROVIDERS: JSON.stringify(providers),
+        HAPPIER_COMPUTE_DAILY_SPEND_USD: daily,
+    };
+    const leases = [];
+    for (const provider of providers) {
+        const lease = await reserveHostedSandboxLease({ accountId: account.id, managedMachineId: randomUUID(), provider: provider.id,
+            resourceTier: 'large_4vcpu_8gb', now: startedAt, env });
+        await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+            providerResourceId: lease.id, resource: { machineId: lease.id }, startedAt }));
+        leases.push(lease);
+    }
+    const [running, settled] = leases;
+    await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: settled.id, fenceToken: settled.fenceToken,
+        endedAt: new Date(startedAt.getTime() + 1_800_000), status: 'settled' }));
+    await reserveHostedSandboxLease({ accountId: account.id, managedMachineId: randomUUID(), provider: providers[1].id,
+        resourceTier: 'large_4vcpu_8gb', now: running.expiresAt, env });
+    const renewal = inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: running.managedMachineId,
+        now: running.expiresAt, env }));
+    if (refuse) await expect(renewal).rejects.toMatchObject({ code: 'spend_limit_reached' });
+    else await expect(renewal).resolves.toEqual({ expiresAt: new Date(running.expiresAt.getTime() + 3_600_000) });
+});
 
 it('meters Boat sizes against one 4 vCPU / 8 GB standard hour', () => {
     expect(sandboxCreditsForAwakeSeconds(3600, 'standard_2vcpu_4gb')).toBe(500);
@@ -376,4 +469,32 @@ it('counts what an older Server held from the start, and later hours at their ow
     await db.$executeRaw`UPDATE "HostedSandboxLease" SET "purchasedHolds" = NULL WHERE "managedMachineId" = ${computer.managedMachineId}`;
     await computer.stop(at(3.25));
     expect((await computer.debits()).at(-1)).toEqual([at(3).toISOString(), -250]);
+});
+
+it('counts each hour of a computer that stays on in the day it was used, whenever it was held and bought', async () => {
+    const computer = await createPurchasedComputer();
+    const start = new Date('2029-03-02T22:30:00Z');
+    const at = (minutes: number) => new Date(start.getTime() + minutes * 60_000);
+    const env = { ...process.env, HAPPIER_COMPUTE_DAILY_SPEND_USD: '1.25', HAPPIER_COMPUTE_PROVIDERS: JSON.stringify([{
+        id: 'fly', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, state: 'active', standardHourUsd: 1,
+    } satisfies HomeComputeProviderV1]) };
+    const extend = (now: Date) => inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: computer.managedMachineId, now, env }));
+    const read = async (now: Date) => (await inTx(tx =>
+        readHomeProviderUsageInTx(tx, ['fly'], now, { includeDailySpend: true, includeUnusedHolds: true }))).get('fly');
+    await computer.buy(1000, start);
+    await computer.start(start);
+    await computer.buy(2000, at(30));
+    await extend(at(50));
+    // A renewal counts what was used that day: 80 minutes, of both hours.
+    await expect(extend(at(80))).rejects.toMatchObject({ code: 'spend_limit_reached' });
+    // After midnight only what is used or still held then counts, not the whole hour that was held the day before.
+    expect(await read(at(90))).toMatchObject({ dailyMillicredits: 0, unusedHoldMillicredits: 500 });
+    await extend(at(110));
+    expect(await read(at(120))).toMatchObject({ dailyMillicredits: 500, unusedHoldMillicredits: 1000 });
+
+    await computer.stop(at(150));
+    expect(await computer.debits()).toEqual([[start.toISOString(), -1000], [at(50).toISOString(), -1000], [at(110).toISOString(), -500]]);
+    expect(await read(at(150))).toMatchObject({ dailyMillicredits: 1000, unusedHoldMillicredits: 0 });
+    const days = await db.sandboxCreditEntry.findMany({ where: { accountId: computer.accountId, kind: 'provider_spend' }, orderBy: { createdAt: 'asc' } });
+    expect(days.map(({ createdAt, credits }) => [createdAt.toISOString().slice(0, 10), credits])).toEqual([['2029-03-02', 1500], ['2029-03-03', 1000]]);
 });

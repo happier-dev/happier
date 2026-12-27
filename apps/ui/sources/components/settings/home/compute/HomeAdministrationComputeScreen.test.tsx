@@ -58,8 +58,11 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; read?: Par
         read = { ...read, ...next(input), revision: read.revision + 1 };
         return { body: read };
     } });
-    onWrite('providers/set', ({ providers }) => ({ providers: providers.map((entry: HomeComputeReadV1['providers'][number]['entry']) =>
-        ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) }));
+    onWrite('providers/set', ({ providers, dailySpendUsd }) => ({
+        ...(providers ? { providers: providers.map((entry: HomeComputeReadV1['providers'][number]['entry']) =>
+            ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) } : {}),
+        ...(dailySpendUsd === undefined ? {} : { dailySpendUsd: dailySpendUsd ?? undefined }),
+    }));
     onWrite('providers/connect', ({ provider: chosen }) => ({ providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
     onWrite('providers/key/replace', () => ({}));
     onWrite('providers/remove', ({ providerId }) => ({ providers: read.providers.filter(({ entry }) => entry.id !== providerId) }));
@@ -105,10 +108,29 @@ beforeEach(async () => {
 afterEach(() => { device.type = 'desktop'; standardCleanup(); });
 
 describe('Cloud computers', () => {
+    it('sets and clears the daily limit with unrated providers and no suggested amount', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-daily-spend.input');
+        const shown = ids(page);
+        expect(shown.indexOf('home-compute-provider:second')).toBeGreaterThanOrEqual(0);
+        expect(shown.indexOf('home-compute-daily-spend.input')).toBeGreaterThan(shown.indexOf('home-compute-provider:second'));
+        expect(field(page, 'home-compute-daily-spend.input').props.value).toBe('');
+        expect(field(page, 'home-compute-daily-spend.input').props.editable).toBe(true);
+        await fill(page, 'home-compute-daily-spend.input', '2.5');
+        await waitForHomeGovernance(() => expect(field(page, 'home-compute-daily-spend.input').props.value).toBe('2.5'));
+        await fill(page, 'home-compute-daily-spend.input', '');
+        expect(sent('providers/set')).toEqual([
+            { expectedRevision: 3, dailySpendUsd: 2.5 },
+            { expectedRevision: 4, dailySpendUsd: null },
+        ]);
+    });
+
     it('connects the first provider, and keeps the sheet open with the reason while the provider refuses the key', async () => {
-        const home = await openHome();
+        const home = await openHome({ read: { dailySpendUsd: 2.5 } });
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
         await appears(page, 'home-compute-empty');
+        expect(ids(page)).not.toContain('home-compute-daily-spend.input');
         await page.pressByTestIdAsync('home-compute-empty-add');
         const { screen, save, onClose } = await openedSheet();
         await screen.pressByTestIdAsync('home-compute-choice:happier.machine.e2b/e2b');

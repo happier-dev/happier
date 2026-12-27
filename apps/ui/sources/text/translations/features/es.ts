@@ -9890,6 +9890,8 @@ const es: typeof en = {
         spendLimit: 'Límite de gasto al mes',
         hourPrice: 'Precio de una hora estándar',
         hourPriceBody: 'Lo que el proveedor cobra a este Home por 4 vCPU · 8 GB. Sin él, no se hace seguimiento del gasto.',
+        dailySpendLimit: 'Límite de gasto diario',
+        dailySpendLimitBody: 'Para todos los proveedores en conjunto. Se reinicia a medianoche UTC. No se cuentan los proveedores sin precio por hora estándar.',
         priceFirst: 'Necesita el precio de una hora estándar.',
         spendLimitFirst: 'Quita primero el límite de gasto.',
         wholeNumber: 'Introduce un número entero, 1 o más.',

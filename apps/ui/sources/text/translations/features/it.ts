@@ -10003,6 +10003,8 @@ const it: typeof en = {
         spendLimit: 'Limite di spesa al mese',
         hourPrice: 'Prezzo di un’ora standard',
         hourPriceBody: 'Quanto il provider addebita a questa Home per 4 vCPU · 8 GB. Senza, la spesa non è monitorata.',
+        dailySpendLimit: 'Limite di spesa giornaliero',
+        dailySpendLimitBody: 'Vale per tutti i provider insieme. Si azzera a mezzanotte UTC. I provider senza un prezzo per ora standard non vengono conteggiati.',
         priceFirst: 'Serve il prezzo di un’ora standard.',
         spendLimitFirst: 'Togli prima il limite di spesa.',
         wholeNumber: 'Inserisci un numero intero, da 1 in su.',

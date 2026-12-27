@@ -166,6 +166,26 @@ it('lets the operator say who may start computers', async () => {
     expect((await home.read()).access).toEqual(next);
 }, 60_000);
 
+it('sets and clears the daily limit on the compute revision, including when a provider has no price', async () => {
+    const home = await openHome();
+    expect(await home.read()).not.toHaveProperty('dailySpendUsd');
+    expect((await home.connect()).status).toBe(200);
+    const { revision, providers } = await home.read();
+    const update = (expectedRevision: number, dailySpendUsd: number | null) =>
+        home.owner.post('/v1/home/compute/providers/set', { expectedRevision, dailySpendUsd });
+    expect(await update(revision, 2.5)).toMatchObject({ status: 200, body: { revision: revision + 1, dailySpendUsd: 2.5, providers } });
+    expect(await home.read()).toMatchObject({ dailySpendUsd: 2.5 });
+    expect(await update(revision, null)).toMatchObject({ status: 409, body: { error: 'home_settings_revision_conflict' } });
+    expect(await home.owner.post('/v1/home/settings/set', {
+        expectedRevision: revision + 1, values: { HAPPIER_COMPUTE_DAILY_SPEND_USD: 3 },
+    })).toMatchObject({ status: 400 });
+    expect(await update(revision + 1, null)).toMatchObject({ status: 200, body: { revision: revision + 2, providers } });
+    expect(await home.read()).not.toHaveProperty('dailySpendUsd');
+    const audit = await home.owner.post('/v1/home/audit/list', {});
+    expect(HomeAuditListResultV1Schema.parse(audit.body).items.filter(item => item.target?.id === 'HAPPIER_COMPUTE_DAILY_SPEND_USD'))
+        .toHaveLength(2);
+}, 60_000);
+
 it.each(['admin', 'member'] as const)('refuses every read and write to a Home %s, and asks no provider for them', async role => {
     const home = await openHome();
     await home.connect();

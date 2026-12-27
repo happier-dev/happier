@@ -39,6 +39,12 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Key of each compute provider account, by the id of its entry in HAPPIER_COMPUTE_PROVIDERS. The keys stay on Home.',
         docs: 'self-hosting/env#cloud-computers',
     },
+    HAPPIER_COMPUTE_DAILY_SPEND_USD: {
+        type: 'float', bounds: { min: 0 }, sensitivity: 'plain', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Optional daily spending limit in US dollars across compute providers with a standard-hour price. Resets at midnight UTC.',
+        docs: 'self-hosting/env#cloud-computers',
+    },
     HAPPIER_COMPUTE_ACCESS: {
         type: 'json', default: { who: 'everyone' }, sensitivity: 'plain', apply: 'live', editable: 'home',
         section: 'server', group: 'connectedServices',

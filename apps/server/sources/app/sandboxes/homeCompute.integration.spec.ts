@@ -18,7 +18,7 @@ import { getPlanQuotaSnapshot } from '@/app/plans/planQuotaSnapshot';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { migrateAccountManagedMachinePresetsForModeInTx, readAccountManagedMachinePresetEncryptionMigrationInventoryInTx } from '@/app/machines/managed/machinePresetService';
-import { readHomeProviderUsageInTx, recordSandboxCreditEntryInTx } from './sandboxLedger';
+import { readHomeProviderUsageInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from './sandboxLedger';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createConversionRecipientFixture } from '@/testkit/accountEncryption';
@@ -247,12 +247,73 @@ it.each([
     expect(web.calls).toEqual([]);
 }, 60_000);
 
+it('makes no Home computer when a deployment daily limit cannot be read', async () => {
+    const { web, press } = await openHome([entry('first', { standardHourUsd: 1 })]);
+    vi.stubEnv('HAPPIER_COMPUTE_DAILY_SPEND_USD', '$10');
+    expect(await press()).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    expect(await db.managedMachine.count()).toBe(0);
+    expect(web.calls).toEqual([]);
+}, 60_000);
+
 it('uses the next provider for the second computer when the first may only have one on', async () => {
     const { press, lease, signedIn } = await openHome([entry('first', { machinesAtOnce: 1 }), entry('second')]);
     for (const expected of ['first', 'second']) {
         const { body } = await press();
         await signedIn(body.machine.id);
         expect((await lease(body.machine.id)).provider).toBe(expected);
+    }
+}, 60_000);
+
+it.each([
+    { action: 'start', scenario: 'at the daily limit', daily: '2', month: 10, refuse: true },
+    { action: 'start', scenario: 'just below the daily limit', daily: '2.001', month: 10, refuse: false },
+    { action: 'start', scenario: 'on the next UTC day', daily: '2', month: 10, rollover: true, refuse: false },
+    { action: 'start', scenario: 'with a blank daily limit', daily: undefined, month: 10, refuse: false },
+    { action: 'start', scenario: 'at a monthly limit alone', daily: undefined, month: 1, refuse: true },
+    { action: 'wake', scenario: 'at the daily limit', daily: '2', month: 10, refuse: true },
+    { action: 'wake', scenario: 'just below the daily limit', daily: '2.001', month: 10, refuse: false },
+    { action: 'wake', scenario: 'on the next UTC day', daily: '2', month: 10, rollover: true, refuse: false },
+    { action: 'wake', scenario: 'with a blank daily limit', daily: undefined, month: 10, refuse: false },
+    { action: 'wake', scenario: 'at a monthly limit alone', daily: undefined, month: 1, refuse: true },
+])('admits a $action only within the configured thresholds $scenario', async ({ action, daily, month, rollover, refuse }) => {
+    const first = entry('first', { standardHourUsd: 1, monthlySpendUsd: month });
+    const second = entry('second', { standardHourUsd: 2, monthlySpendUsd: 10, state: 'draining' });
+    const home = await openHome([first, second]);
+    let sleeping: string | undefined;
+    if (action === 'wake') {
+        const created = await home.press();
+        expect(created.status).toBe(200);
+        sleeping = created.body.machine.id as string;
+        await home.signedIn(sleeping);
+        expect((await home.power(sleeping, 'stop')).status).toBe(200);
+        await vi.waitFor(async () => { expect(await home.lease(sleeping!)).toMatchObject({ status: 'hibernated' }); });
+        home.clock.ahead = 86_400_000;
+    }
+
+    // $1 of measured spend and $1 of unused time already held at a different rate.
+    const now = new Date(Date.now() + home.clock.ahead);
+    const day = new Date(now.toISOString().slice(0, 10));
+    if (rollover) day.setUTCDate(day.getUTCDate() - 1);
+    await db.sandboxCreditEntry.create({ data: { key: randomUUID(), accountId: home.account.id,
+        kind: 'provider_spend', bucket: first.id, credits: 1000, createdAt: day } });
+    await reserveHostedSandboxLease({ accountId: home.account.id, managedMachineId: randomUUID(), provider: second.id,
+        resourceTier: 'standard_2vcpu_4gb', now });
+    if (daily === undefined) delete process.env.HAPPIER_COMPUTE_DAILY_SPEND_USD;
+    else process.env.HAPPIER_COMPUTE_DAILY_SPEND_USD = daily;
+
+    if (!sleeping) {
+        const started = await home.press();
+        if (refuse) expect(started).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+        else expect(started.status).toBe(200);
+    } else {
+        expect((await home.power(sleeping, 'start')).status).toBe(200);
+        if (refuse) {
+            await vi.waitFor(async () => { expect((await home.row(sleeping!)).admittedInput)
+                .toMatchObject({ refusedStart: { errorCode: 'spend_limit_reached' } }); });
+            expect(await home.lease(sleeping)).toMatchObject({ status: 'hibernated' });
+        } else {
+            await home.signedIn(sleeping);
+        }
     }
 }, 60_000);
 

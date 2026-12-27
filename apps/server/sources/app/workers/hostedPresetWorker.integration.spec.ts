@@ -902,6 +902,7 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 expect(machine).toMatchObject({ allocation: 'bound', enrolledMachineId: expect.any(String) });
                 const monthStart = new Date('2026-12-01T00:00:00Z');
                 const now = new Date('2026-12-01T02:00:00Z');
+                const nextDay = new Date('2026-12-02T00:00:00Z');
                 const nextMonth = new Date('2027-01-01T00:00:00Z');
                 async function useCompute(accountId: string, startedAt: Date) {
                     const earlier = await reserveHostedSandboxLease({
@@ -918,7 +919,7 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 const other = await db.account.create({ data: { encryptionMode: 'plain' } });
                 await useCompute(other.id, monthStart);
                 const readSpend = async (asOf = now) => (await transactions.inReadSnapshot(tx =>
-                    readHomeProviderUsageInTx(tx, ['e2b'], asOf))).get('e2b');
+                    readHomeProviderUsageInTx(tx, ['e2b'], asOf, { includeDailySpend: true }))).get('e2b');
                 const lease = await db.hostedSandboxLease.create({ data: {
                     accountId: account.id, managedMachineId: machine.id, provider: 'e2b',
                     providerResourceId: 'sandbox-1', resourceTier: 'standard_2vcpu_4gb', status: 'running',
@@ -928,6 +929,7 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 const beforeErasure = await readSpend();
                 expect(beforeErasure).toMatchObject({ on: 1 });
                 expect(beforeErasure!.millicredits).toBeGreaterThan(2_000);
+                expect(beforeErasure!.dailyMillicredits).toBe(beforeErasure!.millicredits);
                 await worker.stop();
                 vi.stubGlobal('fetch', fakeE2bFetch);
                 vi.setSystemTime(now);
@@ -949,7 +951,8 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                     await expect(db.hostedSandboxLease.findUnique({ where: { id: lease.id } })).resolves.toBeNull();
                     expect(await db.account.count({ where: { id: { in: [account.id, other.id] } } })).toBe(0);
                     expect(await readSpend()).toEqual({ ...beforeErasure, on: 0 });
-                    expect(await readSpend(nextMonth)).toEqual({ on: 0, millicredits: 0 });
+                    expect(await readSpend(nextDay)).toMatchObject({ on: 0, millicredits: beforeErasure!.millicredits, dailyMillicredits: 0 });
+                    expect(await readSpend(nextMonth)).toMatchObject({ on: 0, millicredits: 0, dailyMillicredits: 0 });
                     const effects = [...calls];
                     await finishPendingAccountErasures();
                     expect(calls).toEqual(effects);
@@ -959,18 +962,24 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                     await deleteAccountForErasure({ accountId: unused.id });
                     expect(await readSpend()).toEqual({ ...beforeErasure, on: 0 });
 
+                    const previousDayAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await useCompute(previousDayAccount.id, monthStart);
+                    vi.setSystemTime(nextDay);
+                    await deleteAccountForErasure({ accountId: previousDayAccount.id });
+                    expect(await readSpend(nextDay)).toMatchObject({ on: 0, millicredits: beforeErasure!.millicredits + 1_000, dailyMillicredits: 0 });
+
                     vi.setSystemTime(new Date(nextMonth.getTime() + 2 * 3_600_000));
                     const newMonthAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
                     await useCompute(newMonthAccount.id, nextMonth);
                     await deleteAccountForErasure({ accountId: newMonthAccount.id });
-                    expect(await readSpend(new Date())).toEqual({ on: 0, millicredits: 1_000 });
-                    expect(await readSpend()).toEqual({ on: 0, millicredits: 0 });
+                    expect(await readSpend(new Date())).toMatchObject({ on: 0, millicredits: 1_000, dailyMillicredits: 1_000 });
+                    expect(await readSpend()).toMatchObject({ on: 0, millicredits: 0, dailyMillicredits: 0 });
                     const anonymousSpend = await db.simpleCache.findMany({
                         where: { key: { startsWith: 'home-compute-erased-spend:' } },
                         select: { key: true, value: true },
                     });
                     expect(anonymousSpend.map(({ key, value }) => ({ key, value: JSON.parse(value) }))).toEqual([
-                        { key: 'home-compute-erased-spend:e2b', value: { month: '2027-01', millicredits: 1_000 } },
+                        { key: 'home-compute-erased-spend:e2b', value: { month: '2027-01', millicredits: 1_000, day: '2027-01-01', dailyMillicredits: 1_000 } },
                     ]);
                 } finally {
                     vi.useRealTimers();

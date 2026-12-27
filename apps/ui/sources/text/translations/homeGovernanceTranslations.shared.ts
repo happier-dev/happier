@@ -1131,6 +1131,8 @@ export const en = {
         spendLimit: 'Spending limit per month',
         hourPrice: 'Price of a standard hour',
         hourPriceBody: 'What the provider charges this Home for 4 vCPU · 8 GB. Without it, spend isn’t tracked.',
+        dailySpendLimit: 'Daily spending limit',
+        dailySpendLimitBody: 'For all providers together. Starts again at midnight UTC. Providers without a standard-hour price aren’t counted.',
         priceFirst: 'Needs the price of a standard hour.',
         spendLimitFirst: 'Remove the spending limit first.',
         wholeNumber: 'Enter a whole number, 1 or more.',

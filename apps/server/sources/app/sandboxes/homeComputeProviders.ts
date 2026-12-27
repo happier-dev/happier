@@ -7,8 +7,8 @@ import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol
 import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import type { Tx } from '@/storage/inTx';
-import { readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
-import { readHomeProviderUsageInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
+import { readHomeComputeDailySpendUsd, readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
+import { readHomeComputeSpendInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
     withinHomeProviderMonthlySpend } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
@@ -18,7 +18,7 @@ export type HomeComputerLaunch = Omit<Launch, 'name' | 'choices'> & Readonly<{
 }>;
 /** An entry a new computer can be made with: it has a key, and its plugin is loaded. */
 type LoadedProvider = Readonly<{ entry: HomeComputeProviderV1; schemaVersion: number }>;
-export type HomeCompute = Readonly<{ order: readonly string[]; providers: readonly LoadedProvider[] }>;
+export type HomeCompute = Readonly<{ entries: readonly HomeComputeProviderV1[]; providers: readonly LoadedProvider[]; dailySpendUsd?: number }>;
 
 /** Read before the transaction that chooses: loading a provider plugin must not hold one open. */
 export async function loadHomeCompute(settings?: NodeJS.ProcessEnv): Promise<HomeCompute> {
@@ -34,7 +34,7 @@ export async function loadHomeCompute(settings?: NodeJS.ProcessEnv): Promise<Hom
         const provisioner = PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === entry.provider.localId);
         if (provisioner?.schemaVersion !== undefined) providers.push({ entry, schemaVersion: provisioner.schemaVersion });
     }
-    return { order: entries.map(entry => entry.id), providers };
+    return { entries, providers, dailySpendUsd: readHomeComputeDailySpendUsd(env) };
 }
 
 /** What an entry makes a computer of this size from; null when its provider doesn't offer the size. */
@@ -55,10 +55,11 @@ function withinLimits(entry: HomeComputeProviderV1, usage: Readonly<{ on: number
 export async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     size: HomeComputeSizeV1; now: Date; after?: string;
 }>): Promise<Readonly<{ id: string; launch: HomeComputerLaunch }>> {
-    const { order, providers } = home;
+    const { entries, providers } = home;
     if (providers.length === 0) throw new ManagedMachineError('acquisition_disabled');
     let behind = providers;
     if (input.after !== undefined) {
+        const order = entries.map(entry => entry.id);
         const refusedAt = order.indexOf(input.after);
         if (refusedAt === -1) throw new ManagedMachineError('provider_unavailable');
         const remaining = new Set(order.slice(refusedAt + 1));
@@ -69,9 +70,14 @@ export async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, i
         return launch ? [{ ...provider, launch }] : [];
     });
     if (offers.length === 0) throw new ManagedMachineError('provider_unavailable');
-    const usage = await readHomeProviderUsageInTx(tx, offers.map(({ entry }) => entry.id), input.now, { includeUnusedHolds: true });
+    const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, offers.map(({ entry }) => entry.id), input.now, {
+        entries,
+        // Moving an existing hold after a definite refusal reuses its admission.
+        dailySpendUsd: input.after === undefined ? home.dailySpendUsd : undefined,
+        includeUnusedHolds: true,
+    });
     const chosen = offers.find(({ entry }) => withinLimits(entry, usage.get(entry.id)!));
-    if (!chosen) throw new SandboxCreditError('spend_limit_reached');
+    if (!withinDailySpend || !chosen) throw new SandboxCreditError('spend_limit_reached');
     return { id: chosen.entry.id, launch: chosen.launch };
 }
 
@@ -99,9 +105,13 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
     const env = await readHomeEffectiveEnv({ tx });
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (!lease) throw new SandboxCreditError('lease_unavailable');
-    const entry = readHomeComputeProviders(env).find(item => item.id === lease.provider);
+    const entries = readHomeComputeProviders(env);
+    const entry = entries.find(item => item.id === lease.provider);
     if (!entry || entry.state === 'paused') throw new ManagedMachineError('acquisition_disabled');
-    if (!withinLimits(entry, (await readHomeProviderUsageInTx(tx, [entry.id], input.now, { includeUnusedHolds: true })).get(entry.id)!)) {
+    const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, {
+        entries, dailySpendUsd: readHomeComputeDailySpendUsd(env), includeUnusedHolds: true,
+    });
+    if (!withinDailySpend || !withinLimits(entry, usage.get(entry.id)!)) {
         throw new SandboxCreditError('spend_limit_reached');
     }
     return await reserveHostedSandboxLeaseInTx(tx, { ...input, provider: lease.provider,

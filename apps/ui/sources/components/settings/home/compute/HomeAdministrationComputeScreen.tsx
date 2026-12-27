@@ -31,6 +31,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { HomeComputeAccessTab } from './HomeComputeAccessTab';
+import { HomeComputeLimitRow } from './HomeComputeLimitRow';
 import { HomeComputeStateNotices } from './HomeComputeStateNotices';
 import { showHomeComputeKeySheet } from './HomeComputeKeySheet';
 import {
@@ -201,6 +202,20 @@ function ProvidersTab(props: Readonly<{ context: HomeAdministrationContext; read
             />
           ))}
         </EntityFlatReorderList>
+      </ItemGroup>
+      <ItemGroup>
+        <HomeComputeLimitRow
+          testID="home-compute-daily-spend"
+          kind="usd"
+          title={t('homeGovernance.compute.dailySpendLimit')}
+          hint={t('homeGovernance.compute.dailySpendLimitBody')}
+          value={read.dailySpendUsd}
+          disabled={disabled}
+          onCommit={async (dailySpendUsd) => {
+            const result = await write(({ revision }) => setHomeComputeProviders({ scope, expectedRevision: revision, dailySpendUsd }));
+            return result.kind === 'failed' ? homeGovernanceFailureNotice(result.failure).body : null;
+          }}
+        />
       </ItemGroup>
     </>
   );

@@ -1,7 +1,7 @@
 import { HomeComputeAccessV1Schema, HomeComputeProviderKeysV1Schema, HomeComputeProvidersV1Schema,
     type HomeComputeAccessV1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
-import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfig, readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 
 /** A configured plan catalog owns computer funding. Base account limits alone leave it to the operator. */
@@ -21,4 +21,11 @@ export function readHomeComputeProviderKeys(env: NodeJS.ProcessEnv): Readonly<Re
 
 export function readHomeComputeAccess(env: NodeJS.ProcessEnv): HomeComputeAccessV1 {
     return HomeComputeAccessV1Schema.parse(readServerConfig(env, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS));
+}
+
+export function readHomeComputeDailySpendUsd(env: NodeJS.ProcessEnv): number | undefined {
+    const setting = SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD;
+    const amount = readServerConfig(env, setting);
+    // An invalid deployment override stops spending until corrected. An absent or blank limit is unlimited.
+    return amount ?? (readServerConfigRaw(env, setting) ? 0 : undefined);
 }

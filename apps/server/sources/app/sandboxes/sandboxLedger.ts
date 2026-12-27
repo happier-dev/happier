@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -14,7 +14,7 @@ import { isPrismaErrorCode } from '@/storage/prisma';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 import { readAccountPlanLapseStateInTx, readCloudComputerSourcesInTx, type CloudComputerSource } from '@/app/plans/accountPlanEntitlement';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import { readHomeComputeAccess, readHomeComputeProviders, resolveHomeComputerPlans } from './homeComputeSettings';
+import { readHomeComputeAccess, readHomeComputeDailySpendUsd, readHomeComputeProviders, resolveHomeComputerPlans } from './homeComputeSettings';
 import type { ResolvedAllowance } from '@/app/plans/accountLimits';
 
 // Keep the stored names of the first two tiers readable.
@@ -300,11 +300,13 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{ man
     const env = input.env ?? await readHomeEffectiveEnv({ tx });
     const { seconds, ...hold } = await planHoldInTx(tx, { accountId: lease.accountId, teamId: lease.teamId,
         resourceTier: resolveSandboxResourceTier(lease.resourceTier), now: input.now, env });
-    const entry = readHomeComputeProviders(env).find(provider => provider.id === lease.provider);
+    const entries = readHomeComputeProviders(env);
+    const entry = entries.find(provider => provider.id === lease.provider);
+    const dailySpendUsd = readHomeComputeDailySpendUsd(env);
     // The computer already has its place. Only the operator's spend can refuse more time.
-    if (entry?.monthlySpendUsd !== undefined) {
-        const usage = await readHomeProviderUsageInTx(tx, [entry.id], input.now);
-        if (!withinHomeProviderMonthlySpend(entry, usage.get(entry.id)!.millicredits)) {
+    if (entry && (entry.monthlySpendUsd !== undefined || dailySpendUsd !== undefined)) {
+        const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, { entries, dailySpendUsd });
+        if (!withinDailySpend || !withinHomeProviderMonthlySpend(entry, usage.get(entry.id)!.millicredits)) {
             throw new SandboxCreditError('spend_limit_reached');
         }
     }
@@ -331,10 +333,13 @@ export async function areHostedSandboxHoursUsedUpInTx(tx: Tx, input: Readonly<{ 
     }
 }
 
-type ProviderUsage = { on: number; millicredits: number; unusedHoldMillicredits: number };
+type ProviderUsage = { on: number; millicredits: number; unusedHoldMillicredits: number; dailyMillicredits?: number };
+type UsageOptions = { includeUnusedHolds?: boolean; includeDailySpend?: boolean };
 const erasedProviderSpendSchema = z.object({
     month: z.string().regex(/^\d{4}-\d{2}$/),
     millicredits: z.number().int().nonnegative(),
+    day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    dailyMillicredits: z.number().int().nonnegative().optional(),
 });
 
 function erasedProviderSpendKey(provider: string): string {
@@ -343,6 +348,14 @@ function erasedProviderSpendKey(provider: string): string {
 
 function monthOfProviderSpend(now: Date): string {
     return now.toISOString().slice(0, 7);
+}
+
+function dayOfProviderSpend(now: Date): string {
+    return now.toISOString().slice(0, 10);
+}
+
+function emptyProviderUsage(includeDailySpend?: boolean): ProviderUsage {
+    return { on: 0, millicredits: 0, unusedHoldMillicredits: 0, ...(includeDailySpend ? { dailyMillicredits: 0 } : {}) };
 }
 
 function readErasedProviderSpend(value: string) {
@@ -354,10 +367,10 @@ function measuredThisMonth(now: Date) {
     return { kind: measuredSpendKind, createdAt: { gte: utcMonthStart(now), lt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)) } };
 }
 
-/** What a computer that is on used in this UTC month so far. */
-function runningThisMonth(lease: Readonly<{ startedAt: Date | null; resourceTier: string }>, now: Date): number {
+/** What a computer that is on used so far, counted from `since` at the earliest. */
+function runningUsage(lease: Readonly<{ startedAt: Date | null; resourceTier: string }>, since: Date, now: Date): number {
     return lease.startedAt ? sandboxCreditsForAwakeSeconds(Math.ceil(Math.max(0,
-        now.getTime() - Math.max(utcMonthStart(now).getTime(), lease.startedAt.getTime())) / 1000), lease.resourceTier) : 0;
+        now.getTime() - Math.max(since.getTime(), lease.startedAt.getTime())) / 1000), lease.resourceTier) : 0;
 }
 
 /** What each person's computers on a Team's hours used this UTC month, in millicredits, those that are on included. */
@@ -366,26 +379,38 @@ export async function readTeamComputerUsageInTx(tx: Tx, teamId: string, now: Dat
     const active = await tx.hostedSandboxLease.findMany({ where: { teamId, status: { in: [...activeStatuses] } },
         select: { accountId: true, resourceTier: true, startedAt: true } });
     const usage = new Map(measured.map(entry => [entry.accountId, entry._sum.credits ?? 0]));
-    for (const lease of active) usage.set(lease.accountId, (usage.get(lease.accountId) ?? 0) + runningThisMonth(lease, now));
+    for (const lease of active) usage.set(lease.accountId, (usage.get(lease.accountId) ?? 0) + runningUsage(lease, utcMonthStart(now), now));
     return new Map([...usage].filter(([, millicredits]) => millicredits > 0));
 }
 
 async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
-    scope: { accountId: string } | { providers: readonly string[]; includeUnusedHolds?: boolean }) {
+    scope: ({ accountId: string } | { providers: readonly string[] }) & UsageOptions) {
+    const dayStart = scope.includeDailySpend ? utcDayStart(now) : undefined;
+    const dayEnd = dayStart && nextUtcDay(dayStart);
     const account = 'accountId' in scope ? { accountId: scope.accountId } : {};
     const providerIds = 'providers' in scope ? { in: [...scope.providers] } : undefined;
-    const measured = await tx.sandboxCreditEntry.groupBy({ by: ['bucket'],
+    // Settled spend is bucketed at UTC midnight. Without a daily limit, only the month is grouped.
+    const measured = await tx.sandboxCreditEntry.groupBy({ by: dayStart ? ['bucket', 'createdAt'] : ['bucket'],
         where: { ...account, ...measuredThisMonth(now), bucket: providerIds },
         _sum: { credits: true } });
-    const includeUnusedHolds = 'providers' in scope && scope.includeUnusedHolds === true;
+    const includeUnusedHolds = scope.includeUnusedHolds === true;
     const active = await tx.hostedSandboxLease.findMany({ where: { ...account, provider: providerIds, status: { in: [...activeStatuses] } },
         select: { provider: true, resourceTier: true, startedAt: true, reservedCredits: includeUnusedHolds } });
-    const usage = new Map<string, ProviderUsage>(measured.map(entry =>
-        [entry.bucket, { on: 0, millicredits: entry._sum.credits ?? 0, unusedHoldMillicredits: 0 }]));
+    const usage = new Map<string, ProviderUsage>();
+    for (const entry of measured) {
+        const own = usage.get(entry.bucket) ?? emptyProviderUsage(scope.includeDailySpend);
+        const credits = entry._sum.credits ?? 0;
+        own.millicredits += credits;
+        if (dayStart && dayEnd && entry.createdAt >= dayStart && entry.createdAt < dayEnd) {
+            own.dailyMillicredits = (own.dailyMillicredits ?? 0) + credits;
+        }
+        usage.set(entry.bucket, own);
+    }
     for (const lease of active) {
-        const own = usage.get(lease.provider) ?? { on: 0, millicredits: 0, unusedHoldMillicredits: 0 };
+        const own = usage.get(lease.provider) ?? emptyProviderUsage(scope.includeDailySpend);
         own.on += 1;
-        own.millicredits += runningThisMonth(lease, now);
+        own.millicredits += runningUsage(lease, utcMonthStart(now), now);
+        if (dayStart) own.dailyMillicredits = (own.dailyMillicredits ?? 0) + runningUsage(lease, dayStart, now);
         if (includeUnusedHolds) own.unusedHoldMillicredits += lease.reservedCredits - usedOfHold(lease, now);
         usage.set(lease.provider, own);
     }
@@ -393,29 +418,55 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
 }
 
 /** Use of each provider entry: computers that are on or starting, and standard hours of this UTC month in millicredits. */
-export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date, options?: { includeUnusedHolds?: boolean }) {
-    const usage = await readMeasuredProviderUsageInTx(tx, now, { providers, includeUnusedHolds: options?.includeUnusedHolds });
+export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date, options?: UsageOptions) {
+    const usage = await readMeasuredProviderUsageInTx(tx, now, { providers, ...options });
     const erased = await tx.simpleCache.findMany({
         where: { key: { in: providers.map(erasedProviderSpendKey) } },
         select: { key: true, value: true },
     });
     const erasedByKey = new Map(erased.map(({ key, value }) => [key, readErasedProviderSpend(value)]));
     const month = monthOfProviderSpend(now);
+    const day = options?.includeDailySpend ? dayOfProviderSpend(now) : undefined;
     for (const provider of new Set(providers)) {
-        const own = usage.get(provider) ?? { on: 0, millicredits: 0, unusedHoldMillicredits: 0 };
+        const own = usage.get(provider) ?? emptyProviderUsage(options?.includeDailySpend);
         const previous = erasedByKey.get(erasedProviderSpendKey(provider));
         if (previous?.month === month) own.millicredits += previous.millicredits;
+        if (day !== undefined && previous?.day === day) {
+            own.dailyMillicredits = (own.dailyMillicredits ?? 0) + (previous.dailyMillicredits ?? 0);
+        }
         usage.set(provider, own);
     }
     return usage;
 }
 
+/** Reads provider limits and the Home-wide daily limit from one usage snapshot. */
+export async function readHomeComputeSpendInTx(tx: Tx, providers: readonly string[], now: Date, options: {
+    entries: readonly HomeComputeProviderV1[]; dailySpendUsd?: number; includeUnusedHolds?: boolean;
+}) {
+    if (options.dailySpendUsd === undefined) {
+        return { usage: await readHomeProviderUsageInTx(tx, providers, now, options), withinDailySpend: true };
+    }
+    const priced = options.entries.flatMap(entry =>
+        entry.standardHourUsd === undefined ? [] : [{ id: entry.id, rate: entry.standardHourUsd }]);
+    const usage = await readHomeProviderUsageInTx(tx, [...new Set([...providers, ...priced.map(entry => entry.id)])], now, {
+        includeUnusedHolds: options.includeUnusedHolds,
+        includeDailySpend: priced.length > 0,
+    });
+    // Compare in dollar-millicredits so fractional rates can meet the exact configured threshold.
+    const spend = priced.reduce((total, { id, rate }) => {
+        const own = usage.get(id)!;
+        return total.plus(new Prisma.Decimal(rate).times((own.dailyMillicredits ?? 0) + own.unusedHoldMillicredits));
+    }, new Prisma.Decimal(0));
+    return { usage, withinDailySpend: spend.lt(new Prisma.Decimal(options.dailySpendUsd).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR)) };
+}
+
 /** Preserve spend before erasure cascades the Account's entries and still-active leases. */
 export async function anonymizeAccountProviderSpendInTx(tx: Tx, accountId: string, now: Date): Promise<void> {
-    const usage = await readMeasuredProviderUsageInTx(tx, now, { accountId });
+    const usage = await readMeasuredProviderUsageInTx(tx, now, { accountId, includeDailySpend: true });
     const month = monthOfProviderSpend(now);
+    const day = dayOfProviderSpend(now);
     for (const provider of [...usage.keys()].sort()) {
-        const { millicredits } = usage.get(provider)!;
+        const { millicredits, dailyMillicredits = 0 } = usage.get(provider)!;
         if (millicredits === 0) continue;
 
         const key = erasedProviderSpendKey(provider);
@@ -423,7 +474,10 @@ export async function anonymizeAccountProviderSpendInTx(tx: Tx, accountId: strin
         const previous = value === null ? null : readErasedProviderSpend(value);
         // An erasure that began before midnight cannot overwrite the next month's total.
         if (previous && previous.month > month) continue;
-        const next = { month, millicredits: millicredits + (previous?.month === month ? previous.millicredits : 0) };
+        const latestDay = previous?.day && previous.day > day
+            ? { day: previous.day, dailyMillicredits: previous.dailyMillicredits }
+            : { day, dailyMillicredits: dailyMillicredits + (previous?.day === day ? previous.dailyMillicredits ?? 0 : 0) };
+        const next = { month, millicredits: millicredits + (previous?.month === month ? previous.millicredits : 0), ...latestDay };
         try {
             if (await compareAndSetSimpleCacheInTx(tx, key, value, JSON.stringify(next))) continue;
         } catch (error) {
@@ -435,7 +489,7 @@ export async function anonymizeAccountProviderSpendInTx(tx: Tx, accountId: strin
 }
 
 function providerSpendKey(leaseId: string, fenceToken: string, day: Date): string {
-    return `sandbox:provider-spend:${leaseId}:${fenceToken}:${day.toISOString().slice(0, 10)}`;
+    return `sandbox:provider-spend:${leaseId}:${fenceToken}:${dayOfProviderSpend(day)}`;
 }
 
 export async function beginHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{

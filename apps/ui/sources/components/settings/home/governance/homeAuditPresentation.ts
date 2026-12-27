@@ -99,6 +99,7 @@ const COMPUTE_SETTING_LABEL: Readonly<Record<string, () => string>> = {
     [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS.key]: () => t('homeGovernance.compute.providers'),
     [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key]: () => t('homeGovernance.compute.key'),
     [SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key]: () => t('homeGovernance.compute.access'),
+    [SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD.key]: () => t('homeGovernance.compute.dailySpendLimit'),
 };
 
 function settingLabel(key: string): string {

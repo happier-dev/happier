@@ -22,8 +22,9 @@ const ComputeProviderChoiceV1Schema = lazyZodSchema(() => z.strictObject({
 /** What the operator of a Home sees of its compute providers. A key never leaves the server; `hasKey` says that one is there. */
 export const HomeComputeReadV1Schema = lazyZodSchema(() => z.strictObject({
   revision: revision(),
-  /** The deployment sets the providers, their keys or the access itself, so nothing here can be changed. */
+  /** The deployment sets a compute setting, so nothing here can be changed. */
   isDeploymentLocked: z.boolean(),
+  dailySpendUsd: z.optional(z.number().check(z.minimum(0))),
   /** In start order. */
   providers: z.array(z.strictObject({
     entry: HomeComputeProviderV1Schema,
@@ -48,11 +49,12 @@ export type HomeComputeReadV1 = z.infer<typeof HomeComputeReadV1Schema>;
 
 export const HomeComputeGetInputV1Schema = lazyZodSchema(() => z.strictObject({}));
 
-/** The whole list in its new order: state and limits of each connected provider. Connecting and removing are their own steps. */
+/** Update the Home's daily spending limit or the whole provider list in its new order. */
 export const HomeComputeProvidersSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   expectedRevision: revision(),
-  providers: z.array(HomeComputeProviderV1Schema),
-}));
+  providers: z.optional(z.array(HomeComputeProviderV1Schema)),
+  dailySpendUsd: z.optional(z.nullable(z.number().check(z.minimum(0)))),
+}).check(z.refine(input => input.providers !== undefined || input.dailySpendUsd !== undefined)));
 export type HomeComputeProvidersSetInputV1 = z.infer<typeof HomeComputeProvidersSetInputV1Schema>;
 
 export const HomeComputeProviderConnectInputV1Schema = lazyZodSchema(() => z.strictObject({

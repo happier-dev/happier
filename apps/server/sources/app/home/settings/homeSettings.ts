@@ -384,7 +384,7 @@ function isGovernanceRoutedEntry(entry: ServerConfigEntry): boolean {
 export const REACHABILITY_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_HOME_IROH_MODE"]);
 export const PLANS_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([FEATURE_ENV_KEYS.plansOverrides]);
 export const COMPUTE_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS.key,
-    SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key]);
+    SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key, SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD.key]);
 
 /** The overlay still consumes saved catalogs from older Homes. Deployment owns new catalogs. */
 function isPlansConfigSettingKey(key: string): boolean {

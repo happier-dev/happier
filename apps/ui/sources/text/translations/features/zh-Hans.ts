@@ -9892,6 +9892,8 @@ const zhHans: typeof en = {
         spendLimit: '每月支出上限',
         hourPrice: '标准小时价格',
         hourPriceBody: '提供商就 4 vCPU · 8 GB 向此 Home 收取的费用。不填写则不跟踪支出。',
+        dailySpendLimit: '每日支出限额',
+        dailySpendLimitBody: '适用于所有提供商的总支出。每天在 UTC 午夜重置。未设置标准小时价格的提供商不计入。',
         priceFirst: '需要先填写标准小时价格。',
         spendLimitFirst: '请先移除支出上限。',
         wholeNumber: '请输入不小于 1 的整数。',

@@ -10023,6 +10023,8 @@ const pl: typeof en = {
         spendLimit: 'Limit wydatków na miesiąc',
         hourPrice: 'Cena standardowej godziny',
         hourPriceBody: 'Ile dostawca pobiera od tego Home za 4 vCPU · 8 GB. Bez niej wydatki nie są śledzone.',
+        dailySpendLimit: 'Dzienny limit wydatków',
+        dailySpendLimitBody: 'Obejmuje wszystkich dostawców łącznie. Odnawia się o północy UTC. Dostawcy bez ceny za standardową godzinę nie są uwzględniani.',
         priceFirst: 'Wymaga ceny standardowej godziny.',
         spendLimitFirst: 'Najpierw usuń limit wydatków.',
         wholeNumber: 'Wpisz liczbę całkowitą, co najmniej 1.',

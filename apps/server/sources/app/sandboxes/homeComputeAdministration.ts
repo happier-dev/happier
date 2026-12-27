@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import type { HomeComputeMachinesListResultV1, HomeComputeReadV1, HomeGovernanceErrorCodeV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeMachinesListResultV1, HomeComputeProvidersSetInputV1, HomeComputeReadV1, HomeGovernanceErrorCodeV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance';
 import { isJsonObject, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { HomeComputeAccessV1, HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
@@ -25,11 +25,12 @@ import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 
 import { endHomeProviderKeyRefusalInTx, readHomeProviderRefusalInTx } from './homeComputeProviders';
-import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders, resolveHomeComputerPlans } from './homeComputeSettings';
+import { readHomeComputeAccess, readHomeComputeDailySpendUsd, readHomeComputeProviderKeys, readHomeComputeProviders, resolveHomeComputerPlans } from './homeComputeSettings';
 import { hostedComputeSizeForTier, readHomeProviderUsageInTx } from './sandboxLedger';
 
-const ENTRIES = [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS, SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS] as const;
-const [PROVIDERS, KEYS, ACCESS] = ENTRIES;
+const ENTRIES = [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS, SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS,
+    SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD] as const;
+const [PROVIDERS, KEYS, ACCESS, DAILY_SPEND] = ENTRIES;
 /** A lease a computer still belongs to, on or off. */
 const KEPT_STATUSES = ['reserved', 'running', 'hibernated'];
 const MACHINES_QUERY = 'home-compute-machines:v1';
@@ -72,6 +73,7 @@ async function listChoices(): Promise<HomeComputeReadV1['choices']> {
 export async function readHomeCompute(input: HomeComputeSettingsRead & Readonly<{ actorAccountId: string; now: Date }>): Promise<Outcome<HomeComputeReadV1>> {
     const entries = readHomeComputeProviders(input.env);
     const keys = readHomeComputeProviderKeys(input.env);
+    const dailySpendUsd = readHomeComputeDailySpendUsd(input.env);
     const [choices, described] = await Promise.all([listChoices(), Promise.all(entries.map(entry => describeProvider(entry.provider)))]);
     return await inReadSnapshot(async (tx): Promise<Outcome<HomeComputeReadV1>> => {
         if (!await mayManageInTx(tx, input.actorAccountId)) return refuse('home_governance_forbidden');
@@ -101,11 +103,13 @@ export async function readHomeCompute(input: HomeComputeSettingsRead & Readonly<
                     at: (last.startedAt ?? last.createdAt).getTime(), ...(code && code !== 'creation_canceled' ? { code } : {}) } } : {}) });
         }
         return { ok: true, result: { revision: input.revision, isDeploymentLocked: ENTRIES.some(entry => readServerConfigRaw(process.env, entry)),
+            ...(dailySpendUsd === undefined ? {} : { dailySpendUsd }),
             providers, choices, access: readHomeComputeAccess(input.env), plansDecide: resolveHomeComputerPlans(input.env, input.now).plansDecide } };
     });
 }
 
-type SettingsChange = Readonly<{ providers?: readonly HomeComputeProviderV1[]; keys?: Readonly<Record<string, string>>; access?: HomeComputeAccessV1 }>;
+type SettingsChange = Readonly<{ providers?: readonly HomeComputeProviderV1[]; keys?: Readonly<Record<string, string>>;
+    access?: HomeComputeAccessV1; dailySpendUsd?: number | null }>;
 
 /** Every change goes through the Home settings owner: its rights, revision and audit. The answer is the new state. */
 async function saveCompute(input: HomeComputeSettingsRead & Readonly<{ actorAccountId: string; now: Date; expectedRevision: number;
@@ -121,7 +125,11 @@ async function saveCompute(input: HomeComputeSettingsRead & Readonly<{ actorAcco
                 if (typeof prepared === 'string') return { status: 'preparation_refused', error: prepared };
                 change = prepared;
                 return { expectedRevision: input.expectedRevision,
-                    values: { ...(change.providers ? { [PROVIDERS.key]: change.providers } : {}), ...(change.access ? { [ACCESS.key]: change.access } : {}) },
+                    values: {
+                        ...(change.providers ? { [PROVIDERS.key]: change.providers } : {}),
+                        ...(change.access ? { [ACCESS.key]: change.access } : {}),
+                        ...(change.dailySpendUsd === undefined ? {} : { [DAILY_SPEND.key]: change.dailySpendUsd }),
+                    },
                     ...(change.keys ? { secrets: { [KEYS.key]: Object.keys(change.keys).length > 0
                         ? { replace: JSON.stringify(change.keys) } : { clear: true as const } } } : {}) };
             },
@@ -139,18 +147,20 @@ async function saveCompute(input: HomeComputeSettingsRead & Readonly<{ actorAcco
     return await readHomeCompute({ ...input, revision: outcome.projection.revision, env: { ...input.env,
         ...(change.providers ? { [PROVIDERS.key]: JSON.stringify(change.providers) } : {}),
         ...(change.keys ? { [KEYS.key]: JSON.stringify(change.keys) } : {}),
-        ...(change.access ? { [ACCESS.key]: JSON.stringify(change.access) } : {}) } });
+        ...(change.access ? { [ACCESS.key]: JSON.stringify(change.access) } : {}),
+        ...(change.dailySpendUsd === undefined ? {} : { [DAILY_SPEND.key]: change.dailySpendUsd === null ? undefined : String(change.dailySpendUsd) }) } });
 }
 
 type Write<T> = HomeComputeSettingsRead & Readonly<{ actorAccountId: string; now: Date }> & T;
 
 /** A new order, state or limits. Which providers are connected changes only by connecting and removing. */
-export async function setHomeComputeProviders(input: Write<Readonly<{ expectedRevision: number; providers: readonly HomeComputeProviderV1[] }>>) {
+export async function setHomeComputeProviders(input: Write<HomeComputeProvidersSetInputV1>) {
     return await saveCompute({ ...input, prepareInTx: async () => {
+        if (input.providers === undefined) return { dailySpendUsd: input.dailySpendUsd };
         const current = new Map(readHomeComputeProviders(input.env).map(entry => [entry.id, entry.provider]));
         const isSameSet = input.providers.length === current.size && new Set(input.providers.map(entry => entry.id)).size === current.size
             && input.providers.every(({ id, provider }) => current.get(id)?.pluginId === provider.pluginId && current.get(id)?.localId === provider.localId);
-        return isSameSet ? { providers: input.providers } : 'invalid_home_input';
+        return isSameSet ? { providers: input.providers, dailySpendUsd: input.dailySpendUsd } : 'invalid_home_input';
     } });
 }
 

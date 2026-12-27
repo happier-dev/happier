@@ -14924,6 +14924,13 @@ launch of its own. The lease keeps the id of the chosen entry, and the computer
 stays with it. Matching 0.3 Protocol and Home builds are required for this
 closed funding arm.
 
+In unreleased 0.3, the closed Home Compute read can include `dailySpendUsd`
+when the Home has a daily limit. The existing provider settings mutation
+accepts the amount, or `null` to clear it, without a provider list. Use matching
+0.3 clients and Home builds. The existing anonymized provider spend row can
+carry `day` (UTC date) and `dailyMillicredits` alongside its monthly subtotal.
+Rows without the daily fields contribute zero to daily spend.
+
 In unreleased 0.3, a Machine Preset can carry optional `stopWhenQuiet` in its
 structural metadata, alongside the encrypted or plaintext content envelope.
 Create and read use a boolean. Update accepts `null` to clear the override and

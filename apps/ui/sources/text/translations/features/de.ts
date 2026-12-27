@@ -10004,6 +10004,8 @@ const de: typeof en = {
         spendLimit: 'Ausgabenlimit pro Monat',
         hourPrice: 'Preis einer Standardstunde',
         hourPriceBody: 'Was der Anbieter diesem Home für 4 vCPU · 8 GB berechnet. Ohne ihn werden die Kosten nicht erfasst.',
+        dailySpendLimit: 'Tägliches Ausgabenlimit',
+        dailySpendLimitBody: 'Gilt für alle Anbieter zusammen. Beginnt um Mitternacht UTC von vorn. Anbieter ohne Preis pro Standardstunde werden nicht mitgerechnet.',
         priceFirst: 'Braucht den Preis einer Standardstunde.',
         spendLimitFirst: 'Entferne zuerst das Ausgabenlimit.',
         wholeNumber: 'Gib eine ganze Zahl ab 1 ein.',

@@ -9995,6 +9995,8 @@ const ca: typeof en = {
         spendLimit: 'Límit de despesa al mes',
         hourPrice: 'Preu d’una hora estàndard',
         hourPriceBody: 'El que el proveïdor cobra a aquesta Home per 4 vCPU · 8 GB. Sense això, no es fa seguiment de la despesa.',
+        dailySpendLimit: 'Límit de despesa diària',
+        dailySpendLimitBody: 'Per a tots els proveïdors en conjunt. Es reinicia a mitjanit UTC. Els proveïdors sense preu per hora estàndard no es compten.',
         priceFirst: 'Necessita el preu d’una hora estàndard.',
         spendLimitFirst: 'Treu primer el límit de despesa.',
         wholeNumber: 'Introdueix un nombre enter, 1 o més.',
