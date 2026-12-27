@@ -2418,6 +2418,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.affected'
     | 'plugins.database.console.affectedOne'
     | 'plugins.database.console.analyze'
+    | 'plugins.database.console.analyzeReadOnly'
     | 'plugins.database.console.answerLost'
     | 'plugins.database.console.billedBytes'
     | 'plugins.database.console.billedCost'
@@ -9787,6 +9788,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.capture.failed'
     | 'plugins.telemetry.capture.inDatabase'
     | 'plugins.telemetry.capture.inDatabaseShare'
+    | 'plugins.telemetry.capture.inputTokens'
     | 'plugins.telemetry.capture.llmCalls'
     | 'plugins.telemetry.capture.logMaskingIncomplete'
     | 'plugins.telemetry.capture.mean'
@@ -9797,6 +9799,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.capture.noTraces'
     | 'plugins.telemetry.capture.openTrace'
     | 'plugins.telemetry.capture.openTraceA11y'
+    | 'plugins.telemetry.capture.outputTokens'
     | 'plugins.telemetry.capture.reading'
     | 'plugins.telemetry.capture.request'
     | 'plugins.telemetry.capture.requests'
@@ -9804,7 +9807,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.capture.requestsCount.one'
     | 'plugins.telemetry.capture.route'
     | 'plugins.telemetry.capture.routeActions'
-    | 'plugins.telemetry.capture.tokens'
     | 'plugins.telemetry.capture.traces'
     | 'plugins.telemetry.comparison.inconclusive'
     | 'plugins.telemetry.comparison.unavailable'
@@ -14152,6 +14154,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.affected",
   "plugins.database.console.affectedOne",
   "plugins.database.console.analyze",
+  "plugins.database.console.analyzeReadOnly",
   "plugins.database.console.answerLost",
   "plugins.database.console.billedBytes",
   "plugins.database.console.billedCost",
@@ -21521,6 +21524,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.capture.failed",
   "plugins.telemetry.capture.inDatabase",
   "plugins.telemetry.capture.inDatabaseShare",
+  "plugins.telemetry.capture.inputTokens",
   "plugins.telemetry.capture.llmCalls",
   "plugins.telemetry.capture.logMaskingIncomplete",
   "plugins.telemetry.capture.mean",
@@ -21531,6 +21535,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.capture.noTraces",
   "plugins.telemetry.capture.openTrace",
   "plugins.telemetry.capture.openTraceA11y",
+  "plugins.telemetry.capture.outputTokens",
   "plugins.telemetry.capture.reading",
   "plugins.telemetry.capture.request",
   "plugins.telemetry.capture.requests",
@@ -21538,7 +21543,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.capture.requestsCount.one",
   "plugins.telemetry.capture.route",
   "plugins.telemetry.capture.routeActions",
-  "plugins.telemetry.capture.tokens",
   "plugins.telemetry.capture.traces",
   "plugins.telemetry.comparison.inconclusive",
   "plugins.telemetry.comparison.unavailable",
