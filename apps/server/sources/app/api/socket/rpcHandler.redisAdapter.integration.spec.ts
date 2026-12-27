@@ -303,7 +303,8 @@ describe("rpcHandler redis adapter integration", () => {
             try {
                 const call = (includeCandidates: boolean) => forwardRpcCall({
                     io: local.io, targetUserId: USER_ID, method, callParams: {}, allowCallerTarget: true,
-                    callerSocketId: current.id, answeringClient: { clientId: current.id, requireSingle: true, includeCandidates },
+                    callerSocketId: current.id, answeringClient: { clientId: current.id, requireSingle: true,
+                        ...(includeCandidates ? { includeCandidates: true } : {}) },
                 });
                 if (held) {
                     await expect(call(false)).resolves.toMatchObject({ ok: true, answeringClientId: current.id });

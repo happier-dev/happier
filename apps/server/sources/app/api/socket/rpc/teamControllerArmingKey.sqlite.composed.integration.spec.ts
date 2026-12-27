@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
+import { io as connect, type Socket as ClientSocket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { AccountArmedWorkflowGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { openTeamControllerArmedWorkflowGrantV1, projectWorkflowMaterializationLaunchFacts, prepareAutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { AutomationTriggerDefinitionBindingV1Schema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1, openAutomationRunTriggerEvidenceForInstallationV1, sealAutomationRunTriggerEvidenceEnvelopeV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
@@ -14,12 +16,13 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { attestTeamControllerArmingKeyV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { attestTeamControllerArmingKeyV1, signRestrictedArmingDelegationV1, TeamControllerArmingKeyCapabilityRequestV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ManagedRestrictedEnrollmentContextV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { signMachineInstallationBindingV1, signMachineInstallationBindingV2, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { setSavedSecretGrantAutomationScopeInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { prepareArmedWorkflowGrantInTx, readArmedWorkflowStartForRunInTx, withdrawQueuedArmedWorkflowStartsInTx } from '@/app/automations/automationArmingGrant';
@@ -34,8 +37,10 @@ import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { startRedisAdapterRecoveryCluster } from '@/testkit/redisAdapterRecoveryCluster';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { forwardManagedInstallationResponse } from './forwardManagedInstallationResponse';
+import { registerSocketRpcHandlers } from './registerSocketRpcHandlers';
 
 
 describe('Arming key request to the person\'s own controller', () => {
@@ -179,12 +184,77 @@ describe('Arming key request to the person\'s own controller', () => {
                 recoverySecret: new Uint8Array(32).fill(81), randomBytes,
                 ...(teamControllerProof ? { teamControllerProof } : {}) }),
             requestAttestation: async requested => {
-                receiver.mockResolvedValueOnce({ ok: true, result: await attestTeamControllerArmingKeyV1({
-                    scope: requested, installationSecretKey: signer.secretKey,
-                }) });
-                const reply = await call(requested);
-                const result = reply?.ok ? parseCapabilitiesInvokeResponse(reply.result) : null;
-                return result?.ok ? result.result : null;
+                const cluster = await startRedisAdapterRecoveryCluster();
+                const [source, remote] = cluster.nodes;
+                const clients: ClientSocket[] = [];
+                const displacedInstallationId = randomUUID();
+                const chosenRoom = getMachineInstallationSocketRoom(actor.accountId, machine.id, installation.installationId);
+                for (const { io } of cluster.nodes) {
+                    // Supply the synthetic identities at the socket authentication boundary.
+                    io.use(async (socket, next) => {
+                        const installationId = socket.handshake.auth.installationId;
+                        Object.assign(socket.data, { userId: actor.accountId, authAuthority: 'present_user', authTokenKind: 'account',
+                            clientType: installationId ? 'machine-scoped' : 'user-scoped',
+                            ...(installationId ? { machineId: machine.id, verifiedMachineInstallationId: installationId } : {}) });
+                        if (installationId) await socket.join(getMachineInstallationSocketRoom(actor.accountId, machine.id, installationId));
+                        next();
+                    });
+                    io.on('connection', socket => registerSocketRpcHandlers({ io, socket, userId: actor.accountId }));
+                }
+                const connectAppOrDaemon = async (port: number, installationId?: string) => {
+                    const client = connect(`http://127.0.0.1:${port}`, { path: '/v1/updates', transports: ['websocket'],
+                        reconnection: false, forceNew: true, auth: { installationId } });
+                    clients.push(client);
+                    await new Promise<void>((resolve, reject) => client.once('connect', resolve).once('connect_error', reject));
+                    return client;
+                };
+                const register = (client: ClientSocket) => new Promise<void>((resolve, reject) => {
+                    client.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve()).once(SOCKET_RPC_EVENTS.ERROR, reject);
+                    client.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
+                });
+                try {
+                    const app = await connectAppOrDaemon(source.port);
+                    const displaced = await connectAppOrDaemon(source.port, displacedInstallationId);
+                    const chosen = await connectAppOrDaemon(remote.port, installation.installationId);
+                    const wrongReceiver = vi.fn((_request: unknown, ack: (value: unknown) => void) => ack({ ok: false }));
+                    const chosenReceiver = vi.fn(async (request: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
+                        const capability = TeamControllerArmingKeyCapabilityRequestV1Schema.parse(request.params);
+                        ack({ ok: true, result: await attestTeamControllerArmingKeyV1({
+                            scope: capability.params, installationSecretKey: signer.secretKey,
+                        }) });
+                    });
+                    displaced.on(SOCKET_RPC_EVENTS.REQUEST, wrongReceiver);
+                    chosen.on(SOCKET_RPC_EVENTS.REQUEST, chosenReceiver);
+                    await register(displaced);
+
+                    const adapter = source.io.sockets.adapter;
+                    const fetchSockets = adapter.fetchSockets.bind(adapter);
+                    const firstCensus = Promise.withResolvers<void>();
+                    const census = vi.spyOn(adapter, 'fetchSockets').mockImplementation(async options => {
+                        const result = await fetchSockets(options);
+                        if (options.rooms.has(chosenRoom)) firstCensus.resolve();
+                        return result;
+                    });
+                    try {
+                        const pending = app.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, { method, timeoutMs: 1_000,
+                            params: { id: 'tool.systemTasks', method: 'attestAutomationArmingKey', params: requested } });
+                        await Promise.race([firstCensus.promise, pending.then(() => {
+                            throw new Error('Attestation answered before the chosen installation census');
+                        })]);
+                        await register(chosen);
+                        const reply = await pending;
+                        expect(reply).toMatchObject({ ok: true, result: { ok: true } });
+                        expect(chosenReceiver).toHaveBeenCalledOnce();
+                        expect(wrongReceiver).not.toHaveBeenCalled();
+                        const result = parseCapabilitiesInvokeResponse(reply.result);
+                        return result?.ok ? result.result : null;
+                    } finally {
+                        census.mockRestore();
+                    }
+                } finally {
+                    for (const client of clients) client.disconnect();
+                    await cluster.close();
+                }
             },
         });
         if (!grant) throw new Error('Expected the present device to write the arm');
@@ -192,7 +262,15 @@ describe('Arming key request to the person\'s own controller', () => {
             accountId: actor.accountId, automationId: scope.automationId, enabled: true, scopeSessionId: null,
             templateCiphertext: recipe.serialized, templateVersion: scope.templateVersion, grant,
         }));
-        const retained = await persist();
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': actor.accountId }, payload: { automationId: scope.automationId, name: 'Team Workflow',
+                    enabled: true, executionRecipe: recipe.recipe, restrictedArmingGrant: grant, triggers: [] } });
+            expect(response.statusCode, response.body).toBe(200);
+        });
+        const { armedWorkflowGrant } = await db.automation.findUniqueOrThrow({ where: { id: scope.automationId },
+            select: { armedWorkflowGrant: true } });
+        const retained = AccountArmedWorkflowGrantV1Schema.parse(armedWorkflowGrant);
         expect(retained).toMatchObject({ accountId: actor.accountId, armingDelegation: grant.armingDelegation });
         const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
         guestRecipient.secretKey.fill(0);
@@ -224,12 +302,11 @@ describe('Arming key request to the person\'s own controller', () => {
             material,
             binding: triggerBinding, definition: { defaultApprovalProfileId: 'review' },
         });
-        await db.automation.create({ data: { id: scope.automationId, accountId: actor.accountId, name: 'Team Workflow',
-            templateVersion: scope.templateVersion, templateCiphertext: recipe.serialized, armedWorkflowGrant: { ...retained },
-            triggers: { create: { id: triggerBinding.triggerId, kind: triggerBinding.triggerKind, revision: triggerBinding.triggerRevision,
-                eventPluginId: triggerBinding.eventRef.pluginId, eventLocalId: triggerBinding.eventRef.localId,
-                sourceSelectorId: triggerBinding.sourceSelectorId, sourceContractVersion: 1,
-                observationTransport: 'checkpointedPull', definitionEnvelope: JSON.stringify(triggerEnvelope) } },
+        await db.automationTrigger.create({ data: { automationId: scope.automationId, id: triggerBinding.triggerId,
+            kind: triggerBinding.triggerKind, revision: triggerBinding.triggerRevision,
+            eventPluginId: triggerBinding.eventRef.pluginId, eventLocalId: triggerBinding.eventRef.localId,
+            sourceSelectorId: triggerBinding.sourceSelectorId, sourceContractVersion: 1,
+            observationTransport: 'checkpointedPull', definitionEnvelope: JSON.stringify(triggerEnvelope),
         } });
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const read = (accountId: string, revision = triggerBinding.triggerRevision) => app.inject({
@@ -334,7 +411,7 @@ describe('Arming key request to the person\'s own controller', () => {
         await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         await expect(persist()).rejects.toThrow('automation_controller_online_required');
-        expect(receiver).toHaveBeenCalledTimes(2);
+        expect(receiver).toHaveBeenCalledOnce();
         installationXWingSeed.fill(0);
         signer.secretKey.fill(0);
     });

@@ -316,14 +316,16 @@ async function executeRpcForwardCall(params: Readonly<{
         && params.method === `${params.machineAdmission.machineId}:${RPC_METHODS.CAPABILITIES_DESCRIBE}`
         ? undefined : params.callerSocketId;
     const target = params.admittedMachineTarget;
+    const methodRoom = buildRpcMethodRoom({ userId: params.targetUserId, method: params.sessionDecisionTargetMethod ?? params.method });
     const discoveryRoom = target?.discoverByInstallationRoom
         ? getMachineInstallationSocketRoom(target.custodianAccountId, target.machineId, target.installationId)
-        : buildRpcMethodRoom({ userId: params.targetUserId, method: params.sessionDecisionTargetMethod ?? params.method });
+        : methodRoom;
     const selection = await waitForRpcTargetAvailability({
         graceMs: params.observationReconnectGraceMs !== undefined
             ? params.observationReconnectGraceMs : resolveRpcMethodAvailabilityGraceMs(params.method),
         pollMs: resolveRpcMethodAvailabilityPollMs(),
-        subscribeToAvailability: listener => subscribeToSocketRoomJoins(params.io, discoveryRoom, listener),
+        // Method registration wakes the wait even when discovery is scoped to an installation.
+        subscribeToAvailability: listener => subscribeToSocketRoomJoins(params.io, methodRoom, listener),
         signal: params.cancellation?.signal ?? params.callerLifetime?.signal,
         excludedSocketId,
         answeringClient: params.answeringClient,
