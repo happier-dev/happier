@@ -171,7 +171,7 @@ function selectFileViewActionOwner(tabId: string | undefined,
   context?: Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>): FileViewActionOwner | null {
   const owners = [...fileViewOwners.values()].map(read => read()).filter(owner =>
     (tabId ? matchesFileActionAddress(owner, tabId) : owner.active)
-    && (!context?.serverId || owner.serverId === context.serverId)
+    && (!context?.serverId || areServerProfileIdentifiersEquivalent(owner.serverId, context.serverId))
     && (!context?.runtimeAccountId || owner.accountId === context.runtimeAccountId));
   // Ambiguous unaddressed surfaces cannot choose another page's state.
   return owners.length === 1 ? owners[0]! : null;
@@ -312,7 +312,7 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
   if (actionId === 'file.editor.save' || actionId === 'file.editor.resolve') {
     const input = ScopeActionInputSchemas[actionId].parse(rawInput);
     const owners = [...fileEditorOwners].map(owner => owner.read()).filter(owner =>
-      (!context?.serverId || owner.serverId === context.serverId)
+      (!context?.serverId || areServerProfileIdentifiersEquivalent(owner.serverId, context.serverId))
       && (!context?.runtimeAccountId || owner.accountId === context.runtimeAccountId));
     const tabId = input.tabId;
     const named = tabId ? owners.filter(owner => matchesFileActionAddress(owner, tabId)) : owners;
@@ -330,7 +330,7 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
       : mountedOwner?.kind === 'file.view' ? mountedOwner.read() : selectFileViewActionOwner(input.tabId, context);
     if (!owner) return unavailable('client_surface_unavailable');
     if ((!currentVoiceFile && input.tabId && !matchesFileActionAddress(owner, input.tabId))
-      || (context?.serverId && owner.serverId !== context.serverId)
+      || (context?.serverId && !areServerProfileIdentifiersEquivalent(owner.serverId, context.serverId))
       || (context?.runtimeAccountId && owner.accountId !== context.runtimeAccountId)) return unavailable('client_surface_unavailable');
     if (actionId === FILE_VIEW_GET_ACTION_ID_V1) return { tabId: owner.tabId, mode: owner.mode, blame: owner.blame,
       ...(owner.changesScope ? { changesScope: owner.changesScope } : {}) };

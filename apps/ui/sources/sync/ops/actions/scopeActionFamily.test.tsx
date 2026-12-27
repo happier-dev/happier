@@ -8,10 +8,11 @@ import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { resolveSessionListViewContextDefaults, type SessionListViewFilters } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { clearSessionListViewFilterRetentionForTests, useSessionListViewFilters } from '@/components/sessions/shell/search/useSessionListViewFilters';
-import { invokeScopeAction, registerFileEditorActionOwner, registerSessionListScopeActionOwner, registerShellColumnActionOwner } from './scopeActionFamily';
+import { invokeScopeAction, registerFileEditorActionOwner, registerFileViewActionOwner, registerSessionListScopeActionOwner, registerShellColumnActionOwner } from './scopeActionFamily';
 import { createSkillsSurfaceHarness } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
 import { defineSettingsCollectionAdapter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -186,6 +187,26 @@ describe('client scope Actions through canonical mounted owners', () => {
       expect(await executeSave()).toEqual({ ok: true, result: { status: 'clean', hash: 'base' } });
     } finally { cleanFirst(); cleanSecond(); }
     expect(await executeSave()).toEqual({ ok: true, result: { status: 'unavailable' } });
+  });
+  it('reaches the open editor and File page of a Home named by its other id, and no other Home', async () => {
+    const profile = await upsertServerProfile({ serverUrl: 'https://editor-home.example.test', source: 'manual' });
+    const other = await upsertServerProfile({ serverUrl: 'https://other-editor-home.example.test', source: 'manual' });
+    await setServerProfileIdentityForUrl(profile.serverUrl, 'srv_editor_home');
+    expect(profile.id).not.toBe('srv_editor_home');
+    const save = vi.fn(async () => ({ status: 'saved' as const, hash: 'written' }));
+    const cleanEditor = registerFileEditorActionOwner(() => ({ tabId: 'file', serverId: 'srv_editor_home', accountId: 'account-a',
+      save, resolve: async () => ({ status: 'unavailable' }) }));
+    const cleanPage = registerFileViewActionOwner('file', () => ({ tabId: 'file', active: true, serverId: 'srv_editor_home', accountId: 'account-a',
+      mode: 'edit', blame: false, availableModes: ['edit'], blameAvailable: true, changesScopeAvailable: false, set: () => true }));
+    try {
+      const own = { serverId: profile.id, runtimeAccountId: 'account-a' };
+      const foreign = { serverId: other.id, runtimeAccountId: 'account-a' };
+      expect(await invokeScopeAction('file.editor.save', {}, foreign)).toEqual({ status: 'unavailable' });
+      expect(save).not.toHaveBeenCalled();
+      expect(await invokeScopeAction('file.editor.save', {}, own)).toEqual({ status: 'saved', hash: 'written' });
+      expect(await invokeScopeAction('file.view.get', {}, foreign)).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+      expect(await invokeScopeAction('file.view.get', {}, own)).toEqual({ tabId: 'file', mode: 'edit', blame: false });
+    } finally { cleanEditor(); cleanPage(); }
   });
   it('routes columns independently through the executor, selects offered tabs and rejects unavailable controls', async () => {
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({ scopeAction: ({ actionId, input }) => invokeScopeAction(actionId, input) }));
