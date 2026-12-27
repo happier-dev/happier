@@ -12,7 +12,7 @@ import { ensureDevExpoServer, resolveMetroConfigFingerprint } from './expo_dev.m
 import { resolveExpoRestartPolicy } from './expo_dev_supervision.mjs';
 import { getExpoStatePaths } from '../expo/expo.mjs';
 import { readStackRuntimeStateFile } from '../stack/runtime_state.mjs';
-import { resolveDependencyRefreshMarkerPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
+import { markDependencyMutation, resolveDependencyRefreshMarkerPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { withJsonOwnerFileLock } from '../proc/jsonOwnerFileLock.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
@@ -310,10 +310,12 @@ test('closing Expo cancels a replacement waiting for a live dependency writer', 
     envPath: '', children, isShuttingDown: () => shuttingDown, quiet: true, spawnOptions: { silent: true } });
   let entered;
   const admitted = new Promise(resolve => { entered = resolve; });
-  writer = withDependencyRefreshLock({ installDir: uiDir, env }, async () => {
+  const install = { installDir: uiDir, env };
+  writer = withDependencyRefreshLock(install, async () => {
+    await markDependencyMutation(install);
     entered(); await new Promise(resolve => { releaseWriter = resolve; });
   });
-  await admitted;
+  await Promise.race([admitted, writer]);
   await killProcessTree(children[0], 'SIGTERM');
   await children[0].completion;
   // Pass the fixture's restart backoff so the replacement is waiting on the
@@ -631,8 +633,8 @@ test('ensureDevExpoServer restarts Expo after a Node heap OOM abort', async () =
         "const runCountPath = process.env.FAKE_EXPO_RUN_COUNT_PATH;",
         "const argsPath = process.env.FAKE_EXPO_ARGS_PATH;",
         "const current = Number(fs.existsSync(runCountPath) ? fs.readFileSync(runCountPath, 'utf8').trim() : '0') + 1;",
-        "fs.writeFileSync(runCountPath, String(current));",
         "fs.appendFileSync(argsPath, JSON.stringify({ args: process.argv.slice(2), nodeOptions: process.env.NODE_OPTIONS }) + '\\n');",
+        "fs.writeFileSync(runCountPath, String(current));",
         "if (current === 1) {",
         "  console.error('FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory');",
         "  process.kill(process.pid, 'SIGABRT');",

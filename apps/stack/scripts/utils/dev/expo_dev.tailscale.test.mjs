@@ -7,19 +7,20 @@ import { once } from 'node:events';
 import { writePidState } from '../expo/expo.mjs';
 import { resolveMetroConfigFingerprint } from './expo_dev.mjs';
 import { withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { killProcessTree } from '../proc/proc.mjs';
 
-function killChildren(children) {
+async function retireFixtureExpo(result, children) {
+  // The supervisor can still finish readiness publication after the assertions.
+  await result?.retire?.();
+  // Also cover the incumbent fixture and children of a failed startup.
   for (const child of children) {
-    if (child?.pid) {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch {
-        try {
-          process.kill(child.pid, 'SIGKILL');
-        } catch {
-          // ignore
-        }
-      }
+    if (child.exitCode == null && child.signalCode == null) {
+      const exit = child.completion ?? once(child, 'exit');
+      const terminated = await killProcessTree(child, 'SIGTERM');
+      assert.ok(terminated.ok || child.exitCode != null || child.signalCode != null, terminated.reason);
+      await exit;
+    } else {
+      await child.completion;
     }
   }
 }
@@ -70,6 +71,7 @@ test('ensureDevExpoServer exports the Tailscale proxy URL before spawning Expo',
 
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-ts-proxy-'));
   const children = [];
+  let result;
 
   try {
     const metroPort = await allocateAvailableLocalhostPort();
@@ -108,7 +110,7 @@ process.exit(1);
       await chmod(tailscaleBin, 0o755);
     }
 
-    const result = await ensureDevExpoServer({
+    result = await ensureDevExpoServer({
       startUi: false,
       startMobile: true,
       uiDir,
@@ -148,7 +150,7 @@ process.exit(1);
     assert.equal(envSnapshot.EXPO_PACKAGER_PROXY_URL, `http://${tailscaleIp}:${metroPort}`);
     assert.equal(envSnapshot.EXPO_PUBLIC_HAPPIER_SERVER_URL, `http://${tailscaleIp}:3005`);
   } finally {
-    killChildren(children);
+    await retireFixtureExpo(result, children);
     await rm(tmp, { recursive: true, force: true });
   }
 });
@@ -163,6 +165,7 @@ test('ensureDevExpoServer keeps existing Expo when requested Tailscale is unavai
 
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-ts-unavailable-'));
   const children = [];
+  let result;
 
   try {
     const uiDir = join(tmp, 'ui');
@@ -218,7 +221,7 @@ process.exit(1);
       state: { apiServerUrl: 'http://10.10.10.10:3005', tailscaleEnabled: false },
     });
 
-    const result = await ensureDevExpoServer({
+    result = await ensureDevExpoServer({
       startUi: false,
       startMobile: true,
       uiDir,
@@ -241,7 +244,7 @@ process.exit(1);
     assert.equal(result.pid, existing.pid);
     await assert.rejects(() => access(spawnOut, constants.F_OK));
   } finally {
-    killChildren(children);
+    await retireFixtureExpo(result, children);
     await rm(tmp, { recursive: true, force: true });
   }
 });
@@ -255,6 +258,7 @@ test('ensureDevExpoServer records Tailscale disabled when the forwarder is unava
 
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-ts-state-'));
   const children = [];
+  let result;
 
   try {
     const uiDir = join(tmp, 'ui');
@@ -282,7 +286,7 @@ process.exit(1);
       await chmod(tailscaleBin, 0o755);
     }
 
-    const result = await ensureDevExpoServer({
+    result = await ensureDevExpoServer({
       startUi: false,
       startMobile: true,
       uiDir,
@@ -321,7 +325,7 @@ process.exit(1);
     assert.equal(state.tailscaleForwarderPid, null);
     assert.equal(state.tailscaleIp, null);
   } finally {
-    killChildren(children);
+    await retireFixtureExpo(result, children);
     await rm(tmp, { recursive: true, force: true });
   }
 });
@@ -335,6 +339,7 @@ test('ensureDevExpoServer restarts when recorded Tailscale forwarder is dead', a
 
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-ts-dead-forwarder-'));
   const children = [];
+  let result;
 
   try {
     const uiDir = join(tmp, 'ui');
@@ -402,7 +407,7 @@ process.exit(1);
       },
     });
 
-    const result = await ensureDevExpoServer({
+    result = await ensureDevExpoServer({
       startUi: false,
       startMobile: true,
       uiDir,
@@ -433,7 +438,7 @@ process.exit(1);
     }
     assert.equal(spawnRaw, 'spawned');
   } finally {
-    killChildren(children);
+    await retireFixtureExpo(result, children);
     await rm(tmp, { recursive: true, force: true });
   }
 });

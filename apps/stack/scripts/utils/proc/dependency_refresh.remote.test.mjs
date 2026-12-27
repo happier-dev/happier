@@ -94,16 +94,15 @@ async function setup(t) {
     return await execFileAsync(invocation.command, invocation.args, { cwd: fixture.root, env,
       signal: t.signal, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
   };
-  // This fixture installs offline with the binary the worker already supplied.
-  const { stdout: pnpmVersion } = await pnpm(['--version']);
-  const packageManager = `pnpm@${pnpmVersion.trim()}`;
   const options = { installDir: fixture.root, env, signal: t.signal };
   await mkdir(fixture.path('node_modules'));
   for (const name of ['cli', 'ui', 'server']) {
     await mkdir(fixture.path('apps', name), { recursive: true });
     await writeFile(fixture.path('apps', name, 'package.json'), '{}');
   }
-  await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, packageManager,
+  // The refresh owner needs a pnpm project. Accept the worker's pnpm so an
+  // offline install does not resolve a package-manager pin from its mirror.
+  await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@*',
     scripts: { install: 'node installed.cjs' } }));
   // Real pnpm runs this fixture lifecycle. It records effects only when the
   // real refresh writer holds custody; internal readiness/locking stay real.
@@ -114,7 +113,7 @@ async function setup(t) {
     fs.writeFileSync('installed-lockfile', fs.readFileSync('pnpm-lock.yaml'));
   `);
   // Observe the real package-manager boundary, including failed attempts that
-  // never reach lifecycle scripts. The wrapper forwards to real pinned pnpm.
+  // never reach lifecycle scripts. The wrapper forwards to the worker's pnpm.
   env.npm_execpath = fixture.path('pnpm-boundary.cjs');
   await writeFile(env.npm_execpath, `
     const fs = require('node:fs');
