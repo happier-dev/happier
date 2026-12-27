@@ -21,6 +21,7 @@ import { readPublicWebhookRoutingPolicyV1 } from "./sep3415SubscriptionMetadata"
 import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
 import { readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
+import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
 import { isPluginWebhookSignedVerifierKindV1, usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
@@ -226,6 +227,9 @@ export async function releaseVerifiedPluginWebhookInstallationV1(params: Readonl
 
 const ENSURE_REJOIN_SELECT_V1 = {
     id: true,
+    pluginId: true,
+    webhookContributionId: true,
+    sourceInstanceId: true,
     revision: true,
     routingKind: true,
     enabled: true,
@@ -302,7 +306,7 @@ export async function findBoundProviderInstallationV1(
                 routingKind: contribution.routingKind,
             },
         },
-        select: { ...ENSURE_REJOIN_SELECT_V1, accountId: true, sourceInstanceId: true },
+        select: { ...ENSURE_REJOIN_SELECT_V1, accountId: true },
     });
 }
 
@@ -451,8 +455,16 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
         }
     }
     const requestFingerprint = ensureFingerprint(params);
+    const isSep3415 = isSep3415WebhookContributionV1(params.contribution.pluginId, params.contribution.localId);
+    const isRetiredSep3415Rejoin = (endpoint: NonNullable<Awaited<ReturnType<typeof readEnsureIdempotencyV1>>>) =>
+        isSep3415 && endpoint.revokedAt !== null
+        && endpoint.pluginId === params.contribution.pluginId
+        && endpoint.webhookContributionId === params.contribution.localId
+        && endpoint.sourceInstanceId === params.input.sourceInstanceId;
     const existing = await readEnsureIdempotencyV1(params.accountId, params.input.idempotencyKey, params.tx);
-    if (existing) return projectEnsureRejoin(existing, requestFingerprint, params.publicBaseUrl);
+    if (existing && !isRetiredSep3415Rejoin(existing)) {
+        return projectEnsureRejoin(existing, requestFingerprint, params.publicBaseUrl);
+    }
     const binding = params.input.setup.kind === "accountEndpointV1" ? params.input.setup.telegramStatusNoticeBinding : undefined;
     if (binding && (!params[telegramStatusNoticeBindingValidated] || !isTelegramStatusNoticeContribution(params.contribution))) {
         throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
@@ -462,7 +474,21 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 where: { accountId: params.accountId, ensureIdempotencyKey: params.input.idempotencyKey },
                 select: ENSURE_REJOIN_SELECT_V1,
             });
-            if (raced) return projectEnsureRejoin(raced, requestFingerprint, params.publicBaseUrl);
+            if (raced && !isRetiredSep3415Rejoin(raced)) {
+                return projectEnsureRejoin(raced, requestFingerprint, params.publicBaseUrl);
+            }
+            if (isSep3415) {
+                // A retired route keeps its history but does not occupy this source's
+                // setup slot. Allocate a distinct callback and credential below.
+                await tx.pluginWebhookEndpoint.updateMany({
+                    where: {
+                        accountId: params.accountId, pluginId: params.contribution.pluginId,
+                        webhookContributionId: params.contribution.localId, sourceInstanceId: params.input.sourceInstanceId,
+                        checkIdDigest: createPluginWebhookCheckIdDigestV1(""), enabled: false, revokedAt: { not: null },
+                    },
+                    data: { releasedAt: new Date(), sourceInstanceId: null, ensureIdempotencyKey: null, ensureRequestFingerprint: null },
+                });
+            }
 
             const isDiscordGateway = params.contribution.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1;
             const sharedRoute = shared ? await tx.pluginWebhookRoute.findFirst({

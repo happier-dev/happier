@@ -712,8 +712,11 @@ Home, daemon and UI source. Earlier development readers rejected a socket-only
 declaration carrying that Action. Earlier stored socket observations still load,
 and the exact recovery selector and saved cursor format are unchanged.
 
-After local retirement, an MCP grant with no known finite deadline can
-produce `mcp_webhook_removal_unconfirmed`. A GitHub repository webhook that
+After local retirement, Home asks the exact Machine to unsubscribe via the
+authenticated managed webhook RPC. Load matching 0.3 development Home and
+daemon versions for the private `unsubscribeSep3415` request. An
+unconfirmed grant with no known finite deadline produces
+`mcp_webhook_removal_unconfirmed`. A GitHub repository webhook that
 could not be deleted produces `github_webhook_removal_unconfirmed`, with the
 refusal's own code in `details.code`. A successful
 `workflow.definition.delete` can carry the typed warning in optional

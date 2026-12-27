@@ -8,7 +8,7 @@ import type { AutomationTriggerItem } from '@/app/automations/automationTypes';
 import { db } from '@/storage/db';
 
 import { isManagedGithubEndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
-import { hasStoredSep3415SubscriptionWithoutFiniteExpiry, isSep3415WebhookContributionV1 } from './sep3415SubscriptionMetadata';
+import { hasStoredSep3415SubscriptionWithoutFiniteExpiry, isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from './sep3415SubscriptionMetadata';
 
 export type DeletedManagedWebhookConsumer = Pick<AutomationTriggerItem,
     'id' | 'automationId' | 'revision' | 'kind' | 'eventPluginId' | 'eventLocalId'
@@ -44,13 +44,45 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
                 { deploymentEnvironmentId: null }, { deploymentEnvironment: { deletedAt: null } },
             ] } };
         const otherConsumer = await db.automationTrigger.findFirst({ where: remaining, select: { id: true } });
+        const readBoundRemoval = () => {
+            const binding = readAutomationTriggerDefinitionBinding({
+                automationId: consumer.automationId, triggerId: consumer.id, triggerRevision: consumer.revision,
+                triggerKind: consumer.kind, triggerEventPluginId: consumer.eventPluginId,
+                triggerEventLocalId: consumer.eventLocalId, triggerSourceSelectorId: consumer.sourceSelectorId,
+            });
+            const mode = endpoint.account?.encryptionMode;
+            if (!binding || !consumer.definitionEnvelope || (mode !== 'plain' && mode !== 'e2ee') || !endpoint.targetMachineId
+                || !endpoint.targetMachineInstallationId || !endpoint.targetMaterializationId) return null;
+            const envelope = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
+                raw: consumer.definitionEnvelope, mode, binding,
+            });
+            if (envelope.kind !== 'available') return null;
+            return {
+                target: { accountId, machineId: endpoint.targetMachineId, installationId: endpoint.targetMachineInstallationId },
+                operands: { endpointId: endpoint.id, materializationId: endpoint.targetMaterializationId,
+                    binding, storedDefinitionEnvelope: envelope.envelope },
+            };
+        };
         if (managedSep3415) {
             if (otherConsumer) return { kind: 'retained' };
+            const operationId = `${endpoint.id}:remove:${endpoint.revision}`;
             await revokePluginWebhookEndpointV1({
                 accountId, webhookEndpointId: endpoint.id, expectedRevision: endpoint.revision,
-                idempotencyKey: `${endpoint.id}:remove:${endpoint.revision}`,
+                idempotencyKey: operationId,
             });
-            // A stored grant without a known deadline requires manual revocation at the provider.
+            const grant = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
+            if (grant && endpoint.sourceInstanceId) {
+                const bound = readBoundRemoval();
+                if (bound) {
+                    const result = await params.forward({
+                        target: bound.target,
+                        operation: { ...bound.operands, kind: 'unsubscribeSep3415', operationId,
+                            publicUrl: grant.callbackUrl, sourceInstanceId: endpoint.sourceInstanceId },
+                    }).catch(() => undefined);
+                    if (result?.kind === 'removed') return { kind: 'removed' };
+                }
+            }
+            // An unconfirmed grant with no known deadline requires revocation at the provider.
             if (hasStoredSep3415SubscriptionWithoutFiniteExpiry(endpoint.routingPolicy, endpoint.providerRepositoryHookId)) {
                 return unavailable(MCP_WEBHOOK_REMOVAL_UNCONFIRMED);
             }
@@ -68,25 +100,12 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
         const removeRemoteSubscription = async () => {
             if (endpoint.providerRepositoryHookId === null) return undefined;
             const repositoryId = endpoint.sourceInstanceId && readGithubRepositoryIdFromEventSourceV1(endpoint.sourceInstanceId);
-            const binding = readAutomationTriggerDefinitionBinding({
-                automationId: consumer.automationId, triggerId: consumer.id, triggerRevision: consumer.revision,
-                triggerKind: consumer.kind, triggerEventPluginId: consumer.eventPluginId,
-                triggerEventLocalId: consumer.eventLocalId, triggerSourceSelectorId: consumer.sourceSelectorId,
-            });
-            const mode = endpoint.account?.encryptionMode;
-            if (!repositoryId || !binding || !consumer.definitionEnvelope || (mode !== 'plain' && mode !== 'e2ee') || !endpoint.targetMachineId
-                || !endpoint.targetMachineInstallationId || !endpoint.targetMaterializationId) return 'endpoint_unavailable';
-            const envelope = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
-                raw: consumer.definitionEnvelope, mode, binding,
-            });
-            if (envelope.kind !== 'available') return 'endpoint_unavailable';
+            const bound = readBoundRemoval();
+            if (!repositoryId || !bound) return 'endpoint_unavailable';
             const operation: Extract<ManagedPluginWebhookRequestV1, { kind: typeof kind }> = {
-                kind, endpointId: endpoint.id, repositoryId, hookId: endpoint.providerRepositoryHookId,
-                operationId, materializationId: endpoint.targetMaterializationId, binding, storedDefinitionEnvelope: envelope.envelope,
+                ...bound.operands, kind, repositoryId, hookId: endpoint.providerRepositoryHookId, operationId,
             };
-            const result = await params.forward({ target: {
-                accountId, machineId: endpoint.targetMachineId, installationId: endpoint.targetMachineInstallationId,
-            }, operation });
+            const result = await params.forward({ target: bound.target, operation });
             if (kind === 'remove' && result.kind === 'removed'
                 || kind === 'unsubscribePullRequests' && result.kind === 'registered'
                     && result.hookId === endpoint.providerRepositoryHookId) return undefined;

@@ -40,6 +40,8 @@ export const ManagedPluginWebhookRequestV1Schema = lazyZodSchema(() => z.discrim
   z.strictObject({ kind: z.literal('subscribeSep3415'), ...boundWebhookOperands(), ...webhookCallback(),
     sourceInstanceId: z.optional(Sep3415ManagedWebhookSourceInstanceIdV1Schema),
     cursor: z.optional(z.string()), ttlMs: z.optional(z.number()) }),
+  z.strictObject({ kind: z.literal('unsubscribeSep3415'), ...boundWebhookOperands(),
+    publicUrl: PluginWebhookPublicUrlV1Schema, sourceInstanceId: Sep3415ManagedWebhookSourceInstanceIdV1Schema }),
   z.strictObject({ kind: z.literal('subscribePullRequests'), ...githubWebhookOperands(), hookId: githubWebhookId() }),
   z.strictObject({ kind: z.literal('unsubscribePullRequests'), ...githubWebhookOperands(), hookId: githubWebhookId() }),
   z.strictObject({ kind: z.literal('remove'), ...githubWebhookOperands(), hookId: githubWebhookId() }),

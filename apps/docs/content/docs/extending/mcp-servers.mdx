@@ -292,7 +292,7 @@ Home verifies signed webhook deliveries and drops duplicates. For a Plain Accoun
 
 Home can renew Plain Account subscriptions on public MCP 2026 HTTP endpoints that need no Machine credentials. When renewal needs the watching Machine, Trigger History shows which Machine to bring online and when the grant expires. If the grant lapses, History shows **Webhook subscription ended**. When the watching Machine reconnects, Happier tries to renew automatically. History reports missed events when the provider indicates a gap. In 0.3 development builds, when a provider ends a subscription, the Automations list and trigger History can say that access was refused, the event changed or disappeared, or the source needs updating.
 
-Turning off or removing a trigger takes effect in Happier immediately. If Happier warns that it could not confirm removal at the MCP server, the old subscription may still be active. Revoke it at the MCP provider.
+Turning off or removing a trigger takes effect in Happier immediately. When removing the last trigger that uses a webhook, Happier asks the watching Machine to unsubscribe at the MCP server. Choosing Webhook again creates a fresh callback. If Happier warns that it could not confirm removal, the old subscription may still be active. Revoke it at the MCP server.
 
 Happier negotiates `2025-11-25` and `2026-07-28`, including legacy resource watches alongside 2026 discovery and events.
 

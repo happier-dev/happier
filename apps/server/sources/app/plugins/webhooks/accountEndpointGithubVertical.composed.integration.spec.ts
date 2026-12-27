@@ -718,10 +718,12 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(contentKeys.publicKey) }, select: { id: true },
         }) : null;
         const accountId = await seedAccount(manifest, MACHINE_ID, encryptedAccount?.id);
-        const directEndpoint = transport === "webhook-only" ? await createPluginWebhookEndpointActionsV1().ensure({
+        const ensureRequest = {
             accountId, input: { webhookContribution: { pluginId, localId: "sep3415-standard-webhook" },
                 targetMaterialization: materialization, sourceInstanceId, setup: { kind: "accountEndpointV1", credential: "serverGenerated" }, idempotencyKey: randomUUID() },
-        }) : null;
+        } as const;
+        const endpointActions = createPluginWebhookEndpointActionsV1();
+        const directEndpoint = transport === "webhook-only" ? await endpointActions.ensure(ensureRequest) : null;
         const triggerId = randomUUID();
         const automationId = randomUUID();
         const eventRef = { pluginId, localId };
@@ -778,8 +780,11 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             cursor: "issue-watermark",
         };
         const forward: ForwardManagedPluginWebhookOperation = async ({ target, operation }) => {
-            subscribeCount++;
             expect(target).toEqual({ accountId, machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID });
+            if (operation.kind === "unsubscribeSep3415") {
+                return { kind: "unavailable", code: "target_unavailable" };
+            }
+            subscribeCount++;
             expect(operation).toMatchObject({ kind: "subscribeSep3415", binding: { triggerId } });
             if (operation.kind !== "subscribeSep3415") throw new Error("Expected the managed SEP-3415 operation");
             if (mode === "e2ee") expect(operation).toMatchObject({ sourceInstanceId, storedDefinitionEnvelope: { t: "encrypted" } });
@@ -1043,7 +1048,8 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 const witness = deriveAutomationAccountCurrentnessWitness(current);
                 if (witness?.mode !== "e2ee") throw new Error("Expected the enrolled encrypted Account");
                 const unused = async (): Promise<never> => { throw new Error("Unexpected Workflow transport"); };
-                const expectedWarning = "mcp_webhook_removal_unconfirmed";
+                const offline = outcome === "no-expiry with the Machine offline";
+                const expectedWarning = offline ? "mcp_webhook_removal_unconfirmed" : undefined;
                 const automationPath = `/v3/automations/${automationId}`;
                 const triggers = createAccountWorkflowTriggerActions({
                     resolveEncryption: async () => ({ kind: "available", witness, material: cryptoMaterial, writePolicy }),
@@ -1079,7 +1085,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 const action = createActionExecutor({ workflowAction: createWorkflowActionExecutor({
                     isWorkflowFeatureEnabled: () => true, definitions, triggers, runs: { execute: unused },
                 }) } as ActionExecutorDeps);
-                const wholeSet = outcome === "no-expiry with the Machine offline";
+                const wholeSet = offline;
                 const removed = await action.execute(WORKFLOW_TRIGGER_REMOVE_ACTION_ID, {
                     automationId, ...(wholeSet ? {} : { triggerId }),
                 }, { surface: "ui", authority: "present_user",
@@ -1098,10 +1104,40 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 }
                 const retired = await sendSigned(callback.path, callback.secret, event, "after-delete");
                 expect(retired.statusCode, retired.body).toBe(404);
-                expect.soft(cleanupPackets).toEqual([]);
-                expect(removed).toMatchObject({ ok: true, result: {
-                    postWriteFailure: { ok: false, errorCode: expectedWarning },
-                } });
+                if (offline) {
+                    expect(cleanupPackets).toEqual([]);
+                    expect(removed).toMatchObject({ ok: true, result: {
+                        postWriteFailure: { ok: false, errorCode: expectedWarning },
+                    } });
+                } else {
+                    expect(cleanupPackets).toMatchObject([{
+                        method: cleanupMethod,
+                        params: {
+                            kind: "unsubscribeSep3415", publicUrl: callback.url, endpointId: endpoint.id,
+                            binding: { triggerId }, storedDefinitionEnvelope: { t: "encrypted" },
+                        },
+                    }]);
+                    expect(removed).toMatchObject({ ok: true });
+                    expect(removed).not.toHaveProperty("result.postWriteFailure");
+                }
+                await expect(endpointActions.ensure({ ...ensureRequest, input: { ...ensureRequest.input,
+                    sourceInstanceId: buildSep3415EventSourceInstanceIdV1({ ...source, input: { team: "OPS" } }),
+                } })).rejects.toMatchObject({ code: "idempotency_conflict" });
+                const upgradedVersion = "1.1.0";
+                await db.$transaction([
+                    db.accountPluginIntent.updateMany({ where: { accountId, pluginId }, data: { desiredVersion: upgradedVersion } }),
+                    db.accountPluginRelease.updateMany({ where: { accountId, pluginId }, data: {
+                        version: upgradedVersion, normalizedManifest: { ...manifest, version: upgradedVersion },
+                    } }),
+                    db.pluginMachineMaterialization.updateMany({ where: { accountId, pluginId }, data: { version: upgradedVersion } }),
+                ]);
+                const replacement = await endpointActions.ensure(ensureRequest);
+                expect(replacement.readiness).toBe("providerConfirmationRequired");
+                expect(replacement.webhookEndpointId).not.toBe(endpoint.id);
+                expect(replacement.publicUrl).not.toBe(callback.url);
+                const rejoined = await endpointActions.ensure(ensureRequest);
+                expect(rejoined.webhookEndpointId).toBe(replacement.webhookEndpointId);
+                expect((await sendSigned(callback.path, callback.secret, event, "after-replacement")).statusCode).toBe(404);
                 return;
             }
             await db.machine.update({ where: { accountId_id: { accountId, id: MACHINE_ID } }, data: { active: false } });
