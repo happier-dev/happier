@@ -1354,29 +1354,40 @@ describe('TeamCredentialUsageScreen', () => {
         now.mockRestore();
     });
 
-    it('does not offer the retained period as a file after the new period fails', async () => {
+    it('withholds the chart and export until the selected period has answered', async () => {
         const serverId = await addHome();
-        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ totalTokens: 4200 }) });
+        const day = Date.UTC(2026, 8, 14);
+        vi.spyOn(Date, 'now').mockReturnValue(day + 12 * 3_600_000);
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ totalTokens: 4200, series: [
+            { bucketStartMs: day, bucketEndMs: day + 86_400_000, requestCount: 2, tokens: 4200 },
+        ] }) });
 
         const screen = await renderUsage(serverId);
         await waitForTestId(screen, 'team-credential-usage-export');
+        expect(seriesPoint(screen, day)?.y).toBe(4200);
         expect(screen.findAllByTestId('team-credential-usage-export')[0]?.props.disabled).toBeFalsy();
 
-        harness.answer(serverId, USAGE_QUERY_PATH, { status: 503, body: { error: 'unavailable' } });
+        const failure = createDeferred<void>();
+        harness.answer(serverId, USAGE_QUERY_PATH, { status: 503, body: { error: 'unavailable' }, respondAfter: failure.promise });
         screen.pressByTestId('team-credential-usage-filters.period:today');
         await vi.waitFor(() => {
             expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ granularity: 'hour' });
         });
-
-        // Settle on the FAILED state, not the loading window on the way to it:
-        // the old gate covered `status === 'loading'` and would pass there.
+        expect.soft(screen.findAllByType(StackedSeriesChart)).toHaveLength(0);
+        failure.resolve();
         await waitForTestId(screen, 'team-credential-usage-retry');
 
-        // The previous period's numbers deliberately stay on screen, but the
-        // file would stamp the NEW period's dates on them, so it is withheld
-        // until the query that produced these numbers is the one being asked.
+        expect.soft(screen.findAllByType(StackedSeriesChart)).toHaveLength(0);
         expect(screen.findAllByTestId('team-credential-usage-export')[0]?.props.disabled).toBe(true);
         expect(screen.getTextContent()).toContain('4,200');
+
+        const hour = day + 3_600_000;
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ totalTokens: 180, series: [
+            { bucketStartMs: hour, bucketEndMs: hour + 3_600_000, requestCount: 1, tokens: 180 },
+        ] }) });
+        await screen.pressByTestIdAsync('team-credential-usage-retry');
+        await waitForTestId(screen, 'team-credential-usage-series.chart');
+        expect(seriesPoint(screen, hour)?.y).toBe(180);
     });
 
     it('asks the Home for the canonical period the reader selected', async () => {

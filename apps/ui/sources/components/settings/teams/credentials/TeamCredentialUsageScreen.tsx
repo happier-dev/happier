@@ -374,13 +374,12 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         : [...new Set([...resolveAvailableCostModes(result.totals.cost), costMode])];
     const limits = result ? orderTeamCredentialLimitsByRemaining(result.limits) : [];
     const recipientLimit = catalogResource?.usageLimit ?? null;
-    // A retained result belongs to the previous query range while refresh is
-    // pending. Keep it visible, but do not export it under the new range —
-    // including when that refresh FAILED, which leaves the old numbers on
-    // screen under the new labels with `status === 'error'`.
+    // Retained totals stay visible during refresh and retry. The chart and CSV need a result
+    // for the selected range, which controls the chart's time axis and the export's labels.
     const exportUnavailable = exportBusy || !usage.resultIsCurrentQuery;
     // One slot per bucket of the range: a period the Home recorded nothing for is an empty slot, not a skipped one.
-    const recordedBuckets = new Map((result?.series ?? []).map((bucket) => [bucket.bucketStartMs, bucket] as const));
+    const recordedBuckets = new Map((usage.resultIsCurrentQuery ? result?.series ?? [] : [])
+        .map((bucket) => [bucket.bucketStartMs, bucket] as const));
     const series = contiguousTeamCredentialUsageBuckets([...recordedBuckets.keys()], input).map(({ bucketStartMs }) => {
         const bucket = recordedBuckets.get(bucketStartMs);
         return {
