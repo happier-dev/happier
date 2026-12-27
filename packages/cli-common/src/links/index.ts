@@ -140,9 +140,10 @@ export function buildTerminalConnectUrlOnlyCompatibilityLinks(
       ? '&supportsTokenOnly=1'
       : '';
 
+  // "Name (Linux)" ends the link, and software may end a clickable link at a bracket: it travels encoded.
   const machineNameSuffix =
     pairingSuffix && params.machineName?.trim()
-      ? `&machineName=${encodeURIComponent(params.machineName.trim())}`
+      ? `&machineName=${encodeURIComponent(params.machineName.trim()).replaceAll('(', '%28').replaceAll(')', '%29')}`
       : '';
 
   return {

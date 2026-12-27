@@ -83,6 +83,8 @@ describe('buildTerminalConnectLinks authenticated pairing identity', () => {
     for (const link of [links.webUrl, links.mobileUrl]) {
       expect(new URL(link.replace('#', '?')).searchParams.get('serverIdentityId')).toBe('srv_home_expected');
       expect(new URL(link.replace('#', '?')).searchParams.get('machineName')).toBe('Anna’s Mac & more (macOS)');
+      // Software may end a clickable link at a bracket.
+      expect(link).not.toMatch(/[()]/);
     }
   });
 
