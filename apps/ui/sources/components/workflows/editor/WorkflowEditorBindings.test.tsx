@@ -307,6 +307,60 @@ describe('workflow editor declared bindings', () => {
         expect(resting.findByTestId('editor-action-quiet-field-command')).not.toBeNull();
     });
 
+    it.each([
+        { actionId: 'paths.list_recent', initialValues: {}, fields: { limit: 25 }, expected: { limit: 25 } },
+        { actionId: 'projects.list', initialValues: { includeHidden: true, includeUnlisted: false },
+            fields: { limit: 25 }, expected: { limit: 25 } },
+        { actionId: 'prompts.invocations.list', initialValues: {}, fields: { limit: 25 }, expected: { limit: 25 } },
+        { actionId: 'prompt_doc.update', initialValues: { artifactId: 'doc', title: 'Doc', markdown: 'body' },
+            fields: { 'expectedRevision.headerVersion': 4, 'expectedRevision.bodyVersion': 8 },
+            expected: { expectedRevision: { headerVersion: 4, bodyVersion: 8 } } },
+        { actionId: 'prompt_bundle.update', initialValues: { artifactId: 'bundle', title: 'Bundle', skillMarkdown: '# Bundle' },
+            fields: { 'expectedRevision.headerVersion': 4, 'expectedRevision.bodyVersion': 8 },
+            expected: { expectedRevision: { headerVersion: 4, bodyVersion: 8 } } },
+        { actionId: 'providers.connections.update', initialValues: { action: 'update', connectionId: 'pc_custom', displayName: 'Models' },
+            fields: { expectedRevision: 4 }, expected: { expectedRevision: 4 } },
+    ] as const)('saves numeric Workflow literals for $actionId', async ({ actionId, initialValues, fields, expected }) => {
+        const { getActionSpec: readActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { WorkflowDefinitionArtifactBodyV1Schema: artifactSchema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+        const { resolveWorkflowActionFieldBinding: resolveBinding } = await import('../../../../../cli/src/daemon/workflows/input');
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'numeric', actionId,
+            input: Object.fromEntries(Object.entries(initialValues).map(([field, value]) => [field, { kind: 'literal', value }])) };
+        let saved = initial;
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'numeric', name: 'Edit numbers',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { saved = next; setBlock(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const revealed = new Set<string>();
+        for (const [path, number] of Object.entries(fields)) {
+            const [field, child] = path.split('.');
+            const row = `editor-action-numeric-field-${field}`;
+            if (!revealed.has(row)) {
+                if (!screen.findByTestId(`${row}-set`)) {
+                    await screen.pressByTestIdAsync('editor-action-numeric-more-settings');
+                }
+                await screen.pressByTestIdAsync(`${row}-set`);
+                revealed.add(row);
+            }
+            const control = child ? `${row}-literal:${path}`
+                : screen.findByTestId(`${row}-literal`) ? `${row}-literal` : `${row}-text`;
+            await act(async () => screen.changeTextByTestId(control, String(number)));
+        }
+
+        const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ blocks: [saved] }) });
+        const reopened = artifactSchema.parse(JSON.parse(stored)).definition.blocks[0];
+        if (reopened?.kind !== 'action') throw new Error('Expected the saved Action block');
+        const unexpectedReference = async () => { throw new Error('This step uses literal inputs'); };
+        const entries = await Promise.all(Object.entries(reopened.input).map(async ([name, binding]) => [
+            name, await resolveBinding(binding, { inputs: {}, resolveResult: unexpectedReference, resolveWorkspace: unexpectedReference }),
+        ] as const));
+        expect(readActionSpec(actionId).inputSchema.parse(Object.fromEntries(entries))).toMatchObject({ ...initialValues, ...expected });
+    });
+
     it('reads a declared default as the field\'s value and edits it with the same field a chosen value gets (FIN-DESIGN-ACCEPT-10 M4)', async () => {
         const { workflowEditorStyles } = await import('./workflowEditorStyles');
         const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');

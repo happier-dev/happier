@@ -122,7 +122,7 @@ function createProjectContextActionSpecs() {
       title: 'List recent paths',
       fields: [
         { path: 'machineId', title: 'Machine id', widget: 'text' },
-        { path: 'limit', title: 'Limit', widget: 'text' },
+        { path: 'limit', title: 'Limit', widget: 'number' },
       ],
     },
     outputSchema: StrictJsonValueSchema,
@@ -279,7 +279,7 @@ function createProjectContextActionSpecs() {
       fields: [
         { path: 'serverId', title: 'Home id', widget: 'text' },
         { path: 'machineId', title: 'Machine id', widget: 'text' },
-        { path: 'limit', title: 'Limit', widget: 'text' },
+        { path: 'limit', title: 'Limit', widget: 'number' },
         { path: 'includeHidden', title: 'Include hidden projects', widget: 'boolean' },
         { path: 'includeUnlisted', title: 'Include folders from your sessions', widget: 'boolean' },
       ],

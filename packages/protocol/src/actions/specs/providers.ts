@@ -212,7 +212,7 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
       { path: 'deployment.purposeBindingDefaults', title: 'Subscription slots', widget: 'json' },
     ],
     'providers.connections.update': [
-      { path: 'displayName', title: 'Connection name', widget: 'text' }, { path: 'expectedRevision', title: 'Connection revision', widget: 'text' },
+      { path: 'displayName', title: 'Connection name', widget: 'text' }, { path: 'expectedRevision', title: 'Connection revision', widget: 'number' },
       ...templateFields('template'), deploymentKindField,
       { path: 'deployment.purposeBindingDefaults', title: 'Subscription slots', widget: 'json' },
       { path: 'gatewayPlacement.kind', title: 'Gateway runs on', widget: 'select', options: [
