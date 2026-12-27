@@ -4904,9 +4904,9 @@ export const ja: TranslationStructure = {
       "キーはこのデバイスから送信されません。一度だけの確認に署名するだけです。",
     lostAccessLink: "アクセスを失いましたか？",
     lostAccessBody:
-      "このアカウントに紐づいた端末がなく、復旧キーを失った場合は、本人確認プロバイダーでアカウントをリセットできます。新しい Happier アカウントが作成されます。以前の暗号化された履歴は復元できません。",
+      "このアカウントにパスワードを設定している場合は、まずパスワードでサインインしてみてください。このアカウントに紐づいた端末がなく、復旧キーを失った場合は、本人確認プロバイダーでアカウントをリセットできます。新しい Happier アカウントが作成されます。以前の暗号化された履歴は復元できません。",
     lostAccessNoResetBody:
-        "この Home はアカウントのリセットに対応していません。このアカウントにサインイン中の端末、または復旧キーがあれば、引き続きサインインできます。",
+        "この Home はアカウントのリセットに対応していません。このアカウントにサインイン中の端末、復旧キー、または設定済みのパスワードがあれば、引き続きサインインできます。",
     lostAccessContinue: ({ provider }: { provider: string }) =>
       `${provider} で続行`,
     lostAccessConfirmTitle: "アカウントをリセットしますか？",
@@ -6908,7 +6908,7 @@ localTailscale: {
   },
 
   settingsSourceControl: {
-    gitIdentity: {"title": "Git の作成者情報", "description": "Happier のコミットにはこの名前とメールアドレスを使います。リポジトリの設定が優先されます。両方を空にすると Git の設定を使います。", "email": "メールアドレス",
+    gitIdentity: {"title": "Git の作成者情報", "description": "Happier で行うコミットにはこの名前とメールアドレスを使います。自分の作業では、リポジトリの名前とメールアドレスが優先され、両方を空にすると Git の設定を使います。ほかの人のセッションやコンピューターでコミットするには、両方を入力してください。", "email": "メールアドレス",
         committingAs: ({ name, email }: { name: string; email: string }) => `作成者：${name} <${email}>`,
         repositorySource: 'リポジトリの設定', nativeSource: 'マシンの Git 設定',
         required: 'このコミットの作成者名とメールアドレスを追加してください。', saveAndCommit: '保存してコミット',

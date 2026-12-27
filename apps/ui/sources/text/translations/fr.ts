@@ -4381,9 +4381,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       "Ta clé reste sur cet appareil. Elle signe seulement une vérification unique.",
     lostAccessLink: "Accès perdu ?",
     lostAccessBody:
-      "Si aucun appareil n’est plus lié à ce compte et que tu as perdu ta clé de récupération, tu peux réinitialiser ton compte via ton provider d’identité. Cela crée un nouveau compte Happier. Ton ancien historique chiffré est irrécupérable.",
+      "Si tu as défini un mot de passe pour ce compte, essaie d’abord de te connecter avec. Si aucun appareil n’est plus lié à ce compte et que tu as perdu ta clé de récupération, tu peux réinitialiser ton compte via ton provider d’identité. Cela crée un nouveau compte Happier. Ton ancien historique chiffré est irrécupérable.",
     lostAccessNoResetBody:
-        "Ce Home ne propose pas de réinitialisation de compte. Tu peux toujours revenir depuis un appareil connecté à ce compte, ou avec ta clé de récupération.",
+        "Ce Home ne propose pas de réinitialisation de compte. Tu peux toujours revenir depuis un appareil connecté à ce compte, avec ta clé de récupération, ou avec ton mot de passe si tu en as défini un.",
     lostAccessContinue: ({ provider }: { provider: string }) =>
       `Continuer avec ${provider}`,
     lostAccessConfirmTitle: "Réinitialiser le compte ?",
@@ -6404,7 +6404,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
   },
 
   settingsSourceControl: {
-    gitIdentity: {"title": "Identité Git", "description": "Les commits créés dans Happier utilisent ce nom et cet e-mail ; la configuration du dépôt est prioritaire. Laissez les deux champs vides pour utiliser la configuration Git.", "email": "E-mail",
+    gitIdentity: {"title": "Identité Git", "description": "Les commits que vous créez dans Happier utilisent ce nom et cet e-mail. Dans votre propre travail, le nom et l’e-mail du dépôt sont prioritaires, et la configuration Git est utilisée si vous laissez les deux champs vides. Remplissez-les pour créer des commits dans la session ou sur l’ordinateur de quelqu’un d’autre.", "email": "E-mail",
         committingAs: ({ name, email }: { name: string; email: string }) => `Commit en tant que ${name} <${email}>`,
         repositorySource: 'Configuration du dépôt', nativeSource: 'Configuration Git de la machine',
         required: 'Ajoutez votre nom et votre e-mail pour créer ce commit.', saveAndCommit: 'Enregistrer et créer le commit',

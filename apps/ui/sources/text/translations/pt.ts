@@ -4589,9 +4589,9 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       "A sua chave fica neste dispositivo. Só assina uma verificação única.",
     lostAccessLink: "Sem acesso?",
     lostAccessBody:
-      "Se você não tem mais nenhum dispositivo associado a esta conta e perdeu a chave de recuperação, você pode redefinir sua conta com seu provedor de identidade. Isso cria uma nova conta Happier. O histórico criptografado antigo não pode ser recuperado.",
+      "Se você definiu uma senha para esta conta, tente entrar com ela primeiro. Se você não tem mais nenhum dispositivo associado a esta conta e perdeu a chave de recuperação, você pode redefinir sua conta com seu provedor de identidade. Isso cria uma nova conta Happier. O histórico criptografado antigo não pode ser recuperado.",
     lostAccessNoResetBody:
-        "Este Home não oferece redefinição de conta. Você ainda pode voltar a entrar por um dispositivo conectado a esta conta ou com sua chave de recuperação.",
+        "Este Home não oferece redefinição de conta. Você ainda pode voltar a entrar por um dispositivo conectado a esta conta, com sua chave de recuperação ou com sua senha, se você definiu uma.",
     lostAccessContinue: ({ provider }: { provider: string }) =>
       `Continuar com ${provider}`,
     lostAccessConfirmTitle: "Redefinir conta?",
@@ -6684,7 +6684,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
   },
 
   settingsSourceControl: {
-    gitIdentity: {"title": "Identidade Git", "description": "Os commits do Happier usam este nome e e-mail; a configuração do repositório tem prioridade. Deixe ambos os campos vazios para usar a configuração do Git.", "email": "E-mail",
+    gitIdentity: {"title": "Identidade Git", "description": "Os commits que você faz no Happier usam este nome e e-mail. No seu próprio trabalho, o nome e o e-mail do repositório têm prioridade e, se você deixar os dois campos vazios, a configuração do Git é usada. Preencha-os para fazer commits na sessão ou no computador de outra pessoa.", "email": "E-mail",
         committingAs: ({ name, email }: { name: string; email: string }) => `Commit como ${name} <${email}>`,
         repositorySource: 'Configuração do repositório', nativeSource: 'Configuração Git da máquina',
         required: 'Adicione seu nome e e-mail para criar este commit.', saveAndCommit: 'Salvar e criar commit',

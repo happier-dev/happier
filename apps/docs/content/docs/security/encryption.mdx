@@ -53,9 +53,10 @@ worth knowing before you rely on it:
 - Signing in with your password and signing in with your recovery key reach the same
   account. Losing the password never loses your data as long as a signed-in device or
   your recovery key still works.
-- There is no email-based reset for an E2EE account's data. If you have neither a working
-  password nor your recovery key, encrypted content stays unreadable no matter how you
-  prove the account is yours. Plain (server-readable) accounts do not have keys, so a
+- There is no email-based reset for an E2EE account's data. You need one way to your key:
+  a signed-in device that can approve the new one, a working password, or your saved
+  recovery key. Without any of them, encrypted content stays unreadable no matter how
+  you prove the account is yours. Plain (server-readable) accounts do not have keys, so a
   plain-account password reset is an ordinary identity check.
 
 ## Where restore happens
@@ -89,7 +90,8 @@ who kept a copy of an old content key can still open data encrypted with it.
 Existing sign-in tokens follow the usual expiry and revocation rules.
 
 Replacing your recovery key gives new writes fresh keys and keeps your history
-readable. Devices and terminals need to sign in again with the new key. They can
+readable. It signs you out everywhere: sign in to the app again with the new key, or
+with your password if you set one, then pair your terminals again. They can
 then read and fork sessions written before the replacement. To continue one of
 those sessions, fork it: the new session uses your current keys. Replacing the key
 does not re-protect a copy of an old key or old data that someone already has.

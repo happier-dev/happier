@@ -4673,7 +4673,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         invalidSecretKey: '無效的復原金鑰，請檢查後重試。',
         enterUrlManually: '手動輸入 URL',
         usePairingLinkTitle: '使用配對連結',
-        lostAccessNoResetBody: "此 Home 不提供帳號重設。你仍可以透過已登入此帳號的裝置或復原金鑰重新登入。",
+        lostAccessBody: "如果你為此帳號設定過密碼，請先嘗試用密碼登入。如果你已沒有任何裝置與此帳號連結，並且遺失了復原金鑰，你可以透過身分提供者重設帳號。這會建立一個新的 Happier 帳號。舊的加密歷史記錄無法復原。",
+        lostAccessNoResetBody: "此 Home 不提供帳號重設。你仍可以透過已登入此帳號的裝置、復原金鑰或你設定過的密碼重新登入。",
         scanComputerQrUnavailableTitle: '無法掃描電腦端 QR 碼',
         scanComputerQrUnavailableBody: '此Home已停用此登入方式。請使用下方其他選項來還原帳號。',
         scanComputerQrInstructions: '掃描機器端 Happier（設定 → 新增手機）中顯示的 QR 碼。',
@@ -5682,7 +5683,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     settingsSourceControl: {
-    gitIdentity: {"title": "Git 身分", "description": "從 Happier 建立的提交使用此姓名和電子郵件；儲存庫本身的設定優先。兩項留空則使用 Git 設定。", "email": "電子郵件",
+    gitIdentity: {"title": "Git 身分", "description": "你從 Happier 建立的提交使用此姓名和電子郵件。在你自己的工作中，儲存庫本身的姓名和電子郵件優先；兩項都留空時使用 Git 設定。要在他人的工作階段中或他人的電腦上提交，請填寫這兩項。", "email": "電子郵件",
         committingAs: ({ name, email }: { name: string; email: string }) => `提交作者：${name} <${email}>`,
         repositorySource: '儲存庫設定', nativeSource: '機器的 Git 設定',
         required: '請新增你的姓名和電子郵件以建立此提交。', saveAndCommit: '儲存並提交',

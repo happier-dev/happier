@@ -1336,8 +1336,9 @@ Custody becomes historical only through this device or the person's own sealed s
   ahead, the next change can need the step by hand; if it is behind, an old statement could count there once. A CLI keyless sign-in to the same Account keeps
   retained keys with their current custody, so an active pin stays active, and
   `happier auth email login` refuses a Home-chosen `plain_password` flow with
-  `account_mode_downgrade_unverified` before the password is sent while the
-  selected Home's stored credential pins active keys;
+  `account_mode_downgrade_unverified` before the key derived from the password is
+  sent while the selected Home's stored credential pins active keys (the typed
+  password never leaves the computer);
 - a CLI recovery-key sign-in on a Home that reports Plain goes on without a question if
   this computer already keeps the Account's keys as historical. Otherwise it asks **Keep
   keys and continue?**; `--keep-encryption-keys` gives the same yes in the command, also

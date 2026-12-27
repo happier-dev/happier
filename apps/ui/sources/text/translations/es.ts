@@ -4555,9 +4555,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       "Tu clave se queda en este dispositivo. Solo firma una comprobación de un solo uso.",
     lostAccessLink: "¿Sin acceso?",
     lostAccessBody:
-      "Si ya no tienes ningún dispositivo vinculado a esta cuenta y perdiste tu clave de recuperación, puedes restablecer tu cuenta con tu proveedor de identidad. Esto crea una nueva cuenta de Happier. No se puede recuperar tu historial cifrado anterior.",
+      "Si definiste una contraseña para esta cuenta, prueba primero a iniciar sesión con ella. Si ya no tienes ningún dispositivo vinculado a esta cuenta y perdiste tu clave de recuperación, puedes restablecer tu cuenta con tu proveedor de identidad. Esto crea una nueva cuenta de Happier. No se puede recuperar tu historial cifrado anterior.",
     lostAccessNoResetBody:
-        "Este Home no ofrece restablecer la cuenta. Aún puedes volver a entrar desde un dispositivo con la sesión iniciada en esta cuenta o con tu clave de recuperación.",
+        "Este Home no ofrece restablecer la cuenta. Aún puedes volver a entrar desde un dispositivo con la sesión iniciada en esta cuenta, con tu clave de recuperación o con tu contraseña si definiste una.",
     lostAccessContinue: ({ provider }: { provider: string }) =>
       `Continuar con ${provider}`,
     lostAccessConfirmTitle: "¿Restablecer cuenta?",
@@ -6574,7 +6574,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
   },
 
   settingsSourceControl: {
-    gitIdentity: {"title": "Identidad de Git", "description": "Los commits de Happier usan este nombre y correo; prevalece la configuración del repositorio. Deja ambos campos vacíos para usar la configuración de Git.", "email": "Correo electrónico",
+    gitIdentity: {"title": "Identidad de Git", "description": "Los commits que haces desde Happier usan este nombre y correo. En tu propio trabajo, prevalecen el nombre y el correo del repositorio, y si dejas ambos campos vacíos se usa la configuración de Git. Rellénalos para hacer commits en la sesión o en el ordenador de otra persona.", "email": "Correo electrónico",
         committingAs: ({ name, email }: { name: string; email: string }) => `Commit como ${name} <${email}>`,
         repositorySource: 'Configuración del repositorio', nativeSource: 'Configuración de Git de la máquina',
         required: 'Añade tu nombre y correo para crear este commit.', saveAndCommit: 'Guardar y crear commit',

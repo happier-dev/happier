@@ -335,7 +335,9 @@ In unreleased 0.3, the Account Security control submits the client-placed
 `account.recoveryKey.rotate` Action. The confirming app handles the password or
 device unlock and asks the person to save the new backup locally. The Action
 carries the target Home and Account and returns `rotated`, `cancelled`, or a typed
-refusal. Password proof and backup text stay inside the confirming app.
+refusal. The typed password, its wrapping key and the backup text stay inside the
+confirming app; with a password, the Home receives the authentication key derived
+from it.
 
 The recovery key remains the Account’s root credential and can still recover a
 forgotten password. Someone with a copy of the key can use password recovery before
@@ -649,12 +651,12 @@ owners. It never replaces them:
   login snapshot, or delayed password provenance. Sign-in-email verification also
   binds that identity lifetime and its expected address. These checks reuse the
   identity lifecycle; they add no credential generation or history table.
-- Password creation, change, reset, removal, and mode transitions mutate only the
-  credential row (and the mode bit where applicable). They never re-encrypt Session or
+- Password creation, change, reset, and removal mutate only the credential row. They never re-encrypt Session or
   Account content, never alter signing or content keys, and never introduce a second
   recovery secret, recovery format, or disclosure surface. The recovery key remains the
   E2EE recovery authority; email alone cannot restore lost E2EE data.
-- The live Account-mode transition remains the incumbent one-shot migration owner. When
+- The live Account-mode transition remains the incumbent one-shot migration owner. It
+  converts Account-owned data; existing Sessions keep their storage mode. When
   a password credential exists, its request carries the prepared target credential and
   exact source revision, never a raw password. Plain-to-E2EE uses the existing
   `email_password` step-up to prove the current authentication key. The client uses

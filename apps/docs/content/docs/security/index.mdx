@@ -23,7 +23,7 @@ choose otherwise:
 
 | Storage policy | What the server stores | Who can read it |
 | --- | --- | --- |
-| `required_e2ee` *(default)* | Ciphertext only | Only your devices |
+| `required_e2ee` *(default)* | Ciphertext only | Your devices, and the people, links and tools you give access to |
 | `optional` | Ciphertext, or plaintext for accounts and sessions in plain mode | Whoever runs the server, for anything stored in plain mode |
 | `plaintext_only` | Plaintext session content | Whoever runs the server |
 
@@ -51,8 +51,10 @@ Under the default policy:
 - Encrypted blobs — ciphertext it cannot open.
 - Operational metadata: timestamps, sizes, session and message ordering.
 - The device push token needed to deliver notifications.
-- Identity records and any stored OAuth or refresh tokens for connected
-  services, plus certificate identities where mTLS is in use.
+- Identity records, including certificate identities where mTLS is in use, and
+  tokens your Home uses itself, such as those from a sign-in provider. Accounts you
+  connect for your Agents are stored encrypted when your account is end-to-end
+  encrypted, and in a form the server can read when it isn't.
 - Not your account settings. Under the default policy your account is
   end-to-end encrypted, so its settings — including the API keys you store as
   **Saved Secrets** — are encrypted on your device before they sync, and the
@@ -83,9 +85,12 @@ operator holding the master secret can open those values, and the live server
 opens them for authorized use. It is not end-to-end encryption, and it is never
 what protects an E2EE account's secrets.
 
-Connected-service credentials work differently again: the server performs the
-OAuth exchange and returns a bundle sealed to your client key, and your client
-or daemon opens it locally at the point of use.
+Connected-service sign-ins work differently again. In released 0.2, the server
+performs the OAuth exchange and returns a bundle sealed to your client key. In 0.3
+development it depends on the service: for ChatGPT and Claude subscriptions, one
+of your computers performs the exchange, and for Google Search Console your
+Home does. Your client or daemon opens the saved credential locally at the point
+of use.
 
 If you would rather not store a provider key as account data at all, put it in a
 machine environment variable on the execution machine instead.
@@ -155,7 +160,9 @@ it started itself. That scope never permits root-token administration or securit
 and plugin-trust changes.
 
 On an E2EE account, a trusted current device can optionally create a compound
-credential whose token-bound wrapper opens only the Account content key. The
+credential that also opens encrypted content. A token without limits can open the
+Account content key. A limited token or an embed gets only the keys of the Sessions
+it may read, never the Account content key. The
 Home still sees only the embedded bearer during authentication. The SDK uses the
 opened key to protect the complete Action request and result; an unsupported or
 invalid protected path fails instead of falling back to plaintext. Revocation

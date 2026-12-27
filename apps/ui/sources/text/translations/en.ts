@@ -3856,9 +3856,9 @@ const enConnect = {
     'Your key stays on this device. It only signs a one-time check.',
   lostAccessLink: 'Lost access?',
   lostAccessBody:
-    'If you no longer have any device linked to this account and you lost your recovery key, you can reset your account using your identity provider. This creates a new Happier account. Your old encrypted history cannot be recovered.',
+    'If you set a password for this account, try signing in with it first. If you no longer have any device linked to this account and you lost your recovery key, you can reset your account using your identity provider. This creates a new Happier account. Your old encrypted history cannot be recovered.',
   lostAccessNoResetBody:
-      'This Home doesn’t offer an account reset. You can still get back in from a device that’s signed in to this account, or with your recovery key.',
+      'This Home doesn’t offer an account reset. You can still get back in from a device that’s signed in to this account, with your recovery key, or with your password if you set one.',
   lostAccessContinue: ({ provider }: { provider: string }) =>
     `Continue with ${provider}`,
   lostAccessConfirmTitle: 'Reset account?',
@@ -6184,7 +6184,7 @@ const enSettingsAttachments = {
 };
 
 const enSettingsSourceControl = {
-    gitIdentity: {"title": "Git identity", "description": "Commits made from Happier use this name and email; a repository’s own setting wins. Leave both empty to use Git configuration.", "email": "Email",
+    gitIdentity: {"title": "Git identity", "description": "Commits you make from Happier use this name and email. In your own work, a repository’s own name and email come first, and Git configuration is used if you leave both empty. Fill them in to commit in someone else’s Session or on their computer.", "email": "Email",
         committingAs: ({ name, email }: { name: string; email: string }) => `Committing as ${name} <${email}>`,
         repositorySource: 'Repository configuration', nativeSource: 'Machine Git configuration',
         required: 'Add your name and email to author this commit.', saveAndCommit: 'Save and commit',

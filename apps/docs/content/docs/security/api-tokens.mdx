@@ -217,7 +217,7 @@ An encryption-capable credential begins with `hapc_v1`. In the development SDK,
 the extra local material protects the complete Action request and result from the
 configured Home while it relays them. Only the embedded bearer is sent for authentication.
 Keep the complete compound credential in your secret manager: it grants access
-to encrypted content (for a limited token, only to its own Sessions), and revocation cannot make already opened keys or
+to encrypted content (for a limited token, only to the Sessions it starts and those you chose for it), and revocation cannot make already opened keys or
 data unknown again.
 
 ## Scope a guest token to a session

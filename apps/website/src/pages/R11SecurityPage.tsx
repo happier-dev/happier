@@ -584,8 +584,8 @@ export function R11SecurityPage() {
                                 </summary>
                                 <div className="ed-qa__a">
                                     <p>
-                                        No. If every signed-in device is gone and the secret key is gone with them, encrypted sessions cannot be
-                                        recovered by us or by anyone else. A relay or Home that could hand them back would be one that could read
+                                        Happier can’t, but a password you set for your Account still opens them. If that is gone too, encrypted
+                                        sessions cannot be recovered by us or by anyone else. A relay or Home that could hand them back would be one that could read
                                         them. Re-pairing an existing Machine preserves its identity separately from device sign-out, and eligible
                                         Homes can add{' '}
                                         <a href="/plans#addons" style={{ color: 'var(--fg)', textDecoration: 'underline' }}>
@@ -604,8 +604,8 @@ export function R11SecurityPage() {
                                 <div className="ed-qa__a">
                                     <p>
                                         Signing in proves your identity to the Home, but the Home does not hold your decryption key. Reading
-                                        previous encrypted sessions requires restoring the device from a device that already holds the key, or
-                                        from the secret key you saved.
+                                        previous encrypted sessions requires restoring the device from a device that already holds the key, from
+                                        the secret key you saved, or with a password you set.
                                     </p>
                                 </div>
                             </details>

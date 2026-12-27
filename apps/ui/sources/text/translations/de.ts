@@ -4218,9 +4218,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         restoreWithSecretKeyDescription: 'Dein Schlüssel bleibt auf diesem Gerät. Er signiert nur eine einmalige Prüfung.',
         lostAccessLink: 'Zugriff verloren?',
         lostAccessBody:
-            'Wenn du kein Gerät mehr mit diesem Konto verknüpft hast und deinen Wiederherstellungsschlüssel verloren hast, kannst du dein Konto über deinen Identity-Provider zurücksetzen. Dabei entsteht ein neues Happier-Konto. Dein alter verschlüsselter Verlauf lässt sich nicht wiederherstellen.',
+            'Wenn du für dieses Konto ein Passwort festgelegt hast, versuche zuerst, dich damit anzumelden. Wenn du kein Gerät mehr mit diesem Konto verknüpft hast und deinen Wiederherstellungsschlüssel verloren hast, kannst du dein Konto über deinen Identity-Provider zurücksetzen. Dabei entsteht ein neues Happier-Konto. Dein alter verschlüsselter Verlauf lässt sich nicht wiederherstellen.',
         lostAccessNoResetBody:
-            "Dieses Home bietet kein Zurücksetzen des Kontos an. Du kommst weiterhin über ein Gerät, das mit diesem Konto angemeldet ist, oder mit deinem Wiederherstellungsschlüssel wieder hinein.",
+            "Dieses Home bietet kein Zurücksetzen des Kontos an. Du kommst weiterhin über ein Gerät, das mit diesem Konto angemeldet ist, mit deinem Wiederherstellungsschlüssel oder mit deinem Passwort, falls du eines festgelegt hast, wieder hinein.",
         lostAccessContinue: ({ provider }: { provider: string }) => `Weiter mit ${provider}`,
         lostAccessConfirmTitle: 'Konto zurücksetzen?',
         lostAccessConfirmBody:
@@ -6173,7 +6173,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     },
 
     settingsSourceControl: {
-    gitIdentity: {"title": "Git-Identität", "description": "Commits aus Happier verwenden diesen Namen und diese E-Mail; die Einstellung des Repositorys hat Vorrang. Beide Felder leer lassen, um die Git-Konfiguration zu verwenden.", "email": "E-Mail",
+    gitIdentity: {"title": "Git-Identität", "description": "Deine Commits aus Happier verwenden diesen Namen und diese E-Mail. Bei deiner eigenen Arbeit haben Name und E-Mail des Repositorys Vorrang, und wenn du beide Felder leer lässt, gilt die Git-Konfiguration. Fülle sie aus, um in der Sitzung oder auf dem Computer einer anderen Person zu committen.", "email": "E-Mail",
         committingAs: ({ name, email }: { name: string; email: string }) => `Commit als ${name} <${email}>`,
         repositorySource: 'Repository-Konfiguration', nativeSource: 'Git-Konfiguration des Rechners',
         required: 'Füge deinen Namen und deine E-Mail als Autor dieses Commits hinzu.', saveAndCommit: 'Speichern und committen',

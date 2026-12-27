@@ -870,12 +870,12 @@ export default {
         {
           title: 'Connected account custody',
           claim:
-            'The Home exchanges OAuth codes and returns the result sealed to your device; the daemon opens only what one session needs.',
-          body: 'Happier clients never trade a provider code for tokens themselves: the Home exchanges it and returns an encrypted bundle sealed to your client key. On an E2EE Account the stored record is ciphertext only your devices can open. When a session starts, the daemon decrypts the chosen account locally and writes only the auth that backend needs.',
+            'Your computer signs in to ChatGPT and Claude directly; the daemon opens only what one session needs.',
+          body: 'When you connect a ChatGPT or Claude subscription, your computer completes the sign-in with the provider itself. For Google Search Console, your Home completes it. On an E2EE Account the stored record is ciphertext only your devices can open. When a session starts, the daemon decrypts the chosen account locally and writes only the auth that backend needs.',
           specs: [
             [
               'Sign-in',
-              'Home-side OAuth exchange, sealed back to your client key',
+              'On your computer for ChatGPT and Claude · on your Home for Google Search Console',
             ],
             [
               'Storage',

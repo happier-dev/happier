@@ -372,7 +372,7 @@ export default {
           title: 'Encrypted work opens with your key, not your&nbsp;badge',
           text: 'Signing in shows who someone is. Encrypted work also needs their own key, so they approve the new device once from one they already use.',
           points: [
-            '<span><b>No other device?</b> The recovery key they saved works too.</span>',
+            '<span><b>No other device?</b> The recovery key they saved works too, and so does a password they set.</span>',
             '<span><b>Admins can’t open it</b>, and neither can a certificate.</span>',
           ],
           link: { href: '/security', label: 'How your content is protected →' },
@@ -391,7 +391,7 @@ export default {
         ['Do certificates work on phones?', 'Yes, on iPhone, iPad and Android. On work phones your device management installs the certificate. On a personal phone, someone can add a certificate file themselves.'],
         ['What if a laptop is shared?', 'Give the laptop a certificate that lets it reach your server, and let each person sign in with their own account.'],
         ['What happens when someone signs out?', 'Happier leaves them signed out on that device, even with a working certificate, until they press Sign in.'],
-        ['Can someone lose their encrypted work?', 'Only if they lose every device and their recovery key. Neither an admin nor a certificate can open it for them, so Happier asks people to save their recovery key on their first day.'],
+        ['Can someone lose their encrypted work?', 'Only if they lose every device, their recovery key and any password they set. Neither an admin nor a certificate can open it for them, so Happier asks people to save their recovery key on their first day.'],
         ['Does it follow our directory when people leave?', 'Yes, if you connect it. Members and groups come from WorkOS or your GitHub organization, and someone you remove there loses their Team access. If your provider is unreachable, nobody is removed by mistake.'],
         ['Do managed settings apply in a web browser?', 'A browser can’t read the settings on a computer. There, the rules you set on your server and in your Team still apply.'],
         ['What does it cost?', 'Nothing on your own server, for any number of people. <a href="/plans">Compare plans</a> for Happier Cloud.'],

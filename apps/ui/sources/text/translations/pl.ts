@@ -4393,9 +4393,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       "Klucz zostaje na tym urządzeniu. Podpisuje tylko jednorazowe sprawdzenie.",
     lostAccessLink: "Brak dostępu?",
     lostAccessBody:
-      "Jeśli nie masz już żadnego urządzenia połączonego z tym kontem i zgubiłeś klucz odzyskiwania, możesz zresetować konto przez dostawcę tożsamości. Utworzy to nowe konto Happier. Nie da się odzyskać starej zaszyfrowanej historii.",
+      "Jeśli to konto ma ustawione hasło, najpierw spróbuj się nim zalogować. Jeśli nie masz już żadnego urządzenia połączonego z tym kontem i zgubiłeś klucz odzyskiwania, możesz zresetować konto przez dostawcę tożsamości. Utworzy to nowe konto Happier. Nie da się odzyskać starej zaszyfrowanej historii.",
     lostAccessNoResetBody:
-        "Ten Home nie oferuje resetu konta. Nadal możesz wrócić z urządzenia zalogowanego na to konto albo za pomocą klucza odzyskiwania.",
+        "Ten Home nie oferuje resetu konta. Nadal możesz wrócić z urządzenia zalogowanego na to konto, za pomocą klucza odzyskiwania albo hasła, jeśli jest ustawione.",
     lostAccessContinue: ({ provider }: { provider: string }) =>
       `Kontynuuj z ${provider}`,
     lostAccessConfirmTitle: "Zresetować konto?",
@@ -6420,7 +6420,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
   },
 
   settingsSourceControl: {
-    gitIdentity: {"title": "Tożsamość Git", "description": "Commity z Happier używają tego imienia i adresu e-mail; ustawienia repozytorium mają pierwszeństwo. Pozostaw oba pola puste, aby używać konfiguracji Git.", "email": "E-mail",
+    gitIdentity: {"title": "Tożsamość Git", "description": "Twoje commity z Happier używają tego imienia i adresu e-mail. W Twojej własnej pracy pierwszeństwo mają imię i e-mail z repozytorium, a jeśli zostawisz oba pola puste, używana jest konfiguracja Git. Wypełnij je, aby tworzyć commity w sesji lub na komputerze innej osoby.", "email": "E-mail",
         committingAs: ({ name, email }: { name: string; email: string }) => `Commit jako ${name} <${email}>`,
         repositorySource: 'Konfiguracja repozytorium', nativeSource: 'Konfiguracja Git maszyny',
         required: 'Dodaj imię i adres e-mail autora tego commita.', saveAndCommit: 'Zapisz i utwórz commit',

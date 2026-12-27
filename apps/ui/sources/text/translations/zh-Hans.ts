@@ -4350,9 +4350,9 @@ export const zhHans: TranslationStructure = {
     restoreWithSecretKeyDescription: "密钥只保存在此设备上，仅用于签署一次性验证。",
     lostAccessLink: "无法访问？",
     lostAccessBody:
-      "如果你已没有任何设备与此账户关联，并且丢失了恢复密钥，你可以通过身份提供方重置账户。这将创建一个新的 Happier 账户。旧的加密历史无法恢复。",
+      "如果你为此账户设置过密码，请先尝试用密码登录。如果你已没有任何设备与此账户关联，并且丢失了恢复密钥，你可以通过身份提供方重置账户。这将创建一个新的 Happier 账户。旧的加密历史无法恢复。",
     lostAccessNoResetBody:
-        "此 Home 不提供账户重置。你仍可以通过已登录此账户的设备或恢复密钥重新登录。",
+        "此 Home 不提供账户重置。你仍可以通过已登录此账户的设备、恢复密钥或你设置过的密码重新登录。",
     lostAccessContinue: ({ provider }: { provider: string }) =>
       `使用 ${provider} 继续`,
     lostAccessConfirmTitle: "重置账户？",
@@ -6327,7 +6327,7 @@ export const zhHans: TranslationStructure = {
   },
 
   settingsSourceControl: {
-    gitIdentity: {"title": "Git 身份", "description": "从 Happier 创建的提交使用此姓名和邮箱；仓库自身的设置优先。两项留空则使用 Git 配置。", "email": "邮箱",
+    gitIdentity: {"title": "Git 身份", "description": "你从 Happier 创建的提交使用此姓名和邮箱。在你自己的工作中，仓库自身的姓名和邮箱优先；两项都留空时使用 Git 配置。要在他人的会话中或他人的电脑上提交，请填写这两项。", "email": "邮箱",
         committingAs: ({ name, email }: { name: string; email: string }) => `提交作者：${name} <${email}>`,
         repositorySource: '仓库配置', nativeSource: '机器的 Git 配置',
         required: '请添加你的姓名和邮箱以创建此提交。', saveAndCommit: '保存并提交',

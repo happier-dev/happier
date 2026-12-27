@@ -227,14 +227,14 @@ export const SECURITY_INVISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
  *
  * The one section where a false reassurance would be worst, so it states the
  * unrecoverable case rather than leaving the reader to find it: if every
- * signed-in device is gone and the secret key is gone, the encrypted sessions
- * are gone. A Home that could give them back is a Home that could read them,
+ * signed-in device, the secret key and any password are gone, the encrypted
+ * sessions are gone. A Home that could give them back is a Home that could read them,
  * and that is the trade the whole page describes.
  */
 export const SECURITY_KEYS: ReadonlyArray<string> = [
     'There is one secret at the root of your account, and it is created on a device, not issued by a server. Everything else is derived from it by a key tree: an HMAC-SHA-512 root, then one HMAC step per labelled path element. The keypair that opens sealed session keys comes out of that tree under the label "content", and so does a separate key for each other kind of stored blob, so no key is doing two jobs.',
-    'This is why a brand-new browser can sign in to your account and still show you nothing from last week. Signing in proves who you are to the Home. Reading an old session needs the key, and the key is not on the Home to send. Restoring the device is the step that moves it, from a device that already has it, or from the secret key you kept.',
-    'It also means the loss case is real and worth stating once: if every signed-in device is gone and the secret key is gone with them, the encrypted sessions cannot be recovered by us or by anyone. A Home that could hand them back would be a Home that could read them.',
+    'This is why a brand-new browser can sign in to your account and still show you nothing from last week. Signing in proves who you are to the Home. Reading an old session needs the key, and the key is not on the Home to send. Restoring the device is the step that moves it, from a device that already has it, from the secret key you kept, or with a password you set.',
+    'It also means the loss case is real and worth stating once: if every signed-in device, the secret key and any password you set are gone, the encrypted sessions cannot be recovered by us or by anyone. A Home that could hand them back would be a Home that could read them.',
     'Re-pairing an existing Machine preserves its Machine identity and session history without creating a duplicate. Signing out a device is a separate action that refuses its next request to your Home without deleting what is already on that device. For eligible off-site backups, you can add Backup Vault with customer-held recovery material.',
     'A computer your Team makes for you starts without your encryption key when your account is encrypted. Ordinary Sessions work there. You can choose Give full access on its page: this computer then gets your encryption key. It is sent through this Home, so choose this only if you trust the people who run it.',
     'If your device cannot independently verify a shared Machine’s key, its identity comes from your Home. A compromised Home could substitute that key.',

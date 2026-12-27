@@ -4374,9 +4374,9 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         restoreWithSecretKeyDescription: 'La clau es queda en aquest dispositiu. Només signa una comprovació d’un sol ús.',
         lostAccessLink: 'Sense accés?',
         lostAccessBody:
-            'Si ja no tens cap dispositiu enllaçat a aquest compte i has perdut la clau de recuperació, pots restablir el compte amb el teu proveïdor d’identitat. Això crea un nou compte de Happier. No es pot recuperar l’historial xifrat anterior.',
+            'Si vas definir una contrasenya per a aquest compte, prova primer d’iniciar-hi la sessió. Si ja no tens cap dispositiu enllaçat a aquest compte i has perdut la clau de recuperació, pots restablir el compte amb el teu proveïdor d’identitat. Això crea un nou compte de Happier. No es pot recuperar l’historial xifrat anterior.',
         lostAccessNoResetBody:
-            "Aquest Home no ofereix restablir el compte. Encara pots tornar a entrar des d’un dispositiu amb la sessió iniciada en aquest compte o amb la clau de recuperació.",
+            "Aquest Home no ofereix restablir el compte. Encara pots tornar a entrar des d’un dispositiu amb la sessió iniciada en aquest compte, amb la clau de recuperació o amb la contrasenya, si en vas definir una.",
         lostAccessContinue: ({ provider }: { provider: string }) => `Continua amb ${provider}`,
         lostAccessConfirmTitle: 'Restablir el compte?',
         lostAccessConfirmBody:
@@ -6260,7 +6260,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     },
 
     settingsSourceControl: {
-    gitIdentity: {"title": "Identitat de Git", "description": "Els commits del Happier fan servir aquest nom i correu; preval la configuració del repositori. Deixa els dos camps buits per fer servir la configuració de Git.", "email": "Correu electrònic",
+    gitIdentity: {"title": "Identitat de Git", "description": "Els commits que fas des del Happier fan servir aquest nom i correu. En la teva pròpia feina, prevalen el nom i el correu del repositori, i si deixes els dos camps buits es fa servir la configuració de Git. Omple’ls per fer commits a la sessió o a l’ordinador d’una altra persona.", "email": "Correu electrònic",
         committingAs: ({ name, email }: { name: string; email: string }) => `Commit com a ${name} <${email}>`,
         repositorySource: 'Configuració del repositori', nativeSource: 'Configuració de Git de la màquina',
         required: 'Afegeix el teu nom i correu per crear aquest commit.', saveAndCommit: 'Desa i crea el commit',

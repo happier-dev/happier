@@ -4744,9 +4744,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       "La chiave resta su questo dispositivo. Firma solo una verifica monouso.",
     lostAccessLink: "Accesso perso?",
     lostAccessBody:
-      "Se non hai più alcun dispositivo collegato a questo account e hai perso la chiave di recupero, puoi reimpostare l’account usando il provider di identità. Verrà creato un nuovo account Happier. La vecchia cronologia cifrata non può essere recuperata.",
+      "Se hai impostato una password per questo account, prova prima ad accedere con quella. Se non hai più alcun dispositivo collegato a questo account e hai perso la chiave di recupero, puoi reimpostare l’account usando il provider di identità. Verrà creato un nuovo account Happier. La vecchia cronologia cifrata non può essere recuperata.",
     lostAccessNoResetBody:
-        "Questo Home non offre il ripristino dell’account. Puoi comunque rientrare da un dispositivo connesso a questo account o con la chiave di recupero.",
+        "Questo Home non offre il ripristino dell’account. Puoi comunque rientrare da un dispositivo connesso a questo account, con la chiave di recupero o con la password, se ne hai impostata una.",
     lostAccessContinue: ({ provider }: { provider: string }) =>
       `Continua con ${provider}`,
     lostAccessConfirmTitle: "Reimpostare l’account?",
@@ -6770,7 +6770,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
   },
 
   settingsSourceControl: {
-    gitIdentity: {"title": "Identità Git", "description": "I commit di Happier usano questo nome e indirizzo e-mail; le impostazioni del repository hanno precedenza. Lascia entrambi i campi vuoti per usare la configurazione Git.", "email": "E-mail",
+    gitIdentity: {"title": "Identità Git", "description": "I commit che fai da Happier usano questo nome e indirizzo e-mail. Nel tuo lavoro, il nome e l’e-mail del repository hanno la precedenza e, se lasci entrambi i campi vuoti, si usa la configurazione Git. Compilali per fare commit nella sessione o sul computer di un’altra persona.", "email": "E-mail",
         committingAs: ({ name, email }: { name: string; email: string }) => `Commit come ${name} <${email}>`,
         repositorySource: 'Configurazione del repository', nativeSource: 'Configurazione Git della macchina',
         required: 'Aggiungi nome ed e-mail per creare questo commit.', saveAndCommit: 'Salva e crea commit',
