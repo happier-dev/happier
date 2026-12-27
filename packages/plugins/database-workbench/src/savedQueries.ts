@@ -8,7 +8,7 @@ import {
 import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases/access';
 import { computeSha256HexDigest, createCanonicalJsonSigningInput, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
-import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
+import { defineAccountCollection, type PluginAccountCollectionForDefinition, type PluginCollectionMutation } from '@happier-dev/plugin-sdk/collections';
 import {
     DatabaseConnectionRefV1Schema, DatabaseValueV1Schema, SavedDatabaseQueryRevisionContentV1Schema,
 } from '@happier-dev/plugin-sdk/database';
@@ -260,11 +260,19 @@ export const saveSavedDatabaseQueryAction = {
         const contentDigest = computeSavedDatabaseQueryContentDigestV1(value);
         const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
         if (earlier && earlier.revision.contentDigest !== contentDigest) {
-            const result = await collection.batch([
-                { kind: 'put', expectedRevision: earlier.row.revision,
-                    value: { ...earlier.row.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true } },
-                { kind: 'put', expectedRevision: 'absent', value: row },
-            ], { signal: context.signal });
+            // Schedules can still pin the executable under any of its earlier labels.
+            const replaced = [earlier.row];
+            for (let revision = earlier.revision.value.revision - 1; revision > 0; revision--) {
+                const predecessor = await collection.get(`${queryId}:${revision}`, { signal: context.signal });
+                if (!predecessor || computeSavedDatabaseQueryContentDigestV1(predecessor.value.body) !== earlier.revision.contentDigest) break;
+                if (!predecessor.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]) replaced.push(predecessor);
+            }
+            const operations: PluginCollectionMutation<QueryRow['value']>[] = replaced.map(previousRow => ({
+                kind: 'put', expectedRevision: previousRow.revision,
+                value: { ...previousRow.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
+            }));
+            operations.push({ kind: 'put', expectedRevision: 'absent', value: row });
+            const result = await collection.batch(operations, { signal: context.signal });
             if (result.status === 'conflict') {
                 throw new PluginError({ code: 'plugin_collection_conflict', details: result });
             }
