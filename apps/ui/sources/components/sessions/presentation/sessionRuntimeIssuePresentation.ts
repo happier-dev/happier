@@ -171,6 +171,8 @@ function resolveSessionStartupFailureCause(
         return `${t('settingsProviders.status.sourceUnavailable')}. ${t('errors.tryAgain')}.`;
     }
     if (code === 'cloud_account_required') return t('session.startFailure.cloudAccountRequired', { connect: t('settings.connectAccount') });
+    if (code === 'workflow_startup_owner_absent') return t('workflows.problem.interruptedSessionStartup');
+    if (code === 'workflow_startup_discovery_unavailable') return t('workflows.problem.interruptedSessionDiscoveryUnavailable');
     if (code === 'context_source_unavailable') return t('session.startFailure.cause.context_source_unavailable');
     if (code === 'connected_service_profile_missing') return t('connectedServices.authSwitch.errors.profileMissing');
     // The account a member picked for a start on another person's Machine (the export owner's refusals).

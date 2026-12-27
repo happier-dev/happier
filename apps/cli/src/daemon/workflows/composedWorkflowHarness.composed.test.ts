@@ -90,7 +90,7 @@ import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profil
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createMachineAccessReadFixture } from './machineAccessRead.testkit';
-import { encodeBase64, encryptLegacy } from '@/api/encryption';
+import { decodeBase64, decryptLegacy, encodeBase64, encryptLegacy } from '@/api/encryption';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -876,13 +876,32 @@ it.each(['root', 'group'] as const)('runs Always once after Run Cancel reaches t
   } finally { worker.stop(); await machine.shutdown(); }
 });
 
-it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved three-step Test through Session spawn, Machine admission and exact-turn observation (%s)', async mode => {
+it.each([
+  ['ordinary', 'plain', 'owner'],
+  ['claim-lost-during-startup', 'plain', 'owner'],
+  ['restart-before-birth', 'plain', 'owner'],
+  ['restart-before-input', 'plain', 'owner'],
+  ['restart-after-input', 'plain', 'owner'],
+  ['restart-before-birth', 'e2ee', 'owner'],
+  ['restart-before-input', 'e2ee', 'owner'],
+  ['restart-after-input', 'e2ee', 'owner'],
+  ['restart-before-birth', 'plain', 'guest'],
+  ['restart-before-input', 'plain', 'guest'],
+  ['restart-after-input', 'plain', 'guest'],
+] as const)('delivers a three-step Test through Session spawn, Machine admission and exact-turn observation (%s, %s, %s)', async (mode, accountMode, requester) => {
   const channel = await createRequesterCurrentnessSocketHarness();
   onTestFinished(() => channel.close());
   const runId = '44444444-4444-4444-8444-444444444444';
   const childId = 'c444444444444444444444444';
   const directory = await projectDirectory();
-  const credentials = { token: 'token', encryption: null };
+  const { encryption, accountSecret, prepare } = await createDirectRunKeyFixture(accountMode);
+  const guest = requester === 'guest';
+  const requesterId = guest ? 'guest-account' : accountId;
+  const machineAdmission = guest ? { actorAccountId: requesterId, custodianAccountId: accountId, machineId,
+    installationId: 'fixture-installation', role: 'use' as const, encryptionMode: 'plain' as const } : undefined;
+  const credentials: StoredCredentials = { token: guest ? 'guest-token' : 'token',
+    encryption: accountMode === 'e2ee' ? { type: 'legacy', secret: accountSecret } : null };
+  const { runCrypto, keyCensus } = await prepare(runId, 3);
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: {
     v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': { source: 'native' },
       'happier.agent.claude/anthropic': { source: 'native' } },
@@ -899,10 +918,13 @@ it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved th
   const turns: SessionTurnV1[] = [];
   const prompts: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
-  vi.spyOn(axios, 'get').mockImplementation(async url => {
+  vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     const parsed = new URL(String(url));
+    if (guest && parsed.pathname.includes(`/sessions/${childId}`)) {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+    }
     if (parsed.pathname.endsWith(`/v1/artifacts/${definitionId}/access/recipients`)) return { status: 200, data: {
-      artifactId: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+      artifactId: definitionId, ownerAccountId: requesterId, access: 'owner', encryptionMode: 'plain',
       dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } };
     if (parsed.pathname.endsWith(`/v1/artifacts/${definitionId}`)) return { status: 200, data: artifact };
     if (parsed.pathname.endsWith(`/v1/sessions/${childId}/turns`)) return { status: 200,
@@ -914,46 +936,59 @@ it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved th
       hasMore: false, messages: transcripts.filter(row => row.seq > Number(parsed.searchParams.get('afterSeq') ?? 0)) satisfies TranscriptRow[] } };
     return await readSessionReadiness(String(url));
   });
-  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+    if (guest && String(url).endsWith('/v2/sessions/lookup-by-tags')) {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+    }
     if (!String(url).endsWith('/v1/artifacts')) return await writeSessionReadiness(String(url), body);
     if (!body || typeof body !== 'object') throw new Error('Invalid Artifact HTTP write');
-    artifact = { ...body, id: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
-      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId };
+    artifact = { ...body, id: definitionId, ownerAccountId: requesterId, access: 'owner', encryptionMode: 'plain',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: requesterId };
     return { status: 200, data: artifact };
   });
-  const artifactStore = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
-  await artifactStore.create({ artifactId: definitionId, header: { kind: 'workflow-definition.v1', definitionId,
-    revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'QA44 Session Test' } },
-    savedBy: { kind: 'person', accountId }, body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) });
-  const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
-  const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: kit,
-    definitions: createCliWorkflowDefinitionActions({ artifactStore }),
-    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
-    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
-    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
-  });
-  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
-    definitions: createCliWorkflowDefinitionActions({ artifactStore }), runs: owner });
-  const admitted = await actions({ actionId: 'workflow.run.start', input: { runId,
-    source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } } },
-    context: { surface: 'rpc', authority: 'account_automation', callerPermissionMode: 'safe-yolo',
-      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' },
-      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } });
-  expect(admitted).toMatchObject({ admission: 'created' });
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterId, origin: { kind: 'direct' },
+    ...(accountMode === 'e2ee' ? { acceptedEnvelope: await sealDirectAccepted({ runId, directory, definition, runCrypto }), keyCensus } : {}) });
+  if (accountMode === 'plain') {
+    const artifactStore = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
+    await artifactStore.create({ artifactId: definitionId, header: { kind: 'workflow-definition.v1', definitionId,
+      revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'QA44 Session Test' } },
+      savedBy: { kind: 'person', accountId: requesterId }, body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) });
+
+    const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => requesterId, storage: kit,
+      definitions: createCliWorkflowDefinitionActions({ artifactStore }),
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+    });
+    const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+      definitions: createCliWorkflowDefinitionActions({ artifactStore }), runs: owner });
+    const admitted = await actions({ actionId: 'workflow.run.start', input: { runId,
+      source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } } },
+      context: { surface: 'rpc', authority: 'account_automation', callerPermissionMode: 'safe-yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' },
+        externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } });
+    expect(admitted).toMatchObject({ admission: 'created' });
+  }
   let launches = 0;
   const workerLifetime = new AbortController();
-  const scope = { accountId, machineId };
-  const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => accountId,
+  const scope = { accountId: requesterId, machineId };
+  const createOperations = () => createHostActionOperationRuntime({ machineId, resolveAccountId: async () => requesterId,
     generateOperationId: () => 'retained-startup' });
+  let operations = createOperations();
   let interrupted = false;
   const spawnHandler = createMachineSessionSpawnRpcHandler({ handlers: {
     stopSession: async () => { throw new Error('Successful startup must not retire its runner'); },
     spawnSession: async options => {
     launches++;
+    if (mode === 'restart-before-birth') throw new Error('Simulated daemon exit before Session commit');
     const metadata = buildCommittedLaunchMetadata({ options, directory, accountSettings: {} });
-    freshSessionRecords.set(childId, createSessionRecordFixture({ id: childId, active: true, encryptionMode: 'plain', machineId,
-      metadata: JSON.stringify({ ...metadata, machineId, permissionMode: 'default',
-        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }), origin: { kind: 'run_step', runId }, workDepth: 1 }));
+    const sessionMetadata = { ...metadata, machineId, permissionMode: 'default',
+      runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
+    freshSessionRecords.set(childId, createSessionRecordFixture({ id: childId, active: true, encryptionMode: accountMode, machineId,
+      metadata: accountMode === 'e2ee' ? encodeBase64(encryptLegacy(sessionMetadata, accountSecret)) : JSON.stringify(sessionMetadata),
+      origin: { kind: 'run_step', runId }, workDepth: 1 }));
+    const tag = metadata.sessionCreationCorrespondenceV1?.sessionCreationTag;
+    if (tag) freshSessionCreationTags.set(tag, childId);
     return { type: 'success', sessionId: childId, sessionCreationOutcome: {
       disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
   } }, awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), ...input, getTrackedSessions: () => [{
@@ -967,7 +1002,7 @@ it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved th
   const sessionStartup: WorkflowSessionStartup = input => runObservedWorkflowSessionStartup({ ...input,
     onObservation: async operation => {
       await input.onObservation?.(operation);
-      if (mode === 'claim-lost-during-startup' && !interrupted) {
+      if (mode !== 'ordinary' && mode !== 'restart-after-input' && !interrupted) {
         interrupted = true;
         // The real executor forwards worker/lease loss with this same bare abort.
         // Losing observation after the durable startup fact cannot abort its owner.
@@ -981,15 +1016,16 @@ it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved th
       ...(options.waitForTerminal ? { waitForTerminal: true } : {}) }, options.signal ? { signal: options.signal } : undefined),
     cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
   });
-  const machine = new ApiMachineClient('token', { id: machineId, encryptionMode: 'plain', metadata: null,
+  const machine = new ApiMachineClient(credentials.token, { id: machineId, encryptionMode: 'plain', metadata: null,
     metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
   const socket = createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
     if (event !== SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) throw new Error(`Unexpected Machine event: ${event}`);
     const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(payload);
     expect(request.targetMachineId).toBe(machineId);
     expect(request.sessionId).toBe(childId);
-    if (request.content.t !== 'plain') throw new Error('Unexpected encrypted Session input');
-    const record = request.content.v;
+    expect(request.content.t).toBe(accountMode === 'e2ee' ? 'encrypted' : 'plain');
+    const record: unknown = request.content.t === 'plain' ? request.content.v
+      : decryptLegacy(decodeBase64(request.content.c), accountSecret);
     expect(record).toMatchObject({ meta: { happierInputRequestV1: { v: 2, producer: 'workflow',
       caller: { kind: 'host' }, workflow: { purpose: 'invocation', runId } },
       happierProvenanceV1: { v: 2, kind: 'workflow_invocation', runId } } });
@@ -1003,9 +1039,12 @@ it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved th
     const now = Date.now();
     const seq = transcripts.length + 1;
     transcripts.push({ id: `message-${seq}`, seq, localId: request.localId, sidechainId: null, createdAt: now, updatedAt: now, content: request.content });
+    const replyContent = { role: 'agent', content: { type: 'output', data: { type: 'assistant', message: {
+      role: 'assistant', content: [{ type: 'text', text: reply }], stop_reason: 'end_turn' } } } };
     transcripts.push({ id: `message-${seq + 1}`, seq: seq + 1, localId: null, sidechainId: null, createdAt: now + 1, updatedAt: now + 1,
-      content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: { type: 'assistant', message: {
-        role: 'assistant', content: [{ type: 'text', text: reply }], stop_reason: 'end_turn' } } } } } });
+      content: accountMode === 'e2ee' ? { t: 'encrypted', c: encodeBase64(encryptLegacy(replyContent, accountSecret)) }
+        : { t: 'plain', v: replyContent } });
+    if (mode === 'restart-after-input' && prompts.length === 1) workerLifetime.abort();
     turns.push({ turnId: `turn-${seq}`, status: 'completed', startedAt: now, updatedAt: now + 1, terminalAt: now + 1,
       transcriptAnchors: { startUserMessageSeq: seq, userMessageSeqs: [seq], finalAssistantMessageSeq: seq + 1, endSeqInclusive: seq + 1 } });
     return SessionPendingEnqueueByMachineResponseV1Schema.parse({ v: 1, result: { status: 'accepted', localId: request.localId } });
@@ -1014,28 +1053,48 @@ it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved th
   // Session sender, exact-input observer and all Workflow owners remain real.
   Reflect.set(machine, 'socket', socket);
   try {
-    const coordinate = workflowDaemonProcess({ storage: kit, directory, credentials, readActualConversation: true, sessionStartup,
+    const createProcess = () => workflowDaemonProcess({ storage: kit, directory, accountId: requesterId, credentials, encryption, readActualConversation: true, sessionStartup,
       machineAdmissionTransport: (request, options) => machine.enqueueSessionPendingByMachine(request, options) });
-    if (mode === 'claim-lost-during-startup') {
+    if (mode !== 'ordinary') {
       await executeClaimedRun({ machineId, heartbeatMs: 5_000, leaseDurationMs: 30_000, signal: workerLifetime.signal,
-        claimClient: createAutomationClaimClient({ token: 'token', createPublisherHeader: async () => null }),
-        coordinateWorkflowRun: coordinate,
-        claimed: { protocol: 'v3', automation: null, accountCurrentness: currentness,
+        claimClient: createAutomationClaimClient({ token: credentials.token, createPublisherHeader: async () => null }),
+        coordinateWorkflowRun: createProcess(),
+        claimed: { protocol: 'v3', automation: null, accountCurrentness: encryption.witness,
           run: { id: runId, automationId: null, attempt: 0, leaseExpiresAt: Date.now() + 120_000, revision: kit.run().revision,
-            origin: { kind: 'direct' }, triggerId: null, workflowAcceptedSnapshotEnvelope: kit.acceptedEnvelope()! } } });
+            origin: { kind: 'direct' }, triggerId: null, machineAdmission, workflowAcceptedSnapshotEnvelope: kit.acceptedEnvelope()! } } });
       expect(await operations.handlers.getV2({ operationId: 'retained-startup', waitForTerminal: true }))
-        .toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: { sessionId: childId } } });
-      expect(prompts).toEqual([]);
+        .toMatchObject({ kind: 'found', operation: mode === 'restart-before-birth'
+          ? { state: 'failed' } : { state: 'succeeded', result: { sessionId: childId } } });
+      expect(prompts).toEqual(mode === 'restart-after-input' ? ['FX44_FIRST'] : []);
+      const retained = openRowProgress(kit, rowFor(kit, 'first', runCrypto)!, runCrypto);
+      if (mode === 'restart-after-input') {
+        expect(retained.execution).toMatchObject({ kind: 'session', sessionId: childId, localInputId: transcripts[0]?.localId });
+      } else {
+        expect(retained.execution).toMatchObject({ kind: 'action',
+          awaitedOperations: [{ serverId: 'server-1', machineId, operationId: 'retained-startup' }],
+          output: { operation: { scope, state: expect.stringMatching(/^(accepted|running)$/) } } });
+      }
+      if (mode !== 'claim-lost-during-startup') {
+        operations = createOperations();
+        expect(await operations.handlers.getV2({ operationId: 'retained-startup' })).toMatchObject({ kind: 'not_found' });
+      }
     }
-    const result = await coordinate({ runId, attempt: 0, expectedRevision: kit.run().revision,
-      accountCurrentness: currentness, acceptedEnvelope: kit.acceptedEnvelope()! });
-    expect(result, JSON.stringify(kit.rows().map(row => openRowProgress(kit, row.index)))).toMatchObject({ state: 'succeeded' });
+    const result = await createProcess()({ runId, attempt: 0, expectedRevision: kit.run().revision,
+      accountCurrentness: encryption.witness, machineAdmission, acceptedEnvelope: kit.acceptedEnvelope()! });
+    if (mode === 'restart-before-birth') {
+      expect(result).toMatchObject({ state: 'failed' });
+      expect(openRowProgress(kit, rowFor(kit, 'first', runCrypto)!, runCrypto)).toMatchObject({ reason: { code: 'workflow_startup_owner_absent' } });
+      expect(launches).toBe(1);
+      expect(prompts).toEqual([]);
+      return;
+    }
+    expect(result, JSON.stringify(kit.rows().map(row => openRowProgress(kit, row.index, runCrypto)))).toMatchObject({ state: 'succeeded' });
     expect(launches).toBe(1);
     expect(prompts.map(text => text.split('\n')[0])).toEqual(['FX44_FIRST', 'FX44_PRODUCE', 'FX44_CONSUME']);
     expect(prompts[2]).toContain('FX44_NAMED_VALUE');
-    expect(openRowProgress(kit, rowFor(kit, 'first')!).result).toBe('FX44_STARTED');
-    expect(openRowProgress(kit, rowFor(kit, 'producer')!).result).toEqual({ name: 'FX44_NAMED_VALUE' });
-    expect(openRowProgress(kit, rowFor(kit, 'consumer')!).result).toBe('FX44_CONSUMED');
+    expect(openRowProgress(kit, rowFor(kit, 'first', runCrypto)!, runCrypto).result).toBe('FX44_STARTED');
+    expect(openRowProgress(kit, rowFor(kit, 'producer', runCrypto)!, runCrypto).result).toEqual({ name: 'FX44_NAMED_VALUE' });
+    expect(openRowProgress(kit, rowFor(kit, 'consumer', runCrypto)!, runCrypto).result).toBe('FX44_CONSUMED');
   } finally { await machine.shutdown(); }
 }, 30_000);
 

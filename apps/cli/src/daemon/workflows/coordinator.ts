@@ -981,7 +981,9 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       // A persisted definitive leaf failure remains collectable after process
       // reconstruction. The authored parent policy decides whether that fact
       // is collected or fail-stops; the leaf row does not encode that policy.
-      return new WorkflowLeafFailure(record.blockKind === 'step' && hasDefinitiveFailedSessionStartup(record.execution)
+      return new WorkflowLeafFailure(record.blockKind === 'step'
+        && (code === 'workflow_startup_owner_absent' || code === 'workflow_startup_discovery_unavailable'
+          || hasDefinitiveFailedSessionStartup(record.execution))
         ? 'failed' : 'interrupted', code, true);
     default:
       return undefined;

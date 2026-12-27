@@ -86,16 +86,11 @@ import {
 import {
   createWorkflowRunRecoveryReader,
 } from './recovery';
-import { createWorkflowInvocationRecoveryObserver, withEndedWorkflowRunUsage, resolveWorkflowAuthorizedSession, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
+import { createWorkflowInvocationRecoveryObserver, findCommittedWorkflowStartupSession, withEndedWorkflowRunUsage, resolveWorkflowAuthorizedSession, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { observeForRunStart } from './missingAgentInstall';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { WorkflowSessionCompositionError } from './sessionStepExecutor';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
-import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
-import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
-import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { ActionIdSchema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveTokenStartContext } from '@/session/actions/tokenStartContext';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -917,25 +912,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               return await findNativeOperation({ actionId: 'session.spawn_new', requestId: creationKey,
                 machineId: input.machineId, key: 'startup' }, signal);
             },
-            findSession: async ({ runId, creationKey, signal }) => {
-              const { heldWorkflowRun } = params.credentials;
-              if (heldWorkflowRun && isEnrolledRunCredentials(params.credentials)) {
-                // A cold computer can't look Sessions up at the Home. It knows the one this step makes, and kept its start.
-                const sessionId = deriveHeldWorkflowStepSessionId(decodeBase64(heldWorkflowRun.birth.runDataKey), creationKey);
-                return await admitEnrolledStepSessionCalls({ credentials: params.credentials, sessionId }) ? sessionId : null;
-              }
-              const tag = deriveWorkflowSessionCreationTag(serverId, runId, creationKey);
-              const found = await lookupSessionsByTags({ token: params.credentials.token, tags: [tag],
-                ...(signal ? { signal } : {}) });
-              if (found.state !== 'available' || found.sessions.length > 1) throw new Error('workflow_startup_discovery_unavailable');
-              const session = found.sessions[0];
-              if (!session) return null;
-              const authorized = await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
-                sessionId: session.id, machineId: input.machineId, sessionCreationTag: tag, creationKey,
-                ...(signal ? { signal } : {}) });
-              if (!authorized) throw new Error('workflow_startup_discovery_unavailable');
-              return session.id;
-            },
+            findSession: async ({ runId, creationKey, signal }) => await findCommittedWorkflowStartupSession({
+              credentials: params.credentials, serverId, machineId: input.machineId, runId, creationKey,
+              ...(signal ? { signal } : {}),
+            }),
             get: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'get', signal, undefined, input.serverIdentityId),
             cancel: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'cancel', signal, undefined, input.serverIdentityId),
             wait: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'wait', signal, undefined, input.serverIdentityId),

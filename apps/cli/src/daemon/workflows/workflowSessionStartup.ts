@@ -704,13 +704,17 @@ export async function runObservedWorkflowSessionStartup(
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   let address = input.retainedOperation;
   const read = async (waitForTerminal: boolean, includeSetupReview: boolean, readSignal = observation.signal) => {
-    const parsed = ActionOperationGetV1ResponseSchema.parse(await host.observeOperation(address!, {
+    if (!address || address.serverId !== host.serverId || address.machineId !== host.machineId) {
+      throw new Error('workflow_invocation_fact_conflict');
+    }
+    const parsed = ActionOperationGetV1ResponseSchema.parse(await host.observeOperation(address, {
       waitForTerminal, includeSetupReview, ...(readSignal ? { signal: readSignal } : {}),
     }));
     const operation = parsed.kind === 'found' ? parsed.operation
-      : readRetainedWorkflowSessionStartupFailure(input.retainedOperationSnapshot, address!, input.creationKey);
-    if (!operation || address!.serverId !== host.serverId || address!.machineId !== host.machineId
-      || operation.operationId !== address!.operationId || operation.requestId !== input.creationKey
+      : readRetainedWorkflowSessionStartupFailure(input.retainedOperationSnapshot, address, input.creationKey);
+    // The address is durable, but a replacement daemon has no in-memory Action to observe.
+    if (!operation && input.retainedOperation) throw new WorkflowSessionCompositionError('workflow_startup_owner_absent');
+    if (!operation || operation.operationId !== address.operationId || operation.requestId !== input.creationKey
       || operation.actionId !== 'session.spawn_new' || operation.scope.machineId !== host.machineId) {
       throw new Error('workflow_invocation_fact_conflict');
     }
@@ -744,8 +748,7 @@ export async function runObservedWorkflowSessionStartup(
       await input.onObservation?.(initialOperation);
     }
     let launch: ReturnType<WorkflowSessionStartupHost['observeExecution']> | undefined;
-    if (!initialOperation || initialOperation.state === 'running' || initialOperation.state === 'accepted') {
-      const retainedAddress = address;
+    if (!initialOperation) {
       let retained!: () => void;
       let refused!: (error: unknown) => void;
       const admission = new Promise<void>((resolve, reject) => { retained = resolve; refused = reject; });
@@ -757,9 +760,6 @@ export async function runObservedWorkflowSessionStartup(
           agentTarget: input.request.agentTarget, observeSessionCommit: true },
         actionRequestId: input.creationKey, rpcContext: { ...host.rpcContext, signal: observation.signal },
         onOperation: operation => {
-          if (retainedAddress && retainedAddress.operationId !== operation.operationId) {
-            throw new Error('workflow_invocation_fact_conflict');
-          }
           address = { key: 'startup', serverId: host.serverId, machineId: host.machineId, operationId: operation.operationId };
           if (signal?.aborted) abort();
           if (operation.state === 'running') {
@@ -773,9 +773,6 @@ export async function runObservedWorkflowSessionStartup(
           }
         },
         execute: async operation => {
-          // A retained observer may join its original launch, never replace it.
-          if (retainedAddress) return { ok: false, errorCode: 'workflow_session_startup_observation_unavailable',
-            error: 'workflow_session_startup_observation_unavailable' };
           const operationId = operation.operationAcceptance?.operationId;
           if (!operationId) return { ok: false, errorCode: 'workflow_session_startup_observation_unavailable', error: 'workflow_session_startup_observation_unavailable' };
           address = { key: 'startup', serverId: host.serverId, machineId: host.machineId, operationId };

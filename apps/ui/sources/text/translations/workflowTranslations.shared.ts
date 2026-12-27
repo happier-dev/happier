@@ -61,6 +61,8 @@ const prAdmissionReviewCopy = {
 const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
 const defaultWorkflowProblemCopy = {
     pullRequestHeadUnavailable,
+    interruptedSessionStartup: 'Happier stopped while starting the Session. Start a new run to try again.',
+    interruptedSessionDiscoveryUnavailable: 'Happier couldn’t find the Session from the interrupted start.',
     automationAssignmentRequired: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
 };
 const credentialNotCurrent: string = readWorkflowOperationProblemCopyV1('run_access_denied', { reason: 'credential_not_current' }).text;

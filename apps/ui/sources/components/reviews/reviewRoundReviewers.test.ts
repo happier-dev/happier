@@ -18,6 +18,14 @@ it('shows the settled reviewer owner refusal rather than a generic launch failur
       errorCode: 'review_engine_not_available', httpStatus: 409 } })).toBe('Enable this reviewer on the selected Machine before starting a new round.');
 });
 
+it('shows why a reviewer could not recover its Session after startup was interrupted', async () => {
+  const { t } = await import('@/text');
+  expect(reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'workflow_startup_owner_absent' }))
+    .toBe(t('workflows.problem.interruptedSessionStartup'));
+  expect(reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'workflow_startup_discovery_unavailable' }))
+    .toBe(t('workflows.problem.interruptedSessionDiscoveryUnavailable'));
+});
+
 it('says a reviewer could not start with its selected model, and keeps the typed cause for Details', async () => {
   const { createReviewRecordPortV1: createRecords } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
   const { ReviewReviewerOutcomeV1Schema: outcomeSchema } = await import('@happier-dev/protocol/reviews/reviewPublicationEvidence');

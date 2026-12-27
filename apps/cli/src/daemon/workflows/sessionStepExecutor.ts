@@ -78,7 +78,7 @@ import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveSessionRuntimeSnapshot, type SessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { consumeVerifiedWorkflowSessionAuthorization, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { consumeVerifiedWorkflowSessionAuthorization, findCommittedWorkflowStartupSession, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { resolveSessionModeOverrideValue } from '@/agent/runtime/permissions/modeFromMetadata';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
@@ -452,6 +452,30 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       if (participant.answerPolicy !== 'when_addressed') throw new WorkflowSessionCompositionError('discussion_answer_policy_denied');
       signal?.throwIfAborted();
     };
+    if (retainedStartupOperation) {
+      if (!deps.sessionStartup) throw new WorkflowSessionCompositionError('workflow_session_startup_observation_unavailable');
+      let sessionId: string;
+      try {
+        ({ sessionId } = await deps.sessionStartup({ creationKey, retainedOperation: retainedStartupOperation,
+          retainedOperationSnapshot: retainedStartupOperationSnapshot,
+          ...(startupAuthorization ? { authorization: startupAuthorization } : {}),
+          request: { credentials: deps.credentials, serverId: deps.serverId, machineId: deps.machineId,
+            directory: workspace.directory, spawnNonce: creationKey, ...(signal ? { signal } : {}) },
+          ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) }));
+      } catch (error) {
+        if (!(error instanceof WorkflowSessionCompositionError) || error.code !== 'workflow_startup_owner_absent') throw error;
+        const recovered = await findCommittedWorkflowStartupSession({ credentials: deps.credentials,
+          serverId: deps.serverId, machineId: deps.machineId, runId: deps.originRunId, creationKey,
+          ...(signal ? { signal } : {}) }).catch(() => {
+          signal?.throwIfAborted();
+          throw new WorkflowSessionCompositionError('workflow_startup_discovery_unavailable');
+        });
+        if (!recovered) throw error;
+        sessionId = recovered;
+      }
+      await confirmDiscussionBinding(sessionId);
+      return { sessionId, machineId: deps.machineId, directory: workspace.directory, origin, workDepth: deps.workDepth + 1 };
+    }
     // The plugin list may have failed when the daemon started. A cold computer can read it only now, while it holds the Run.
     if (selection.agentTarget) await readAdmittedAgentCatalogSnapshotForRequest({
       pluginId: selection.agentTarget.identity.pluginId, ...(signal ? { signal } : {}) });
@@ -461,20 +485,6 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     if (!resolvedAgent) throw new WorkflowSessionCompositionError('target_unavailable', 'target_unavailable',
       undefined, undefined, undefined,
       readActionFailureCauseV1({ phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable', httpStatus: null }));
-    if (retainedStartupOperation) {
-      if (!deps.sessionStartup) throw new WorkflowSessionCompositionError('workflow_session_startup_observation_unavailable');
-      const created = await deps.sessionStartup({ creationKey, retainedOperation: retainedStartupOperation,
-        retainedOperationSnapshot: retainedStartupOperationSnapshot,
-        ...(startupAuthorization ? { authorization: startupAuthorization } : {}),
-        request: { credentials: deps.credentials, serverId: deps.serverId, machineId: deps.machineId,
-          directory: workspace.directory, spawnNonce: creationKey,
-          agentTarget: selection.agentTarget ?? undefined, backendTarget: resolvedAgent.backendTarget,
-          ...(signal ? { signal } : {}) },
-        ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) });
-      await confirmDiscussionBinding(created.sessionId);
-      return { sessionId: created.sessionId, machineId: deps.machineId, directory: workspace.directory,
-        origin, workDepth: deps.workDepth + 1 };
-    }
     // The Workflow workspace owner has already realized the checkout. Session
     // target preparation and unset defaults belong to the admitted spawn below.
     const connectedServices = selection.connectedServices;

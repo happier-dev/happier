@@ -41,7 +41,9 @@ import { stopDaemonSession } from '@/daemon/controlClient';
 import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
+import { deriveHeldWorkflowStepSessionId, isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
@@ -99,6 +101,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>): Promise<WorkflowAuthorizedSession | null> {
+  const heldRun = params.credentials.heldWorkflowRun !== undefined;
   const enrolled = isEnrolledRunCredentials(params.credentials) ? await openEnrolledStepSession(params) : undefined;
   if (enrolled && !enrolled.ok) {
     params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: enrolled.reason,
@@ -108,6 +111,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   const target = enrolled ? enrolled.target : await resolveSessionTransportContext({ reason: 'session-control',
     usage: 'read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
+    ...(heldRun && params.creationKey !== undefined ? { exact: true } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -118,7 +122,6 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
       observed: target.ok ? { kind: 'session', ids: [target.rawSession.id] } : { kind: 'unavailable', ids: [target.code] } });
     return null;
   }
-  const heldRun = params.credentials.heldWorkflowRun !== undefined;
   const metadata = await readSessionOwnerMetadata({
     credentials: params.credentials,
     sessionId: params.sessionId,
@@ -142,6 +145,43 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
       || correspondence.data.recipe.execution.machineId !== metadata.machineId) return null;
   }
   return { target, metadata, machineId: metadata.machineId };
+}
+
+/** Recover the Session committed by an admitted startup, using its original requester's authority. */
+export async function findCommittedWorkflowStartupSession(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  machineId: string;
+  runId: string;
+  creationKey: string;
+  signal?: AbortSignal;
+}>): Promise<string | null> {
+  const { credentials, serverId, runId, creationKey, machineId, signal } = params;
+  const { heldWorkflowRun } = credentials;
+  if (heldWorkflowRun) {
+    // Restricted birth uses the approved spawn's tag. The kept Run already owns the exact Session id.
+    const runDataKey = decodeBase64(heldWorkflowRun.birth.runDataKey);
+    const sessionId = deriveHeldWorkflowStepSessionId(runDataKey, creationKey);
+    runDataKey.fill(0);
+    if (isEnrolledRunCredentials(credentials)) {
+      return await admitEnrolledStepSessionCalls({ credentials, sessionId }) ? sessionId : null;
+    }
+    let unavailable: WorkflowConversationUnavailableDetailsV1 | undefined;
+    const authorized = await resolveWorkflowAuthorizedSession({ credentials,
+      sessionId, machineId, creationKey, ...(signal ? { signal } : {}), onUnavailable: details => { unavailable = details; } });
+    if (authorized) return sessionId;
+    if (unavailable?.observed?.kind === 'unavailable' && unavailable.observed.ids?.includes('session_not_found')) return null;
+    throw new Error('workflow_startup_discovery_unavailable');
+  }
+  const tag = deriveWorkflowSessionCreationTag(serverId, runId, creationKey);
+  const found = await lookupSessionsByTags({ token: credentials.token, tags: [tag], ...(signal ? { signal } : {}) });
+  if (found.state !== 'available' || found.sessions.length > 1) throw new Error('workflow_startup_discovery_unavailable');
+  const session = found.sessions[0];
+  if (!session) return null;
+  const authorized = await resolveWorkflowAuthorizedSession({ credentials,
+    sessionId: session.id, machineId, sessionCreationTag: tag, creationKey, ...(signal ? { signal } : {}) });
+  if (!authorized) throw new Error('workflow_startup_discovery_unavailable');
+  return session.id;
 }
 
 const verifiedConversationAuthorizations = new WeakMap<

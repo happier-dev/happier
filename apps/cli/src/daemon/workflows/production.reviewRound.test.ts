@@ -4,9 +4,12 @@ import {
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   type WorkflowDefinitionV1, type WorkflowProgressEnvelopeV1,
-  openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, getActionSpec,
 } from '@happier-dev/protocol';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
@@ -16,6 +19,9 @@ import { createProductionWorkflowRunCoordinator, type WorkflowProductionExecutio
 import { resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 import { createWorkflowRunRecoveryReader } from './recovery';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { runObservedWorkflowSessionStartup } from './workflowSessionStartup';
+import { buildWorkflowActionContext } from './workflowActionContext';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const accountId = 'account-1';
@@ -28,12 +34,14 @@ afterEach(() => vi.restoreAllMocks());
 describe('production Review round lifecycle', () => {
   it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_after_review_deleted', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
     'cancelled_before_prepare', 'prepare_failed', 'failed', 'failed_with_review_write_failure', 'interrupted', 'outcome_uncertain',
-    'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review'] as const)(
+    'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review', 'reviewer_startup_lost'] as const)(
     'settles only terminal Review execution after %s, using the actual prepared round', async state => {
       const records = createInMemoryReviewRecordPortV1();
       const failedReviewWrite = state === 'cancelled_with_review_write_failure';
       const liveReviewWriteFailed = state === 'failed_with_review_write_failure';
       const reviewerFailed = state === 'failed' || liveReviewWriteFailed;
+      const startupLost = state === 'reviewer_startup_lost';
+      const creationKey = `workflow:${runId}:reviewer`;
       const recoveryReplay = state === 'cancelled_then_recovered';
       const retainedSessionCustody = failedReviewWrite || recoveryReplay;
       const partial = state === 'partial_interrupted' || state === 'partial_uncertain';
@@ -51,7 +59,7 @@ describe('production Review round lifecycle', () => {
       const prepared = preparedRecord?.reviewRound ?? first;
       const prepareFailed = state === 'prepare_failed';
       const sessionStep = retainedSessionCustody || reviewerFailed || interrupted || uncertain
-        || state === 'resume_interrupted' || state === 'session_review';
+        || state === 'resume_interrupted' || state === 'session_review' || startupLost;
       const resultContract = { kind: 'json' as const, schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema, { target: 'draft-7' }) };
       const definition: WorkflowDefinitionV1 = { version: 1,
         inputs: [{ name: 'reviewRound', valueType: 'json', required: true }], defaults: {}, blocks: [
@@ -62,6 +70,12 @@ describe('production Review round lifecycle', () => {
             ? { kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] },
               input: [], result: resultContract }
             : { kind: 'wait', id: 'human', document: { text: 'Continue', references: [], attachments: [] } },
+          ...(startupLost ? [{ kind: 'action' as const, id: 'settle', actionId: REVIEW_SETTLE_ROUND_ACTION_ID_V1, input: {
+            reviewRound: { kind: 'result' as const, producer: { blockId: 'prepare', scope: { kind: 'current' as const } }, path: ['reviewRound'] },
+            reviewerResults: { kind: 'list' as const, items: [
+              { kind: 'result' as const, producer: { blockId: 'review', scope: { kind: 'current' as const } }, path: [] },
+            ] },
+          } }] : []),
         ] };
       const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
@@ -76,9 +90,14 @@ describe('production Review round lifecycle', () => {
               selection: {}, executionTarget: { kind: 'session' as const } }] : []),
             sessionStep
               ? { authoredWorkspace: { kind: 'inherit' }, sourceKey: '$root', blockId: 'review', kind: 'step',
-                selection: {}, executionTarget: { kind: 'session' } }
+                selection: startupLost ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } : {},
+                executionTarget: { kind: 'session' } }
               : { authoredWorkspace: { kind: 'inherit' }, sourceKey: '$root', blockId: 'human', kind: 'wait',
                 selection: {}, executionTarget: { kind: 'session' } },
+            ...(startupLost ? [{ authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: 'settle',
+              kind: 'action' as const, actionId: REVIEW_SETTLE_ROUND_ACTION_ID_V1, selection: {}, executionTarget: { kind: 'session' as const },
+              actionContract: freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(REVIEW_SETTLE_ROUND_ACTION_ID_V1)))!,
+            }] : []),
           ], source: { kind: 'inline' }, origin: { kind: 'direct' },
         } }));
       const boundary = createWorkflowRunStorageTestkit({ runId, accountId, machineId, acceptedEnvelope,
@@ -131,7 +150,13 @@ describe('production Review round lifecycle', () => {
           expectedRevision: boundary.run().revision, checkpointEnvelope, invocations: [{ id: 'reviewer', sequence,
             parentRecordId: rootRecordId, memberOrdinal, contentEnvelope: serialize('reviewer', sequence, rootRecordId, memberOrdinal, {
               kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'review', scope: [] }, blockKind: 'step', attempt: '0',
-              ...(uncertain ? {} : { execution: { kind: 'session' as const, sessionId, localInputId: 'review-input' } }),
+              ...(startupLost ? { execution: { kind: 'action' as const, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, actionRequestId: creationKey,
+                localInputId: creationKey, input: { creationKey },
+                awaitedOperations: [{ key: 'startup', serverId: 'server', machineId, operationId: 'startup-before-restart' }],
+                output: { operation: { version: 1, operationId: 'startup-before-restart', revision: 1, state: 'running',
+                  actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, scope: { accountId, machineId }, requestId: creationKey,
+                  title: 'Create Session', cancellation: 'supported', createdAt: 1, startedAt: 1 } },
+              } } : uncertain ? {} : { execution: { kind: 'session' as const, sessionId, localInputId: 'review-input' } }),
               workspace: { descriptor: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
               input: { document: { text: 'Review', references: [], attachments: [] }, input: [
                 { reviewRound: prepared }, { kind: 'review_session.v1', reviewerId: 'reviewer' },
@@ -160,6 +185,13 @@ describe('production Review round lifecycle', () => {
           throw new Error(`Unexpected Session metadata read: ${path}`);
         });
       }
+      if (startupLost) {
+        vi.spyOn(axios, 'post').mockImplementation(async url => {
+          expect(new URL(String(url)).pathname).toBe('/v2/sessions/lookup-by-tags');
+          return { status: 200, data: { sessions: [] } };
+        });
+      }
+      const replacement = createHostActionOperationRuntime({ serverId: 'server', machineId, resolveAccountId: async () => accountId });
       const unavailableReviewRecords = createReviewRecordPortV1({
         read: async () => { throw new ArtifactEncryptionMaterialUnavailableError(); },
         create: async () => { throw new Error('Review recovery cannot create a Review'); },
@@ -168,6 +200,16 @@ describe('production Review round lifecycle', () => {
       let reviewAvailable = !liveReviewWriteFailed;
       const execution: WorkflowProductionExecutionDeps = { credentials: { token: 'token', encryption: null }, serverId: 'server',
         machineAdmissionTransport: async () => { throw new Error('Retained execution cannot admit new input'); },
+        ...(startupLost ? { sessionStartup: input => runObservedWorkflowSessionStartup(input, {
+          serverId: 'server', machineId, rpcContext: {}, observeExecution: async () => { throw new Error('A replacement cannot start the reviewer again'); },
+          transport: () => { throw new Error('A replacement cannot spawn the reviewer again'); },
+          observeOperation: target => replacement.handlers.getV2({ operationId: target.operationId }),
+          cancelOperation: async () => {}, cleanupOnFailure: async () => {},
+        }), action: {
+          executor: createActionExecutor({ reviewRecords: () => records }),
+          buildContext: async input => buildWorkflowActionContext(input),
+          observeRun: async () => { throw new Error('Review settlement does not start a Run'); },
+        } } : {}),
         resolveExistingSessionConversation: input => resolveWorkflowSessionConversation({ ...input, credentials: { token: 'token', encryption: null } }),
         sessionInput: { enqueue: async () => { throw new Error('Retained input must be observed'); }, observe: async () => ({
           ok: true, sessionId, localId: 'review-input', result: { kind: 'final_text',
@@ -242,7 +284,7 @@ describe('production Review round lifecycle', () => {
           accountCurrentness: witness, acceptedEnvelope, ...(resume ? { workflowResumeRequestedRevision: 1 } : {}) });
         expect(coordinated, JSON.stringify(coordinated)).toMatchObject({ state: state === 'session_review' ? 'succeeded'
           : beforePrepare || recoveryReplay ? 'cancelled' : prepareFailed || interrupted || state === 'resume_interrupted' ? 'interrupted'
-          : reviewerFailed ? 'failed' : uncertain ? 'outcome_uncertain' : state === 'resume_paused' ? 'paused' : state });
+          : reviewerFailed || startupLost ? 'failed' : uncertain ? 'outcome_uncertain' : state === 'resume_paused' ? 'paused' : state });
         if (liveReviewWriteFailed) {
           const ended = boundary.run();
           expect(coordinated).toMatchObject({ reason: 'missing_reference' });
@@ -280,7 +322,7 @@ describe('production Review round lifecycle', () => {
       const nonterminal = state === 'waiting_for_review' || state === 'session_review' || state === 'resume_paused';
       expect(review?.rounds.map(round => round.state)).toEqual(beforePrepare ? ['cancelled'] : ['completed', nonterminal ? 'running'
         : partial ? 'partial' : interrupted || uncertain || state === 'resume_interrupted' ? 'failed'
-        : state === 'cancelled_by_recovery' || retainedSessionCustody ? 'cancelled' : prepareFailed ? 'failed' : state]);
+        : state === 'cancelled_by_recovery' || retainedSessionCustody ? 'cancelled' : prepareFailed || startupLost ? 'failed' : state]);
       expect(review?.rounds.at(-1)?.runs).toEqual(nonterminal ? [] : [{ kind: 'workflow', runId }]);
       if (prepareFailed) expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([
         { reviewerId: 'reviewer', outcome: 'failed', reason: { run: 'launch_failed', errorCode: 'schema_mismatch' } },
@@ -296,6 +338,16 @@ describe('production Review round lifecycle', () => {
         if (partial) expect(review?.rounds.at(-1)?.reviewerQuality).toEqual([
           { reviewerId: 'finished', score: 4, rationale: 'Reviewed successfully.' },
         ]);
+      }
+      if (startupLost) {
+        expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([
+          { reviewerId: 'reviewer', outcome: 'failed', reason: { run: 'failed', errorCode: 'workflow_startup_owner_absent' } },
+        ]);
+        expect(boundary.run()).toMatchObject({ state: 'failed' });
+        const next = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
+          sourceKind: 'workflow', reviewerIds: ['reviewer'], startedAt: 4, newRound: true });
+        expect(next.reviewRound).not.toEqual(prepared);
+        expect((await records.read('review'))?.rounds.map(round => round.state)).toEqual(['completed', 'failed', 'running']);
       }
       if (state === 'session_review') {
         const row = boundary.rowById('reviewer')!;

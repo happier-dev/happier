@@ -2381,11 +2381,17 @@ describe('workflow Session step executor', () => {
     let releaseLaunch!: () => void;
     const launchReady = new Promise<void>(resolve => { releaseLaunch = resolve; });
     let launches = 0;
+    let launching!: () => void;
+    const launchStarted = new Promise<void>(resolve => { launching = resolve; });
     let accepted!: () => void;
     const acceptedResponse = new Promise<void>(resolve => { accepted = resolve; });
+    let observingCompletion!: () => void;
+    const completionObserved = new Promise<void>(resolve => { observingCompletion = resolve; });
+    let startupAdmissions = 0;
     const handler = createMachineSessionSpawnRpcHandler({ handlers: { spawnSession: async options => {
       launches++;
       spawnedSessionBirthMetadata.set('lazy-session', buildCommittedLaunchMetadata({ options, directory: '/repo', accountSettings: {} }));
+      launching();
       await launchReady;
       return { type: 'success', sessionId: 'lazy-session', sessionCreationOutcome: {
         disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
@@ -2394,15 +2400,19 @@ describe('workflow Session step executor', () => {
       awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), getTrackedSessions: () => [tracked], ...input }) });
     const startup: WorkflowSessionStartup = input => runObservedWorkflowSessionStartup(input, {
       serverId: 'server-1', machineId: scope.machineId, observeExecution: async request => {
+        startupAdmissions++;
         const response = await operations.observeExecution(request);
         accepted();
         return response;
       }, rpcContext: {},
       transport: operation => ({ spawn: (request, options) => handler(request, { ...options, localActionContext: operation }),
         resolveSpawnSessionByNonce: async () => { throw new Error('No replacement launch'); } }),
-      observeOperation: (target, options) => operations.handlers.getV2({ operationId: target.operationId,
-        ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
-        ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, options.signal ? { signal: options.signal } : undefined),
+      observeOperation: (target, options) => {
+        if (input.retainedOperation && options.waitForTerminal) observingCompletion();
+        return operations.handlers.getV2({ operationId: target.operationId,
+          ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+          ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, options.signal ? { signal: options.signal } : undefined);
+      },
       cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
     });
     const create = createProductionFreshWorkflowSessionConversation({ credentials: { token: 'token', encryption: null },
@@ -2417,7 +2427,7 @@ describe('workflow Session step executor', () => {
     const firstOutcome = first.catch(error => error);
     let conversation = first;
     try {
-      await expect.poll(() => launches).toBe(1);
+      await Promise.race([launchStarted, first.then(() => { throw new Error('Conversation opened before launch'); })]);
       if (recovery !== 'fresh') {
         controller.abort(new WorkflowRuntimeInterruption());
         await expect(firstOutcome).resolves.toBeInstanceOf(WorkflowRuntimeInterruption);
@@ -2428,9 +2438,9 @@ describe('workflow Session step executor', () => {
       let ready: Awaited<typeof conversation> | undefined;
       const observed = conversation.then(value => { ready = value; }, () => undefined);
       releaseLaunch();
-      await acceptedResponse;
-      // Drain the in-process acceptance response while native spawn completion
-      // remains held at its real tracked-runner boundary.
+      await (recovery === 'retained' ? completionObserved : acceptedResponse);
+      // The retained caller observes the original operation directly. Native
+      // spawn completion remains held at its real tracked-runner boundary.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(ready).toBeUndefined();
       expect(tracked.agentRuntimeDaemonServiceSessionOpenAttestation).toBeUndefined();
@@ -2446,6 +2456,7 @@ describe('workflow Session step executor', () => {
       await expect(conversation).resolves.toMatchObject({ sessionId: 'lazy-session' });
       await observed;
       expect(launches).toBe(1);
+      expect(startupAdmissions).toBe(recovery === 'same_key' ? 2 : 1);
     } finally {
       releaseLaunch();
       operations.runner.cancel(scope, 'lazy-start');
