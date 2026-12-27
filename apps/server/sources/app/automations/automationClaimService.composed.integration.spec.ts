@@ -492,11 +492,11 @@ describe("automationClaimService (integration)", () => {
         expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt)
             .toEqual(first.run.leaseExpiresAt);
         await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'pause_requested' } });
-        expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toBeNull();
-        await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'claimed' } });
+        expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toEqual(first.run.leaseExpiresAt);
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
             scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }))
             .resolves.toMatchObject({ run: null });
+        await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'claimed' } });
         await expect(cancelAutomationRun({ accountId, runId: first.run.id })).resolves.toMatchObject({ state: 'cancelled' });
         expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toEqual(now);
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,

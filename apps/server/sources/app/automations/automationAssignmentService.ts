@@ -543,7 +543,7 @@ export async function listDaemonAssignments(params: {
                 where: {
                     AND: [
                         baseEligibleRunWhere,
-                        { state: { in: ["claimed", "running"] }, leaseExpiresAt: { not: null } },
+                        { state: { not: "queued" } },
                     ],
                 },
                 _min: { leaseExpiresAt: true },
