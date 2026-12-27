@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -11,6 +11,43 @@ import { startTestDaemon, stopDaemonFromHomeDir, waitForDaemonState } from './da
 import { runLoggedCommand } from '../process/spawnProcess';
 
 describe('startTestDaemon startup diagnostics', () => {
+  it('discards the stopped daemon Home compile cache and keeps its evidence', async () => {
+    const testDir = await mkdtemp(join(tmpdir(), 'happier-daemon-cache-cleanup-'));
+    const homeDir = join(testDir, 'home');
+    const cacheDir = join(homeDir, 'cache', 'node-compile-cache');
+    const database = join(homeDir, 'retained.sqlite');
+    const fakeDaemonPath = join(testDir, 'daemon.mjs');
+    try {
+      await mkdir(cacheDir, { recursive: true });
+      await writeFile(join(cacheDir, 'entry'), 'compiled');
+      await writeFile(database, 'retained data');
+      await writeFile(fakeDaemonPath, [
+        "import { writeFileSync } from 'node:fs';",
+        "import { createServer } from 'node:http';",
+        "const server = createServer((_request, reply) => reply.end(() => process.exit(0)));",
+        "server.listen(0, '127.0.0.1', () => {",
+        "  console.log('daemon evidence');",
+        `  writeFileSync(${JSON.stringify(join(homeDir, 'daemon.state.json'))}, JSON.stringify({ pid: process.pid, httpPort: server.address().port }));`,
+        '});',
+      ].join('\n'));
+      const daemon = await startTestDaemon({
+        testDir, happyHomeDir: homeDir, env: {},
+        cliLaunchSpec: { command: process.execPath, args: [fakeDaemonPath] },
+      });
+
+      try {
+        await expect(readFile(join(cacheDir, 'entry'), 'utf8')).resolves.toBe('compiled');
+      } finally {
+        await daemon.stop();
+      }
+      await expect(stat(cacheDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(database, 'utf8')).resolves.toBe('retained data');
+      await expect(readFile(daemon.proc.stdoutPath, 'utf8')).resolves.toContain('daemon evidence');
+    } finally {
+      await rm(testDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects prior daemon state when the spawned process exits without publishing its own state', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'happier-daemon-stale-startup-'));
     const homeDir = join(testDir, 'home');

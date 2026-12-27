@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, stat } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -887,6 +887,10 @@ function createStartedDaemon(params: Readonly<{
         () => stopDaemonFromHomeDir(params.happyHomeDir),
         () => params.proc.stop(),
       ]);
+      if (params.proc.child.exitCode !== null || params.proc.child.signalCode !== null) {
+        await rm(join(params.happyHomeDir, 'cache', 'node-compile-cache'), { recursive: true, force: true })
+          .catch((error) => console.warn('[tests] daemon compile-cache cleanup failed', error));
+      }
       if (cleanupErrors.length === 1) throw cleanupErrors[0];
       if (cleanupErrors.length > 1) {
         throw new AggregateError(
