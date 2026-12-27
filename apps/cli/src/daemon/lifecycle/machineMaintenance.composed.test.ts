@@ -1,4 +1,4 @@
-import { rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import axios from 'axios';
@@ -111,6 +111,24 @@ describe.runIf(process.platform === 'linux')('automatic maintenance of a Machine
     await daemon.tick();
     expect(machine.done).toEqual([]);
     machine.startWorkBeforeRestart(false);
+    await daemon.tick();
+    expect(machine.done).toEqual(['restart']);
+  });
+
+  it('retries an unreadable reboot check without acting on a previous positive hint', async () => {
+    const machine = await server(policy({ osUpdates: 'ask', happierUpdates: 'ask' }));
+    await machine.needsRestart(true);
+    expect(await machine.fixture.client.refreshMachineSetupUpdates()).toMatchObject({ rebootNeeded: true });
+    const apt = join(dirname(machine.fixture.statePath), 'bin', 'apt-get');
+    const original = await readFile(apt);
+    await writeFile(apt, `#!${process.execPath}\nprocess.exitCode = 1;\n`);
+    const daemon = machine.start();
+    await daemon.tick();
+    expect(machine.done).toEqual([]);
+    expect(machine.fixture.client.getMachineSetupObservationSnapshot()?.updates)
+      .toMatchObject({ status: 'unavailable', rebootNeeded: true });
+    await writeFile(apt, original);
+    await daemon.tick();
     await daemon.tick();
     expect(machine.done).toEqual(['restart']);
   });

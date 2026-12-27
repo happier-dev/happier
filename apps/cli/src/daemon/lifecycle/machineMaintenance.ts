@@ -121,7 +121,9 @@ export function createMachineMaintenance(input: MachineMaintenanceInput): Readon
     const reboot = await admit('reboot', input.bootedAt());
     if (reboot) {
       const updates = await machine.refreshMachineSetupUpdates({ signal: input.signal });
-      if (!updates.rebootNeeded) attempted.set('reboot', reboot);
+      if (!updates.rebootNeeded) {
+        if (updates.rebootNeeded === false || updates.status !== 'unavailable') attempted.set('reboot', reboot);
+      }
       else if (!await administratorReady()) {
         attempted.set('reboot', reboot);
         logger.warn('[machineMaintenance] A restart is needed, but Happier may not restart this computer without a password');
