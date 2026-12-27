@@ -43,7 +43,7 @@ import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isRecordOutput, redactTerminalProse } from '../finishExecutionRun';
 import { readExecutionRunWorkflowReviewContext, writesOwnReviewResult } from '../materializeReviewFindings';
 import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
-import type { ExecutionRunNativeInputContext } from '../executionRunHostRuntime';
+import type { ExecutionRunHostInputResult, ExecutionRunNativeInputContext } from '../executionRunHostRuntime';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 import { readUnfinishedExecutionRunTurnResult, buildExecutionRunTurnResult } from '../turnResult';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
@@ -192,7 +192,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     ): Promise<void> {
       let sendError: unknown;
       try {
-        const outcome = await waitForTurnAdmission(send ?? Promise.resolve(), replacement);
+        const outcome = await waitForTurnAdmission<ExecutionRunHostInputResult | undefined>(send ?? Promise.resolve(undefined), replacement);
         if (outcome && outcome.status !== 'admitted') {
           throw createExecutionRunDiagnosticError(outcome.diagnostic, args.getNowMs());
         }
