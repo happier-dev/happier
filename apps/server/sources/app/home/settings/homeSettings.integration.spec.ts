@@ -406,28 +406,38 @@ describe("Home settings owner", () => {
     });
 
     it("discards pending restart values back to what the running server started with, and records each as a discard", async () => {
+        const deploymentEnv = harness.resetEnv({
+            METRICS_PORT: undefined,
+            HAPPIER_SERVER_LOG_LEVEL: undefined,
+            HAPPIER_LOG_LEVEL: undefined,
+            LOG_LEVEL: undefined,
+            S3_SECRET_KEY: undefined,
+            HAPPIER_AUTH_EMAIL_SMTP_HOST: undefined,
+        });
         const owner = await createAccount("owner");
         const first = await setHomeSettings({
             actorAccountId: owner,
             write: { expectedRevision: 0, values: { METRICS_PORT: 9191 }, secrets: { S3_SECRET_KEY: { replace: "running-secret" } } },
         });
         expect(first.status).toBe("applied");
-        harness.resetEnv({ METRICS_PORT: undefined });
         applyStartupHomeEnvToProcess(await loadStartupHomeEnv({
-            env: {}, readStored: () => readStoredHomeSettingsForStartup(), log: () => {},
+            env: deploymentEnv, readStored: () => readStoredHomeSettingsForStartup(), log: () => {},
         }), process.env);
 
-        // After the start: two restart values changed, one set that ran on its default, one live value.
+        // Clear the boot-applied port and edit other settings before restarting.
         const edited = await setHomeSettings({
             actorAccountId: owner,
             write: {
                 expectedRevision: 1,
-                values: { METRICS_PORT: 9292, HAPPIER_SERVER_LOG_LEVEL: "debug", HAPPIER_AUTH_EMAIL_SMTP_HOST: "smtp.home.test" },
+                values: { METRICS_PORT: null, HAPPIER_SERVER_LOG_LEVEL: "debug", HAPPIER_AUTH_EMAIL_SMTP_HOST: "smtp.home.test" },
                 secrets: { S3_SECRET_KEY: { replace: "replacement-secret" } },
             },
         });
         expect(edited.status).toBe("applied");
         if (edited.status !== "applied") return;
+        expect(edited.projection.entries.find((entry) => entry.key === "METRICS_PORT")).toMatchObject({
+            value: 9090, source: "default", applied: { value: 9191, pending: true },
+        });
         const pendingBefore = edited.projection.entries.filter((entry) => entry.applied?.pending).map((entry) => entry.key).sort();
         expect(pendingBefore).toEqual(["HAPPIER_SERVER_LOG_LEVEL", "METRICS_PORT", "S3_SECRET_KEY"]);
 
@@ -454,7 +464,7 @@ describe("Home settings owner", () => {
         if (audit.status !== "ok") return;
         const discards = audit.result.items.filter((item) => item.action === "home.settings.discard").map((item) => item.summary);
         expect(discards).toEqual(expect.arrayContaining([
-            { secret: false, key: "METRICS_PORT", from: 9292, to: 9191 },
+            { secret: false, key: "METRICS_PORT", from: null, to: 9191 },
             { secret: false, key: "HAPPIER_SERVER_LOG_LEVEL", from: "debug", to: null },
             { secret: true, key: "S3_SECRET_KEY", from: "set", to: "set" },
         ]));

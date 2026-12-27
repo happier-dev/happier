@@ -3,7 +3,6 @@ import { type ServerConfigApply, type ServerConfigEditable, type ServerConfigEnt
 import { type HomeSettingDeclarationV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 
-import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from '@/app/api/utils/apiRateLimitDefaults';
 import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
 import { readServerConfigRuntimeValue, resolveServerConfigRuntimeDefault } from '@/config/serverConfigRuntimeDefaults';
 
@@ -172,7 +171,7 @@ export function resolveHomeSetting(
     }
     const persistedValue = readPersistedValue(entry, persisted);
     if (persistedValue !== undefined) return { value: persistedValue, source: 'home', fixed: false };
-    const fallback = entry.key === API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key
+    const fallback = entry.editable === 'home' && entry.apply === 'restart'
         ? resolveServerConfigRuntimeDefault(entry, runtimeEnv)
         : readServerConfigRuntimeValue(entry, runtimeEnv);
     return { value: fallback ?? null, source: 'default', fixed: false };
@@ -340,7 +339,7 @@ function appliedAtStart(
         const currentSecret = readServerConfigRaw(startup.deploymentEnv, entry)?.raw ?? persistedRestartSecrets[entry.key] ?? null;
         return { value: null, pending: applied !== currentSecret, ...reason };
     }
-    const value = runtimeEnv ? readServerConfigRuntimeValue(entry, runtimeEnv) ?? null : resolveHomeSetting(entry, startup.env, {}).value;
+    const value = readServerConfigRuntimeValue(entry, runtimeEnv ?? startup.env) ?? null;
     return { value, pending: JSON.stringify(value) !== JSON.stringify(current.value), ...reason };
 }
 
