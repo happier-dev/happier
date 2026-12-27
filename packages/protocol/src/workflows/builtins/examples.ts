@@ -562,7 +562,7 @@ if (source === null || source === undefined || (!Array.isArray(source) && !Array
 const advisories = Array.isArray(source) ? source : source.items;
 if (advisories.length === 0) return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" };
 const ids = advisories.map((a) => String(a?.id ?? a?.ghsaId ?? a?.package ?? a)).sort();
-return { outcome: "continue", fingerprint: \`advisories:\${ids.join(",")}\`, summary: \`\${advisories.length} dependency advisories found\`, advisories: JSON.stringify(advisories) };
+return { outcome: "continue", fingerprint: \`advisories:\${JSON.stringify(ids)}\`, summary: \`\${advisories.length} dependency advisories found\`, advisories: JSON.stringify(advisories) };
 `,
   dataField: 'advisories',
   agentId: 'assess-advisories',
@@ -580,7 +580,7 @@ if (source === null || source === undefined || (!Array.isArray(source) && !Array
 const flakes = Array.isArray(source) ? source : source.flakes;
 if (flakes.length === 0) return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" };
 const names = flakes.map((f) => String(f?.name ?? f?.testId ?? f)).sort();
-return { outcome: "continue", fingerprint: \`flakes:\${names.join(",")}\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
+return { outcome: "continue", fingerprint: \`flakes:\${JSON.stringify(names)}\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
 `,
   dataField: 'flakes',
   agentId: 'collect-flake-evidence',
