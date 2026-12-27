@@ -915,9 +915,9 @@ describe('projected external Voice provider activation', () => {
       uri: 'file:///recording.wav',
       providerConfig: { model: 'packed-stt-v1' },
     })).resolves.toBe('packed transcript');
-    expect(transcribe).toHaveBeenCalledWith(expect.objectContaining({
-      entry: expect.objectContaining({ providerId: `${manifest.id}/speech-stt` }),
-    }));
+    expect(transcribe.mock.calls[0]?.[0]).toMatchObject({
+      entry: { providerId: `${manifest.id}/speech-stt` },
+    });
     expect(transcribe.mock.calls[0]?.[0]).not.toHaveProperty('model');
 
     await expect(speechRuntime.speak(`${manifest.id}/speech-tts`, {
@@ -925,9 +925,9 @@ describe('projected external Voice provider activation', () => {
       providerConfig: { voice: 'packed-voice-primary', format: 'wav' },
       registerPlaybackStopper: () => () => {},
     })).resolves.toBeUndefined();
-    expect(synthesize).toHaveBeenCalledWith(expect.objectContaining({
-      entry: expect.objectContaining({ providerId: `${manifest.id}/speech-tts` }),
-    }));
+    expect(synthesize.mock.calls[0]?.[0]).toMatchObject({
+      entry: { providerId: `${manifest.id}/speech-tts` },
+    });
     expect(synthesize.mock.calls[0]?.[0]).not.toHaveProperty('voiceName');
     expect(synthesize.mock.calls[0]?.[0]).not.toHaveProperty('format');
     expect(play).toHaveBeenCalledOnce();

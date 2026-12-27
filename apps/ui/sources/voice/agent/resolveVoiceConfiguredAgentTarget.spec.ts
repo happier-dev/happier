@@ -229,7 +229,7 @@ describe('resolveVoiceConfiguredAgentTarget', () => {
     expect(acpRequests).toBe(0);
   });
 
-  it('restores the original R40 bundled OpenCode selection through the real Account catalog binding', async () => {
+  it('uses a chosen bundled Agent instead of the Session Agent through the real Account catalog binding', async () => {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createVoiceAgentSettingsCatalogReader } = await import('@/sync/ops/actions/voiceAgentSettingsCatalog');
     const { voiceAgentSelectionBinding } = await import('@/voice/settings/voiceSettingBinding');
@@ -248,7 +248,7 @@ describe('resolveVoiceConfiguredAgentTarget', () => {
       expect(prepared).not.toBeNull();
       const restored = prepared!(settings);
       expect(restored).not.toBeNull();
-      expect(readLocalConversationVoiceSettings(restored!.voice).agent).toMatchObject({ agentSource: 'session', agentId: 'opencode',
+      expect(readLocalConversationVoiceSettings(restored!.voice).agent).toMatchObject({ agentSource: 'agent', agentId: 'opencode',
         agentTargetKey: 'agent:happier.agent.opencode/opencode', agentIdentity: null,
         chatModelId: 'default', chatModelSelection: null });
     } finally { captured.dispose(); }

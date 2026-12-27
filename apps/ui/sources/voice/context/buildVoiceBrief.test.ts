@@ -283,8 +283,10 @@ describe('Voice brief from the mounted Inbox', () => {
         expect(context.counts).toEqual({ needs_you: 11, failed: 31, ready: 45 });
         expect(brief.items).toHaveLength(11 + 31 + 45);
         expect(brief.items.filter(item => item.category === 'needs_you')).toHaveLength(11);
-        expect(context.items.filter((item: { category: string }) => item.category === 'needs_you')).toEqual([]);
-        expect(context.remaining.needs_you).toBe(11);
+        // The person asked for the Brief and never turned summaries off, so it names the work, without file paths.
+        expect(context.items.filter((item: { category: string }) => item.category === 'needs_you'))
+            .toEqual([{ category: 'needs_you', title: 'ready <path_redacted>', count: 11 }]);
+        expect(context.remaining.needs_you).toBe(0);
         expect(context.incomplete).toBe(false);
         expect(brief.items.filter(item => item.destination.kind === 'session'
             && item.destination.address.sessionId.startsWith('pending_blocked-'))).toHaveLength(11);
