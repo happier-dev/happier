@@ -166,7 +166,9 @@ async function approveGuestSessionStart({ captured, row, actionArgs, requestId, 
         }), effectiveAccessClass: olderAsk ? undefined : row.accessClass } },
         executionOriginV1: { v: 1, serverId: homeId, serverIdentityId: homeId, accountId: captured.accountId,
             actionId: 'session.spawn_new', machineId, target: { kind: 'machine', machineId }, requestId,
-            authority: 'account_automation', surface: 'agent', caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } },
+            authority: 'account_automation', surface: 'agent', caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 },
+            actionRequestAttributionV1: { requestRef: 'asking-turn', requester: { serverId: homeId, accountId: captured.accountId },
+                persona: { serverId: homeId, sessionId: 'asking-session' }, origin: null } },
     });
     await captured.workflowArtifacts.create({ artifactId, header: buildApprovalRequestArtifactHeaderV1(ask), body: JSON.stringify(ask) });
     homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
@@ -1316,6 +1318,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         const movedKey = new Uint8Array(32).fill(77);
+        let reviewedFirstInput: unknown;
         let sessionDataKey: Uint8Array | undefined;
         let recordedInstallation: unknown;
         // What the started Session's own key opens; the installation's key alone is not enough.
@@ -1370,10 +1373,15 @@ describe('captured Account Action response decoding', () => {
                     ...(ownAccount ? { connectedServices: { connectedServices: ownCodex.selection } } : {}),
                     // So does each Saved Secret it sends, and the computer it sent them to.
                     ...(moves ? { sentSecrets } : {}) } });
-            expect(openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
-                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 }))
+            const openedRequest = openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            expect(openedRequest)
                 // The person publishes on the Machine's accepted receipt, so every scoped start asks for it.
                 .toMatchObject({ input: { creationKey: root.requestId, observeSessionCommit: true } });
+            if (approved || caller === 'composer, Full access') {
+                reviewedFirstInput = { request: openedRequest, invocation: opened.invocation,
+                    creationTag: envelope.sessionSpawnFirstInputCreationTag };
+            }
             return { body: prepareExternalActionResponseV2({ request: envelope, binding: root, executedMachineId: machineId,
                 material: opened.material, randomBytes: getRandomBytes, execution: { ok: true,
                     result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } } }).response };
@@ -1511,6 +1519,7 @@ describe('captured Account Action response decoding', () => {
             const actionArgs = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: root.requestId, executionTarget: { serverId: homeId, machineId },
                 directory: { kind: 'path', path: '/tmp' },
+                initialInput: { text: 'Run the reviewed release check.' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 identity: { bot: { kind: 'bot' } },
                 memoryEnabled: fullAccess,
@@ -1533,6 +1542,12 @@ describe('captured Account Action response decoding', () => {
             });
             const result = await approveGuestSessionStart({ captured, row, actionArgs, requestId: root.requestId });
             expect(homes.requestsFor(actionPath), JSON.stringify({ result, routes: homes.requests.map(row => row.path) })).toHaveLength(1);
+            expect(reviewedFirstInput).toMatchObject({
+                request: { input: { initialInput: { text: 'Run the reviewed release check.' } } },
+                creationTag: expect.any(String),
+                invocation: { caller: { kind: 'host' }, authority: 'present_user' },
+            });
+            expect(reviewedFirstInput).not.toMatchObject({ invocation: { actionRequestAttributionV1: expect.anything() } });
             expect(result).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
             expect(homes.requestsFor(grantPath)).toHaveLength(1);
             return;
@@ -1546,6 +1561,7 @@ describe('captured Account Action response decoding', () => {
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    ...(caller === 'composer, Full access' ? { initialInput: { text: 'Run the reviewed release check.' } } : {}),
                     ...(composer ? { identity: { bot: { kind: 'bot' } } } : {}),
                     ...(fullAccess ? { memoryEnabled: true } : {}),
                     // Only the Agent there knows its options, so one it doesn't have and no Agent mode refuse nothing here.
@@ -1602,6 +1618,14 @@ describe('captured Account Action response decoding', () => {
             expect(recordedInstallation).toEqual(sessionDataKey && !moves
                 ? { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installedEd.publicKey) }
                 : undefined);
+            if (caller === 'composer, Full access') {
+                expect(reviewedFirstInput).toMatchObject({
+                    request: { input: { initialInput: { text: 'Run the reviewed release check.' } } },
+                    creationTag: expect.any(String),
+                    invocation: { caller: { kind: 'host' }, authority: 'present_user' },
+                });
+                expect(reviewedFirstInput).not.toMatchObject({ invocation: { actionRequestAttributionV1: expect.anything() } });
+            }
             // All Roles come with that sign-in; without it only the chosen one. What couldn't be read is named, and doesn't stop the start.
             expect(rolesInBox).toEqual(teamPick || fullAccess || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
                 changes: ownAccount ? { status: 'ready', overrides: startRole === 'planner' ? {} : { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
