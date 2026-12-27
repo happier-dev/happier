@@ -262,6 +262,12 @@ describe('createSessionTurnLifecycle', () => {
         ['(gh pr merge 42)', 'done', undefined],
         ['gh pr create --fill & echo ok', 'https://github.com/team/repo/pull/42', undefined],
         ['gh pr merge 42 --auto', 'done', undefined],
+        ['echo done # && gh pr merge 42', 'done', undefined],
+        ['git push && gh pr create | tail -5', 'remote: https://github.com/team/repo/pull/42', undefined],
+        ['gh pr merge 42 --disable-auto', 'done', undefined],
+        ['gh pr create --dry-run', 'done', undefined],
+        ['false && gh pr create --fill; cat previous-pr-url.txt', 'https://github.com/team/repo/pull/42', undefined],
+        ['gh pr create --fill; cat previous-pr-url.txt', 'https://github.com/team/repo/pull/42', undefined],
         ['gh help pr merge', 'Usage: gh pr merge [flags]', undefined],
         ['gh help pr create', 'Usage: gh pr create [flags]', undefined],
         ['gh pr merge --help', 'Usage: gh pr merge [flags]', undefined],
@@ -320,6 +326,15 @@ describe('createSessionTurnLifecycle', () => {
         turn('passing-diagnostic', ['pytest -s', 'FAIL: expected diagnostic\n1 passed in 0.01s']);
         turn('printed text', ['false && pytest; echo "1 failed"', '1 failed']);
         turn('printed text, structured', ['false && pytest; echo "1 failed"', { stdout: '1 failed\n', exitCode: 0 }]);
+        turn('old summary', ['false && pnpm test; cat previous.txt', '1 failed']);
+        turn('unattributed summary', ['pnpm test; cat previous.txt', '1 failed']);
+        turn('failure before skipped rerun', ['pytest', '1 failed', true], ['false && pnpm test; echo done', 'done']);
+        turn('failure before a commented rerun', ['pytest', '1 failed', true], ['echo done # && pnpm test', 'done']);
+        turn('build diagnostic', ['pnpm build && pnpm test; echo done', '1 failed\ndone']);
+        turn('failure before a chain succeeds', ['pytest', '1 failed', true], ['cd app && pnpm test', '']);
+        turn('failure before an echoed status', ['pytest', '1 failed', true], ['pnpm test; echo done', 'done']);
+        turn('failure before a confirmed pass', ['pytest', '1 failed', true], ['pnpm test; echo done', 'Tests  6 passed (6)\ndone']);
+        turn('first runner failure', ['pnpm test; echo done', 'Tests  1 failed | 5 passed (6)\ndone']);
         turn('skipped branch', ['true || pnpm test; cat previous.log', '1 failed']);
         turn('skipped rerun', ['pytest', '1 failed'], ['true || pnpm test', '']);
         turn('built first', ['pnpm build && pnpm test; echo "tests failed"', 'Tests  2 failed | 5 passed (7)\ntests failed']);
@@ -334,7 +349,7 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.dispose();
 
         const terminal = mutations.filter(mutation => mutation.action === 'complete');
-        const expected = ['piped', 'structured', 'cut off', 'skipped rerun', 'built first', 'failure before help', 'refused rerun'];
+        const expected = ['piped', 'structured', 'cut off', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before an echoed status', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', 'refused rerun'];
         expect.soft(terminal.filter(mutation => mutation.automationLifecycleFacts?.testsFailed).map(mutation => mutation.turnId))
             .toEqual(expected);
         expect(terminal.filter(mutation => matchesAutomationSessionLifecycleFilter(

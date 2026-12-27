@@ -8,7 +8,7 @@ import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV
 import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 } from './sessionTurnPublication.js';
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
-    isTestRunToolCall, readToolCallPullRequestEvidence, reportsFailedTests, resolvePullRequestCallResult,
+    readTestRunCallEvidence, readToolCallPullRequestEvidence, resolvePullRequestCallResult, resolveTestRunCallResult,
     strongerPullRequestAction, type PullRequestAction,
 } from './turnToolFacts.js';
 
@@ -123,9 +123,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     let pullRequestAction: PullRequestAction | null = null;
     /** Started tool calls that only count once they succeed. */
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
-    /** The last test run of the turn decides. */
+    /** The last attributable test outcome of the turn decides. */
     let testsFailed = false;
-    const testRunInputs = new Map<string, unknown>();
+    const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
         const facts = {
@@ -407,7 +407,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     pullRequestAction = null;
                     pendingPullRequestCalls.clear();
                     testsFailed = false;
-                    testRunInputs.clear();
+                    pendingTestRunCalls.clear();
                 }
                 activeTurnId = event.turnId;
                 const facts = params.readTurnFacts?.();
@@ -469,16 +469,17 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (activeTurnId !== null && event.kind === 'tool-call' && (event.turnId === undefined || event.turnId === activeTurnId)) {
                 const evidence = readToolCallPullRequestEvidence(event.toolName, event.input);
                 if (evidence) pendingPullRequestCalls.set(event.toolCallId, evidence);
-                if (isTestRunToolCall(event.input)) testRunInputs.set(event.toolCallId, event.input);
+                const testRun = readTestRunCallEvidence(event.input);
+                if (testRun) pendingTestRunCalls.set(event.toolCallId, testRun);
             }
             if (event.kind === 'tool-result' && event.isError !== true) {
                 const evidence = pendingPullRequestCalls.get(event.toolCallId);
                 if (evidence) pullRequestAction = strongerPullRequestAction(pullRequestAction, resolvePullRequestCallResult(evidence, event.output));
             }
 
-            if (event.kind === 'tool-result' && testRunInputs.has(event.toolCallId)) {
-                if (reportsFailedTests(testRunInputs.get(event.toolCallId), event.output)) testsFailed = true;
-                else if (event.isError !== true) testsFailed = false;
+            if (event.kind === 'tool-result') {
+                const testRun = pendingTestRunCalls.get(event.toolCallId);
+                if (testRun) testsFailed = resolveTestRunCallResult(testRun, event.output, event.isError === true) ?? testsFailed;
             }
 
             if (event.kind === 'usage-observed' && event.context?.windowTokens) {

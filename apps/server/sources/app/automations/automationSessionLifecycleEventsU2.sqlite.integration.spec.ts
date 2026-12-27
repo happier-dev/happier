@@ -1,5 +1,11 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSessionTurnLifecycle } from "@happier-dev/agent-session-host/sessionTurnLifecycle";
+import { AgentSessionRuntimeEventV1Schema } from "@happier-dev/protocol/runtime/agentSessionV1";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from "@happier-dev/protocol";
 import {
@@ -372,6 +378,61 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         await finishTurn(current, current.turnId, { testsFailed: true });
         await finishTurn(current, "turn-passed", { contextUsagePercent: 20 });
         expect(await readFiredTurnIds(trigger.id)).toEqual([current.turnId]);
+    });
+
+    it("admits a run only for a turn with an executed failing test", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({ ...current, events: ["turnTestsFailed"] });
+        const directory = await mkdtemp(join(tmpdir(), "happier-test-signal-"));
+        const lifecycle = createSessionTurnLifecycle({
+            classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); },
+            session: {
+                sessionId: current.sessionId,
+                enqueueSessionTurnMutation: async (mutation) => {
+                    // The fixture already opened the initial turn.
+                    if (mutation.action === "begin" && mutation.turnId === current.turnId) return;
+                    const result = await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+                    expect.soft(result.ok).toBe(true);
+                },
+            },
+        });
+        let sequence = 0;
+        function observe(turnId: string, event: Record<string, unknown>) {
+            lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+                sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+            }));
+        }
+        async function runTurn(turnId: string, commands: readonly (readonly [string, number])[]) {
+            observe(turnId, { kind: "turn-start", startedBy: "host" });
+            for (const [index, [command, expectedExitCode]] of commands.entries()) {
+                const toolCallId = `${turnId}-${index}`;
+                observe(turnId, { kind: "tool-call", toolName: "Bash", toolCallId, input: { command } });
+                const result = spawnSync("sh", ["-c", command], { cwd: directory, encoding: "utf8" });
+                if (result.error) throw result.error;
+                expect(result.status).toBe(expectedExitCode);
+                observe(turnId, {
+                    kind: "tool-result", toolCallId, isError: result.status !== 0,
+                    output: { stdout: result.stdout, stderr: result.stderr, exitCode: result.status },
+                });
+            }
+            observe(turnId, { kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+        }
+
+        try {
+            await writeFile(join(directory, "previous.txt"), "Tests  1 failed | 2 passed (3)\n");
+            await writeFile(join(directory, "sample.test.cjs"), 'require("node:test")("sample", () => { throw new Error("failed check"); });\n');
+            const runner = "node --test sample.test.cjs";
+            await runTurn(current.turnId, [[`false && ${runner}; cat previous.txt`, 0]]);
+            expect.soft(await readFiredTurnIds(trigger.id)).toEqual([]);
+
+            const failedTurnId = "turn-failed-tests";
+            await runTurn(failedTurnId, [[runner, 1], [`false && ${runner}; echo done`, 0]]);
+            expect(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
+        } finally {
+            lifecycle.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it("starts for a proposed plan and leaves an ordinary permission request alone", async () => {
