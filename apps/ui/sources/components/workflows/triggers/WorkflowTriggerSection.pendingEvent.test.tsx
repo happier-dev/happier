@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -55,6 +56,7 @@ it.each([
   ['a saved question', 'schedule', DATABASE_STATEMENT_RUN_ACTION_ID_V1, Object.fromEntries(Object.entries(statement).map(([key, value]) => [key, literal(value)]))],
   ['a saved question run by an event', 'session:turnEnds', DATABASE_STATEMENT_RUN_ACTION_ID_V1, Object.fromEntries(Object.entries(statement).map(([key, value]) => [key, literal(value)]))],
   ['a saved question behind Run an Action', 'schedule', 'action.invoke', { action: literal({ pluginId: 'happier.database', localId: 'statement/run' }), input: literal(statement) }],
+  ['a Board digest', 'schedule', REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId: literal('board-1') }],
   ['a saved View', 'schedule', 'happier.analytics-views/actions/read', { artifactId: literal('paid-view') }],
   ['the numbers an alert watches', 'schedule', 'happier.analytics-views/actions/read-series', { viewRef: literal(viewRef),
     range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } }],

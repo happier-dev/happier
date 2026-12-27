@@ -5,7 +5,7 @@ import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/autom
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readAccountNotificationPreference } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
 import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestEstimateResultV1Schema, ReportsBoardDigestResultV1Schema, type ReportsBoardDigestResultV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestResultV1Schema, type ReportsBoardDigestResultV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
@@ -19,7 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { formatCronSentence } from '@/components/workflows/triggers/formatTriggerSummary';
 import { createDefaultWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ScheduleRows, SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
-import { ScheduledQueryEstimateRow } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
+import { estimateScheduledBoardDigest, ScheduledQueryEstimateRow } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
@@ -303,14 +303,9 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     description={t('boards.digest.runsOnDescription')} />
                 {showEstimate ? <ScheduledQueryEstimateRow key={JSON.stringify([machineId, chosen.widgets])}
                     testID="board-digest.query-estimate" accountLifetime={accountLifetime}
-                    estimate={machineId ? async (accountLifetime, signal) => (await callWorkflowAction({
-                        actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
-                        input: { boardId, machineId, widgets: chosen.widgets.map(widgetId => ({ widgetId })), pricing: { kind: 'estimate' } },
-                        parseResult: value => ReportsBoardDigestEstimateResultV1Schema.parse(value),
-                        context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
-                        accountLifetime,
-                        signal,
-                    })).estimate : undefined} /> : null}
+                    estimate={machineId ? (accountLifetime, signal) => estimateScheduledBoardDigest(
+                        { boardId, widgets: chosen.widgets.map(widgetId => ({ widgetId })) }, machineId, accountLifetime, signal,
+                    ) : undefined} /> : null}
             </FieldCardRowsContext.Provider>
             {props.widgets.length > 0 || removed.length > 0 ? <ItemGroup title={t('boards.widgets.group')}>
                 {props.widgets.map(widget => {

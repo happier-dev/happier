@@ -3761,6 +3761,50 @@ describe('Board digest sheet over the Account trigger owner', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('quotes the Board widgets chosen in an ordinary Workflow schedule', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { formatUsageCost } = await import('@/utils/format/usageNumbers');
+        const execute = vi.fn((_input: unknown): unknown => ({ kind: 'estimate', estimate: { kind: 'free' } }))
+            .mockReturnValueOnce({ kind: 'estimate', estimate: { kind: 'upper_bound', amountUsd: 1.25 } });
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId,
+            actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, tokenEpoch: 0, execute });
+        const selection = [{ widgetId: 'mrr', excludeFields: [['customer']] }];
+        const definition = { defaults: {}, blocks: [{ kind: 'action', id: 'digest', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+            input: {
+                boardId: { kind: 'literal', value: 'board-1' },
+                widgets: { kind: 'literal', value: selection },
+                message: { kind: 'literal', value: 'Only after the run' },
+            } }] } satisfies NonNullable<React.ComponentProps<typeof WorkflowTriggerSection>['definition']>;
+        function Editor() {
+            const [draft, setDraft] = React.useState<React.ComponentProps<typeof WorkflowTriggerSection>['draft']>(
+                { adds: [], updates: {}, removes: [] });
+            return <WorkflowTriggerSection testIDPrefix="board-workflow" set={null} presentation="sentence"
+                draft={draft} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
+                whereTarget={project} whereSummary={null} inputs={[]} definition={definition} />;
+        }
+        const screen = await renderAccountScreen(<Editor />);
+        const row = 'board-workflow-trigger-query-estimate';
+        try {
+            const menu = () => screen.findAllByType(DropdownMenu)
+                .find(node => node.props.testID === 'board-workflow-sentence-add-trigger-menu')!;
+            await act(async () => menu().props.onOpenChange(true));
+            await act(async () => menu().props.onSelect('schedule'));
+            expect(execute).not.toHaveBeenCalled();
+            expect(screen.findByTestId(row)?.props.disabled).toBe(false);
+            await screen.pressByTestIdAsync(row);
+            const price = t('workflows.triggers.editor.queryEstimateUpperBound', { amount: formatUsageCost(1.25, 'USD') });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(price));
+            expect(execute.mock.calls[0]?.[0]).toEqual({
+                boardId: 'board-1', machineId: project.machineId, pricing: { kind: 'estimate' }, widgets: selection,
+            });
+            await screen.pressByTestIdAsync(row);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.triggers.editor.queryEstimateFree')));
+            expect(rows).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('omits the digest estimate on a Board without data widgets', async () => {
         const screen = await openSheet(widgets);
         try {

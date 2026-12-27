@@ -3,7 +3,13 @@ import { AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInp
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import type { ReportsBoardDigestEstimateResultV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import {
+    REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+    ReportsBoardDigestEstimateResultV1Schema,
+    ReportsBoardDigestInputV1Schema,
+    type ReportsBoardDigestEstimateResultV1,
+    type ReportsBoardDigestInputV1,
+} from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowActionFieldBindingV1';
 import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
@@ -22,6 +28,7 @@ import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore'
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 
 type ScheduledEstimate = ReportsBoardDigestEstimateResultV1['estimate'] | Readonly<{ kind: 'refused'; reason: string }>;
+type EstimateRequest = (lifetime: ServerAccountScopeLifetime, signal: AbortSignal) => Promise<ScheduledEstimate>;
 
 function readCostEstimate(cost: Readonly<{ estimatedUsd?: number; estimatedBytesAccuracy?: string }> | undefined): ScheduledEstimate {
     if (cost === undefined) return { kind: 'free' };
@@ -36,6 +43,24 @@ function parseEstimateResult(value: unknown): ScheduledEstimate {
     const result = DatabaseOperationResultV1Schema.parse(value);
     if (!result.ok) return { kind: 'refused', reason: 'reason' in result && typeof result.reason === 'string' && result.reason ? result.reason : result.code };
     return result.operation === 'statement.run' ? readCostEstimate(result.cost) : { kind: 'unavailable' };
+}
+
+/** Both Board and Workflow scheduling use the Board digest Action's source-only quote. */
+export async function estimateScheduledBoardDigest(
+    selection: Pick<ReportsBoardDigestInputV1, 'boardId' | 'widgets'>,
+    machineId: string,
+    accountLifetime: ServerAccountScopeLifetime,
+    signal: AbortSignal,
+): Promise<ReportsBoardDigestEstimateResultV1['estimate']> {
+    const result = await callWorkflowAction({
+        actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+        input: { ...selection, machineId, pricing: { kind: 'estimate' } },
+        parseResult: value => ReportsBoardDigestEstimateResultV1Schema.parse(value),
+        context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
+        accountLifetime,
+        signal,
+    });
+    return result.estimate;
 }
 
 function formatEstimate(estimate: ScheduledEstimate): string {
@@ -70,35 +95,45 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
         props.definitionSource?.subscribe ?? subscribeToNoDefinition, readDefinition, readDefinition);
     const activeLifetime = useActiveServerAccountScopeLifetime(props.accountLifetime === undefined);
     const accountLifetime = props.accountLifetime === undefined ? activeLifetime : props.accountLifetime;
-    const queries = React.useMemo(() => (definition ? walkWorkflowBlocks(definition.blocks) : []).flatMap(block => {
+    const rows = React.useMemo(() => (definition ? walkWorkflowBlocks(definition.blocks) : []).flatMap(block => {
         if (block.kind !== 'action') return [];
         const fields = Object.entries(block.input).map(([field, binding]) => [field, readKnownValue(binding, () =>
             listWorkflowMetricSeriesSeasonalities(definition!.blocks, block.id))] as const);
         const paid = readWorkflowPaidWorkAction(block.actionId, Object.fromEntries(fields));
-        if (!paid || paid.kind === 'unresolved' || paid.kind === 'board' || !isRecord(paid.input)) return [];
+        if (!paid || paid.kind === 'unresolved' || !isRecord(paid.input)) return [];
+        const row = { id: block.id, authored: block.input, name: block.name };
+        const { machineId } = props;
+        if (paid.kind === 'board') {
+            const { boardId, widgets } = paid.input;
+            const source = ReportsBoardDigestInputV1Schema.safeParse({ boardId, widgets });
+            // An unbound selection means all widgets. A runtime-bound selection is still unknown.
+            const knownWidgets = widgets !== undefined || !('widgets' in block.input);
+            const estimate: EstimateRequest | undefined = machineId && source.success && knownWidgets
+                ? (lifetime, signal) => estimateScheduledBoardDigest(source.data, machineId, lifetime, signal) : undefined;
+            return [{ ...row, estimate }];
+        }
         if (paid.kind === 'statement' && !('savedQuery' in paid.input)) return [];
+        const input = paid.input;
         const known = fields.every(([, value]) => value !== undefined) && (paid.kind !== 'statement'
             || !paid.input.subscriptionId && DatabaseStatementReadSavedQueryInputV1Schema.safeParse(paid.input).success);
-        return [{ id: block.id, authored: block.input, name: block.name, action: parseQualifiedPluginActionId(paid.targetId), input: known ? paid.input : null }];
-    }), [definition]);
-    if (queries.length === 0) return null;
+        const action = parseQualifiedPluginActionId(paid.targetId);
+        const estimate: EstimateRequest | undefined = machineId && known && action
+            ? (accountLifetime, signal) => callWorkflowAction({
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                input: { action, input: { ...input, pricing: { kind: 'estimate' } } },
+                parseResult: parseEstimateResult,
+                context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
+                accountLifetime,
+                signal,
+            }) : undefined;
+        return [{ ...row, estimate }];
+    }), [definition, props.machineId]);
+    if (rows.length === 0) return null;
     return (
         <ItemGroup header="none" surface="none">
-            {queries.map(query => {
-                const { machineId } = props;
-                const { action, input } = query;
-                return <ScheduledQueryEstimateRow key={JSON.stringify([query.id, machineId, query.authored])}
-                    testID={`${props.testIDPrefix}-trigger-query-estimate${queries.length === 1 ? '' : ':' + query.id}`}
-                    name={query.name} accountLifetime={accountLifetime}
-                    estimate={machineId && action && input ? (accountLifetime, signal) => callWorkflowAction({
-                        actionId: ACTION_INVOKE_ACTION_ID_V1,
-                        input: { action, input: { ...input, pricing: { kind: 'estimate' } } },
-                        parseResult: parseEstimateResult,
-                        context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
-                        accountLifetime,
-                        signal,
-                    }) : undefined} />;
-            })}
+            {rows.map(row => <ScheduledQueryEstimateRow key={JSON.stringify([row.id, props.machineId, row.authored])}
+                testID={`${props.testIDPrefix}-trigger-query-estimate${rows.length === 1 ? '' : ':' + row.id}`}
+                name={row.name} accountLifetime={accountLifetime} estimate={row.estimate} />)}
         </ItemGroup>
     );
 }
@@ -107,7 +142,7 @@ export function ScheduledQueryEstimateRow(props: Readonly<{
     testID: string;
     name?: string;
     accountLifetime: ServerAccountScopeLifetime | null;
-    estimate?: (lifetime: ServerAccountScopeLifetime, signal: AbortSignal) => Promise<ScheduledEstimate>;
+    estimate?: EstimateRequest;
 }>) {
     const { accountLifetime, estimate } = props;
     const request = React.useRef<AbortController | null>(null);
