@@ -149,12 +149,13 @@ describe('workflow composer admission', () => {
         expect(onRun).toHaveBeenCalledWith(hasTextInput ? { brief: 'Release notes' } : undefined, []);
         await screen.unmount();
     });
-    it('renders a Session chip in a Workflow question supplied as text', async () => {
+    it.each([
+        { ref: 'session:reviewer-session', label: 'Release Bot' },
+        { ref: 'account:account-alice', label: 'Alice Ng' },
+    ])('renders the name of $ref as a chip in a Workflow question supplied as text', async ({ ref, label }) => {
         const { act } = await import('react-test-renderer');
         const { SessionAuthoringComposer } = await import('@/components/sessions/authoring/SessionAuthoringComposer');
         const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
-        const ref = 'session:reviewer-session';
-        const label = 'Release Bot';
         const token = formatInlineReferenceTokenV1({ label, ref });
         const text = `Ask ${token} to review the notes.`;
         const { screen } = await mount({ brief: text });

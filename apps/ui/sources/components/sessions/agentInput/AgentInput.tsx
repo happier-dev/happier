@@ -791,8 +791,8 @@ interface AgentInputProps {
         onSelectionChangePersist: (selection: TextInputState['selection'], textLength: number) => void;
     }>;
     structuredInputMentions?: readonly ComposerStructuredInputMention[];
-    /** A text-only host can display Session tokens as chips without binding them. */
-    displayUnboundSessionReferences?: boolean;
+    /** A text-only host shows the names in its text as chips without binding them. */
+    displayUnboundReferences?: boolean;
     /** Availability already decided by the document's owner; the composer only draws it. */
     referenceStates?: ReadonlyMap<string, NonNullable<ComposerEditorReference['state']>>;
     onStructuredInputMentionsChange?: (mentions: readonly ComposerStructuredInputMention[]) => void;
@@ -3700,17 +3700,20 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 }) } : {}),
             };
         });
-        if (!props.displayUnboundSessionReferences || !text.includes(INLINE_REFERENCE_HREF_PREFIX_V1)) return references;
+        if (!props.displayUnboundReferences || !text.includes(INLINE_REFERENCE_HREF_PREFIX_V1)) return references;
         for (const token of scanInlineReferenceTokensV1(text)) {
-            if (readMentionRefOpaqueForKindV1(MENTION_KIND_V1.session, token.ref) === null
+            const scheme = parseMentionRefV1(token.ref)?.scheme;
+            // The host carries text only, so a file that was attached elsewhere must not look attached here.
+            if (!scheme || scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1
                 || references.some((reference) => reference.start < token.end && token.start < reference.end)) continue;
-            const reference = { ...token, kind: MENTION_KIND_V1.session, token: text.slice(token.start, token.end) };
+            const kind = Object.values(MENTION_KIND_V1).find((kind) => readMentionRefOpaqueForKindV1(kind, token.ref) !== null) ?? scheme;
+            const reference = { ...token, kind, token: text.slice(token.start, token.end) };
             const readableMarker = formatSessionInputMentionMarkerV1(reference);
             references.push({ ...reference, accessibilityLabel: readableMarker, readableMarker });
         }
         return references.sort((left, right) => left.start - right.start);
     }, [referencedAttachmentItems, props.attachmentsLoading, props.sessionAddress, props.composerFileScope, props.composerReferenceHost, props.referenceStates, structuredInputMentions,
-        props.displayUnboundSessionReferences, composerDropScope, referenceRouter, openReferenceFile, canOpenReferenceFile]);
+        props.displayUnboundReferences, composerDropScope, referenceRouter, openReferenceFile, canOpenReferenceFile]);
     const activePastedTextRow = dictationEditable && surfacePresented && pastedTextEditor?.scope === attachmentIntakeScope
         ? referencedAttachmentItems.find(item => item.attachmentId === pastedTextEditor.attachmentId) : undefined;
     const pastedTextNoticeRow = pastedTextNotice?.scope === attachmentIntakeScope && pastedTextNotice.attachmentId

@@ -2355,7 +2355,8 @@ it.each([
     { losePost: false, removeMention: false, askedByPattern: false },
     { losePost: true, removeMention: true, askedByPattern: false },
     { losePost: false, removeMention: false, askedByPattern: true },
-])('lets mounted Workflow Start commit its reviewed question (lost response=$losePost, mention removed=$removeMention, asked by the pattern=$askedByPattern)', async ({ losePost, removeMention, askedByPattern }) => {
+    { losePost: false, removeMention: false, askedByPattern: true, edited: true },
+])('lets mounted Workflow Start commit its reviewed question (lost response=$losePost, mention removed=$removeMention, asked by the pattern=$askedByPattern, edited=$edited)', async ({ losePost, removeMention, askedByPattern, edited }) => {
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
@@ -2373,9 +2374,10 @@ it.each([
     const mention = { kind: 'happier.session', ref: 'session:reviewer-session',
         label: 'Reviewer', tokenText: '@Reviewer', start: 0, end: 9 };
     const person = { kind: 'happier.account', ref: 'account:alice',
-        label: 'Alice', tokenText: '@Alice', start: 10, end: 16 };
-    const retainedDraft = askedByPattern ? '@Reviewer @Alice What should we ship?' : '@Reviewer What should we ship?';
-    const submittedDraft = removeMention ? 'What should we ship?' : retainedDraft;
+        label: 'Alice', tokenText: '[Alice](happier-ref:account:alice)', start: 10, end: 44 };
+    const retainedDraft = askedByPattern ? `@Reviewer ${person.tokenText} What should we ship?` : '@Reviewer What should we ship?';
+    const submittedDraft = removeMention ? 'What should we ship?'
+        : edited ? `Please, ${retainedDraft} Today?` : retainedDraft;
     writeDiscussionSessionDraft({ scope: accountLifetime.scope, address,
         patch: { text: retainedDraft, mentions: askedByPattern ? [mention, person] : [mention] } });
     const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
@@ -2401,8 +2403,8 @@ it.each([
     });
     const committed = fixture.messages.find(message => message.localId === 'workflow-run:workflow-question');
     expect(committed?.content).toEqual({ t: 'plain', v: { v: 1, parts: askedByPattern
-        ? [{ t: 'text', text: '@Reviewer ' }, { t: 'mention', participant: { kind: 'account', accountId: 'alice' } },
-            { t: 'text', text: ' What should we ship?' }]
+        ? [{ t: 'text', text: edited ? 'Please, @Reviewer ' : '@Reviewer ' }, { t: 'mention', participant: { kind: 'account', accountId: 'alice' } },
+            { t: 'text', text: edited ? ' What should we ship? Today?' : ' What should we ship?' }]
         : !addressed ? [{ t: 'text', text: submittedDraft }]
         : [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer-session' } },
             { t: 'text', text: ' What should we ship?' }] } });

@@ -16,7 +16,8 @@ import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepo
 import { discussionMutationBlocksComposer } from '@/sync/ops/discussions/discussionRepository';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { useDiscussionRepositorySnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
-import { reconcileStructuredInputMentionsWithText } from '@/components/sessions/agentInput/structuredInputMentions';
+import { composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences,
+    placePositionlessComposerReferences } from '@/components/sessions/composer/composerScopeAdapters';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { prepareDiscussionParticipantMentions } from './prepareDiscussionParticipantMentions';
 import { readCurrentDiscussionComposer, useDiscussionDraft } from './useDiscussionDraft';
@@ -110,7 +111,10 @@ function DiscussionWorkflowStartBody(props: Readonly<{
         if (postedQuestion && !submittedDraft.trim()) {
             return { kind: 'discussion', discussion, addressingMessageId: postedQuestion.id };
         }
-        const mentions = reconcileStructuredInputMentionsWithText({ previousText: composer.text, nextText: submittedDraft, mentions: composer.mentions });
+        // The question field returns text alone, after any number of edits: each mention is placed where its token still stands.
+        const mentions = composerStructuredMentionsFromReferences({ existing: composer.mentions,
+            references: placePositionlessComposerReferences({ text: submittedDraft,
+                references: composerReferencesFromStructuredMentions({ text: composer.text, mentions: composer.mentions }) }) });
         const prepared = await prepareDiscussionParticipantMentions({
             document: { text: submittedDraft, mentions }, discussionId, repository,
             inviteExecutable: (selection, options) => repository.inviteExecutableParticipant({ discussionId, selection, ...options }),

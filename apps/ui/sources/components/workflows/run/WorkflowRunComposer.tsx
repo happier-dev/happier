@@ -1259,7 +1259,7 @@ export function WorkflowRunComposer(
                 : (rawTextValues[main.definition.name] ??
                   formatWorkflowInputValue(main.value))
             }
-            displayUnboundSessionReferences={main !== null}
+            displayUnboundReferences={main !== null}
             onChangeText={main === null ? undefined : (text) => changeText(main.definition.name, text)}
             placeholder={
               main === null
