@@ -9,7 +9,7 @@ import { resolveProjectContextSourceV1 } from './projectListProjectionV1.js';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { ProjectSourcesReadOutputV1Schema, readProjectDesignSystemAttachmentV1,
   type ProjectSourcesReadInputV1, type ProjectSourcesUpdateInputV1, type ProjectSourceV1 } from './sources/projectSourceV1.js';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionExecuteFailure, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 
 export const ProjectContextTargetV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: ProjectAccountOrganizationKeyV1Schema.shape.serverId,
@@ -133,7 +133,7 @@ export async function updatePersonalProjectContextV1(
     return { ok: true, row: projectProjectAccountOrganizationActionViewV1(result.value), revision: result.revision };
   } catch (error) {
     const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-    if (isActionOutcomeUnknownErrorCodeV1(code)) throw error;
+    if (isActionExecuteFailure(error) || isActionOutcomeUnknownErrorCodeV1(code)) throw error;
     options?.signal?.throwIfAborted();
     if (code === 'entry_conflict' || code === 'entry_not_found' || code === 'invalid_parameters' || code === 'project_context_access_denied') {
       return { ok: false, errorCode: code };

@@ -48,7 +48,7 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
-import { isActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
   activeProjectAccountRowsSnapshot as active,
@@ -338,6 +338,22 @@ export type OpenedProjectAccountRowMutationRequest = Readonly<{
 }>;
 export type OpenedProjectAccountRowMutationResponse = Exclude<ProjectAccountRowMutationResponseV1, { status: 'updated' }>
   | (Extract<ProjectAccountRowMutationResponseV1, { status: 'updated' }> & Readonly<{ openedRows: readonly OpenedProjectAccountRow[] }>);
+function projectRowsHttpRefusal(response: Readonly<{ status: number; data: unknown }>, phase: 'project_rows.read' | 'project_rows.write') {
+  const routeError = response.status === 400 ? ProjectAccountRowInvalidParamsResponseV1Schema
+    : response.status === 500 ? ProjectAccountRowInternalErrorResponseV1Schema : undefined;
+  const typedCode = routeError
+    ? routeError.safeParse(response.data).data?.error
+    : readServerRefusalCode(response.data);
+  const errorCode = typedCode ?? 'project_account_rows_unavailable';
+  const authReason = isAuthenticationStatus(response.status) && response.data && typeof response.data === 'object'
+    ? Reflect.get(response.data, 'authorizationRefusal') : undefined;
+  const error = Object.assign(createHttpStatusError(response.status, 'Project rows are unavailable', errorCode), {
+    failureCause: readActionFailureCauseV1({ phase, errorClass: 'HttpStatusError', errorCode,
+      httpStatus: response.status, nativeErrorReason: authReason }),
+  });
+  return { typedCode, error };
+}
+
 async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedProjectAccountRowMutationRequest }>, mode: 'plain' | 'e2ee'): Promise<OpenedProjectAccountRowMutationResponse> {
   const cipher = input.request.mutations.some(mutation => mutation.payload !== null) ? await prepareRowWriter(input, mode) : null;
   const request = ProjectAccountRowMutationRequestV1Schema.parse({
@@ -350,10 +366,20 @@ async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedPro
   input.signal?.throwIfAborted();
   const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`;
   const admittedHeaders = await requestHeaders(input, path, request);
+  const response = await axios.post<unknown>(`${baseUrl(input)}${path}`, request, {
+    headers: admittedHeaders, validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}),
+  }).catch(() => { throw rowError('project_account_row_outcome_unknown'); });
+  if (response.status !== 200) {
+    // The strictly decoded 400 response is issued before the server enters the write transaction.
+    if (response.status === 400) {
+      const { typedCode, error } = projectRowsHttpRefusal(response, 'project_rows.write');
+      if (typedCode !== undefined) throw createActionExecuteFailureError({
+        ok: false, errorCode: typedCode, error: error.message, failureCause: error.failureCause, effectAttempted: false,
+      });
+    }
+    throw rowError('project_account_row_outcome_unknown');
+  }
   try {
-    const response = await axios.post(`${baseUrl(input)}${path}`, request, {
-      headers: admittedHeaders, validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}),
-    });
     const result = ProjectAccountRowMutationResponseV1Schema.parse(response.data);
     if (result.status !== 'updated') return result;
     const pending = new Map(input.request.mutations.map(mutation => [buildProjectAccountRowPhysicalKeyV1(mutation.key), mutation]));
@@ -401,21 +427,7 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
   // The predecessor Home has no Project-row route. Keep unsupported distinct
   // from an empty census; explicit accepted Project addresses must still refuse.
   if (response.status === 404) throw rowError('project_account_rows_unsupported');
-  if (response.status !== 200) {
-    const isAuthRefusal = isAuthenticationStatus(response.status);
-    const routeError = response.status === 400 ? ProjectAccountRowInvalidParamsResponseV1Schema
-      : response.status === 500 ? ProjectAccountRowInternalErrorResponseV1Schema : undefined;
-    const typedCode = routeError
-      ? routeError.safeParse(response.data).data?.error
-      : readServerRefusalCode(response.data);
-    const errorCode = typedCode ?? 'project_account_rows_unavailable';
-    const authReason = isAuthRefusal && response.data && typeof response.data === 'object'
-      ? Reflect.get(response.data, 'authorizationRefusal') : undefined;
-    throw Object.assign(createHttpStatusError(response.status, 'Project rows are unavailable', errorCode), {
-      failureCause: readActionFailureCauseV1({ phase: 'project_rows.read', errorClass: 'HttpStatusError', errorCode,
-        httpStatus: response.status, nativeErrorReason: authReason }),
-    });
-  }
+  if (response.status !== 200) throw projectRowsHttpRefusal(response, 'project_rows.read').error;
   let selectedRows: readonly ProjectAccountRowV1[];
   if ('key' in selection) {
     const result = ProjectAccountRowReadResponseV1Schema.parse(response.data);

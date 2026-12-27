@@ -7,6 +7,8 @@ import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions
 import { assertProjectAccountRowsWritable, createProjectAccountSnapshotMutation, readChangedProjectRequestRows, readProjectAccountRows, readProjectAccountRowsObservation, mutateProjectAccountOrganization,
   getActiveProjectAccountRowsSnapshot, holdSessionProjectAccountRows, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from './projectAccountRows';
 import { updatePersonalProjectContextV1, ProjectContextUpdateInputV1Schema, type ProjectContextActionOwnerDepsV1 } from '@happier-dev/protocol/projects/projectContextV1';
+import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
+import { setProjectVisibilityV1 } from '@happier-dev/protocol/projects/projectVisibilityV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1095,6 +1097,36 @@ describe('Project Account row transport', () => {
     expect(await createProjectAccountSnapshotMutation(credentials)(snapshot => ({ ...snapshot, workspaceRefs: [ref] })))
       .toEqual({ status: 'outcomeUnknown', lastKnownVersion: -1 });
   });
+  it.each(['organization', 'visibility', 'context'] as const)('carries a pre-write refusal through %s and keeps a lost acknowledgement unknown', async kind => {
+    const target = { serverId: 'home-a', projectKey: 'project-a' };
+    const key = { kind: 'project-organization' as const, ...target };
+    const value = { promptStack: [PromptStackEntryV1Schema.parse({ id: 'entry', ref: { kind: 'doc', artifactId: 'entry' } })] };
+    const rows: unknown[] = [{ key, revision: 4, content: { t: 'plain', v: { key, value } } }];
+    const post = boundary(rows);
+    const send = post.getMockImplementation()!;
+    let rejectBeforeWrite = true;
+    post.mockImplementation(async (...args) => {
+      if (!args[0].endsWith('/mutate')) return send(...args);
+      if (rejectBeforeWrite) return { status: 400, data: { error: 'invalid-params' } };
+      await send(...args);
+      throw new Error('Reply lost after commit');
+    });
+    const deps = { accountScope: () => ({ serverId: target.serverId, accountId: 'account-a' }),
+      readArtifact: async () => { throw new Error('A budget edit must not load document content'); },
+      mutateOrganization: (input: Parameters<ProjectContextActionOwnerDepsV1['mutateOrganization']>[0]) => mutateProjectAccountOrganization({ ...input, credentials }),
+    };
+    const save = () => kind === 'organization'
+      ? updateProjectOrganizationV1(deps, { projectRef: target, expectedRevision: 4, label: 'New label' })
+      : kind === 'visibility' ? setProjectVisibilityV1(deps, { target, expectedRevision: 4, hidden: true })
+        : updatePersonalProjectContextV1(deps, { target, expectedRevision: 4, intent: { kind: 'set_budget', entryId: 'entry', maxChars: 120 } });
+    await expect(save()).rejects.toMatchObject({ code: 'invalid-params',
+      failureCause: { phase: 'project_rows.write', errorCode: 'invalid-params', httpStatus: 400 } });
+    expect(rows[0]).toMatchObject({ revision: 4 });
+    rejectBeforeWrite = false;
+    await expect(save()).rejects.toMatchObject({ code: 'project_account_row_outcome_unknown' });
+    expect(rows[0]).toMatchObject({ revision: 5 });
+  });
+
   it('writes only the selected context entry under caller revision and preserves Hide/pin while refusing a stale basis', async () => {
     const organizationKey = { kind: 'project-organization' as const, serverId: 'home-a', projectKey: 'project-a' };
     const entry = (id: string) => PromptStackEntryV1Schema.parse({ id, ref: { kind: 'doc', artifactId: id } });

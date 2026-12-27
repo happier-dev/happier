@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
+import { isActionExecuteFailure, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 import { QualifiedProjectKeyV1Schema } from '../workspaces/workspaceRefV1.js';
 import { EnvVarRequirementSchema } from '../profiles/environmentVariables.js';
 import { SavedSecretReferenceV1Schema } from '../profiles/secretReferenceOverlayV1.js';
@@ -95,7 +95,7 @@ export async function updateProjectOrganizationV1(
     return { ok: true, row: projectProjectAccountOrganizationActionViewV1(result.value), revision: result.revision };
   } catch (error) {
     const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-    if (isActionOutcomeUnknownErrorCodeV1(code)) throw error;
+    if (isActionExecuteFailure(error) || isActionOutcomeUnknownErrorCodeV1(code)) throw error;
     options?.signal?.throwIfAborted();
     return { ok: false, errorCode: code === 'project_organization_access_denied'
       ? 'project_organization_access_denied' : 'project_organization_unavailable' };
