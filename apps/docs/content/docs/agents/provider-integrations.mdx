@@ -27,7 +27,7 @@ If the service is a built-in Provider:
 
 In unreleased 0.3 development, saving a key with a selected Machine tests the connection once. A rejected key stays saved and shows that it needs attention; without a Machine (or when the network cannot verify it), the connection shows **Not verified** until you run **Test connection** on an available Machine. Turning a connection on does not mean its key has been verified.
 
-For an unlisted service, choose **Add custom provider**, select the compatibility contract the service actually implements, enter its base URL, add an API key if required, and fetch or manually add its model ids.
+For an unlisted service, choose **Add provider**, then **Custom endpoint**. Select the compatibility contract the service actually implements, enter its base URL, add an API key if required, and fetch or manually add its model ids.
 
 ### Add a custom provider from the CLI
 
@@ -63,7 +63,7 @@ Local endpoints are scoped to the target machine. Happier may detect a running p
 For a local router such as Claude Code Router:
 
 1. Install and start the router on the machine running the Happier daemon.
-2. Open **Settings → Providers → Add custom provider**.
+2. In **Settings → Providers**, choose **Add provider**, then **Custom endpoint**.
 3. Choose the router's documented API compatibility and enter its loopback URL.
 4. Add its token through Saved Secrets if required.
 5. Enable the connection for that specific machine and test it.
@@ -155,7 +155,7 @@ In unreleased 0.3 development source, per-session Provider bindings extend to [G
 - Each Agent still requires its native API protocol (for example, Gemini CLI requires a Gemini-compatible endpoint, Copilot, FX, Grok and Qwen Code accept OpenAI Chat Completions, OpenAI Responses or Anthropic Messages, and Pi / Oh My Pi accept OpenAI Responses, Anthropic Messages or OpenAI Chat Completions, the last also without an API key, as local model servers use it). Selecting a router does not translate protocols.
 - Oh My Pi cannot represent an empty custom-header value; remove that header or choose another compatible Agent.
 - [DeepSec](/agents/deepsec) review Runs support a development-only binding for credentialed OpenAI Responses through the Codex harness; the endpoint must end in `/v1` with no query or fragment, and no-auth connections or extra public headers are unsupported.
-- Gemini endpoints currently require a Provider plugin declaring Gemini support or a custom Gemini connection template; the standard **Add custom provider** form still offers OpenAI and Anthropic presets only.
+- Gemini endpoints currently require a Provider plugin declaring Gemini support or a custom Gemini connection template; the **Custom endpoint** form still offers OpenAI and Anthropic presets only.
 - Happier passes the endpoint, model, and credentials to the Agent process without modifying shared native Agent configuration. Agents that support changing a binding by restarting, Oh My Pi among them, use their restart path.
 - [Grok](/agents/grok#other-model-providers) and [Qwen Code](/agents/qwen) send their key as a bearer only, so an Anthropic connection that expects it in `x-api-key` isn't offered for them.
 - [Droid](/agents/droid), Cursor CLI, and Custom ACP use their native configuration. Droid requires Factory authentication to open an ACP Session.
