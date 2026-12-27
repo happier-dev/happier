@@ -1,3 +1,4 @@
+import type { Dirent } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -78,7 +79,7 @@ export async function resolveClaudeDirectSessionFile(params: Readonly<{
   }
   if (params.lookup === 'recorded-project') return null;
 
-  return (await listClaudeDirectSessionFiles({ source: params.source, env, remoteSessionId }))[0] ?? null;
+  return (await listClaudeDirectSessionFiles({ configDir, remoteSessionId }))[0] ?? null;
 }
 
 async function resolveClaudeSessionFileInProject(
@@ -100,15 +101,14 @@ async function resolveClaudeSessionFileInProject(
 
 /** Every project file named after this session, most recently modified first. */
 export async function listClaudeDirectSessionFiles(params: Readonly<{
-  source: DirectSessionsSource;
-  env?: NodeJS.ProcessEnv;
+  configDir: string;
   remoteSessionId: string;
 }>): Promise<readonly ResolvedClaudeDirectSessionFile[]> {
   const remoteSessionId = params.remoteSessionId.trim();
   if (!isSafePathSegment(remoteSessionId)) return [];
-  const projectsDir = join(resolveClaudeConfigDir({ source: params.source, env: params.env ?? process.env }), 'projects');
+  const projectsDir = join(params.configDir, 'projects');
 
-  let projectEntries: any[];
+  let projectEntries: Dirent[];
   try {
     projectEntries = await readdir(projectsDir, { withFileTypes: true });
   } catch {

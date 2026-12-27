@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, realpath, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -124,12 +124,14 @@ describe('claude session handoff bundle', () => {
     // A newer file with the same name but another conversation must never be packaged.
     const otherDir = join(configDir, 'projects', 'other');
     await mkdir(otherDir, { recursive: true });
-    await writeFile(join(otherDir, 'moved-session.jsonl'), '{"type":"user","uuid":"other","sessionId":"other-session"}\n', 'utf8');
+    const otherPath = join(otherDir, 'moved-session.jsonl');
+    await writeFile(otherPath, '{"type":"user","uuid":"other","sessionId":"other-session"}\n', 'utf8');
 
     const result = await exportClaudeSessionBundle({
       metadata: {
         path: join(root, 'work', 'project'),
         claudeSessionId: 'moved-session',
+        claudeTranscriptPath: otherPath,
         [binding]: { v: 1, providerId: 'claude', remoteSessionId: 'moved-session', source: { kind: 'claudeConfig', configDir } },
       },
       remoteSessionId: 'moved-session',
@@ -137,6 +139,28 @@ describe('claude session handoff bundle', () => {
     });
 
     expect(result.transcriptFile?.filePath).toBe(await realpath(transcriptPath));
+  });
+
+  it('refuses to export a working-directory transcript that failed the projectless link identity check', async ({ onTestFinished }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-claude-handoff-export-unproven-'));
+    onTestFinished(() => rm(root, { force: true, recursive: true }));
+    const configDir = join(root, '.claude');
+    const workspace = join(root, 'workspace');
+    const projectDir = join(configDir, 'projects', resolveClaudeProjectId(workspace));
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(join(projectDir, 'moved-session.jsonl'), '{"type":"user","uuid":"other","sessionId":"other-session"}\n');
+
+    await expect(exportClaudeSessionBundle({
+      metadata: {
+        path: workspace,
+        claudeSessionId: 'moved-session',
+        externalHistoryImportV1: {
+          v: 1, providerId: 'claude', remoteSessionId: 'moved-session', source: { kind: 'claudeConfig' },
+        },
+      },
+      remoteSessionId: 'moved-session',
+      env: { HOME: root, USERPROFILE: root },
+    })).rejects.toThrow('Missing linked Claude transcript for handoff export');
   });
 
   it('still exports from the working directory when an imported link names a project without the transcript', async () => {
