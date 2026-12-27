@@ -94,6 +94,33 @@ afterEach(async () => {
 });
 
 describe('workspace open-in-place through real entries', () => {
+    it('asks once before an Expo fallback and stays put when Save fails', async () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
+        const href = '/new/pick/profile-edit';
+        function FallbackEntry() {
+            const router = useRouter();
+            return React.createElement('FallbackEntry', { onPress: () => router.push(href) });
+        }
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}><FallbackEntry /></WorkspaceProvider>, { wrapper: TestAuth });
+        onTestFinished(() => screen.unmount());
+        onTestFinished(clearActiveUnsavedChangesGuard);
+        const dirty = { current: true };
+        const requestDecision = vi.fn<() => Promise<'save' | 'discard'>>()
+            .mockResolvedValueOnce('save').mockResolvedValueOnce('discard');
+        setActiveUnsavedChangesGuard({ isDirtyRef: dirty, requestDecision, onSave: async () => false, tag: 'expo-fallback' });
+
+        const open = () => act(async () => { screen.root.findByType('FallbackEntry').props.onPress(); });
+        await open();
+        expect(requestDecision).toHaveBeenCalledOnce();
+        expect(routerPush).not.toHaveBeenCalled();
+        expect(dirty.current).toBe(true);
+
+        await open();
+        expect(requestDecision).toHaveBeenCalledTimes(2);
+        expect(routerPush).toHaveBeenCalledExactlyOnceWith(href, undefined);
+        expect(dirty.current).toBe(false);
+    });
+
     it.each(['/workflows', '/workflows/runs'] as const)('returns to the Runs page and its previous viewport from %s', async initialPath => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
         const scrollTo = vi.fn();

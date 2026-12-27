@@ -26,6 +26,7 @@ const LazySessionViewerDestinationScope = retryableLazy<React.ComponentProps<typ
     () => import('@/components/sessions/viewer/SessionViewerDestinationScope').then((module) => ({ default: module.SessionViewerDestinationScope })),
 );
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { DestinationInstanceContext, DestinationHeaderOptionsContext, useDestinationFocus, useDestinationInstance, useDestinationInstanceIdentity, useDestinationInstanceKey, useHasDestinationRoute, type DestinationInstanceContextValue, type DestinationNavigation } from './destinationInstanceContext';
 export { useDestinationInstanceKey, useDestinationNavigation, type DestinationNavigation } from './destinationInstanceContext';
 
@@ -488,7 +489,9 @@ function useWorkspaceOrExpoRouter() {
         if (!workspace) return { ...router, redirect: router.replace, replaceAdmitted: router.replace, pushRetainingCurrent: router.push, retainCurrent: () => {} };
         const { active, openHref, navigationForTab, back, read, deferUntilAdmitted } = workspace;
         const navigate: typeof router.push = (href, options) => {
-            if (!read().inputPending && !openHref(resolveHref(href))) router.push(href, options);
+            if (!read().inputPending && !openHref(resolveHref(href))) {
+                void runGuardedNavigation(() => router.push(href, options));
+            }
         };
         const replace: typeof router.replace = (href, options) => {
             if (!read().inputPending && !openHref(resolveHref(href), { replace: true })) router.replace(href, options);
