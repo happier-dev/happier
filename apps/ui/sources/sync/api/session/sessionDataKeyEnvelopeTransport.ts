@@ -1,6 +1,7 @@
 import {
     PatchSessionDataKeyEnvelopesResultV1Schema,
     SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1,
+    SESSION_TEAM_HISTORY_DUE_MEDIA_TYPE_V1,
     SessionDataKeyEnvelopeDuePageV1Schema,
     SessionDataKeyEnvelopeErrorCodeV1Schema,
     SessionDataKeyEnvelopePageV1Schema,
@@ -93,7 +94,9 @@ export async function readSessionDataKeyEnvelopeDuePage(
         ? SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1
         : `${SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1}?${new URLSearchParams({ cursor }).toString()}`;
     try {
-        return SessionDataKeyEnvelopeDuePageV1Schema.parse(await requestEnvelopeCollection(bound, { path }));
+        return SessionDataKeyEnvelopeDuePageV1Schema.parse(await requestEnvelopeCollection(bound, {
+            path, init: { headers: { accept: SESSION_TEAM_HISTORY_DUE_MEDIA_TYPE_V1 } },
+        }));
     } catch (error) {
         // A pre-due Home leaves its existing sharing paths available.
         if (error instanceof SessionAccessApiError && error.status === 404) return null;

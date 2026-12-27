@@ -420,7 +420,7 @@ async function buildCollectiveAccessBranches(
     const teamGrantAlternatives: Prisma.SessionGrantWhereInput[] = [...teamGrantBuckets.values()].map((bucket) => ({
         teamId: { in: [...bucket.audienceIds] },
         ...grant,
-        ...(bucket.sessionAccessStartsAt === null ? {} : { effectiveAt: { gt: bucket.sessionAccessStartsAt } }),
+        ...sessionGrantMembershipHorizonWhere(bucket.sessionAccessStartsAt),
         team: { archivedAt: null, memberships: { some: {
             ...currentMembership,
             id: { in: [...bucket.membershipIds] },
@@ -575,6 +575,10 @@ export async function buildMembershipHistorySessionAccessWhereInTx(tx: Tx, input
         createSessionTranscriptShareableWhere(),
         collective.length > 0 ? { OR: collective } : { id: { in: [] } },
     ] } };
+}
+
+export function sessionGrantMembershipHorizonWhere(startsAt: Date | null): Prisma.SessionGrantWhereInput {
+    return startsAt === null ? {} : { effectiveAt: { gt: startsAt } };
 }
 
 function membershipHorizonWhere(effectiveAt: Date) {

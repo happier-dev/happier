@@ -1,7 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 
+import { decodeBase64 } from "privacy-kit";
+import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
+import { createEnrolledE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
+import { applyMembershipSessionDataKeyEnvelopes, readMembershipSessionDataKeyEnvelopePage } from "./membershipSessionDataKeyEnvelopeService";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -25,13 +29,13 @@ describe("Session envelope due storage", () => {
     }, 120_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); else await db.$disconnect(); });
 
-    async function createOwnedSession(owner: Awaited<ReturnType<typeof createRotatedE2eeAccount>>) {
+    async function createOwnedSession(owner: Awaited<ReturnType<typeof createRotatedE2eeAccount>>, dataKey = randomBytes(32)) {
         const session = await db.session.create({ data: { accountId: owner.accountId, tag: randomUUID(), metadata: "{}",
             metadataLayoutVersion: 1, encryptionMode: "e2ee", currentStorageState: "hosted" } });
         expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, {
             sessionId: session.id, recipientAccountId: owner.accountId, suite: "self", markRecipientChanged: false,
             encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "session",
-                contentRoot: owner.rotatedRoot, dataKey: randomBytes(32), randomBytes }),
+                contentRoot: owner.rotatedRoot, dataKey, randomBytes }),
         }))).toEqual({ ok: true });
         return session;
     }
@@ -51,6 +55,53 @@ describe("Session envelope due storage", () => {
         expect(await readDue(recipient.accountId)).toEqual({ items: [], embeds: [], nextCursor: null });
         await db.sessionGrant.delete({ where: { id: grant.id } });
         expect(await readDue(owner.accountId)).toEqual({ items: [], embeds: [], nextCursor: null });
+    });
+
+    afterAll(() => vi.unstubAllEnvs());
+
+    it("discovers late Team history for the Session owner who is a regular member", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        const sharer = await createRotatedE2eeAccount();
+        const teamOwner = await createRotatedE2eeAccount();
+        const lateMember = await createEnrolledE2eeFixtureAccount();
+        const fromJoinMember = await createEnrolledE2eeFixtureAccount();
+        const team = await db.team.create({ data: { name: randomUUID() } });
+        const join = async (accountId: string, role: "owner" | "member", historyAccess: "all_existing" | "from_membership" = "all_existing") => {
+            const result = await inTx(tx => admitTeamMemberInTx(tx, { teamId: team.id, accountId, role, historyAccess }));
+            if (!result.ok || result.outcome === "seat_pending") throw new Error("team admission failed");
+            return result.membership.teamMembershipId;
+        };
+        await join(teamOwner.accountId, "owner");
+        await join(sharer.accountId, "member");
+        const dataKey = randomBytes(32);
+        const session = await createOwnedSession(sharer, dataKey);
+        await db.sessionGrant.create({ data: { principalKind: "team", sessionId: session.id, teamId: team.id,
+            createdByAccountId: sharer.accountId, accessLevel: "view", effectiveAt: new Date(1) } });
+        const teamMembershipId = await join(lateMember.id, "member");
+        const fromJoinMembershipId = await join(fromJoinMember.id, "member", "from_membership");
+        const subject = { kind: "team" as const, teamId: team.id, teamMembershipId };
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const readDue = (actorAccountId: string) => readSessionDataKeyEnvelopeDuePage({
+            actorAccountId, query: { limit: 10 }, authentication, includeTeamHistory: true,
+        });
+        expect(await readMembershipSessionDataKeyEnvelopePage({ actorAccountId: sharer.accountId, subject,
+            authentication, query: { state: "action_required", limit: 10 } })).toMatchObject({
+            ok: true, page: { status: "ready", items: [expect.objectContaining({ sessionId: session.id })] },
+        });
+        const due = (await readDue(sharer.accountId)).teamMembers;
+        expect(due ?? []).toContainEqual({ teamId: team.id, teamMembershipId, recipientAccountId: lateMember.id });
+        expect(due).not.toContainEqual(expect.objectContaining({ teamMembershipId: fromJoinMembershipId }));
+        expect((await readDue(lateMember.id)).teamMembers).toEqual([]);
+        const { v: _version, ...sealed } = await sealSessionGrantEnvelopeFixture(lateMember.id, dataKey);
+        expect(await applyMembershipSessionDataKeyEnvelopes({ actorAccountId: sharer.accountId, subject, authentication,
+            request: { recipientAccountId: lateMember.id, entries: [{ sessionId: session.id, ...sealed }] } })).toEqual({ ok: true, appliedCount: 1 });
+        const row = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
+            sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: lateMember.id },
+        } });
+        expect(new Uint8Array(row.encryptedDataKey)).toEqual(new Uint8Array(decodeBase64(sealed.encryptedDataKey)));
+        expect(await lateMember.openDataKey(new Uint8Array(row.encryptedDataKey), "session")).toEqual(new Uint8Array(dataKey));
+        expect((await readDue(sharer.accountId)).teamMembers).not.toContainEqual(expect.objectContaining({ teamMembershipId }));
     });
 
     it("stores an Embed envelope with or without a key and removes it with its parent key or Session", async () => {

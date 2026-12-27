@@ -1,7 +1,7 @@
 import { decodeBase64 } from "privacy-kit";
 import {
     classifySessionDataKeyEnvelopeItemV1, decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCursorV1,
-    decodeSessionEmbedEnvelopeDueCursorV1, encodeSessionEmbedEnvelopeDueCursorV1,
+    decodeSessionEmbedEnvelopeDueCursorV1, encodeSessionEmbedEnvelopeDueCursorV1, decodeSessionTeamHistoryDueCursorV1,
     PatchSessionDataKeyEnvelopesV1Schema, type PatchSessionDataKeyEnvelopeEntryV1, type PatchSessionDataKeyEnvelopeRequestV1,
     type SessionDataKeyEnvelopeDuePageV1, type SessionDataKeyEnvelopeDueQueryV1,
     type SessionDataKeyEnvelopeErrorCodeV1, type SessionDataKeyEnvelopeItemV1,
@@ -19,6 +19,7 @@ import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRe
 import { projectStoredSessionRecipientEnvelope, STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
     writeSessionEmbedRecipientEnvelopeInTx,
     writeSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
+import { readDueTeamMembershipPageInTx } from "./membershipSessionDataKeyEnvelopeService";
 import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
@@ -361,6 +362,7 @@ function findDirectSessionRepairGrantInTx(tx: Tx, input: Readonly<{
 type SessionDataKeyEnvelopeDueInput = Readonly<{
     actorAccountId: string;
     query: SessionDataKeyEnvelopeDueQueryV1;
+    includeTeamHistory?: boolean;
     authentication: SessionAccessAuthentication;
     resolveCurrentSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }>;
@@ -515,6 +517,11 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
 
 /** Recover work from current grants even when the previous change cursor has expired. */
 export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnvelopeDueInput): Promise<SessionDataKeyEnvelopeDuePageV1> {
+    const afterMembershipId = input.query.cursor ? decodeSessionTeamHistoryDueCursorV1(input.query.cursor) : null;
+    const readTeamPage = (tx: Tx) => readDueTeamMembershipPageInTx(tx, { ...input, afterMembershipId, limit: input.query.limit });
+    if (afterMembershipId !== null) {
+        return input.includeTeamHistory ? captureReadSnapshot(readTeamPage) : { items: [], embeds: [], nextCursor: null };
+    }
     const serverIdentityId = await getOrCreateServerIdentityId();
     const cursor = input.query.cursor ? decodeSessionEmbedEnvelopeDueCursorV1(input.query.cursor) : null;
     const snapshot = await captureReadSnapshot(async tx => {
@@ -525,7 +532,8 @@ export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnv
         const embeds = await readEmbedEnvelopeDueCandidatesInTx(tx, {
             ...input, serverIdentityId, limit: input.query.limit - direct.items.length, cursor,
         });
-        return { direct, embeds };
+        const team = input.includeTeamHistory && embeds.nextCursor === null ? await readTeamPage(tx) : null;
+        return { direct, embeds, team };
     });
     if (!snapshot.embeds) return snapshot.direct;
     const { candidates, nextCursor, stated } = snapshot.embeds;
@@ -541,7 +549,8 @@ export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnv
             embeds.set(embedTokenId, { embedTokenId, recipientPublicKey, binding, targets: grant.targets });
         }
     }
-    return { items, embeds: [...embeds.values()], nextCursor };
+    return { items, embeds: [...embeds.values()], nextCursor: snapshot.team?.nextCursor ?? nextCursor,
+        ...(snapshot.team?.teamMembers ? { teamMembers: snapshot.team.teamMembers } : {}) };
 }
 
 export async function readSessionDataKeyEnvelopePage(input: Readonly<{

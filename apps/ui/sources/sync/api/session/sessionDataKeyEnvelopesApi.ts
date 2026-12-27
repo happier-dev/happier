@@ -293,6 +293,26 @@ export function deliverDueSessionDataKeyEnvelopes(
                 const failure = results.find(result => result.status === 'rejected');
                 if (failure?.status === 'rejected') throw failure.reason;
             }
+            if (page.teamMembers?.length) {
+                const { prepareMembershipHistoryEnvelopesDetached } = await import('../teams/membershipSessionDataKeyEnvelopesApi');
+                const results = await Promise.allSettled(page.teamMembers.map(member => limitRequest(async () => {
+                    check();
+                    try {
+                        await prepareMembershipHistoryEnvelopesDetached({
+                            scope: authority.scope,
+                            availability: 'available',
+                            address: { serverId: authority.scope.serverId, teamId: member.teamId },
+                            target: { kind: 'team', teamMembershipId: member.teamMembershipId },
+                            recipientAccountId: member.recipientAccountId,
+                        });
+                    } catch (error) {
+                        // A membership or its credential may have changed since discovery.
+                        if (!(error instanceof SessionAccessApiError) || (error.status !== 403 && error.status !== 404)) throw error;
+                    }
+                })));
+                const failure = results.find(result => result.status === 'rejected');
+                if (failure?.status === 'rejected') firstKeyFailure ??= failure.reason;
+            }
             cursor = page.nextCursor;
         } while (cursor !== null);
         if (firstKeyFailure) throw firstKeyFailure;

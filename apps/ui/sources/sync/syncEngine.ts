@@ -15959,6 +15959,7 @@ class Sync {
                             const repairProfile = this.bootstrapEnvelopeRepairProfile;
                             if (changes.some(change => change.kind === 'account'
                                 && change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
+                                this.sessionEnvelopeDueReadPending = true;
                                 // The existing full Team wake supersedes the pending bootstrap selection.
                                 if (repairProfile?.isCurrent()) this.bootstrapEnvelopeRepairProfile = null;
                                 this.invalidateTeamEnvelopeRepairs({ rerunIfStarted: true });
