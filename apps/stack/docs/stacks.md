@@ -1102,7 +1102,8 @@ hstack stack daemon <stack> stop --identity=account-a --retire --json
 
 The command starts the same identity if its daemon is offline so it can recover
 its Sessions. The product daemon reports per-Session results and begins shutdown
-after a complete drain. A non-zero exit means retirement is unconfirmed. If
+after a complete drain. Once it has exited, the identity's `tools` and `cache`
+folders are removed; its logs, Session data and sign-ins stay. A non-zero exit means retirement is unconfirmed. If
 Session cleanup is incomplete, the daemon stays running so the cleanup can be
 retried. The `default` identity is excluded from retirement.
 

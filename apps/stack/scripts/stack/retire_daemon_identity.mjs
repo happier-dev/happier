@@ -1,3 +1,5 @@
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
@@ -40,6 +42,11 @@ export async function retireDaemonIdentity({ cliHomeDir, internalServerUrl, stac
     await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
     // The daemon joins its Session host and that host's custody process before it exits.
     while (observePidLiveness(control.pid).status === 'alive') await delay(100);
+    // 0.5 to 1.4 GB that a later start downloads again. Logs, Session data and sign-ins stay.
+    for (const name of ['tools', 'cache']) {
+      await rm(join(cliHomeDir, name), { recursive: true, force: true })
+        .catch(error => console.warn(`[stack] ${identity} is retired, but its ${name} folder remains: ${error.message}`));
+    }
     return { ok: true, retired: true, sessionResults, status: 'Session cleanup complete. Daemon exited.' };
   });
 

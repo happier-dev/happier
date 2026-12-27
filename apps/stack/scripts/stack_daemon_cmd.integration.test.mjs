@@ -708,6 +708,12 @@ for (const { name, running, retire, reply, expectedCode, expectedError, shutdown
       await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
       assert.equal(existsSync(statePath), false);
     }
+    const evidence = ['logs', 'servers'].map(name => join(identityHome, name, 'kept'));
+    const downloads = ['tools', 'cache'].map(name => join(identityHome, name));
+    for (const file of [...evidence, ...downloads.map(folder => join(folder, 'provider', 'program'))]) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, 'content');
+    }
 
     const result = await command('stop', ...(retire ? ['--retire'] : []));
 
@@ -722,6 +728,9 @@ for (const { name, running, retire, reply, expectedCode, expectedError, shutdown
     assert.equal(outcome.retired, retire ? expectedCode === 0 : undefined);
     assert.equal(outcome.error, expectedError);
     assert.deepEqual(outcome.sessionResults, reply?.sessionResults);
+    assert.deepEqual(downloads.map(existsSync), downloads.map(() => outcome.retired !== true),
+      'only a retired identity loses its downloaded tools and caches');
+    assert.deepEqual(evidence.map(existsSync), [true, true]);
     if (expectedError === 'session_cleanup_incomplete') {
       const { pid } = JSON.parse(await readFile(statePath, 'utf8'));
       assert.doesNotThrow(() => process.kill(pid, 0), 'incomplete cleanup must leave the daemon running');
