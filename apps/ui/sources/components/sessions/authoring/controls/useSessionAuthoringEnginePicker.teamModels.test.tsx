@@ -1,5 +1,8 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { t } from '@/text';
+import { describeBulkRowReason } from '../../bulkCompose/bulkSessionComposePresentation';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkflowStepExecutionSelectionSchema, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowReplayAgentOverrideV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -32,6 +35,7 @@ function renderScreen(element: React.ReactElement) {
     return renderAppScreen(<InjectedAuthProvider credentials={account.credentials}>{element}</InjectedAuthProvider>);
 }
 const { useSessionAuthoringEnginePicker } = await import('./useSessionAuthoringEnginePicker');
+const { useBulkSessionComposer } = await import('../bulk/useBulkSessionComposer');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 afterEach(async () => { await standardCleanup(); await account.reset(); });
 
@@ -153,6 +157,86 @@ it('offers a Team provider model on the authored Machine and round-trips its exa
     if (!React.isValidElement(reopenedDetail)) throw new Error('missing_reopened_picker_detail');
     const reopened = await renderScreen(reopenedDetail);
     await vi.waitFor(() => expect(reopened.findByTestId(testID.replace('option:', 'option-selected-indicator:'))).not.toBeNull());
+});
+
+it.each(['team', 'default'] as const)('sends and retries the %s model chosen for Bulk Compose', async choice => {
+    const { resource, serverId, entry, values } = await restoreTeamModelContext();
+    const teamModel = resource.providerModels[0]!.selection;
+    const agentTarget = values.agentTarget!;
+    const agentId = 'happier.agent.codex/codex';
+    const addresses = ['first', 'second'].map(sessionId => ({ serverId, sessionId }));
+    const machineId = 'machine-a';
+    const targets = addresses.map(address => ({ address, agentId, agentTarget, machineId }));
+    const facts = { agentPickerContext: { machineId, serverId, directory: '/repo' },
+        agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: agentTarget, agentId: 'codex', pickerEntry: entry }] };
+    const engineOptions = [{ id: entry.backendTargetKey, label: 'Codex' }];
+    const calls: unknown[] = [];
+    let retrying = false;
+    const executeConfirmed: NonNullable<Parameters<typeof useBulkSessionComposer>[0]['executeConfirmed']> = async (actionId, input) => {
+        calls.push({ actionId, input });
+        const recipients = (input as { sessionId: { addresses: typeof addresses } }).sessionId.addresses;
+        return { ok: true, result: { kind: 'fanout', results: recipients.map(target => ({
+            target,
+            result: actionId === SESSION_MODEL_SET_ACTION_ID_V1
+                ? !retrying && choice === 'team' && target.sessionId === 'second'
+                    ? { ok: false, errorCode: 'model_not_granted', error: 'model_not_granted' }
+                    : { ok: true, result: { status: 'intent_updated' } }
+                : !retrying && choice === 'default' && target.sessionId === 'second'
+                    ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
+                    : { ok: true, result: { status: 'accepted', localId: target.sessionId } },
+        })) } };
+    };
+    const hook = await renderHook(() => {
+        const composer = useBulkSessionComposer({ targets, initialText: 'Hello', executeConfirmed });
+        const picker = useSessionAuthoringEnginePicker({ values: composer.selection, facts, engineOptions,
+            onChangeFields: fields => composer.setSelection({ ...composer.selection, ...fields }) });
+        return { composer, picker };
+    });
+    const openPicker = async () => {
+        const detail = hook.getCurrent().picker.options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
+        if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
+        return renderScreen(detail);
+    };
+    const screen = await openPicker();
+    const teamRow = `model-picker-overlay-option:${sessionModelSelectionKey(teamModel)}`;
+    await vi.waitFor(() => expect(screen.findByTestId(teamRow)?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync(teamRow);
+    await screen.unmount();
+    if (choice === 'default') {
+        const selected = await openPicker();
+        await vi.waitFor(() => expect(selected.findByTestId('model-picker-native-source')).toBeTruthy());
+        await selected.pressByTestIdAsync('model-picker-native-source');
+        await selected.unmount();
+    }
+
+    const modelInput = choice === 'team' ? { teamCredentialModel: teamModel } : { modelId: 'default', providerConnectionId: null };
+    const sendInput = choice === 'team' ? {} : { modelOverride: null, providerConnectionId: null };
+    const sessionId = (recipients: typeof addresses) => ({ selector: 'sessions', addresses: recipients });
+    const message = (recipients: typeof addresses) => ({
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        input: { sessionId: sessionId(recipients), message: 'Hello', localId: expect.any(String), ...sendInput },
+    });
+    await act(async () => { await hook.getCurrent().composer.send(); });
+    const initialCalls = calls.splice(0);
+    const initialRows = hook.getCurrent().composer.rows;
+    retrying = true;
+    await act(async () => { await hook.getCurrent().composer.retryFailed(); });
+
+    expect(initialCalls).toEqual([
+        { actionId: SESSION_MODEL_SET_ACTION_ID_V1, input: { sessionId: sessionId(addresses), ...modelInput } },
+        message(choice === 'team' ? addresses.slice(0, 1) : addresses),
+    ]);
+    if (choice === 'team') {
+        const refused = initialRows.find(row => row.target.sessionId === addresses[1]?.sessionId);
+        expect(refused).toMatchObject({ target: addresses[1], state: 'failed',
+            code: 'model_not_granted', result: { ok: false, errorCode: 'model_not_granted' } });
+        expect(describeBulkRowReason(refused!)).toBe(t('session.pendingMessages.admissionRejected.modelNotGranted'));
+    }
+    expect(calls).toEqual([
+        { actionId: SESSION_MODEL_SET_ACTION_ID_V1, input: { sessionId: sessionId(addresses.slice(1)), ...modelInput } },
+        message(addresses.slice(1)),
+    ]);
+    expect(hook.getCurrent().composer.rows.map(row => row.state)).toEqual(['sent', 'sent']);
 });
 
 it.each([false, true])('lists a Team key the cloud provider sets in without offering it to a Workflow step (already saved: %s)', async alreadySaved => {

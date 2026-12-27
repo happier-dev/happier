@@ -4,6 +4,7 @@ import type { ActionSessionAddressV1 } from '../../actions/sessionAddressV1.js';
 import type { WorkflowSessionAuthoringSelectionFieldId } from '../../workflows/workflowV1.js';
 import type { AcpConfigOptionOverridesV1 } from '../metadata/metadataOverridesV1.js';
 import { projectSessionModelRefToExecutionModelSelection } from '../../providers/selection/v2.js';
+import { readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import type { SessionAgentTransitionSelectionV1 } from '../agentTransition.js';
@@ -67,10 +68,11 @@ export function planExistingSessionChanges(
     else groups.set(key, { actionId, input, targets: [address] });
   };
   const hasMessage = message !== undefined && message.length > 0;
-  const model = selection.modelSelection == null ? undefined
-    : projectSessionModelRefToExecutionModelSelection(selection.modelSelection.ref);
+  const modelSelection = readAuthoredSessionModelSelection(selection);
+  const model = modelSelection == null ? undefined
+    : projectSessionModelRefToExecutionModelSelection(modelSelection.ref);
   const personalModel = model?.modelSelection;
-  const flatModel = selection.modelSelection === null
+  const flatModel = modelSelection === null
     ? { modelId: 'default', providerConnectionId: null }
     : personalModel && !('source' in personalModel) ? personalModel : undefined;
   const connectedAccountModel = personalModel && 'source' in personalModel ? personalModel : undefined;
@@ -92,7 +94,7 @@ export function planExistingSessionChanges(
     }
     if (transitioning) {
       const transitionSelection: SessionAgentTransitionSelectionV1 = { v: 1, agentId: engine.agentId,
-        ...(selection.modelSelection ? { modelSelection: selection.modelSelection.ref }
+        ...(modelSelection ? { modelSelection: modelSelection.ref }
           : flatModel ? { modelId: flatModel.modelId, providerConnectionId: flatModel.providerConnectionId } : {}),
         ...(selection.acpSessionModeId === undefined ? {} : { acpSessionModeId: selection.acpSessionModeId }),
         ...(selection.sessionConfigOptionOverrides === undefined ? {} : { sessionConfigOptionOverrides: selection.sessionConfigOptionOverrides ?? { v: 1, updatedAt: 0, overrides: {} } }),
@@ -120,8 +122,8 @@ export function planExistingSessionChanges(
       add(5, 'session.message.send', buildExistingSessionMessageActionInput({ sessionId, message,
         ...(messageLocalId === undefined ? {} : { localId: messageLocalId }),
         ...(selection.permissionMode === undefined ? {} : { permissionModeOverride: selection.permissionMode ?? 'default' }),
-        ...(connectedAccountModel && selection.modelSelection ? { modelSelection: selection.modelSelection } : {}),
-        ...(flatModel ? { modelOverride: selection.modelSelection === null ? null : flatModel.modelId, providerConnectionId: flatModel.providerConnectionId } : {}),
+        ...(connectedAccountModel && modelSelection ? { modelSelection: modelSelection } : {}),
+        ...(flatModel ? { modelOverride: modelSelection === null ? null : flatModel.modelId, providerConnectionId: flatModel.providerConnectionId } : {}),
       }), target.address);
     }
   }
