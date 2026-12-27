@@ -1,5 +1,5 @@
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildSessionSpawnNewArgs } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { resolveSessionSpawnCreationIdentity } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -22,8 +22,7 @@ export async function observeExternalSessionBirth(params: Readonly<{
   const actionInput = SessionSpawnNewMachineActionInputV2Schema.safeParse(params.actionInput);
   if (binding?.actionId !== 'session.spawn_new' || binding.accountEncryptionMode === undefined || !actionInput.success) return null;
   const target = actionInput.data.executionTarget ?? { serverId: binding.serverIdentityId, machineId: binding.machineId };
-  const prepared = buildSessionSpawnNewArgs({ ...actionInput.data, executionTarget: target }, context);
-  const tag = prepared.ok ? prepared.args.sessionCreationTag : null;
+  const tag = resolveSessionSpawnCreationIdentity(actionInput.data, context, actionInput.data.discussionParticipant)?.sessionCreationTag;
   if (!tag || target.machineId !== binding.machineId) return null;
 
   const lookup = await lookupSessionsByTags({ token: credentials.token, tags: [tag], signal: context.signal });

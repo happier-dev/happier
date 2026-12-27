@@ -53,6 +53,10 @@ import { useDiscussionSessionAgentIdProjection } from './discussionSessionLabel'
 import { useMachineListForServer, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import {
+  resolveSessionSpawnNewActionFailureMessage,
+  resolveSessionSpawnNewResultFailureMessage,
+} from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import {
   DiscussionParticipantOperationLine,
   DiscussionParticipantsSheet,
   DiscussionSheetHeader,
@@ -671,6 +675,12 @@ function useDiscussionRosterAgentSections(
               : birth === 'failed'
                 ? t('session.collaboration.discussion.manage.modelFailedOn', { machine })
                 : t('session.collaboration.discussion.manage.modelNotStartedOn', { machine });
+        const failure = !sessionId && !privateSession && view?.birth.kind === 'failed' ? view.birth : null;
+        const failureMessage = failure?.sessionStart
+          ? resolveSessionSpawnNewResultFailureMessage(failure.sessionStart)
+          : failure && resolveSessionSpawnNewActionFailureMessage({
+            ok: false, errorCode: failure.errorCode, error: failure.errorCode,
+          });
         // Try again leads only after a failure seen here; an unstarted slot starts again from its menu.
         const canRetry = launch !== null && manager !== null && !sessionId && birth === 'failed' && view?.canRetry === true;
         const retry = () => {
@@ -684,7 +694,7 @@ function useDiscussionRosterAgentSections(
           id: `model:${slotId}`,
           testID,
           label,
-          subtitle: [...details, privateSession ? null : state, manager ? null : policy].filter(Boolean).join(' · '),
+          subtitle: [...details, privateSession ? null : state, failureMessage, manager ? null : policy].filter(Boolean).join(' · '),
           loading: birth === 'starting',
           icon: () => <ParticipantAgentMark {...presentation} size={ICON_SIZE.md} />,
           ...(manager || sessionId

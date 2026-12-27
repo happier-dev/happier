@@ -1,5 +1,8 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { useEffect } from 'react';
+import { createElement, useEffect } from 'react';
+import { renderScreen } from '@/dev/testkit';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -261,6 +264,18 @@ it('projects the latest failed model attempt, retires superseded facts and lets 
             sessionStart: { type: 'error', code: 'permission_denied', retryable: false } }, canRetry: false },
         { participantSlotId: 'second-slot', birth: { kind: 'unknown', reason: 'not_observed' } },
     ]);
+    const management = f.hook.getCurrent();
+    const birth = management.modelParticipants[0]?.birth;
+    if (birth?.kind !== 'failed' || !birth.sessionStart) throw new Error('Expected the typed launch refusal');
+    const accountLifetime = { scope: { serverId: f.serverId, accountId: 'alice' }, isCurrent: () => true,
+        onRetire: () => ({ dispose: () => undefined }) };
+    const { DiscussionAgentsPanel } = await import('./DiscussionParticipantsPopover');
+    const screen = await renderScreen(createElement(InjectedAuthProvider, { credentials: null,
+        children: createElement(DiscussionAgentsPanel, { accountLifetime, serverId: f.serverId,
+            roster: management.roster, management, canManage: false }) }));
+    try {
+        expect(screen.getTextContent()).toContain(resolveSessionSpawnNewResultFailureMessage(birth.sessionStart));
+    } finally { await screen.unmount(); }
     await act(async () => { await f.hook.getCurrent().inviteExecutable({ kind: 'model', launch: second.launch }, { participantSlotId: 'second-slot' }); });
     expect(Reflect.get(f.hook.getCurrent(), 'modelParticipants')).toMatchObject([
         { participantSlotId: 'first-slot', birth: { kind: 'unknown', reason: 'not_observed' } },

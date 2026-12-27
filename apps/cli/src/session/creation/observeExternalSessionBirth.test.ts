@@ -30,6 +30,30 @@ const correspondence = buildSessionCreationCorrespondence({
 describe('observeExternalSessionBirth', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('looks up the admitted Discussion slot when the launch has Action-only fields', async () => {
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { sessions: [] } });
+    const context = { authority: 'present_user', actionRequestId: 'request',
+      externalActionExecutionAuthorization: authorization } as const;
+    const launch = {
+      creationKey: 'participant-a',
+      executionTarget: actionInput.executionTarget,
+      directory: { kind: 'path', path: '/work' },
+      agentTarget: actionInput.agentTarget,
+      discussionParticipant: { discussionId: 'discussion-a', participantSlotId: 'participant-a' },
+    };
+    const missingBirth = { type: 'error', code: 'spawn_failed', retryable: true,
+      failureCause: { nativeErrorReason: 'daemon_reconnected_before_session_birth_confirmed' } };
+
+    await expect(observeExternalSessionBirth({ credentials, context, actionInput: launch })).resolves.toMatchObject(missingBirth);
+    await expect(observeExternalSessionBirth({ credentials, context,
+      actionInput: { ...launch, modelSelectionInput: { modelId: 'model-a', updatedAt: 1 } },
+    })).resolves.toMatchObject(missingBirth);
+
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[0]?.[1]).toEqual({ tags: [expect.any(String)] });
+    expect(post.mock.calls[1]?.[1]).toEqual(post.mock.calls[0]?.[1]);
+  });
+
   it.each(['different submission', 'matching submission', 'unstarted configured sandbox', 'started configured sandbox', 'no Session', 'unknown Account mode'] as const)('settles %s using only the committed row', async scenario => {
     const sandbox = scenario === 'unstarted configured sandbox' || scenario === 'started configured sandbox';
     const observedInput = sandbox ? { ...actionInput, sessionPlacement: {
