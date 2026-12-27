@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { HostedKeyMissingError, openHostedProvider, openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { openHostedProvider, openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { isFundedHostedMachine, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readHostedCredentialRef, type HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -367,8 +367,7 @@ function nextProviderRefusalTryAt(since: number, now: number, retryDelayMs: numb
 }
 
 function noteProviderRefusal(refusals: ProviderRefusals, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>, error: unknown, retryDelayMs: number, latestAt = Number.POSITIVE_INFINITY): void {
-    // Without a key nobody was asked, so a new one is found at the next look.
-    if (!(error instanceof ManagedMachineNativeRefusal) || error instanceof HostedKeyMissingError || !LASTING_HOSTED_STOP_REFUSAL_CODES.has(error.code)) return;
+    if (!(error instanceof ManagedMachineNativeRefusal) || !LASTING_HOSTED_STOP_REFUSAL_CODES.has(error.code)) return;
     const now = Date.now();
     const before = refusals.get(row.id);
     const since = before?.intentRevision === row.intentRevision ? before.since : now;

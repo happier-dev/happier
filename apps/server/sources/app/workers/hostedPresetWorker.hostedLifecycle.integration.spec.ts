@@ -522,6 +522,53 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         }
     });
 
+    it('spaces stop attempts when the key used to create a computer is missing', async () => {
+        let clockMs = Date.now();
+        const now = () => new Date(clockMs);
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 5_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        const web = createE2bWeb(homeId);
+        const onError = vi.fn<(error: unknown) => void>();
+        const worker = startHostedPresetWorker({ redisEnabled: false, now, fetch: web.request, onError });
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => clockMs);
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const lease = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            expect(await lease()).toMatchObject({ status: 'running' });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: now() } });
+            await db.managedMachine.update({ where: { id: managed.id }, data: { desired: 'stop', desiredWhen: 'now' } });
+            delete process.env.HAPPIER_COMPUTE_PROVIDER_KEYS;
+            const attempts = () => onError.mock.calls.filter(([error]) =>
+                error instanceof Error && 'code' in error && error.code === 'credential_unavailable').length;
+            clockMs += 600_000;
+            worker.wake();
+            await worker.settled();
+            expect(attempts()).toBe(1);
+            for (let minute = 0; minute < 32; minute++) {
+                clockMs += 60_000;
+                worker.wake();
+                await worker.settled();
+            }
+            expect(attempts()).toBe(7);
+            expect(await lease()).toMatchObject({ status: 'running' });
+
+            process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify({ main: 'key' });
+            clockMs += 60 * 60_000;
+            worker.wake();
+            await worker.settled();
+            expect(await lease()).toMatchObject({ status: 'hibernated' });
+        } finally {
+            clock.mockRestore();
+            await worker.stop();
+        }
+    }, 90_000);
+
     it('destroys immediately on explicit Delete even when stopped well before deleteAt', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
