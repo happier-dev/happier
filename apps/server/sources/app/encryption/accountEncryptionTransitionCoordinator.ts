@@ -455,6 +455,7 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
         }>;
         encryptionOffStatement?: string;
         accountChangeHint: unknown;
+        retainedPlainItemCommentIds?: ReadonlySet<string>;
     }>,
 ): Promise<AccountEncryptionTransitionCoordinatorInTxResult> {
     const fence = await acquireAccountEncryptionTransitionCoordinatorFenceInTx(
@@ -506,6 +507,7 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
             ? { passwordCredential: params.passwordCredential }
             : {}),
         encryptionOffStatement: params.encryptionOffStatement,
+        retainedPlainItemCommentIds: params.retainedPlainItemCommentIds,
     });
     const result = { status: "applied" as const, mode: updated.mode, updatedAt: updated.updatedAt };
     return Object.assign(transactionResult(() => ({

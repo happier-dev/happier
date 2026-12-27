@@ -20,7 +20,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
-import { resolveDiscussionAudiencesInTx } from './access';
+import { resolveDiscussionAudiencesInTx, resolveDiscussionCommentedItemAccessInTx } from './access';
 import { readDiscussionRecipientCensusInTx } from './accessService';
 import { markDiscussionAudiencesChangedInTx } from './changes';
 import { discussionConversionAttachmentCustody, discussionConversionAttachmentKey, type PreparedDiscussionAttachmentConversions } from './attachmentEncryptionConversion';
@@ -36,21 +36,31 @@ const plainItemComments = { encryptionMode: 'plain', anchorArtifactId: { not: nu
 async function readRows(tx: Tx, accountId: string, options?: {
     exclude?: Prisma.DiscussionWhereInput;
     plaintextReplayItems?: ReadonlySet<string>;
+    retainInaccessibleItemComments?: { authentication?: SessionAccessAuthentication };
 }) {
     const ownedRows = await tx.discussion.findMany({ where: { ownerAccountId: accountId, NOT: options?.exclude }, orderBy: { id: 'asc' },
-        select: { id: true, encryptionMode: true, dataEncryptionKey: true, artifactWrappedKey: true, anchorArtifactId: true, titleContent: true, grants: { select: { accountId: true, teamId: true, teamGroupId: true } },
+        select: { id: true, ownerAccountId: true, encryptionMode: true, dataEncryptionKey: true, artifactWrappedKey: true, anchorArtifactId: true, titleContent: true, grants: { select: { accountId: true, teamId: true, teamGroupId: true } },
             messages: { orderBy: { id: 'asc' }, select: { id: true, content: true,
                 attachments: { orderBy: { blobId: 'asc' }, select: { blobId: true, messageId: true, storageKey: true, encryptionMode: true,
                     storedSizeBytes: true, removedByAccountId: true } } } },
             keyEnvelopes: { orderBy: { recipientAccountId: 'asc' }, select: { recipientAccountId: true,
                 encryptedDataKey: true, recipientContentPublicKeyFingerprint: true } } } });
+    let rows = ownedRows;
+    let retainedPlainItemCommentIds: ReadonlySet<string> | undefined;
+    if (options?.retainInaccessibleItemComments) {
+        const { lostItemRowIds } = await resolveDiscussionCommentedItemAccessInTx(tx, {
+            accountId, authentication: options.retainInaccessibleItemComments.authentication,
+        }, rows.filter(row => row.encryptionMode === 'plain' && row.anchorArtifactId !== null));
+        retainedPlainItemCommentIds = lostItemRowIds;
+        rows = rows.filter(row => !lostItemRowIds.has(row.id));
+    }
     const replayItems = options?.plaintextReplayItems;
-    const rows = replayItems === undefined ? ownedRows : ownedRows.filter(row =>
+    if (replayItems) rows = rows.filter(row =>
         row.encryptionMode !== 'plain' || row.anchorArtifactId === null || replayItems.has(row.id));
     const messageIds = rows.flatMap(row => row.messages.map(message => message.id));
     const reactionsByTarget = await readMessageReactionsForTargetsInTx(tx, 'discussion_message', messageIds, { failOnMalformed: true });
     const guestReactionsByTarget = await readPublicShareGuestReactionsForTargetsInTx(tx, messageIds, { failOnMalformed: true });
-    return { rows, reactionsByTarget, guestReactionsByTarget };
+    return { rows, reactionsByTarget, guestReactionsByTarget, retainedPlainItemCommentIds };
 }
 
 /** Owner-only inventory includes archived resources and every retained message. */
@@ -60,6 +70,7 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
     const items: DiscussionAccountEncryptionInventoryV1['items'] = [];
     const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId, {
         exclude: { ...plainItemComments, ownerAccount: { encryptionMode: 'e2ee' } },
+        retainInaccessibleItemComments: { authentication: input.authentication },
     });
     const taskKeys = await readOwnedTaskMigrationKeysInTx(tx, input.accountId, rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []));
     for (const row of rows) {
@@ -171,11 +182,11 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
     managedTasks?: ReadonlySet<string>;
 }>): Promise<{ status: 'matched' | 'mismatch' }> {
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
-    // On a plaintext replay, migrated item comments and previously plaintext
-    // item comments have the same shape. Only the former are in the directive.
-    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId, input.toMode === 'plain' ? {
+    // The committed directive records which item comments conversion admitted.
+    // Previously retained plaintext comments are outside its post-state check.
+    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId, {
         plaintextReplayItems: new Set(items.keys()),
-    } : undefined);
+    });
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'mismatch' };
     for (const row of rows) {
         const item = items.get(row.id);
@@ -223,9 +234,13 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     managedTasks?: ReadonlySet<string>;
     targetRecipient?: VerifiedOtherResourceRecipientV1;
     authentication?: SessionAccessAuthentication;
-}>): Promise<{ status: 'applied' | 'migration_incomplete' }> {
-    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId,
-        input.fromMode === 'e2ee' ? { exclude: plainItemComments } : undefined);
+}>): Promise<
+    | { status: 'applied'; retainedPlainItemCommentIds?: ReadonlySet<string> }
+    | { status: 'migration_incomplete' }
+> {
+    const { rows, reactionsByTarget, guestReactionsByTarget, retainedPlainItemCommentIds } = await readRows(tx, input.accountId,
+        input.fromMode === 'e2ee' ? { exclude: plainItemComments }
+            : { retainInaccessibleItemComments: { authentication: input.authentication } });
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'migration_incomplete' };
     const expectedTargetCustody: Array<Readonly<{ storageKey: string; reuseKey: string }>> = [];
@@ -667,5 +682,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             if (consumed.count !== chunk.length) throw new Error('Discussion attachment migration source changed');
         }
     }
-    return { status: 'applied' };
+    return retainedPlainItemCommentIds?.size
+        ? { status: 'applied', retainedPlainItemCommentIds }
+        : { status: 'applied' };
 }

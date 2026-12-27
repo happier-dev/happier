@@ -2160,6 +2160,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         accountId: userId,
                         fromMode: currentMode,
                         toMode,
+                        retainedPlainItemCommentIds: discussionMigration.retainedPlainItemCommentIds,
                         ...(publicKeyHexUpdate
                             ? { accountPublicKeyHex: publicKeyHexUpdate }
                             : {}),

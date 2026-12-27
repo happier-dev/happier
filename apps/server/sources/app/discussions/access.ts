@@ -230,6 +230,23 @@ function commentedItemReaders(row: Pick<DiscussionAccessFacts, 'anchorArtifactId
     return row.anchorArtifactId === null ? undefined : audiences.get(row.anchorArtifactId);
 }
 
+/** Resolves item access and identifies threads that stay with a live item after their author loses access. */
+export async function resolveDiscussionCommentedItemAccessInTx(tx: Tx, params: Readonly<{
+    accountId: string; authentication?: SessionAccessAuthentication; includeActorAudience?: boolean;
+}>, rows: readonly Pick<DiscussionAccessFacts, 'id' | 'ownerAccountId' | 'anchorArtifactId'>[]) {
+    const itemIds = rows.flatMap(row => row.anchorArtifactId ?? []);
+    const itemSignInTeamIds = new Map<string, string>();
+    const itemAccess = itemIds.length ? await resolveArtifactAccessBatchInTx(tx, { actorAccountId: params.accountId,
+        authentication: params.authentication, artifactIds: itemIds, signInTeamIds: itemSignInTeamIds }) : undefined;
+    const ownRowsWithoutItem = rows.filter(row => row.ownerAccountId === params.accountId
+        && row.anchorArtifactId !== null && !itemAccess?.has(row.anchorArtifactId));
+    const itemAudiences = params.includeActorAudience || ownRowsWithoutItem.length
+        ? await readCommentedItemAudiencesInTx(tx, params.includeActorAudience ? rows : ownRowsWithoutItem) : undefined;
+    // Whoever started a thread leaves it with the item; a deleted item leaves the thread to them.
+    const lostItemRowIds = new Set(ownRowsWithoutItem.flatMap(row => itemAudiences?.has(row.anchorArtifactId!) ? [row.id] : []));
+    return { itemAccess, itemSignInTeamIds, itemAudiences, lostItemRowIds };
+}
+
 function discussionGrantFacts(row: DiscussionAccessFacts, qualifiedTeamIds?: ReadonlySet<string>,
     itemReaders: readonly string[] = []): ResourceGrantAccessFacts {
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.ownerAccount);
@@ -428,16 +445,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     const qualified = params.qualifiedTeamIds ?? new Set(teams.flatMap(team =>
         qualifications?.get(team.id)?.status === 'satisfied' ? [team.id] : []));
     const signInTeams = teams.filter(team => qualifications?.get(team.id)?.status === 'authentication_required');
-    const itemIds = rows.flatMap(row => row.anchorArtifactId ?? []);
-    const itemSignInTeamIds = new Map<string, string>();
-    const itemAccess = itemIds.length ? await resolveArtifactAccessBatchInTx(tx, { actorAccountId: params.accountId,
-        authentication: params.authentication, artifactIds: itemIds, signInTeamIds: itemSignInTeamIds }) : undefined;
-    const ownRowsWithoutItem = rows.filter(row => row.ownerAccountId === params.accountId
-        && row.anchorArtifactId !== null && !itemAccess?.has(row.anchorArtifactId));
-    const itemAudiences = params.includeActorAudience || ownRowsWithoutItem.length
-        ? await readCommentedItemAudiencesInTx(tx, params.includeActorAudience ? rows : ownRowsWithoutItem) : undefined;
-    // Whoever started a thread leaves it with the item; a deleted item leaves the thread to them.
-    const lostItemRowIds = new Set(ownRowsWithoutItem.flatMap(row => itemAudiences?.has(row.anchorArtifactId!) ? [row.id] : []));
+    const { itemAccess, itemSignInTeamIds, itemAudiences, lostItemRowIds } = await resolveDiscussionCommentedItemAccessInTx(tx, params, rows);
     const taskRefs = new Map(rows.flatMap(row => {
         if (taskRowIdForDiscussion(row.id) === null) return [];
         const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);

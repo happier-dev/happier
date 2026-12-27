@@ -88,7 +88,9 @@ import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/proto
 import { AccountEncryptionMigrateSuccessResponseSchema, createAccountEncryptionMigrationContinuationV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
-import { getDiscussion } from '@/app/discussions/queries';
+import { getDiscussion, readDiscussionMessages } from '@/app/discussions/queries';
+import { createDiscussion } from '@/app/discussions/mutations';
+import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
@@ -734,6 +736,103 @@ describe("account encryption migration .7 SQLite matrix", () => {
             }
         } finally {
             await db.messageReaction.deleteMany({ where: reactionIdentity });
+            await app.close();
+        }
+    });
+
+    it('enables encryption after the author loses access to a Doc with their retained Discussion', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test' });
+        const author = await createRecipient('plain', 19);
+        const docOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const doc = await createArtifact({ actorUserId: docOwner.id, artifactId: randomUUID(),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Plan' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'Plan' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!doc.ok) throw new Error(doc.error);
+        const { id: artifactId, headerVersion, bodyVersion } = doc.artifact;
+        const grant = await db.artifactGrant.create({ data: { principalKind: 'account', artifactId,
+            accountId: author.id, accessLevel: 'view', createdByAccountId: docOwner.id } });
+        const serverId = await getOrCreateServerIdentityId();
+        const comment = prepareDocDiscussionMutationV1('doc.comment.reply', {
+            target: { ref: { kind: 'doc', artifactId, serverId }, revision: { headerVersion, bodyVersion },
+                range: { start: 0, end: 4 }, quote: 'Plan' },
+            localId: randomUUID(), content: { v: 1, parts: [{ t: 'text', text: 'Item-wide comment' }] },
+        }, serverId);
+        if (comment.actionId !== 'discussion.create') throw new Error('Expected to start a Doc Discussion');
+        const { creationLocalId, anchor, title, firstMessage } = comment.input;
+        const retained = await createDiscussion({ authentication, actorAccountId: author.id, request: {
+            creationLocalId, anchor, titleContent: { t: 'plain', v: { v: 1, title } },
+            firstMessage: { localId: firstMessage.localId, content: { t: 'plain', v: firstMessage.content },
+                mentionedAccountIds: [], replyTarget: firstMessage.replyTarget },
+        } });
+        if (!retained.ok) throw new Error(retained.error);
+        const discussionId = retained.value.discussion.id;
+        const privateThread = await createDiscussion({ authentication, actorAccountId: author.id, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Private thread' } },
+            firstMessage: { localId: randomUUID(), mentionedAccountIds: [],
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Private answer' }] } } },
+        } });
+        if (!privateThread.ok) throw new Error(privateThread.error);
+        const authorRead = { authentication, actorAccountId: author.id, discussionId };
+        const readerRead = { ...authorRead, actorAccountId: docOwner.id };
+        expect(await readDiscussionMessages(authorRead)).toMatchObject({ ok: true, value: { messages: [{ seq: 1 }] } });
+        await db.artifactGrant.delete({ where: { id: grant.id } });
+        expect(await readDiscussionMessages(authorRead)).toEqual({ ok: false, error: 'discussion_not_found' });
+        const readerBefore = await readDiscussionMessages(readerRead);
+        expect(readerBefore).toMatchObject({ ok: true, value: { messages: [{ seq: 1, content: { t: 'plain' } }] } });
+        const readRetainedRow = () => db.discussion.findUniqueOrThrow({ where: { id: discussionId }, include: { messages: true } });
+        const retainedBefore = await readRetainedRow();
+        expect(retainedBefore).toMatchObject({ ownerAccountId: author.id, anchorArtifactId: artifactId, encryptionMode: 'plain' });
+
+        const app = createTestApp();
+        const headers = { 'x-test-user-id': author.id, ...currentCompatibilityHeaders() };
+        try {
+            const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/discussions/inventory', headers });
+            expect(response.statusCode, response.body).toBe(200);
+            const inventory = DiscussionAccountEncryptionInventoryV1Schema.parse(response.json());
+            const privateDiscussionId = privateThread.value.discussion.id;
+            expect(inventory.items.map(item => item.discussionId)).toEqual([privateDiscussionId]);
+            const source = inventory.items[0]!;
+            const envelope = await sealAccountRecipientDataKey({
+                purpose: 'discussion', dataKey: new Uint8Array(32).fill(23), randomBytes: author.randomBytes,
+                recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(author.enrollment.binding) },
+            });
+            const current = await db.account.findUniqueOrThrow({ where: { id: author.id } });
+            const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(current);
+            const titleContent = { t: 'encrypted' as const, c: 'sealed-private-title' };
+            const messageContent = { t: 'encrypted' as const, c: 'sealed-private-message' };
+            const payload = await signRecipientConversion({
+                toMode: 'e2ee', expectedAccountVersion: current.seq,
+                expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                expectedSettingsVersion: current.settingsVersion, settingsContent: null,
+                connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' },
+                machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' }, artifacts: { action: 'assert_empty' },
+                sessions: { action: 'assert_empty' }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+                discussions: { items: [{ discussionId: privateDiscussionId, expectedDataEncryptionKey: source.dataEncryptionKey,
+                    expectedTitleContent: source.titleContent, dataEncryptionKey: envelope.encryptedDataKey, titleContent,
+                    messages: source.messages.map(message => ({ id: message.id, expectedContent: message.content, content: messageContent })),
+                    recipientKeyEnvelopes: [] }] },
+                targetAccountRecipient: author.enrollment,
+                keyProof: { v: 1, publicKey: privacyKit.encodeBase64(author.signing.publicKey), ...author.binding },
+            }, author);
+            const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers, payload };
+            const committed = await app.inject(options);
+            expect(committed.statusCode, committed.body).toBe(200);
+            const acknowledged = AccountEncryptionMigrateSuccessResponseSchema.parse(committed.json());
+            expect(acknowledged.mode).toBe('e2ee');
+            expect(await db.discussion.findUniqueOrThrow({ where: { id: privateDiscussionId }, include: { messages: true } }))
+                .toMatchObject({ encryptionMode: 'e2ee', titleContent, messages: [{ content: messageContent }] });
+
+            const replay = await app.inject(options);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replay.json())).toEqual(acknowledged);
+            expect(await readRetainedRow()).toEqual(retainedBefore);
+            expect(await readDiscussionMessages(readerRead)).toEqual(readerBefore);
+            expect(await readDiscussionMessages(authorRead)).toEqual({ ok: false, error: 'discussion_not_found' });
+        } finally {
             await app.close();
         }
     });
