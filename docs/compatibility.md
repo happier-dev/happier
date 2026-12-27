@@ -11426,10 +11426,15 @@ its cloud account owner can remove it. Either result may also carry
 `deploymentsMayRemain`, and the preview may carry `remainingDeployments`; both
 contracts are strict, so update clients with the Home in 0.3 development. Account erasure never uses someone
 else's cloud sign-in or keeps the erased person's sign-in for later attempts.
-The erasure owner refuses with `account_erasure_upload_pending` before
-retirement while private upload IO is outstanding. Both routes relay this as
-HTTP 409 without disabling the Account, revoking credentials or signing out the
-self-eraser. After retirement, blob deletion or retained-locator mismatch returns
+An unfinished private upload does not hold erasure back. Once the Account is
+retired, that upload can no longer be kept: erasure deletes the exact file of
+every writing entry, also one left by a Server that stopped, and an upload still
+running removes its own file when it ends. One private file can remain, without
+an entry and unreachable through Happier, when that upload's Server stops after
+the erasure finished but before the upload removed its file; if only the removal
+fails, the Server log names the file. Homes from earlier in 0.3 development
+refuse with `account_erasure_upload_pending` (HTTP 409) instead, and clients keep
+reading that code. After retirement, blob deletion or retained-locator mismatch returns
 `disabled_pending_completion` from that same owner; routes do not infer retirement
 from error codes. The existing encryption-cleanup refusal stays distinct.
 Deployment cleanup uses the same precondition path with HTTP 409

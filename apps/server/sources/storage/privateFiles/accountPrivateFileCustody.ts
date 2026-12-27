@@ -3,7 +3,8 @@ import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { assertPrivateStorageAvailable, deletePrivateFile, writePrivateFile } from '@/storage/blob/files';
-import { log } from '@/utils/logging/log';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { log, warn } from '@/utils/logging/log';
 import type { PrivateFileWrite } from './privateFiles';
 
 // Existing Artifact prefix bytes are retained: they already identify physical
@@ -18,8 +19,8 @@ export const publicProfilePictureWritingReuseKey = 'public-profile-picture-writi
 export const publicProfilePictureRejectedReuseKey = 'public-profile-picture-rejected-v1:';
 export const publicProfilePictureAppliedReuseKey = 'public-profile-picture-applied-v1:';
 
-const pendingPrefixes = [artifactBlobWritingUploadPrefix, discussionAttachmentWritingUploadPrefix, publicProfilePictureWritingReuseKey];
-const privatePrefixes = [...pendingPrefixes, artifactBlobRejectedUploadPrefix, artifactBlobConversionUploadPrefix,
+const privatePrefixes = [artifactBlobWritingUploadPrefix, discussionAttachmentWritingUploadPrefix,
+    publicProfilePictureWritingReuseKey, artifactBlobRejectedUploadPrefix, artifactBlobConversionUploadPrefix,
     discussionAttachmentRejectedUploadPrefix, discussionAttachmentConversionUploadPrefix,
     publicProfilePictureRejectedReuseKey, publicProfilePictureAppliedReuseKey];
 
@@ -27,13 +28,6 @@ const privatePrefixes = [...pendingPrefixes, artifactBlobRejectedUploadPrefix, a
 export function isAccountPrivateFileUpload(row: Readonly<{ reuseKey: string | null }>): boolean {
     const reuseKey = row.reuseKey;
     return reuseKey !== null && privatePrefixes.some(prefix => reuseKey.startsWith(prefix));
-}
-
-/** A durable writing locator orders external IO against Account erasure across API replicas. */
-export async function hasPendingAccountPrivateFileUploadInTx(tx: Tx, accountId: string): Promise<boolean> {
-    return Boolean(await tx.uploadedFile.findFirst({ where: { accountId,
-        OR: pendingPrefixes.map(prefix => ({ reuseKey: { startsWith: prefix } })),
-    }, select: { id: true } }));
 }
 
 export async function isAccountPrivateFileUploadActiveInTx(tx: Tx, accountId: string): Promise<boolean> {
@@ -170,6 +164,19 @@ export async function deleteAccountPrivateFileUploads(
     if (hasError) throw firstError;
 }
 
+/**
+ * Delete a candidate that no row records any more, because its Account was erased while it was written.
+ * Every candidate has a random name of its own, so this can never be another entry's file.
+ */
+export async function deleteUnrecordedPrivateFile(path: string): Promise<void> {
+    try { await deletePrivateFile(path); }
+    catch (error) {
+        warn({ module: 'private-files', path, ...readUnexpectedActionErrorDiagnosticV1(error) },
+            'An upload outlived its erased Account and its file could not be deleted. Delete this private file by hand.');
+        throw error;
+    }
+}
+
 /** Retain an exact rejected candidate locator before attempting private deletion. */
 export async function discardAccountPrivateFileCandidate(input: Readonly<{
     accountId: string; path: string; rejectedReuseKey: string;
@@ -178,7 +185,12 @@ export async function discardAccountPrivateFileCandidate(input: Readonly<{
         where: { accountId_path: { accountId: input.accountId, path: input.path } },
         create: { accountId: input.accountId, path: input.path, reuseKey: input.rejectedReuseKey },
         update: { reuseKey: input.rejectedReuseKey },
+    }).catch(async (error: unknown) => {
+        // An erased Account can't hold the locator; every other failure keeps the one it has.
+        if (await db.account.findUnique({ where: { id: input.accountId }, select: { id: true } })) throw error;
+        return null;
     });
+    if (!custody) return await deleteUnrecordedPrivateFile(input.path);
     await deleteAccountPrivateFileUpload({ id: custody.id, accountId: input.accountId, path: custody.path });
 }
 

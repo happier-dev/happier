@@ -71,7 +71,7 @@ import {
 } from "@/app/kv/accountScopedKv";
 import { applyUserKvMutationsInTx, type KVMutation } from "@/app/kv/kvMutate";
 import { deletePublicFile, deletePrivateFile } from "@/storage/blob/files";
-import { hasPendingAccountPrivateFileUploadInTx, isAccountPrivateFileUpload } from "@/storage/privateFiles/accountPrivateFileCustody";
+import { isAccountPrivateFileUpload } from "@/storage/privateFiles/accountPrivateFileCustody";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isTransactionStorageError } from "@/storage/transactionErrors";
 import { log, warn } from "@/utils/logging/log";
@@ -536,7 +536,6 @@ export type DeleteAccountForErasureResult =
         status: "failed";
         code:
             | "account_erasure_transition_cleanup_pending"
-            | "account_erasure_upload_pending"
             // Retirement failed and rolled back: nothing was revoked or deleted.
             | "account_erasure_not_started"
             // The Account was reactivated after Phase A retired it, so this
@@ -857,12 +856,9 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
         accountId, preflight: true,
     });
     if (deploymentCleanup.status === "rejected") return deploymentCleanup;
-    const [activeTransitionId, uploadPending] = await Promise.all([
-        readActiveAccountEncryptionTransitionIdInTx(tx, accountId),
-        hasPendingAccountPrivateFileUploadInTx(tx, accountId),
-    ]);
+    const activeTransitionId = await readActiveAccountEncryptionTransitionIdInTx(tx, accountId);
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
-        transitionActive: activeTransitionId !== null, uploadPending,
+        transitionActive: activeTransitionId !== null,
         retiringEnvironmentControllerIds: deploymentCleanup.retiringEnvironmentControllerIds,
         deploymentContentSourceIds: [...deploymentCleanup.retiringSetups.keys(), ...deploymentCleanup.retiringDefaults.keys()],
         remainingDeployments: deploymentCleanup.remainingDeployments };
@@ -963,19 +959,14 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             throw new Error("Account deletion requires a consistent Account encryption mode.");
         }
 
-        // Keep the caller's authentication usable for retry while a different API
-        // replica owns pending IO. The Account fence prevents a new candidate
-        // from being captured between this check and the terminal disable.
-        if (precondition.uploadPending) {
-            return { status: "rejected" as const, code: "account_erasure_upload_pending" as const };
-        }
-
         // Terminal disable and credential revocation commit before the first
         // irreversible external delete. This is what makes the final deletion
         // safe to attempt: once the Account is inactive it can no longer be
         // assigned a Home role, promoted to Team owner, or named as a
         // provisioning target, so it cannot acquire required ownership while
-        // its blobs are being removed. A retry of an already-retired Account
+        // its blobs are being removed. An upload still being written, here or on
+        // another API replica, can't settle any more and removes its own file; one
+        // whose Server stopped is deleted below by its writing entry. A retry of an already-retired Account
         // reports `unchanged` and proceeds.
         const retired = await setAccountStatusInTx(tx, {
             actorAccountId: input.accountId,

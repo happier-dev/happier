@@ -63,6 +63,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const { deleteAccountForErasure } = await import("@/app/plugins/data/accountDataErase");
 const { auth } = await import("@/app/auth/auth");
+const { readPrivateFile } = await import("@/storage/blob/files");
+const { writeAccountPrivateFileCandidate, discussionAttachmentWritingUploadPrefix, discussionAttachmentRejectedUploadPrefix } =
+    await import("@/storage/privateFiles/accountPrivateFileCustody");
 
 let harness: LightSqliteHarness;
 let sequence = 0;
@@ -141,11 +144,15 @@ afterEach(async () => {
 });
 
 describe("Account erasure ordering against Home ownership", () => {
-    it.each(["home", "self"] as const)("refuses %s erasure during a private upload without retiring credentials", async (route) => {
+    it.each(["home", "self"] as const)("completes %s erasure at the first try after a Server stopped in the middle of an upload", async (route) => {
         const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
         const { accountId } = await createAccountWithBlob({ homeRole: "member" });
-        await db.uploadedFile.create({ data: { accountId, path: `discussions/${accountId}/writing`,
-            reuseKey: `discussion-attachment-writing-v1:${accountId}` } });
+        // A stopped Server settles nothing: the bytes and their writing entry both stay.
+        const interruptedPath = `discussions/${accountId}/writing`;
+        await writeAccountPrivateFileCandidate({ accountId, path: interruptedPath, bytes: new Uint8Array([1, 2, 3]),
+            writingReuseKey: `${discussionAttachmentWritingUploadPrefix}${accountId}`,
+            rejectedReuseKey: `${discussionAttachmentRejectedUploadPrefix}${accountId}` });
+        await expect(readPrivateFile(interruptedPath)).resolves.toBeInstanceOf(Uint8Array);
         const app = Fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -166,19 +173,15 @@ describe("Account erasure ordering against Home ownership", () => {
                 headers: { authorization: `Bearer ${token}` },
                 payload: route === "home" ? { accountId } : { confirmation: "DELETE" },
             });
-            expect(response.statusCode).toBe(409);
-            expect(response.json()).toEqual({ error: "account_erasure_upload_pending" });
-            await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
-                status: "failed", code: "account_erasure_upload_pending",
-            });
-            expect(await auth.verifyToken(targetToken)).not.toBeNull();
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ status: "deleted" });
+            expect(await auth.verifyToken(targetToken)).toBeNull();
         } finally {
             await app.close();
         }
-        expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
-            .toEqual({ status: "active", tokenEpoch: 0 });
-        expect(await db.uploadedFile.count({ where: { accountId } })).toBe(2);
-        expect(blobCalls).toEqual([]);
+        expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        expect(await db.uploadedFile.count({ where: { accountId } })).toBe(0);
+        await expect(readPrivateFile(interruptedPath)).rejects.toThrow();
     });
 
     it("reports pending completion for a managed resource discovered after retirement and preserves Home-owner review", async () => {

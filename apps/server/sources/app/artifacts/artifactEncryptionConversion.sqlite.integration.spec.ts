@@ -394,7 +394,7 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
     });
 
-    it('keeps Account erasure fail-closed through a pending conversion write and finishes safely on retry', async () => {
+    it.each([false, true])('erases the Account during a held conversion write; the late write removes its own file (write fails: %s)', async writeFails => {
         const { owner, artifact, blobs } = await sourceFixture();
         let releaseWrite!: () => void;
         let startedWrite!: () => void;
@@ -403,21 +403,19 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         const originalWrite = files.writePrivateFile;
         const pendingWrite = vi.spyOn(files, 'writePrivateFile').mockImplementationOnce(async (key, bytes) => {
             startedWrite(); await gate; await originalWrite(key, bytes);
+            if (writeFails) throw new Error('Write acknowledgement lost');
         });
         const operation = stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id, artifactId: artifact.id,
             blobId: blobs[0]!.blobId, content: { t: 'plain', v: 'AP8M' } });
-        // Observe both terminal paths immediately; a failed erase must keep the writer's Account admission usable.
         const settled = operation.then(value => ({ value }), error => ({ error: error as unknown }));
         try {
             await started;
             const custody = await db.uploadedFile.findMany({ where: { accountId: owner.id } });
             expect(custody).toHaveLength(1);
-            const erasure = await deleteAccountForErasure({ accountId: owner.id });
-            expect(erasure.status).toBe('failed');
-            expect(await db.account.findUnique({ where: { id: owner.id } })).toMatchObject({ status: 'active', tokenEpoch: owner.tokenEpoch });
-            releaseWrite();
-            expect(await settled).toHaveProperty('value');
             await expect(deleteAccountForErasure({ accountId: owner.id })).resolves.toMatchObject({ status: 'deleted' });
+            expect(await db.account.findUnique({ where: { id: owner.id } })).toBeNull();
+            releaseWrite();
+            expect(await settled).toHaveProperty('error');
             await expect(files.readPrivateFile(custody[0]!.path)).rejects.toThrow();
             expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
         } finally { releaseWrite(); await settled; pendingWrite.mockRestore(); }

@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { readFiniteTransferConfig } from '@happier-dev/transfers/node';
 import { readPrivateFile } from "@/storage/blob/files";
 import * as privateFiles from '@/storage/blob/files';
+import * as logging from '@/utils/logging/log';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -321,7 +322,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         });
     });
 
-    it('retains Account custody while a private candidate write is pending and erases after its terminal discard', async () => {
+    it.each([false, true])('erases the Account during a held upload; the late upload removes its own file (storage refuses: %s)', async storageRefuses => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = crypto.randomUUID();
         const blobId = crypto.randomUUID();
@@ -338,6 +339,8 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             await paused;
             await write(key, content);
         });
+        const refuseDelete = vi.spyOn(privateFiles, 'deletePrivateFile');
+        const warning = vi.spyOn(logging, 'warn');
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const request = Promise.resolve(app.inject({ method: 'POST', url: '/v1/artifacts/content/binary', headers: headers(owner.id), payload: {
                 id, header: encodePlainArtifactStoredContent({ title: 'Pending upload' }),
@@ -348,21 +351,26 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             } }));
             try {
                 await entered;
-                await expect(deleteAccountForErasure({ accountId: owner.id })).resolves.toEqual({
-                    status: 'failed', code: 'account_erasure_upload_pending',
-                });
-                expect(await db.account.findUnique({ where: { id: owner.id } })).toMatchObject({ status: 'active', tokenEpoch: owner.tokenEpoch });
-                expect(await db.uploadedFile.count({ where: { accountId: owner.id, path: storageKey } })).toBe(1);
-                releaseWrite();
-                expect((await request).statusCode).toBe(200);
-                await expect(readPrivateFile(storageKey)).resolves.toBeInstanceOf(Uint8Array);
-                expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
                 await expect(deleteAccountForErasure({ accountId: owner.id })).resolves.toMatchObject({ status: 'deleted' });
-                await expect(readPrivateFile(storageKey)).rejects.toThrow();
+                expect(await db.uploadedFile.count({ where: { path: storageKey } })).toBe(0);
+                if (storageRefuses) refuseDelete.mockRejectedValueOnce(new Error('object store unavailable'));
+                releaseWrite();
+                expect((await request).statusCode).not.toBe(200);
+                expect(await db.uploadedFile.count({ where: { path: storageKey } })).toBe(0);
+                expect(await db.artifact.count({ where: { id } })).toBe(0);
+                if (storageRefuses) {
+                    // Nothing else records this file any more, so the log names the place an administrator has to clear.
+                    await expect(readPrivateFile(storageKey)).resolves.toBeInstanceOf(Uint8Array);
+                    expect(warning).toHaveBeenCalledWith(expect.objectContaining({ module: 'private-files', path: storageKey }), expect.any(String));
+                } else {
+                    await expect(readPrivateFile(storageKey)).rejects.toThrow();
+                }
             } finally {
                 releaseWrite();
                 await request;
                 boundary.mockRestore();
+                refuseDelete.mockRestore();
+                warning.mockRestore();
             }
         });
     });
