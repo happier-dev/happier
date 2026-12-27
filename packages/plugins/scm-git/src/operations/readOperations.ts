@@ -22,10 +22,11 @@ import { StringDecoder } from 'node:string_decoder';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { parseGitComparisonOutput } from '@happier-dev/plugin-sdk/scm';
 import type { ScmBackendContext } from '../types.js';
-import { normalizeCommitRef, normalizeRepoRootRelativePath, runScmCommand } from '../runtime.js';
+import { normalizeCommitRef, normalizeRepoRootRelativePath, runScmCommand, type ScmExecResult } from '../runtime.js';
 import { toRepoRootLiteralPathspec } from '../literalPathspec.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { resolveGitCommitRef } from './exportCommit.js';
+import { isHeadReadFailure, probeUnbornGitHead } from './unbornHead.js';
 import { ScmBlameFileRequestSchema, ScmBlameFileResponseSchema } from '@happier-dev/plugin-sdk/scm';
 
 /** Git's incremental grammar (git-blame 2.43+): filename closes each range;
@@ -305,14 +306,9 @@ export async function gitHistoryEntries(input: {
     const headOidCandidate = headLines.length >= 2 ? headLines.at(-1)!.trim() : null;
     const headOid = headOidCandidate && FULL_HEX_OID_PATTERN.test(headOidCandidate) ? headOidCandidate : null;
     if (!head.success || !shallowGitPath || !headOid) {
-        // A missing symbolic branch is unborn. A missing/damaged detached object,
-        // a failed probe or cancellation is not evidence of an empty history.
+        const unborn = isHeadReadFailure(head) && await probeUnbornGitHead(cwd, signal);
         if (signal?.aborted) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED };
-        if ((head.exitCode !== 1 && head.exitCode !== 128) || head.timedOut || head.outputLimitExceeded) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: head.stderr };
-        const symbolic = await command(['symbolic-ref', '--quiet', 'HEAD']);
-        if (!symbolic.success) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: symbolic.stderr };
-        const branch = await command(['show-ref', '--verify', '--quiet', symbolic.stdout.trim()]);
-        if (branch.success || branch.exitCode !== 1 || branch.timedOut || branch.outputLimitExceeded) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: branch.stderr };
+        if (!unborn) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: head.stderr };
         if (request.headOid !== undefined) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.SCM_SOURCE_CHANGED, headOid: null };
         return { success: true, headOid: null, entries: request.paths.map(path => ({ path, kind: 'none' })) };
     }
@@ -607,7 +603,7 @@ function isGitUnknownRevisionFailure(stderr: string | undefined): boolean {
 type GitLogMatchArm =
     | { ok: true; entries: ScmLogEntry[] }
     | { ok: false; unknownRevision: true }
-    | { ok: false; stderr: string };
+    | { ok: false; failure: ScmExecResult; stderr: string };
 
 async function runGitLogMatchArm(input: {
     cwd: string;
@@ -622,9 +618,7 @@ async function runGitLogMatchArm(input: {
         signal: input.signal,
     });
     if (!result.success) {
-        return isGitUnknownRevisionFailure(result.stderr)
-            ? { ok: false, unknownRevision: true }
-            : { ok: false, stderr: result.stderr || 'Failed to search commits' };
+        return { ok: false, failure: result, stderr: result.stderr || 'Failed to search commits' };
     }
     return { ok: true, entries: parseGitLogEntries(result.stdout) };
 }
@@ -645,7 +639,7 @@ async function runGitShaLogMatchArm(input: {
         if (ancestry.exitCode === 1 || isGitUnknownRevisionFailure(ancestry.stderr)) {
             return { ok: false, unknownRevision: true };
         }
-        return { ok: false, stderr: ancestry.stderr || 'Failed to verify commit ancestry' };
+        return { ok: false, failure: ancestry, stderr: ancestry.stderr || 'Failed to verify commit ancestry' };
     }
     return runGitLogMatchArm({
         cwd: input.cwd,
@@ -799,6 +793,7 @@ export async function gitLogList(input: {
             signal: input.signal,
         });
         if (!log.success) {
+            if (isHeadReadFailure(log) && await probeUnbornGitHead(context.cwd, input.signal)) return { success: true, entries: [] };
             return {
                 success: false,
                 errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
@@ -837,10 +832,12 @@ export async function gitLogList(input: {
 
     const settledArms = await Promise.all(arms);
 
-    const failedArm = settledArms.find((arm): arm is Extract<GitLogMatchArm, { ok: false; stderr: string }> => !arm.ok && !('unknownRevision' in arm));
+    const failedArm = settledArms.find((arm): arm is Extract<GitLogMatchArm, { failure: ScmExecResult }> => 'failure' in arm);
     if (failedArm) {
-        // The text and author arms read the same repository; one hard failure means the
-        // repository itself cannot answer (the unknown-revision case is filtered out above).
+        if (settledArms.every(arm => !arm.ok && ('unknownRevision' in arm || isHeadReadFailure(arm.failure)))
+            && await probeUnbornGitHead(context.cwd, input.signal)) {
+            return { success: true, entries: [], queryApplied: true };
+        }
         return {
             success: false,
             errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,

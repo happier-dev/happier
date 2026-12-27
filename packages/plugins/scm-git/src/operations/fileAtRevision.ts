@@ -5,6 +5,7 @@ import { ScmFileAtRevisionRequestSchema, type ScmFileAtRevisionRequest, type Scm
 import { toRepoRootLiteralPathspec } from '../literalPathspec.js';
 import { runScmCommand } from '../runtime.js';
 import type { ScmBackendContext } from '../types.js';
+import { isHeadReadFailure, probeUnbornGitHead } from './unbornHead.js';
 
 /** Resolve mutable index/HEAD selections to one immutable object before reading its bytes. */
 export async function gitFileAtRevision(input: {
@@ -33,16 +34,8 @@ export async function gitFileAtRevision(input: {
             ? ['ls-files', '--stage', '-z', '--', toRepoRootLiteralPathspec(path)]
             : [...(commit ? ['--no-replace-objects'] : []), 'ls-tree', '-z', commit ?? 'HEAD', '--', toRepoRootLiteralPathspec(path)]);
         if (!listing.success) {
-            if (!commit && !pending && !input.signal?.aborted && !listing.timedOut && !listing.outputLimitExceeded) {
-                // Only an absent symbolic ref proves an unborn HEAD. A damaged
-                // detached object or an unreadable repository is unavailable.
-                const symbolic = await command(['symbolic-ref', '--quiet', 'HEAD']);
-                if (symbolic.success) {
-                    const branch = await command(['show-ref', '--verify', '--quiet', symbolic.stdout.trim()]);
-                    if (!branch.success && branch.exitCode === 1 && !branch.timedOut && !branch.outputLimitExceeded && !input.signal?.aborted) {
-                        return { success: false, errorCode: 'not_found' };
-                    }
-                }
+            if (!commit && !pending && isHeadReadFailure(listing) && await probeUnbornGitHead(cwd, input.signal)) {
+                return { success: false, errorCode: 'not_found' };
             }
             return unavailable(listing.stderr);
         }

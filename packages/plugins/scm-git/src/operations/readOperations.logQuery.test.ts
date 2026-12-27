@@ -72,6 +72,28 @@ async function logQuery(input: {
     return runWithRealGitScmRuntime(() => gitLogList(input as Parameters<typeof gitLogList>[0]));
 }
 
+it('lists empty current-branch history before the first commit and preserves a real Git failure', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'happier-git-unborn-log-'));
+    try {
+        await runGit(cwd, ['init', '-b', 'main']);
+        const context: ScmBackendContext = { cwd, projectKey: `test:${cwd}`, detection: { isRepo: true, rootPath: cwd, mode: '.git' } };
+        expect(await logQuery({ context, request: { cwd } })).toEqual({ success: true, entries: [] });
+        expect(await logQuery({ context, request: { cwd, query: 'first' } })).toEqual({ success: true, entries: [], queryApplied: true });
+
+        await writeFile(join(cwd, '.git', 'refs', 'heads', 'main'), `${'f'.repeat(40)}\n`);
+        expect(await logQuery({ context, request: { cwd } })).toMatchObject({
+            success: false,
+            errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+        });
+        expect(await logQuery({ context, request: { cwd, query: 'first' } })).toMatchObject({
+            success: false,
+            errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+        });
+    } finally {
+        await rm(cwd, { recursive: true, force: true });
+    }
+});
+
 describe('gitLogList bounded commit query', () => {
     beforeEach(async () => {
         repoRoot = await mkdtemp(join(tmpdir(), 'happier-git-log-query-'));
