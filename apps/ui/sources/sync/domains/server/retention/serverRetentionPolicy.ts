@@ -49,6 +49,14 @@ export function normalizeServerRetentionPolicy(policy: ServerRetentionPolicy): S
     return 'domains' in policy ? policy : normalizeLegacyServerRetentionPolicy(policy);
 }
 
+/**
+ * The policies really in force. A complete answer already lists only those: some domains keep their
+ * own period while automatic deletion is off. An older Home's domains count only while it is on.
+ */
+export function readRetentionDomainsInForce(view: ServerRetentionPolicyView): readonly ServerRetentionDomainView[] {
+    return view.enabled || view.completeness === 'complete' ? view.domains : [];
+}
+
 export function readServerRetentionPolicy(features: FeaturesResponse): ServerRetentionPolicyView | null {
     const retention = features.capabilities.server.retention;
     return retention ? normalizeLegacyServerRetentionPolicy(retention) : null;

@@ -109,6 +109,20 @@ describe('ServerRetentionSection', () => {
         expect(screen.findByTestId('server-retention-row-usageEvents')).toBeNull();
     });
 
+    it('lists what is still deleted while automatic deletion is off', async () => {
+        useServerRetentionPolicy.mockReturnValue(fullPolicy([
+            { id: 'publicShareAccessLogs', policy: { mode: 'delete_older_than', days: 90 } },
+            { id: 'usageEvents', policy: { mode: 'keep_forever' } },
+        ], false));
+        const screen = await renderSection();
+
+        expect(screen.findByTestId('server-retention-summary')).toBeNull();
+        expect(screen.findByTestId('server-retention-row-publicShareAccessLogs')?.props).toMatchObject({
+            title: 'server.retention.publicShareAccessLogs',
+            subtitle: 'server.retention.deleteOlderThanDays',
+        });
+    });
+
     it('says it cannot display every policy only when the full policy holds one this client cannot name', async () => {
         useServerRetentionPolicy.mockReturnValue(fullPolicy([
             { id: 'sessionSidechainMessages', policy: { mode: 'delete_older_than', days: 7 } },
@@ -137,7 +151,7 @@ describe('ServerRetentionSection', () => {
 
     it('says so in one row when this Home keeps everything', async () => {
         useServerRetentionPolicy.mockReturnValue(fullPolicy([
-            { id: 'sessionSidechainMessages', policy: { mode: 'delete_older_than', days: 7 } },
+            { id: 'sessionSidechainMessages', policy: { mode: 'keep_forever' } },
         ], false));
         const screen = await renderSection();
 

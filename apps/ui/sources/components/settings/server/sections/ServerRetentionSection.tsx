@@ -6,7 +6,7 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { useServerRetentionPolicy } from '@/hooks/server/useServerRetentionPolicy';
 import { formatServerRetentionRows } from '@/sync/domains/server/retention/formatServerRetentionPolicy';
 import { getServerRetentionDomainMetadata } from '@/sync/domains/server/retention/serverRetentionDomainMetadata';
-import { normalizeServerRetentionPolicy, type ServerRetentionPolicyView } from '@/sync/domains/server/retention/serverRetentionPolicy';
+import { normalizeServerRetentionPolicy, readRetentionDomainsInForce, type ServerRetentionPolicyView } from '@/sync/domains/server/retention/serverRetentionPolicy';
 import { t } from '@/text';
 
 type ServerRetentionSectionProps = Readonly<{
@@ -21,8 +21,8 @@ type ServerRetentionSectionProps = Readonly<{
  */
 function resolveRetentionView(policy: ServerRetentionPolicyView) {
     const view = normalizeServerRetentionPolicy(policy);
-    if (!view.enabled) return { rows: [], statement: t('server.retention.keepForever') };
-    const deleting = view.domains.filter((domain) => domain.policy.mode !== 'keep_forever');
+    if (!view.enabled && view.completeness !== 'complete') return { rows: [], statement: t('server.retention.keepForever') };
+    const deleting = readRetentionDomainsInForce(view).filter((domain) => domain.policy.mode !== 'keep_forever');
     const nameable = new Set(deleting.filter((domain) => getServerRetentionDomainMetadata(domain.id)).map((domain) => domain.id));
     const rows = formatServerRetentionRows(view).filter((row) => nameable.has(row.key));
     const cannotShowAll = nameable.size < deleting.length || (view.completeness !== 'complete' && rows.length === 0);

@@ -148,7 +148,7 @@ HAPPIER_SERVER_RETENTION__DRY_RUN=1
 ```
 
 - `HAPPIER_SERVER_RETENTION__ENABLED`
-  - `0` or unset: operator-configured age retention is off. Lifecycle maintenance can still run when the sweep applies cleanup.
+  - `0` or unset: automatic deletion is off. Visit logs of public links and finished Workflow Runs keep the period set for them (visit logs: 90 days unless you change it), and lifecycle maintenance can still run. **Settings → Home** lists what is still deleted.
   - `1`: configured finite domain policies can run in the same worker
 - `HAPPIER_SERVER_RETENTION__INTERVAL_MS`
   - sweep interval in milliseconds

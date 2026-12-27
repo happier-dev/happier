@@ -1,7 +1,7 @@
 import { t } from '@/text';
 
 import type { ServerRetentionPolicy } from './serverRetentionPolicy';
-import { normalizeServerRetentionPolicy } from './serverRetentionPolicy';
+import { normalizeServerRetentionPolicy, readRetentionDomainsInForce } from './serverRetentionPolicy';
 import { getServerRetentionDomainMetadata } from './serverRetentionDomainMetadata';
 
 type RetentionRow = Readonly<{
@@ -54,12 +54,13 @@ export function formatSavedServerRetentionSummary(policy: ServerRetentionPolicy 
 export function formatServerRetentionRows(policy: ServerRetentionPolicy | null | undefined): RetentionRow[] {
     if (!policy) return [];
     const view = normalizeServerRetentionPolicy(policy);
+    const inForce = readRetentionDomainsInForce(view).length > 0;
     return view.domains.map(({ id, policy: domainPolicy }) => ({
         key: id,
         title: getServerRetentionDomainMetadata(id)?.titleKey
             ? t(getServerRetentionDomainMetadata(id)!.titleKey)
             : id,
-        detail: view.enabled ? formatRetentionDomainPolicy(domainPolicy) : t('server.retention.keepForever'),
+        detail: inForce ? formatRetentionDomainPolicy(domainPolicy) : t('server.retention.keepForever'),
     }));
 }
 
