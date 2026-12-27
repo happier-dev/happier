@@ -39,7 +39,8 @@ const randomBytes = (length: number) => new Uint8Array(length).fill(5);
 
 /** Home stores opaque bytes and knows the Account's public key; each content and key codec stays real. */
 async function startedRunFixture(started: 'by this Account' | 'replaced by Home' | "by a guest's plain Account",
-  ends: 'at a wait' | 'when the review is done' | 'at a review of the result' = 'at a wait') {
+  ends: 'at a wait' | 'when the review is done' | 'at a review of the result' = 'at a wait',
+  childProject: typeof project = project) {
   const plain = started === "by a guest's plain Account";
   const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
@@ -57,22 +58,23 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
     return { mode: key.runCrypto.mode === 'plain' ? key.runCrypto : { ...key.runCrypto, randomBytes },
       census: { ...census, dataEncryptionKey: envelope, callerDataEncryptionKey: envelope } };
   };
-  const createRun = async (runId: string, madeByHome: boolean, definition: WorkflowDefinitionV1, leaves: readonly unknown[]) => {
+  const createRun = async (runId: string, madeByHome: boolean, definition: WorkflowDefinitionV1, leaves: readonly unknown[],
+    place: typeof childProject = project) => {
     const key = await createKey(runId, madeByHome);
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.mode,
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
         startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {}, materializedLeaves: leaves,
-        source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
-        workspaceTarget: { project }, origin: { kind: 'direct' },
+        source: { kind: 'inline' }, inputs: {}, machineId: place.machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: place }, origin: { kind: 'direct' },
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } }) }));
     const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ ...key.mode,
       binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint: { kind: 'happier.workflow-checkpoint.v1',
         rootRecordId: rootId, nextSequence: '2', frontier: { nextBlockOrdinal: 0, paused: false } } }));
-    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus: key.census });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId: place.machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus: key.census });
     return { ...key, storage, acceptedEnvelope, checkpointEnvelope };
   };
   const wait = { kind: 'wait' as const, id: 'next', document: { text: 'Continue', references: [], attachments: [] } };
-  const child = await createRun(childId, started === 'replaced by Home', { version: 1, inputs: [], defaults: {}, blocks: [wait] }, []);
+  const child = await createRun(childId, started === 'replaced by Home', { version: 1, inputs: [], defaults: {}, blocks: [wait] }, [], childProject);
   await child.storage.execute({ operation: 'transition', runId: childId, expectedRevision: child.storage.run().revision, state: 'succeeded',
     checkpointEnvelope: child.checkpointEnvelope, custodyState: 'settled', resultEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
       ...child.mode, binding: { v: 1, purpose: 'final_result', accountId, runId: childId },
@@ -176,6 +178,15 @@ it.each(['by this Account', "by a guest's plain Account"] as const)('continues a
   await recovered.recover();
   expect(recovered.outcome()).toMatchObject({ review: 'completed', result: { fix: 'this finding' } });
 });
+
+// A Review of a named Session works in that Session's folder, on its computer.
+it.each([['in another folder', { machineId, directory: '/another/folder', checkoutRootPath: '/another/folder' }], ['on another computer', { machineId: 'another-computer', directory: '/another/folder', checkoutRootPath: '/another/folder' }]] as const)(
+  'continues a Workflow with the result of a Run it started %s', async (_place, childProject) => {
+    const waited = await startedRunFixture('by this Account', 'at a wait', childProject);
+    const settled = await waited.wait();
+    expect({ settled, ...waited.outcome() }).toMatchObject({ settled: { state: 'waiting_for_review' },
+      review: 'completed', result: { fix: 'this finding' }, nextStep: true });
+  });
 
 it.each([
   ['the running step', 'wait', 'outcome_uncertain'],

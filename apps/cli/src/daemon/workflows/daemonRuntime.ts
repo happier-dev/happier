@@ -707,7 +707,11 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               if (observed.kind !== 'found') throw new Error('action_operation_observation_unavailable');
               return observed.operation;
             },
-            observeWorkflow: async (workflow, context) => {
+            observeWorkflow: async (workflow, { externalActionTarget: _stepPlace, ...stepContext }) => {
+              // This Run was started by the step, and may work in another folder or on another computer than the step's own.
+              // An API token's targets name computers, so its read keeps the computer.
+              const context = stepContext.externalActionCredential
+                ? { ...stepContext, externalActionTarget: { kind: 'machine' as const, machineId: input.machineId } } : stepContext;
               const observed = await actionExecutor.execute('workflow.run.wait', { runId: workflow.runId, conditions: ['terminal'] },
                 // The next step acts on this result with nobody in between.
                 { ...context, accountMadeRunContentOnly: true });

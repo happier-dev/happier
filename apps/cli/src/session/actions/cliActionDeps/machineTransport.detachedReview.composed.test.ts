@@ -106,9 +106,10 @@ it.each([
         expect(request.context).toMatchObject({ actionCaller: caller, runtimeAccountId: accountId,
           externalActionExecutionAuthorization: { binding: { accountId, custodianAccountId } },
         });
-        return { ok: true, result: { kind: 'changedFiles', rows: [], omittedRowCount: 0, projectionTruncated: false,
+        return { ok: true, result: { kind: 'changedFiles', rows: [{ path: 'a.ts', status: 'modified', diffAvailable: true,
+            evidence: { state: 'available', patch: '@@ -1 +1 @@\n-old\n+new\n' } }], omittedRowCount: 0, projectionTruncated: false,
           comparison: { title, url, locator, beforeOid: baseOid, baseOid, headOid, freshness: 'current',
-            totalFileCount: 0, enumeratedFileCount: 0, inventory: 'complete', content: 'complete', reasons: [] } } };
+            totalFileCount: 1, enumeratedFileCount: 1, inventory: 'complete', content: 'complete', reasons: [] } } };
       },
       reviewRecords: () => records,
       homeDomainAction: async ({ actionId, input }) => {

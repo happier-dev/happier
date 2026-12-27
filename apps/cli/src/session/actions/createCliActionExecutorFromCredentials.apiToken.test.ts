@@ -1068,7 +1068,8 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         captures.push(ScmComparisonCaptureInputSchema.parse(input));
         return ScmComparisonCaptureOutputSchema.parse({ success: true,
           comparison: { id: comparisonId, source: { kind: 'workingTree', area: 'both' },
-            repository: { rootPath: '/workspace' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+            repository: { rootPath: '/workspace' }, endpoints: {}, inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false,
+              lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { sourceKey: comparisonId, source: { kind: 'workingTree', area: 'both' } },
         });
       },
@@ -1199,7 +1200,8 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         captures.push(ScmComparisonCaptureInputSchema.parse(request.input));
         return ScmComparisonCaptureOutputSchema.parse({ success: true,
           comparison: { id: comparisonId, source, repository: { rootPath: '/original/workspace' },
-            endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+            endpoints: {}, inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false,
+              lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { source, sourceKey: comparisonId },
         });
       },
