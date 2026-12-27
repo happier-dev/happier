@@ -177,7 +177,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
         }
     });
 
-    it('skips unrelated Windows ps1 scripts and discarded candidate schtasks probes while preserving scheduled-task parity', async () => {
+    it('skips unrelated Windows ps1 scripts and discarded candidate task probes while preserving scheduled-task parity', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-services-perf-win32-'));
         try {
             const userRoot = join(root, 'user-services');
@@ -247,6 +247,10 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                 commands: {
                     run: ({ cmd, args }) => {
                         if (cmd === 'powershell.exe') {
+                            if (!args.some((arg) => arg.includes('.GetFolder('))) {
+                                statusQueries.push([...args]);
+                                return JSON.stringify({ exists: true, enabled: true, stateValue: 4 });
+                            }
                             return JSON.stringify([
                                 '\\Happier\\happier-daemon.default',
                                 '\\Happier\\happier-daemon.missing-wrapper',
@@ -259,11 +263,6 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                                 ? verifiedUserWrapper
                                 : missingTaskWrapper;
                             return `<Task><Actions><Exec><Command>powershell.exe</Command><Arguments>-File "${wrapperPath}"</Arguments></Exec></Actions></Task>`;
-                        }
-                        if (args.includes('/FO') && args.includes('LIST')) {
-                            statusQueries.push([...args]);
-                            const taskName = String(args[args.indexOf('/TN') + 1] ?? '');
-                            return `TaskName: ${taskName}\r\nStatus: Running\r\nScheduled Task State: Enabled\r\n`;
                         }
                         return null;
                     },

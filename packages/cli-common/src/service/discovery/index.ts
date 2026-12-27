@@ -7,7 +7,6 @@ export type {
   ParsedLaunchdPlist,
   ParsedSystemdUnit,
   ParsedWindowsScheduledTaskWrapperPs1,
-  ScheduledTaskStatus,
   ServiceDefinitionFile,
   ServiceDefinitionKind,
   ServiceDiscoveryRoot,
@@ -29,9 +28,6 @@ export {
 export {
   readLaunchdServiceEnabled,
 } from './readLaunchdDisabledServices.js';
-export {
-  readScheduledTaskStatus,
-} from './readScheduledTaskStatus.js';
 export {
   readSystemdUnitStatus,
 } from './readSystemdUnitStatus.js';

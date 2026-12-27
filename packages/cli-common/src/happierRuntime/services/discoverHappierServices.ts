@@ -10,7 +10,7 @@ import { resolveDaemonServiceNamespace } from '../../service/daemonServiceNamesp
 import { resolveHappyHomeDirFromEnvironment } from '../../agents/resolveHappyHomeDir.js';
 import { runWindowsScheduledTaskQuery } from '../../service/runWindowsScheduledTaskQuery.js';
 import { readDefaultManagedReleaseChannelSync } from '../../firstPartyRuntime/defaultReleaseChannelState.js';
-import { buildListWindowsScheduledTaskFolderPowerShellCommand, parseWindowsScheduledTaskFolderPowerShellJson, splitQualifiedWindowsScheduledTaskName, parseWindowsScheduledTaskDefinitionFromXml, parseWindowsScheduledTaskDefinitionFromTaskToRun, isWindowsScheduledTaskLauncherActionExpected, type WindowsScheduledTaskDefinition } from '../../service/windows.js';
+import { buildListWindowsScheduledTaskFolderPowerShellCommand, buildReadWindowsScheduledTaskStatusPowerShellCommand, parseWindowsScheduledTaskStatusPowerShellJson, parseWindowsScheduledTaskFolderPowerShellJson, splitQualifiedWindowsScheduledTaskName, parseWindowsScheduledTaskDefinitionFromXml, parseWindowsScheduledTaskDefinitionFromTaskToRun, isWindowsScheduledTaskLauncherActionExpected, type WindowsScheduledTaskDefinition } from '../../service/windows.js';
 import { resolveInstalledWindowsServiceLauncherPaths, resolvePackagedWindowsServiceLauncherInstallSpec, validateWindowsServiceLauncherPe, type WindowsServiceLauncherInstallSpec } from '../../service/windowsLauncher.js';
 import {
     listKnownServiceDefinitionFiles,
@@ -19,7 +19,6 @@ import {
     parseWindowsScheduledTaskWrapperPs1,
     readLaunchdLoadedStatus,
     readLaunchdServiceEnabled,
-    readScheduledTaskStatus,
     readSystemdUnitStatus,
     resolveDaemonServiceTargetMode,
     type ParsedLaunchdPlist,
@@ -330,11 +329,16 @@ function resolveInstalledAndRunning(params: Readonly<{
 
     if (params.platform === 'win32') {
         const output = run({
-            cmd: 'schtasks',
-            args: ['/Query', '/TN', `\\${params.label.startsWith('Happier\\') ? params.label : `Happier\\${params.label}`}`, '/V', '/FO', 'LIST'],
+            cmd: 'powershell.exe',
+            args: [
+                '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+                buildReadWindowsScheduledTaskStatusPowerShellCommand(splitQualifiedWindowsScheduledTaskName(
+                    params.label.startsWith('Happier\\') ? params.label : `Happier\\${params.label}`,
+                )),
+            ],
         });
-        const status = readScheduledTaskStatus({ output: output ?? '' });
-        return { installed: true, running: status.running, enabled: status.enabled };
+        const status = parseWindowsScheduledTaskStatusPowerShellJson(output ?? '');
+        return { installed: true, running: status?.exists ? status.active : null, enabled: status?.exists ? status.enabled : null };
     }
 
     const args = [

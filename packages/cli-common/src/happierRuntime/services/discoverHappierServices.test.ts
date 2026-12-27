@@ -212,7 +212,11 @@ describe('discoverHappierServices', () => {
         }
     });
 
-    it('discovers Windows scheduled-task wrappers from user scope', async () => {
+    it.each([
+        { state: 'running', reply: { exists: true, enabled: true, stateValue: 4, stateLabel: 'Wird ausgeführt' }, running: true },
+        { state: 'stopped', reply: { exists: true, enabled: true, stateValue: 3, stateLabel: 'Bereit' }, running: false },
+        { state: 'unavailable', reply: null, running: null },
+    ])('discovers a $state Windows scheduled task whatever the display language', async ({ reply, running }) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-runtime-services-win32-'));
         try {
             const userRoot = join(root, 'services');
@@ -243,12 +247,11 @@ describe('discoverHappierServices', () => {
                 roots: [{ path: userRoot, scope: 'user' }],
                 commands: {
                     run: ({ cmd, args }) => {
-                        if (cmd === 'powershell.exe') return '[]';
-                        if (cmd !== 'schtasks') return null;
-                        if (args.includes('/Query')) {
-                            return 'TaskName: \\Happier\\happier-daemon.dev.cloud\r\nStatus: Running\r\n';
+                        if (cmd === 'powershell.exe') {
+                            if (args.some((arg) => arg.includes('.GetFolder('))) return '[]';
+                            return reply && JSON.stringify(reply);
                         }
-                        return null;
+                        return 'Aufgabenname: \\Happier\\happier-daemon.dev.cloud\r\nStatus: Wird ausgeführt\r\n';
                     },
                 },
             });
@@ -266,7 +269,7 @@ describe('discoverHappierServices', () => {
                     definitionPath: join(userRoot, 'happier-daemon.dev.cloud.ps1'),
                     executablePath: 'C:\\Users\\tester\\.happier\\cli-dev\\current\\package-dist\\index.mjs',
                     installed: true,
-                    running: true,
+                    running,
                 }),
             ]);
         } finally {
@@ -626,7 +629,7 @@ describe('discoverHappierServices', () => {
             ]);
             expect(printed[0]).toEqual(['print-disabled', 'gui/501']);
 
-            // Task Scheduler: `Scheduled Task State`.
+            // Task Scheduler: the task's own enabled setting.
             const tasks = join(root, 'services');
             await mkdir(tasks, { recursive: true });
             for (const id of ['on', 'off']) {
@@ -642,9 +645,9 @@ describe('discoverHappierServices', () => {
                 platform: 'win32',
                 roots: [{ path: tasks, scope: 'user' }],
                 commands: {
-                    run: ({ cmd, args }) => cmd === 'powershell.exe' ? '[]' : cmd === 'schtasks'
-                        ? `Status: Ready\r\nScheduled Task State: ${args.some((arg) => arg.endsWith('happier-daemon.off')) ? 'Disabled' : 'Enabled'}\r\n`
-                        : null,
+                    run: ({ cmd, args }) => cmd !== 'powershell.exe' ? null
+                        : args.some((arg) => arg.includes('.GetFolder(')) ? '[]'
+                            : JSON.stringify({ exists: true, enabled: !args.some((arg) => arg.includes('happier-daemon.off')), stateValue: 3 }),
                 },
             });
             expect(win32.services.map((service) => [service.label, service.enabled])).toEqual([

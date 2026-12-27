@@ -611,6 +611,19 @@ type WindowsLaunchDiagnostics = Readonly<{
   launcherDiagnosticLogPath: string;
 }>;
 
+function readWindowsScheduledTaskStatus(qualifiedTaskName: string, deadlineMs?: number) {
+  const result = runWindowsScheduledTaskQuery('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-Command',
+    buildReadWindowsScheduledTaskStatusPowerShellCommand(splitQualifiedWindowsScheduledTaskName(qualifiedTaskName)),
+  ], deadlineMs);
+  if (result.error || result.status !== 0) return null;
+  return parseWindowsScheduledTaskStatusPowerShellJson(String(result.stdout ?? ''));
+}
+
 function doesExpectedWindowsLauncherActionMatch(params: WindowsLaunchDiagnostics & Readonly<{
   definitionPath: string;
   deadlineMs?: number;
@@ -620,17 +633,7 @@ function doesExpectedWindowsLauncherActionMatch(params: WindowsLaunchDiagnostics
   } catch {
     return false;
   }
-  const { taskName, taskPath } = splitQualifiedWindowsScheduledTaskName(params.taskName);
-  const result = runWindowsScheduledTaskQuery('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-Command',
-    buildReadWindowsScheduledTaskStatusPowerShellCommand({ taskName, taskPath }),
-  ], params.deadlineMs);
-  if (result.error || result.status !== 0) return false;
-  const status = parseWindowsScheduledTaskStatusPowerShellJson(String(result.stdout ?? ''));
+  const status = readWindowsScheduledTaskStatus(params.taskName, params.deadlineMs);
   return Boolean(status?.exists && isWindowsScheduledTaskLauncherActionExpected({
     taskToRun: status.taskToRun,
     launcherPath: params.launcherPath,
@@ -1464,23 +1467,7 @@ function mapDaemonServiceListEntriesToInventory(
         channel: entry.releaseChannel,
         targetMode: entry.targetMode,
       });
-      const args = ['/Query', '/TN', taskName, '/FO', 'LIST', '/V'];
-      try {
-        const res = spawnBackgroundSync('schtasks', args, {
-          stdio: ['ignore', 'pipe', 'pipe'],
-          timeout,
-          env: buildServiceCommandEnv({ cmd: 'schtasks', args, env: process.env }),
-        });
-        const out = `${res.stdout ? String(res.stdout) : ''}${res.stderr ? String(res.stderr) : ''}`
-          .trim()
-          .toLowerCase();
-        if ((res.status ?? 1) !== 0 || !out) {
-          return false;
-        }
-        return /(^|\n)\s*status:\s*running(\r?\n|$)/u.test(out);
-      } catch {
-        return false;
-      }
+      return readWindowsScheduledTaskStatus(taskName, options.deadlineMs)?.active === true;
     }
 
     return false;
