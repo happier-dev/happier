@@ -166,14 +166,17 @@ export function registerSessionAgentTransitionRoute(
                     dividerSeq: z.number().check(z.int(), z.minimum(0)),
                 }),
                 400: z.strictObject({ error: z.literal("Invalid parameters") }),
-                403: z.strictObject({ error: z.literal("Forbidden") }),
+                403: z.union([
+                    z.strictObject({ error: z.literal("Forbidden") }),
+                    SessionTeamCredentialBindingMutationRejectionV1Schema,
+                ]),
                 404: z.union([
                     z.strictObject({ error: z.literal("Session not found") }),
                     // The server owner disabled `sessions.agentSwitching`. The
                     // shared gate answers before this handler runs.
                     z.strictObject({ error: z.literal("not_found") }),
                 ]),
-                409: z.strictObject({
+                409: z.union([z.strictObject({
                     effect: z.enum(["none", "current_view_committed"]),
                     error: z.enum([
                         "archived",
@@ -182,7 +185,7 @@ export function registerSessionAgentTransitionRoute(
                         "divider-conflict",
                         "divider-rejected",
                     ]),
-                }),
+                }), SessionTeamCredentialBindingMutationRejectionV1Schema]),
                 500: z.strictObject({
                     effect: z.enum(["none", "current_view_committed"]),
                     error: z.literal("internal"),
@@ -234,6 +237,13 @@ export function registerSessionAgentTransitionRoute(
 
         if (!result.ok) {
             if (result.effect === "none") {
+                if (result.error === "session_team_credential_binding_rejected") {
+                    if (result.reason === "session_missing" || result.reason === "session_owner_mismatch") {
+                        return reply.code(404).send({ error: "Session not found" });
+                    }
+                    return reply.code(result.reason === "team_seat_required" ? 403 : 409)
+                        .send({ code: result.error, reason: result.reason });
+                }
                 if (result.error === "invalid-params") {
                     return reply.code(400).send({ error: "Invalid parameters" });
                 }

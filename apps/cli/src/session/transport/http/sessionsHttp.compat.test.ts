@@ -293,6 +293,20 @@ describe('sessionControl.sessionsHttp.applySessionAgentTransitionCutover', () =>
   const timing = { v: 1, minMs: 200, maxMs: 200 } as const;
   const sessionTiming = { v: 1, metadata: timing, agentState: null } as const;
 
+  it('preserves a definite Team credential cutover refusal', async () => {
+    vi.spyOn(axios, 'post').mockResolvedValueOnce({
+      status: 409, data: { code: 'session_team_credential_binding_rejected', reason: 'resource_changed' },
+    });
+    await expect(applySessionAgentTransitionCutover({
+      token: 't', sessionId: 's1',
+      currentView: { kind: 'legacy_v0', expectedMetadataVersion: 1, metadataCiphertext: 'metadata',
+        expectedAgentStateVersion: 1, agentStateCiphertext: null },
+      divider: { localId: 'agent-transition:submitted-1', content: { t: 'encrypted', c: 'divider' } },
+    })).resolves.toEqual({
+      ok: false, effect: 'none', error: 'session_team_credential_binding_rejected', reason: 'resource_changed',
+    });
+  });
+
   it('preserves a definite signed cutover refusal and sends one request', async () => {
     const post = vi.spyOn(axios, 'post').mockResolvedValueOnce({
       status: 403, data: { error: 'credential_scope_denied', authorizationRefusal: 'effect_family' },

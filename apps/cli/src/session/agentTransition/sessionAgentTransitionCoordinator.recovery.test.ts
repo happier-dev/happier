@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import {
   SESSION_AGENT_TRANSITION_CURRENT_VIEW_COMMITTED_CODES_V1,
@@ -21,6 +22,9 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { recoverMultiProviderPoolForSession } from '@/daemon/connectedServices/runtimeAuth/recoverMultiProviderPoolForSession';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveActionFailureMessage } from '@/cli/commands/session/shared/projectCliActionFailure';
+import { applySessionAgentTransitionCutover } from '@/session/transport/http/sessionsHttp';
 import {
   buildRawSession,
   buildTransitionRequest,
@@ -200,6 +204,35 @@ describe('section 7.5 recovery projection', () => {
     } else {
       expect(result).toMatchObject({ type: 'outcome_unknown' });
       expect(harness.deps.requestInactiveSessionResume).not.toHaveBeenCalled();
+    }
+  });
+
+  it('restores the source and explains why the shared model must be selected again', async () => {
+    const harness = createTransitionDepsHarness({ applySessionAgentTransitionCutover });
+    const home = vi.spyOn(axios, 'post').mockResolvedValue({
+      status: 409,
+      data: { code: 'session_team_credential_binding_rejected', reason: 'resource_changed' },
+    });
+    try {
+      const failure = await runSessionAgentTransition({
+        credentials: TEST_CREDENTIALS,
+        request: buildTransitionRequest({ input: undefined }),
+        actionRequestId: TEST_LOCAL_ID,
+        runtimeRecovery: { resumeAfterTransition: true },
+        deps: harness.deps,
+      }).then(() => null, parseActionExecuteFailure);
+
+      expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        credentials: TEST_CREDENTIALS, sessionId: TEST_SESSION_ID, metadata: CLAUDE_SOURCE_METADATA,
+      }));
+      expect(failure).toMatchObject({
+        errorCode: 'session_team_credential_binding_rejected',
+        details: { reason: 'resource_changed', partialResult: { type: 'partially_applied', applied: 'source_stopped' } },
+      });
+      expect(resolveActionFailureMessage(failure?.error, failure?.failureCause, failure?.errorCode, failure?.details))
+        .toMatch(/shared model was updated.*Choose it again/);
+    } finally {
+      home.mockRestore();
     }
   });
 

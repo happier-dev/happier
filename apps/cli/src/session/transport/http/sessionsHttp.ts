@@ -1196,6 +1196,12 @@ export type ApplySessionAgentTransitionCutoverHttpResult =
   | Readonly<{
       ok: false;
       effect: 'none';
+      error: 'session_team_credential_binding_rejected';
+      reason: SessionTeamCredentialBindingRejectionV1;
+    }>
+  | Readonly<{
+      ok: false;
+      effect: 'none';
       failure?: SignedHomeAuthorizationHttpError;
       error:
         | 'invalid-params'
@@ -1351,6 +1357,12 @@ export async function applySessionAgentTransitionCutover(params: Readonly<{
           dividerSeq: success.data.dividerSeq,
         }
       : { ok: false, effect: 'unknown', error: 'transport' };
+  }
+  if (response.status === 403 || response.status === 409) {
+    const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(response.data);
+    if (refusal.success) {
+      return { ok: false, effect: 'none', error: refusal.data.code, reason: refusal.data.reason };
+    }
   }
   // 409 carries the explicit partial-effect discriminator; a 500 may also carry
   // it when the failure is attributable to a known depth. An unparseable body

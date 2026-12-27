@@ -1568,6 +1568,14 @@ export async function runSessionAgentTransition(
         ? stopped.sourceStopped('context_unavailable')
         : stopped.sourceStopped('cutover_conflict');
       await restoreDefiniteSource();
+      if (cutover.error === 'session_team_credential_binding_rejected') {
+        throw createActionExecuteFailureError({
+          ok: false,
+          errorCode: cutover.error,
+          error: cutover.error,
+          details: { reason: cutover.reason, partialResult },
+        });
+      }
       if (cutover.failure) {
         throw createActionExecuteFailureError({ ...cutover.failure.failure,
           details: { refusal: cutover.failure.failure.details, partialResult } });
