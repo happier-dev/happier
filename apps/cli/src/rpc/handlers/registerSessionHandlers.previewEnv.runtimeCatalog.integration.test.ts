@@ -5,6 +5,8 @@
  * (including ${VAR} expansion) without exposing secrets by default.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import { registerSessionHandlers } from './registerSessionHandlers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createEncryptedRpcTestClient } from './encryptedRpc.testkit';
@@ -45,6 +47,7 @@ interface PreviewEnvResponse {
 describe('registerCommonHandlers preview-env', () => {
     const trackedEnvKeys = [
         'PATH',
+        'DEPLOY_ENV',
         'HAPPIER_ENV_PREVIEW_SECRETS',
         'npm_config_registry',
         'SECRET_TOKEN',
@@ -72,22 +75,51 @@ describe('registerCommonHandlers preview-env', () => {
         restoreTrackedEnv();
     });
 
-    it('returns effective env values with embedded ${VAR} expansion', async () => {
-        process.env.PATH = '/usr/bin';
+    it('previews the same Preset references and PATH as the child receives', async () => {
+        const machineEnv = { PATH: '/usr/bin', DEPLOY_ENV: 'production' };
+        process.env.PATH = machineEnv.PATH;
+        process.env.DEPLOY_ENV = machineEnv.DEPLOY_ENV;
         process.env.HAPPIER_ENV_PREVIEW_SECRETS = 'none';
+        const presetEnv = {
+            DEPLOY_TARGET: '${DEPLOY_ENV}',
+            DEPLOY_ENV: 'staging',
+            PATH: '/custom:${PATH}',
+            LOOP_A: '${LOOP_B}',
+            LOOP_B: '${LOOP_A}',
+        };
 
         const { call } = createTestRpcManager();
-
-        const result = await call<PreviewEnvResponse, PreviewEnvRequest>(RPC_METHODS.PREVIEW_ENV, {
-            keys: ['PATH'],
-            extraEnv: {
-                PATH: '/opt/bin:${PATH}',
-            },
+        const preview = await call<PreviewEnvResponse, PreviewEnvRequest>(RPC_METHODS.PREVIEW_ENV, {
+            keys: Object.keys(presetEnv),
+            extraEnv: presetEnv,
+        });
+        const spawn = await resolveSpawnChildEnvironment({
+            options: { directory: '.' },
+            profileEnvironmentVariables: presetEnv,
+            daemonSpawnHooks: null,
+            processEnv: machineEnv,
+            logDebug() {},
+            logInfo() {},
+            logWarn() {},
+        });
+        if (!spawn.ok) throw new Error(spawn.errorMessage);
+        const childEnv = buildSpawnChildProcessEnv({
+            processEnv: machineEnv,
+            extraEnv: spawn.extraEnvForChild,
+            unsetEnvKeys: spawn.unsetEnvKeys,
         });
 
-        expect(result.policy).toBe('none');
-        expect(result.values.PATH.display).toBe('full');
-        expect(result.values.PATH.value).toBe('/opt/bin:/usr/bin');
+        const previewEnv = Object.fromEntries(Object.entries(preview.values).map(([key, result]) => [key, result.value]));
+        const expected = {
+            DEPLOY_TARGET: 'staging',
+            DEPLOY_ENV: 'staging',
+            PATH: '/custom:/usr/bin',
+            LOOP_A: '${LOOP_A}',
+            LOOP_B: '${LOOP_A}',
+        };
+        expect.soft(previewEnv).toEqual(expected);
+        expect.soft(childEnv).toMatchObject(expected);
+        expect(childEnv).toMatchObject(previewEnv);
     });
 
     it('accepts lowercase env var keys', async () => {

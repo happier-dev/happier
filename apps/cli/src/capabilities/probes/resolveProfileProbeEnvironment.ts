@@ -95,7 +95,7 @@ export async function prepareProfileProbeEnvironment(params: Readonly<{
   // whether it needs native work. Secret references remain unresolved until then.
   const routingEnvironment = expandEnvironmentVariables(
     overlay.envOverlayRaw,
-    { ...params.processEnv, ...overlay.envOverlayRaw },
+    params.processEnv,
     { warnOnUndefined: false },
   );
   let materialization: Promise<ProfileProbeEnvironment> | undefined;

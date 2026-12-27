@@ -158,7 +158,6 @@ export function expandProfileEnvOverlay(params: Readonly<{
   const sourceEnv: NodeJS.ProcessEnv = {
     ...params.processEnv,
     ...params.resolvedEnvironment,
-    ...params.envOverlayRaw,
   };
   const envOverlayExpanded = expandEnvironmentVariables(
     params.envOverlayRaw,
@@ -180,7 +179,7 @@ export function expandProfileEnvOverlay(params: Readonly<{
   );
   const missingRequired = [...requiredEnvNames].filter((name) => {
     if (params.leftOutNames?.includes(name)) return false;
-    const value = sourceEnv[name];
+    const value = params.envOverlayRaw[name] ?? sourceEnv[name];
     return typeof value !== 'string'
       || (requiredSecretEnvNames.has(name) ? value.length === 0 : value.trim().length === 0);
   });

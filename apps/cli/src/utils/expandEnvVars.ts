@@ -2,6 +2,8 @@ import { logger } from '@/ui/logger';
 
 /**
  * Expands ${VAR} references in environment variable values.
+ * A sibling entry takes precedence over the source environment. An entry referring
+ * to itself reads the source environment, and a circular reference stays unresolved.
  *
  * CONTEXT:
  * Profiles can use ${VAR} syntax to reference daemon's environment:
@@ -45,9 +47,23 @@ export function expandEnvironmentVariables(
     const assignedEnv: Record<string, string> = {};
     const maxDepth = 5;
 
-    function readEnv(varName: string): string | undefined {
+    const expanding = new Set<string>();
+
+    function expandEntry(key: string): string {
+        if (!Object.hasOwn(expanded, key)) {
+            expanding.add(key);
+            expanded[key] = expandValue(envVars[key], 0, key);
+            expanding.delete(key);
+        }
+        return expanded[key];
+    }
+
+    function readEnv(varName: string, key: string): string | undefined {
         if (Object.prototype.hasOwnProperty.call(assignedEnv, varName)) {
             return assignedEnv[varName];
+        }
+        if (varName !== key && Object.hasOwn(envVars, varName)) {
+            return expanding.has(varName) ? undefined : expandEntry(varName);
         }
         return sourceEnv[varName];
     }
@@ -94,7 +110,7 @@ export function expandEnvironmentVariables(
         return { varName: expr, operator: null };
     }
 
-    function expandValue(value: string, depth: number): string {
+    function expandValue(value: string, depth: number, key: string): string {
         if (depth > maxDepth) return value;
 
         let cursor = 0;
@@ -118,7 +134,7 @@ export function expandEnvironmentVariables(
             const expr = value.substring(start + 2, end);
             const { varName, operator, defaultValue } = splitTopLevelOperator(expr);
 
-            const resolvedValue = readEnv(varName);
+            const resolvedValue = readEnv(varName, key);
             const shouldTreatEmptyAsMissing = defaultValue !== undefined;
             const isMissing = resolvedValue === undefined || (shouldTreatEmptyAsMissing && resolvedValue === '');
 
@@ -138,7 +154,7 @@ export function expandEnvironmentVariables(
                     logger.debug('[EXPAND ENV] Used a default for one missing environment reference');
                 }
 
-                const expandedDefault = expandValue(defaultValue, depth + 1);
+                const expandedDefault = expandValue(defaultValue, depth + 1, key);
                 if (operator === ':=') {
                     assignedEnv[varName] = expandedDefault;
                 }
@@ -154,8 +170,8 @@ export function expandEnvironmentVariables(
         return out;
     }
 
-    for (const [key, value] of Object.entries(envVars)) {
-        expanded[key] = expandValue(value, 0);
+    for (const key of Object.keys(envVars)) {
+        expandEntry(key);
     }
 
     // Log warning if any variables couldn't be resolved

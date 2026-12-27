@@ -38,6 +38,8 @@ A preset can include:
 
 Presets are applied **only when starting a new session** and stay **fixed per session** after launch. Start a new session to use a different preset.
 
+In unreleased 0.3 development source, a variable can reference another variable in the same preset using `${NAME}`. A variable that references itself uses the value available to the session on the target Machine. For example, set `PATH` to `/custom:${PATH}` to prepend a directory to the Machine’s existing `PATH`.
+
 In unreleased 0.3 development source:
 
 - **Preferred agent:** choose the Agent a preset supplies when a launch has no explicit Agent choice, or select **Choose when starting** to clear it (even when only one compatible Agent is available). A preference for an Agent hidden on the current client survives unrelated edits; making that Agent incompatible clears it. Imported 0.2 profile defaults carry into this model.

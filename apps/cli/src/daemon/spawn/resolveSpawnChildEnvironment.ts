@@ -130,7 +130,7 @@ export function expandSpawnProfileEnvironment(
   const sessionProfileEnv: Record<string, string> = profileId === undefined ? {} : { HAPPIER_SESSION_PROFILE_ID: profileId };
   return expandEnvironmentVariables(
     { ...profileEnv, ...sessionProfileEnv },
-    { ...(allowNativeAccountCredentials ? processEnv : {}), ...profileEnv, ...sessionProfileEnv },
+    allowNativeAccountCredentials ? processEnv : {},
   );
 }
 
