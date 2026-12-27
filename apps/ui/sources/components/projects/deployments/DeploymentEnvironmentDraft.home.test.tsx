@@ -38,12 +38,17 @@ const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTar
 const { DeploymentPlatformInspectState } = await import('./DeploymentPlatformInspectState');
 const { DeploymentHostedCredentialField } = await import('./DeploymentHostedCredentialField');
 const { DeploymentFirstDeployCard } = await import('./DeploymentFirstDeployCard');
+const { DeploymentServingReceipt } = await import('./DeploymentServingReceipt');
 const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
 const { ProjectRefSelect } = await import('@/components/projects/ProjectRefSelect');
 const { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreatePreviewV1Schema,
   DeploymentHostedEnvironmentCreateInputV1Schema, DeploymentHostedTargetLinkInputV1Schema, DeploymentTargetHostedCheckInputV1Schema } =
   await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+const { t } = await import('@/text');
 await import('@/sync/ops/actions/defaultActionExecutor');
+
+/** The band between the hand-off card's steps and its log. */
+const captionOf = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType(DeploymentServingReceipt)[0]?.props.run?.caption?.text;
 
 afterEach(() => {
   standardCleanup();
@@ -127,9 +132,14 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
     return { body: { ok: true, environmentId: 'home-env', revision: 2, targetLinkId: 'home-link', targetLinkRevision: 1 } };
   } });
   const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
-  homes.answer(serverId, 'GET /v1/deployments/environments/home-env', { body: { ok: true, targetLinks: [],
-    environment: { ...createDeploymentEnvironmentHeaderV1({ id: 'home-env', projectSourceId, serverId: `srv_${'7'.repeat(32)}`,
-      owner: { kind: 'account', accountId: 'alice' } }), controllerMachineId: null } } });
+  const homeEnvironment = { ...createDeploymentEnvironmentHeaderV1({ id: 'home-env', projectSourceId, serverId: `srv_${'7'.repeat(32)}`,
+    owner: { kind: 'account', accountId: 'alice' } }), controllerMachineId: null };
+  homes.answer(serverId, 'GET /v1/deployments/environments/home-env', { body: { ok: true, targetLinks: [], environment: homeEnvironment } });
+  // What the hand-off's card reads once the Environment exists: its content, and no attempt recorded yet.
+  const { createDeploymentEnvironmentDetailV1: createHomeEnvironmentDetail } = await import('@happier-dev/deployments/testing/v1');
+  await account.createArtifactDocument({ artifactId: homeEnvironment.contentArtifactId,
+    header: { kind: 'deployment-environment.v1', title: 'Production' }, body: JSON.stringify(createHomeEnvironmentDetail().content) });
+  homes.answer(serverId, 'GET /v1/deployments/environments/home-env/deployments', { body: { ok: true, items: [], nextCursor: null } });
   if (options.discard) {
     const homeId = `srv_${'7'.repeat(32)}`;
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
@@ -262,6 +272,9 @@ it.each([
       machines: [], hostedProvider: { t: 'plain', v: view.provider } });
     await view.settle(() => expect(view.deployed, view.screen.getTextContent()).toHaveLength(1));
     expect(view.deployed[0]).toMatchObject({ environmentId: 'home-env', targetLinkId: 'home-link', hostedCredential: TOKEN, branch: 'main' });
+    // Until the platform reports its build, the card says the Home deploys it (f-e8).
+    await view.settle(() => expect(captionOf(view.screen), view.screen.getTextContent())
+      .toBe(`Deploy from Home · ${t('pluginUiFramework.alwaysOnLookedAfterByDeployHome')}`));
     expect(view.sourceWrites).toHaveLength(0);
     if (pasted) expect(view.sourceReads).toBeGreaterThan(0);
     expect(machineRpc.call).not.toHaveBeenCalled();

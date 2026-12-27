@@ -329,6 +329,40 @@ describe('Deploy an app hand-off card (R10)', () => {
     }
   });
 
+  it('says a Home deploys it until the platform reports its build, then what the platform does (f-e8, f-e7)', async () => {
+    const homeCaption = t('pluginUiFramework.alwaysOnLookedAfterByDeployHome');
+    const baseDetail = createDeploymentEnvironmentDetailV1();
+    const homeDetail = { ...baseDetail, environment: { ...baseDetail.environment, controllerMachineId: null } };
+    const header = createDeploymentReceiptHeaderV1({ id: 'home-deploy', state: 'running', contentArtifactId: 'home-content' });
+    const base = createDeploymentReceiptDetailV1();
+    const content = { sourceIntent, machines: [], images: [], machineResults: [], steps: [] };
+    let reported = false;
+    const receipt = () => createDeploymentReceiptDetailV1({ deployment: { ...base.deployment, ...header,
+      contentArtifactId: 'home-content', revision: reported ? header.revision + 1 : header.revision },
+      content: reported ? { ...content, sourceMethod: 'gitIntegration', platform: platform() } : content });
+    const { controller, element } = mount({
+      history: () => [reported ? { ...header, revision: header.revision + 1 } : header], receipt, phases: [], detail: homeDetail,
+      builder: { name: 'Vercel', machine: false } });
+    const caption = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+      screen.findByTestId('project-deployments.environment.run.caption') ? screen.getTextContent() : '';
+    let screen = await renderScreen(element);
+    try {
+      await act(async () => { await vi.waitFor(() => expect(caption(screen)).toContain(homeCaption), { timeout: 10_000 }); });
+      reported = true;
+      await act(async () => { await controller.refreshDemanded(); });
+      const providerCaption = t('projects.deployments.receipt.providerBuildCaption', { platform: 'Vercel', branch: 'main' });
+      await act(async () => { await vi.waitFor(() => expect(caption(screen)).toContain(providerCaption), { timeout: 10_000 }); });
+      expect(caption(screen)).not.toContain(homeCaption);
+      // Reopened, it still says what the platform does.
+      await screen.unmount();
+      screen = await renderScreen(element);
+      await act(async () => { await vi.waitFor(() => expect(caption(screen)).toContain(providerCaption), { timeout: 10_000 }); });
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
   it('cancelled first deploy renders dimmed step strip and cancelled runCaption inside the card (f-e3)', async () => {
     const baseDetail = createDeploymentEnvironmentDetailV1();
     const detail = {

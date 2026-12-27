@@ -18,6 +18,7 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { readHomeName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -313,6 +314,10 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
           ),
         } : {}),
       };
+    }
+    // No Machine controls this Environment: the Home itself sends its platform deploys (f-e8), in Setup's own words.
+    if (props.platformTitle && detail?.environment.controllerMachineId === null) {
+      return { text: `${readHomeName(props.serverId)} · ${t('pluginUiFramework.alwaysOnLookedAfterByDeployHome')}` };
     }
     if (!runningReceipt?.content?.platform && machineOnline === false) {
       return {
