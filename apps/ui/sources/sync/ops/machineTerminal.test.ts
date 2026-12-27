@@ -127,7 +127,7 @@ describe('machine terminal ops (server-scoped routing)', () => {
 
         const res = await machineTerminalStreamReadBytes(
             'machine-1',
-            { terminalId: 't1', byteOffset: 0, maxBytes: 123, maxFrames: 10 },
+            { terminalId: 't1', byteOffset: 0, maxBytes: 123, maxFrames: 10, ackedByteOffset: 0, creditBytes: 123 },
             { serverId: 'server-a' },
         );
 
@@ -146,34 +146,21 @@ describe('machine terminal ops (server-scoped routing)', () => {
             machineId: 'machine-1',
             serverId: 'server-a',
             method: RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
-            payload: expect.objectContaining({ terminalId: 't1', byteOffset: 0, maxBytes: 123, maxFrames: 10 }),
+            payload: expect.objectContaining({ terminalId: 't1', byteOffset: 0, maxBytes: 123, maxFrames: 10, ackedByteOffset: 0, creditBytes: 123 }),
         }));
     });
 
-    it('routes byte-stream acknowledgements and typed input through server-scoped machine rpc', async () => {
-        machineRpcWithServerScopeMock
-            .mockResolvedValueOnce({ ok: true })
-            .mockResolvedValueOnce({ ok: true });
-        const {
-            machineTerminalStreamAcknowledge,
-            machineTerminalStreamSendInput,
-        } = await import('./machineTerminal');
+    it('routes typed terminal input through server-scoped machine rpc', async () => {
+        machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true });
+        const { machineTerminalStreamSendInput } = await import('./machineTerminal');
 
-        await expect(machineTerminalStreamAcknowledge(
-            'machine-1',
-            { terminalId: 't1', ackedByteOffset: 4096, rendererId: 'xterm-web', surfaceEpoch: 2, creditBytes: 8192 },
-            { serverId: 'server-a' },
-        )).resolves.toEqual({ ok: true });
         await expect(machineTerminalStreamSendInput(
             'machine-1',
             { terminalId: 't1', event: { t: 'paste', text: 'hello', bracketed: true } },
             { serverId: 'server-a' },
         )).resolves.toEqual({ ok: true });
 
-        expect(machineRpcWithServerScopeMock).toHaveBeenNthCalledWith(1, expect.objectContaining({
-            method: RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK,
-        }));
-        expect(machineRpcWithServerScopeMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
             method: RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT,
         }));
     });

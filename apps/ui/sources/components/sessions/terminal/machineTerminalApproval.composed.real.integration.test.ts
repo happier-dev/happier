@@ -834,12 +834,11 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             if (!output.ok) throw new Error('Guest stream refused');
             expect(Buffer.concat(output.frames.flatMap(frame => frame.t === 'bytes' ? [Buffer.from(frame.bytes)] : []))
                 .toString()).toBe('r56 guest output\n');
-            await carrier.acknowledge({ terminalId: receipt.terminalId, rendererId: 'r56-renderer', surfaceEpoch: 1,
-                ackedByteOffset: output.nextCursor, creditBytes: 1024 });
             await carrier.sendInput(receipt.terminalId, { t: 'resize', cols: 100, rows: 30 });
             await carrier.sendInput(receipt.terminalId, { t: 'text', text: 'after acknowledgement\n' });
             const nextOutput = await carrier.read({ terminalId: receipt.terminalId,
-                cursor: { mode: 'byte-offset', value: output.nextCursor } });
+                cursor: { mode: 'byte-offset', value: output.nextCursor }, rendererId: 'r56-renderer', surfaceEpoch: 1,
+                ackedByteOffset: output.nextCursor, creditBytes: 1024 });
             expect(nextOutput).toMatchObject({ ok: true });
             if (!nextOutput.ok) throw new Error('Guest stream continuation refused');
             expect(Buffer.concat(nextOutput.frames.flatMap(frame => frame.t === 'bytes' ? [Buffer.from(frame.bytes)] : []))

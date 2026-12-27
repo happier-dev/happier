@@ -38,7 +38,6 @@ function createTerminalStreamCarrierRef(): TerminalStreamCarrierRef {
         current: {
             kind: 'machine-rpc-base64',
             read: vi.fn(async () => ({ ok: false, code: 'test_unimplemented', message: 'test unimplemented' } as const)),
-            acknowledge: vi.fn(async () => undefined),
             sendInput: carrierSendInputSpy,
         },
     };

@@ -60,8 +60,6 @@ const terminalOps = vi.hoisted(() => ({
     ensure: vi.fn(),
     restart: vi.fn(),
     streamReadBytes: vi.fn(),
-    streamCreditRead: vi.fn(),
-    streamAcknowledge: vi.fn(),
     streamSendInput: vi.fn(),
     close: vi.fn(),
     operationGet: vi.fn(),
@@ -164,14 +162,12 @@ function readWriteGeneration(value: unknown): number | null {
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
     const { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
-    const { TerminalStreamReadRequestSchema } = await import('@happier-dev/protocol/terminal/stream');
     const responses = new Map<string, typeof terminalOps.ensure>([
         [ACTION_OPERATION_RPC_METHODS_V2.get, terminalOps.operationGet],
         [ACTION_OPERATION_RPC_METHODS_V1.cancel, terminalOps.operationCancel],
         [RPC_METHODS.DAEMON_TERMINAL_ENSURE, terminalOps.ensure],
         [RPC_METHODS.DAEMON_TERMINAL_RESTART, terminalOps.restart],
         [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, terminalOps.streamReadBytes],
-        [RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK, terminalOps.streamAcknowledge],
         [RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT, terminalOps.streamSendInput],
         [RPC_METHODS.DAEMON_TERMINAL_CLOSE, terminalOps.close],
         [RPC_METHODS.DAEMON_TERMINAL_INPUT, terminalOps.input],
@@ -179,18 +175,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     ]);
     return {
         machineRpcWithServerScope: (request: Readonly<{ method: string; machineId: string; serverId?: string | null; accountId?: string | null; payload: unknown; signal?: AbortSignal }>) => {
-            if (request.method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) {
-                const payload = TerminalStreamReadRequestSchema.parse(request.payload);
-                // This current peer accepts controlCursor on output polls;
-                // Account-bound credit-only reads omit it. Do not consume the
-                // next scripted output response when only returning credit.
-                if (payload.controlCursor !== undefined) streamReadSignals.push(request.signal);
-                if (payload.controlCursor === undefined) {
-                    return terminalOps.streamCreditRead(request.machineId, payload, {
-                        serverId: request.serverId, ...(request.accountId ? { accountId: request.accountId } : {}),
-                    });
-                }
-            }
+            if (request.method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) streamReadSignals.push(request.signal);
             const response = responses.get(request.method);
             if (!response) throw new Error(`Unexpected terminal RPC: ${request.method}`);
             return response(request.machineId, request.payload, {
@@ -306,18 +291,12 @@ describe('useMachineTerminalSession', () => {
         terminalOps.ensure.mockReset();
         terminalOps.restart.mockReset();
         terminalOps.streamReadBytes.mockReset();
-        terminalOps.streamCreditRead.mockReset();
-        terminalOps.streamAcknowledge.mockReset();
         terminalOps.streamSendInput.mockReset();
         terminalOps.close.mockReset();
         terminalOps.operationGet.mockReset();
         terminalOps.operationCancel.mockReset();
         terminalOps.input.mockReset();
         terminalOps.resize.mockReset();
-        terminalOps.streamAcknowledge.mockResolvedValue({ ok: true });
-        terminalOps.streamCreditRead.mockImplementation((_machineId: string, request: { terminalId: string; byteOffset: number }) =>
-            TerminalStreamReadResponseSchema.parse({ ok: true, terminalId: request.terminalId, frames: [],
-                nextByteOffset: request.byteOffset, availableByteOffset: request.byteOffset, droppedBeforeByteOffset: 0, done: false }));
         streamReadSignals.length = 0;
         terminalOps.streamSendInput.mockResolvedValue({ ok: true });
         terminalOps.close.mockResolvedValue({ ok: true });
@@ -349,7 +328,6 @@ describe('useMachineTerminalSession', () => {
         onTestFinished(() => receipt.resolve({ ok: false, error: 'fixture_disposed', errorCode: 'terminal_not_found' }));
         terminalOps.ensure.mockImplementation(() => receipt.promise);
         terminalOps.streamReadBytes.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request));
-        terminalOps.streamCreditRead.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request));
         terminalOps.streamSendInput.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT, request));
         await publishMachineInventoryForTest({ serverId: homeIds.primary, accountId: 'terminal-account' }, [
             createMachineFixture({ id: 'machine', activeAt: Date.now() }),
@@ -453,7 +431,6 @@ describe('useMachineTerminalSession', () => {
         ]);
         terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: peer.terminalId, reused: true });
         terminalOps.streamReadBytes.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request));
-        terminalOps.streamCreditRead.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request));
         const terminalKey = 'pf56-native-reload-history';
         const render = () => React.createElement(AppPaneProvider, null, React.createElement(WorkspaceEmbeddedTerminalPane, {
             scopeId: 'project-native-reload-history', machineId: 'machine', serverId: homeIds.primary,
@@ -869,7 +846,6 @@ describe('useMachineTerminalSession', () => {
     });
 
     it('reads borrowed output with independent credit identities while refusing all process mutations', async () => {
-        terminalOps.streamAcknowledge.mockResolvedValue({ ok: true });
         terminalOps.streamSendInput.mockResolvedValue({ ok: true });
         terminalOps.streamReadBytes.mockResolvedValue({ ok: true, terminalId: 'borrowed', frames: [{
             t: 'bytes', terminalId: 'borrowed', seq: 1, byteOffset: 0, byteLength: 3, encoding: 'base64', data: 'b3V0',
@@ -1706,23 +1682,8 @@ describe('useMachineTerminalSession', () => {
         await hook.unmount();
     });
 
-    it('carries the daemon held-read fact and returns ACK credit without holding', async () => {
-        terminalOps.streamReadBytes.mockResolvedValue({ ok: true, terminalId: 'term-1', frames: [],
-            nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0,
-            nextControlCursor: 0, holdForOutput: true, done: false });
-        const { createMachineRpcTerminalStreamCarrier } = await import('@/sync/domains/terminal/stream/carrier');
-        const carrier = createMachineRpcTerminalStreamCarrier({ machineId: 'machine', serverId: homeIds.primary, accountId: 'terminal-account' });
-        expect(await carrier.read({ terminalId: 'term-1', cursor: { mode: 'byte-offset', value: 0 } }))
-            .toMatchObject({ ok: true, holdForOutput: true });
-        await carrier.acknowledge({ terminalId: 'term-1', rendererId: 'renderer-1', surfaceEpoch: 0, ackedByteOffset: 0, creditBytes: 64 });
-        expect(terminalOps.streamCreditRead).toHaveBeenCalledWith('machine', {
-            byteOffset: 0,
-            terminalId: 'term-1', rendererId: 'renderer-1', surfaceEpoch: 0, ackedByteOffset: 0, creditBytes: 64,
-        }, expect.any(Object));
-        expect(terminalOps.streamAcknowledge).not.toHaveBeenCalled();
-    });
-
     it('credits synchronously accepted byte writes without accepting an unsolicited renderer completion', async () => {
+        vi.useRealTimers();
         terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'term-1', reused: false });
         terminalOps.streamReadBytes.mockResolvedValueOnce({
             ok: true,
@@ -1739,7 +1700,14 @@ describe('useMachineTerminalSession', () => {
             nextByteOffset: 3,
             availableByteOffset: 3,
             droppedBeforeByteOffset: 0,
-            done: true,
+            done: false,
+        }).mockResolvedValueOnce({
+            ok: true, terminalId: 'term-1',
+            frames: [
+                { t: 'bytes', terminalId: 'term-1', seq: 2, byteOffset: 3, byteLength: 3, encoding: 'base64', data: 'REVG' },
+                { t: 'exit', terminalId: 'term-1', byteOffset: 6, exitCode: 0, signal: null },
+            ],
+            nextByteOffset: 6, availableByteOffset: 6, droppedBeforeByteOffset: 0, done: true,
         });
 
         const renderer: EmbeddedTerminalRendererHandle = {
@@ -1762,7 +1730,7 @@ describe('useMachineTerminalSession', () => {
         await act(async () => {
             hook.getCurrent().onReady(80, 24);
         });
-        await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'exited' }));
 
         expect(renderer.writeBytes).toHaveBeenCalledWith(expect.objectContaining({
             terminalId: 'term-1',
@@ -1777,19 +1745,18 @@ describe('useMachineTerminalSession', () => {
         expect(hook.getCurrent()).toMatchObject({ status: 'exited', outputRetention: { truncated: false } });
         expect(renderer.write).not.toHaveBeenCalledWith('ABC');
 
-        expect(terminalOps.streamAcknowledge).not.toHaveBeenCalled();
-        expect(terminalOps.streamCreditRead).toHaveBeenCalledWith(
-            'machine-1',
-            expect.objectContaining({
-                terminalId: 'term-1',
-                byteOffset: 3,
-                ackedByteOffset: 3,
-                rendererId: 'embedded-terminal',
-            }),
-            expect.objectContaining({ serverId: homeIds.primary, accountId: 'terminal-account' }),
-        );
+        expect(renderer.writeBytes).toHaveBeenCalledWith(expect.objectContaining({
+            terminalId: 'term-1', byteOffset: 3, bytes: new Uint8Array([68, 69, 70]),
+        }));
+        expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(2);
+        expect(terminalOps.streamReadBytes).toHaveBeenNthCalledWith(2, 'machine-1', expect.objectContaining({
+            terminalId: 'term-1', byteOffset: 3, ackedByteOffset: 3,
+            rendererId: 'embedded-terminal', creditBytes: TERMINAL_STREAM_MAX_READ_BYTES,
+            surfaceEpoch: expect.any(Number), controlCursor: expect.any(Number),
+            holdForOutput: true, maxBytes: TERMINAL_STREAM_MAX_READ_BYTES,
+        }), expect.objectContaining({ serverId: homeIds.primary, accountId: 'terminal-account' }));
+        expect(readTerminalSurfaceState('session:s1:terminal')).toMatchObject({ cursor: 6, output: 'ABCDEF' });
 
-        const acknowledgementsBeforeUnsolicitedCompletion = terminalOps.streamCreditRead.mock.calls.length;
         await act(async () => {
             hook.getCurrent().onWriteComplete(rendererWriteComplete({
                 terminalId: 'term-1',
@@ -1801,7 +1768,8 @@ describe('useMachineTerminalSession', () => {
             }));
         });
 
-        expect(terminalOps.streamCreditRead).toHaveBeenCalledTimes(acknowledgementsBeforeUnsolicitedCompletion);
+        expect(readTerminalSurfaceState('session:s1:terminal')).toMatchObject({ cursor: 6, output: 'ABCDEF' });
+        expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(2);
 
         await hook.unmount();
     });
@@ -2104,7 +2072,6 @@ describe('useMachineTerminalSession', () => {
             }
             return peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request);
         });
-        terminalOps.streamCreditRead.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request));
         terminalOps.streamSendInput.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT, request));
         const terminal = new Terminal({ cols: 80, rows: 24 });
         onTestFinished(() => terminal.dispose());
@@ -2283,7 +2250,6 @@ describe('useMachineTerminalSession', () => {
         await flushHookEffects({ cycles: 2, turns: 1, runOnlyPendingTimers: true });
 
         expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(1);
-        expect(terminalOps.streamCreditRead).not.toHaveBeenCalled();
 
         await act(async () => {
             hook.getCurrent().onWriteComplete(rendererWriteComplete({
@@ -2298,7 +2264,6 @@ describe('useMachineTerminalSession', () => {
         await flushHookEffects({ cycles: 2, turns: 1, runOnlyPendingTimers: true });
 
         expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(1);
-        expect(terminalOps.streamCreditRead).not.toHaveBeenCalled();
 
         await act(async () => {
             hook.getCurrent().onWriteComplete(rendererWriteComplete({
@@ -2313,7 +2278,6 @@ describe('useMachineTerminalSession', () => {
         await flushHookEffects({ cycles: 2, turns: 1, runOnlyPendingTimers: true });
 
         expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(1);
-        expect(terminalOps.streamCreditRead).not.toHaveBeenCalled();
 
         await act(async () => {
             hook.getCurrent().onWriteComplete(rendererWriteComplete({
@@ -2330,11 +2294,6 @@ describe('useMachineTerminalSession', () => {
         expect(terminalOps.streamReadBytes).toHaveBeenNthCalledWith(
             2,
             'machine-1',
-            expect.objectContaining({ terminalId: 'term-native-queue', byteOffset: 3 }),
-            expect.any(Object),
-        );
-        expect(terminalOps.streamCreditRead).toHaveBeenCalledWith(
-            'machine-1',
             expect.objectContaining({
                 terminalId: 'term-native-queue',
                 byteOffset: 3,
@@ -2344,7 +2303,6 @@ describe('useMachineTerminalSession', () => {
             expect.objectContaining({ serverId: homeIds.primary, accountId: 'terminal-account' }),
         );
 
-        const acknowledgedBeforeClear = terminalOps.streamCreditRead.mock.calls.length;
         await act(async () => {
             hook.getCurrent().clearTerminal();
             hook.getCurrent().onWriteComplete(rendererWriteComplete({
@@ -2358,7 +2316,6 @@ describe('useMachineTerminalSession', () => {
         });
         await flushHookEffects({ cycles: 2, turns: 1, runOnlyPendingTimers: true });
 
-        expect(terminalOps.streamCreditRead).toHaveBeenCalledTimes(acknowledgedBeforeClear);
 
         await hook.unmount();
         timers.stop();
@@ -2488,7 +2445,7 @@ describe('useMachineTerminalSession', () => {
         expect(terminalOps.streamReadBytes).toHaveBeenNthCalledWith(
             2,
             'machine-1',
-            expect.objectContaining({ terminalId: 'term-native-reject', byteOffset: 0 }),
+            expect.objectContaining({ terminalId: 'term-native-reject', byteOffset: 0, ackedByteOffset: 0 }),
             expect.any(Object),
         );
         expect(writeBytes).toHaveBeenCalledTimes(2);
@@ -2498,7 +2455,6 @@ describe('useMachineTerminalSession', () => {
             byteOffset: 0,
             bytes: new Uint8Array([65, 66, 67]),
         }));
-        expect(terminalOps.streamCreditRead).not.toHaveBeenCalled();
 
         expect(hook.getCurrent().detectedUrl).toMatchObject({ url: 'https://example.com/login', kind: 'auth' });
         await act(async () => {
@@ -2587,16 +2543,7 @@ describe('useMachineTerminalSession', () => {
             kind: 'auth',
             suggestOpen: undefined,
         });
-        expect(terminalOps.streamCreditRead).toHaveBeenCalledWith(
-            'machine-1',
-            expect.objectContaining({
-                terminalId: 'term-queued-url',
-                byteOffset: 3,
-                ackedByteOffset: 3,
-                surfaceEpoch: writeGeneration,
-            }),
-            expect.objectContaining({ serverId: homeIds.primary, accountId: 'terminal-account' }),
-        );
+        expect(readTerminalSurfaceState('session:s-queued-url:terminal')).toMatchObject({ cursor: 3, output: 'ABC' });
         expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(1);
 
         await act(async () => {
@@ -2713,7 +2660,6 @@ describe('useMachineTerminalSession', () => {
         });
         await flushHookEffects({ cycles: 2, turns: 1, runOnlyPendingTimers: true });
 
-        expect(terminalOps.streamCreditRead).not.toHaveBeenCalled();
         expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(2);
 
         await hook.unmount();
@@ -3124,9 +3070,6 @@ describe('useMachineTerminalSession', () => {
         terminalOps.streamReadBytes.mockResolvedValue({
             ok: false, code: 'terminal_invalid_request', message: 'terminal_invalid_request',
         });
-        terminalOps.streamCreditRead.mockResolvedValue({
-            ok: false, code: 'terminal_invalid_request', message: 'terminal_invalid_request',
-        });
         const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
         const { projectTerminalSurfaceFailure } = await import('@/components/sessions/terminal/terminalSurfaceSummary');
         const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } satisfies EmbeddedTerminalRendererHandle };
@@ -3176,9 +3119,6 @@ describe('useMachineTerminalSession', () => {
         };
 
         terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'term-dropped', reused: false });
-        terminalOps.streamCreditRead.mockResolvedValue({
-            ok: false, code: 'terminal_invalid_request', message: 'terminal_invalid_request',
-        });
         terminalOps.streamReadBytes.mockResolvedValueOnce({
             ok: true, terminalId: 'term-dropped', frames: [], nextByteOffset: 0,
             availableByteOffset: 0, droppedBeforeByteOffset: 0, nextControlCursor: 0, done: false,

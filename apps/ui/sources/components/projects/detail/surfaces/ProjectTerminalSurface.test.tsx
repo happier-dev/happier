@@ -377,8 +377,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
                                 encoding: 'base64', data: bytes.toString('base64') }],
                             nextByteOffset: bytes.length, availableByteOffset: bytes.length, droppedBeforeByteOffset: 0, done: false, holdForOutput: true,
                         } : nextRead.promise;
-                    case RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK:
-                        return { ok: true };
                     default:
                         throw new Error(`Unexpected RPC ${method}`);
                 }

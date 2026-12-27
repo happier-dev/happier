@@ -146,7 +146,6 @@ it('holds an idle terminal read, wakes on input and settles on close without tim
     expect(next.ok && next.frames.some(frame => frame.t === 'bytes'
         && new TextDecoder().decode(decodeTerminalStreamBytesFrame(frame)).includes(story.checkout.root))).toBe(true);
     if (!next.ok) throw new Error(next.code);
-    expect(await term.machineTerminalStreamAcknowledge(machine, { terminalId, ackedByteOffset: next.nextByteOffset }, opts)).toEqual({ ok: true });
     expect(await term.machineTerminalStreamSendInput(machine, { terminalId, event: { t: 'text', text: 'unknown\r' } }, opts)).toEqual({ ok: true });
     const help = await read(next.nextByteOffset);
     if (!help.ok) throw new Error(help.code);

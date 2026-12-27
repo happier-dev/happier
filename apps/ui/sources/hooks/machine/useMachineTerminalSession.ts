@@ -40,11 +40,6 @@ import {
     readTerminalStreamInputErrorCode,
 } from '@/sync/domains/terminal/stream/carrier';
 import {
-    createTerminalRendererAckDelivery,
-    type TerminalRendererAckDelivery,
-    type TerminalRendererAckDeliveryDiagnostic,
-} from '@/sync/domains/terminal/stream/ackDelivery';
-import {
     applyTerminalRendererAck,
     createTerminalStreamCreditState,
     type TerminalStreamCreditState,
@@ -217,7 +212,6 @@ export function useMachineTerminalSession(params: Readonly<{
     const terminalRendererHandleRef = React.useRef<EmbeddedTerminalRendererHandle | null>(null);
     const terminalPreviewDecoderRef = React.useRef(createTerminalUtf8ProjectionDecoder());
     const terminalStreamCarrierRef = React.useRef<ReturnType<typeof createMachineRpcTerminalStreamCarrier> | null>(null);
-    const terminalRendererAckDeliveryRef = React.useRef<TerminalRendererAckDelivery | null>(null);
     const terminalStreamRuntimeRef = React.useRef<TerminalStreamRuntime | null>(null);
     const terminalCreditStateRef = React.useRef<TerminalStreamCreditState | null>(null);
     const pendingRendererWriteRef = React.useRef<PendingRendererWrite | null>(null);
@@ -232,8 +226,6 @@ export function useMachineTerminalSession(params: Readonly<{
     const replaceCachedPreviewOnReplayRef = React.useRef(false);
     const terminalStreamDoneRef = React.useRef(false);
     const clearActiveTerminalStream = React.useCallback(() => {
-        terminalRendererAckDeliveryRef.current?.dispose();
-        terminalRendererAckDeliveryRef.current = null;
         terminalStreamCarrierRef.current = null;
         terminalStreamRuntimeRef.current = null;
         terminalCreditStateRef.current = null;
@@ -349,8 +341,7 @@ export function useMachineTerminalSession(params: Readonly<{
         writeGeneration?: number;
     }>) => {
         const state = terminalCreditStateRef.current;
-        const delivery = terminalRendererAckDeliveryRef.current;
-        if (!state || !delivery || input.terminalId !== terminalIdRef.current) {
+        if (!state || input.terminalId !== terminalIdRef.current) {
             return;
         }
         if (input.writeGeneration !== undefined && state.surfaceEpoch !== input.writeGeneration) {
@@ -368,7 +359,6 @@ export function useMachineTerminalSession(params: Readonly<{
             return;
         }
         terminalCreditStateRef.current = result.state;
-        delivery.enqueue(ack);
     }, [embeddedTerminalRendererId]);
     const replaceCachedPreviewWithReplay = React.useCallback((terminalId: string) => {
         if (!replaceCachedPreviewOnReplayRef.current) {
@@ -826,10 +816,6 @@ export function useMachineTerminalSession(params: Readonly<{
             });
             terminalStreamCarrierRef.current = carrier;
             flushPendingInput();
-            terminalRendererAckDeliveryRef.current = createTerminalRendererAckDelivery({
-                send: carrier.acknowledge,
-                onDiagnostic: reportTerminalRendererAckDeliveryDiagnostic,
-            });
             terminalCreditStateRef.current = createTerminalStreamCreditState({
                 terminalId: ensured.terminalId,
                 rendererId: embeddedTerminalRendererId,
@@ -1091,8 +1077,6 @@ export function useMachineTerminalSession(params: Readonly<{
                 const pending = pendingRendererWriteRef.current;
                 if (pending) pendingRendererWriteRef.current = { ...pending,
                     deferredFrames: [], responseCursor: pending.nextCursor, responseDone: false };
-                terminalRendererAckDeliveryRef.current?.dispose();
-                terminalRendererAckDeliveryRef.current = null;
                 void resource.whenSettled().then(() => {
                     if (terminalStreamRuntimeRef.current === runtime) clearActiveTerminalStream();
                 });
@@ -1380,25 +1364,6 @@ function isQueuedRendererWriteResult(
     result: ReturnType<NonNullable<EmbeddedTerminalRendererHandle['writeBytes']>>,
 ): result is Readonly<{ status: 'queued' }> {
     return typeof result === 'object' && result !== null && result.status === 'queued';
-}
-
-function reportTerminalRendererAckDeliveryDiagnostic(
-    diagnostic: TerminalRendererAckDeliveryDiagnostic,
-): void {
-    if (diagnostic.kind === 'delivery-suppressed') {
-        return;
-    }
-    if (diagnostic.kind === 'retry-scheduled') {
-        console.warn('[terminal-stream] renderer ACK delivery failed; retry scheduled', {
-            errorCode: diagnostic.errorCode,
-            retryAttempt: diagnostic.retryAttempt,
-        });
-        return;
-    }
-    console.warn('[terminal-stream] renderer ACK delivery failed; retry budget exhausted', {
-        errorCode: diagnostic.errorCode,
-        retryAttempts: diagnostic.retryAttempts,
-    });
 }
 
 function containsTerminalReplayOutput(frames: readonly TerminalStreamFrame[], terminalId: string): boolean {
