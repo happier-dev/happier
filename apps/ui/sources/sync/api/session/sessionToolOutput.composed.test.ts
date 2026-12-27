@@ -113,3 +113,23 @@ it('opens bound encrypted output after the viewer keeps keys on a Plain Account'
     expired = true;
     await expect(readSessionToolOutput(target)).resolves.toEqual({ status: 'expired', days: 7 });
 });
+
+it('exports a whole shared encrypted transcript after the viewer keeps keys', async () => {
+    const { exportSessionTranscript } = await import('./exportAccountTranscripts');
+    const { scope, sessionId, cipher, keepKeys } = await prepareRetainedSession();
+    const row = { id: 'retained-message', seq: 1, localId: null, createdAt: 100, content: {
+        t: 'encrypted', c: await cipher.encryptRaw({ role: 'user', content: { type: 'text', text: 'shared transcript history' } }),
+    } };
+    let unreadable = false;
+    homes.answer(scope.serverId, `/v1/sessions/${sessionId}/messages`, { select: () => ({ body: {
+        messages: [unreadable ? { ...row, content: { t: 'encrypted', c: 'aW52YWxpZA==' } } : row],
+        nextBeforeSeq: null, hasMore: false,
+    } }) });
+    const target = { scope, sessionId, format: 'json' } as const;
+    const before = await exportSessionTranscript(target);
+    expect(JSON.parse(before!.text)).toEqual([expect.objectContaining({ id: row.id, text: 'shared transcript history' })]);
+    await keepKeys();
+    await expect(exportSessionTranscript(target)).resolves.toEqual(before);
+    unreadable = true;
+    await expect(exportSessionTranscript(target)).rejects.toMatchObject({ name: 'SessionMessagePageDecryptionError' });
+});
