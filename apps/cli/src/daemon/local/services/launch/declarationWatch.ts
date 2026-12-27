@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { startDirectoryTopologyWatchers } from '@/integrations/watcher/startDirectoryTopologyWatcher';
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { NATIVE_PROJECT_DEFINITION_FILES } from '@/workspaces/projectSetup/nativeDefinitionInspection';
-import { isNativePackageDeclarationFile, isNativePackageDiscoveryDirectory } from '@/workspaces/projectSetup/nativePackageScripts';
+import { isNativePackageDeclarationFile, isNativePackageDiscoveryDirectory, nativePackageDiscoveryIncludesDescendants } from '@/workspaces/projectSetup/nativePackageScripts';
 import { PROJECT_MANIFEST_RELATIVE_PATH } from '@/workspaces/projectSetup/projectManifestFile';
 
 import type { LocalServiceWorkspaceFactsSnapshot } from '../inventory/workspaces';
@@ -18,14 +18,13 @@ import type { LocalServiceRunTargetDiscoveryOptions } from './runTargets';
 const DECLARATION_FILES = [PROJECT_MANIFEST_RELATIVE_PATH,
     ...NATIVE_PROJECT_DEFINITION_FILES.filter(file => file !== 'package.json')];
 
-function declarationPath(root: string, path: string, packages: boolean): boolean {
+function declarationPath(root: string, path: string, packages: boolean, recursivePackages: boolean): boolean {
     const file = relative(root, path).replaceAll('\\', '/');
     if (DECLARATION_FILES.some(candidate => candidate === file)) return true;
     if (!packages) return false;
+    if (!recursivePackages) return isNativePackageDeclarationFile(file);
     if (file.split('/').slice(0, -1).some(part => !isNativePackageDiscoveryDirectory(part))) return false;
-    return file === PROJECT_MANIFEST_RELATIVE_PATH
-        || NATIVE_PROJECT_DEFINITION_FILES.some(candidate => candidate === file)
-        || isNativePackageDeclarationFile(basename(path))
+    return isNativePackageDeclarationFile(basename(path))
         || /^\.devcontainer\/[^/]+\/devcontainer\.json$/.test(file);
 }
 
@@ -108,7 +107,9 @@ export function createLocalServiceDeclarationWatch(input: Readonly<{
                 }
                 throw error;
             });
-            return directory === null ? null : { root, directory, packages: packageRoots.includes(root) };
+            if (directory === null) return null;
+            const packages = packageRoots.includes(root);
+            return { root, directory, packages, recursivePackages: packages && nativePackageDiscoveryIncludesDescendants(root) };
         })).then(results => {
             if (lifetime.signal.aborted || attachment.signal.aborted) return;
             const mappings = results.filter(mapping => mapping !== null);
@@ -124,8 +125,8 @@ export function createLocalServiceDeclarationWatch(input: Readonly<{
                     if (path && mapping.packages && relative(mapping.directory, path).split(/[\\/]/)
                         .some(part => !isNativePackageDiscoveryDirectory(part))) continue;
                     if (path && !(isWorkspacePathWithin(mapping.directory, path) && (structural
-                        ? mapping.packages || DECLARATION_FILES.some(file => isWorkspacePathWithin(path, join(mapping.directory, file)))
-                        : declarationPath(mapping.directory, path, mapping.packages)))
+                        ? mapping.recursivePackages || DECLARATION_FILES.some(file => isWorkspacePathWithin(path, join(mapping.directory, file)))
+                        : declarationPath(mapping.directory, path, mapping.packages, mapping.recursivePackages)))
                         && !(structural && isWorkspacePathWithin(path, mapping.directory))) continue;
                     const affected = mapping.packages ? packages : declarations;
                     if (!affected.some(parent => isWorkspacePathWithin(parent, mapping.root))) affected.push(mapping.root);
@@ -141,7 +142,7 @@ export function createLocalServiceDeclarationWatch(input: Readonly<{
                 const candidates = mappings.flatMap(mapping => {
                     if (!isWorkspacePathWithin(mapping.directory, path) || !isWorkspacePathWithin(mapping.directory, actual)) return [];
                     const file = relative(mapping.directory, path).replaceAll('\\', '/');
-                    return declarationPath(mapping.directory, path, mapping.packages) ? [path]
+                    return declarationPath(mapping.directory, path, mapping.packages, mapping.recursivePackages) ? [path]
                         : DECLARATION_FILES.filter(name => name.startsWith(`${file}/`)).map(name => join(mapping.directory, name));
                 });
                 for (const candidate of candidates) {
@@ -158,7 +159,7 @@ export function createLocalServiceDeclarationWatch(input: Readonly<{
                 directory,
                 shouldWatchDirectory: (child: string) => mappings.some(mapping =>
                     isWorkspacePathWithin(child, mapping.directory)
-                    || isWorkspacePathWithin(mapping.directory, child) && (mapping.packages
+                    || isWorkspacePathWithin(mapping.directory, child) && (mapping.recursivePackages
                         ? relative(mapping.directory, child).split(/[\\/]/).every(isNativePackageDiscoveryDirectory)
                         : DECLARATION_FILES.some(file => isWorkspacePathWithin(child, dirname(join(mapping.directory, file)))))),
                 onFileChange: (path?: string) => changedPaths(directory, path),

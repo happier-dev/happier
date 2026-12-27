@@ -21,6 +21,11 @@ export function isNativePackageDiscoveryDirectory(name: string): boolean {
     return !IGNORED_DIRECTORY_NAMES.has(name);
 }
 
+/** Home and its ancestors are eligible for their own packages only. */
+export function nativePackageDiscoveryIncludesDescendants(root: string): boolean {
+    return !isCanonicalAbsolutePathInsideRoot(root, resolveHomeDirFromEnvironment());
+}
+
 export function isNativePackageDeclarationFile(name: string): boolean {
     return name === 'package.json' || LOCKFILES.some(([file]) => file === name);
 }
@@ -127,7 +132,7 @@ async function walkNativeDiscovery(root: string | readonly string[], options: Re
         const entries = await currentWorkspaceSource().readdir(directory).catch(() => null);
         const child = (name: string) => relativePath ? `${relativePath}/${name}` : name;
         await onDirectory(directory, entries, name => ignored.has(child(name)));
-        if (relativePath === '' && isCanonicalAbsolutePathInsideRoot(identity, resolveHomeDirFromEnvironment())) return;
+        if (relativePath === '' && !nativePackageDiscoveryIncludesDescendants(identity)) return;
         for (const entry of entries ?? []) {
             if (entry.isDirectory() && isNativePackageDiscoveryDirectory(entry.name) && !ignored.has(child(entry.name))) {
                 const childDirectory = join(directory, entry.name);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol';
 
@@ -13,6 +13,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const observations = vi.hoisted(() => ({ directories: [] as string[], attachments: new Set<string>(), starts: [] as string[], events: [] as string[],
+    topologyDirectories: [] as string[],
     failedWatchPath: undefined as string | undefined,
     heldRead: undefined as Readonly<{ path: string; entered(): void; resume: Promise<void> }> | undefined }));
 vi.mock('node:fs/promises', async importOriginal => {
@@ -30,6 +31,9 @@ vi.mock('node:fs/promises', async importOriginal => {
     }, readdir: (...args: Parameters<typeof actual.readdir>) => {
         observations.directories.push(String(args[0]));
         return actual.readdir(...args);
+    }, opendir: (...args: Parameters<typeof actual.opendir>) => {
+        observations.topologyDirectories.push(String(args[0]));
+        return actual.opendir(...args);
     } };
 });
 vi.mock('node:fs', async importOriginal => {
@@ -160,6 +164,63 @@ describe('Services declaration discovery demand', () => {
         } finally {
             machine.abort(); first.abort(); second.abort(); reopened.abort();
             await Promise.all(pending); unsubscribe(); await runtime.stop(); await rm(base, { recursive: true, force: true });
+        }
+    });
+
+    it('observes Home package changes without walking or watching unrelated descendants', async () => {
+        const base = await realpath(await mkdtemp(join(tmpdir(), 'happier-services-home-workspace-')));
+        const home = join(base, 'home');
+        const project = join(home, 'project');
+        const child = join(project, 'child');
+        const unrelated = join(home, 'cache', 'tools', 'deep');
+        const manifest = join(home, '.happier', 'project.json');
+        const writeManifest = (name: string) => writeFile(manifest, JSON.stringify({ version: 1,
+            services: { [name]: { source: { kind: 'command', command: name } } } }));
+        const writeScripts = (root: string, name: string, script: string) => writeFile(join(root, 'package.json'),
+            JSON.stringify({ name, packageManager: 'npm@10', scripts: { [script]: 'serve' } }));
+        await mkdir(child, { recursive: true });
+        await mkdir(unrelated, { recursive: true });
+        await mkdir(join(home, '.happier'));
+        await writeManifest('worker');
+        await writeScripts(home, 'home', 'dev');
+        await writeScripts(child, 'child', 'dev');
+        await writeScripts(unrelated, 'unrelated', 'dev');
+        vi.stubEnv('HOME', home);
+        vi.stubEnv('USERPROFILE', home);
+        const runtime = createLocalServicesDaemonRuntime({ machineId: 'machine', startLoop: false,
+            inventoryEnabled: () => true, workspaceFacts: () => declaredWorkspaces([home, project]),
+            scan: async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }) });
+        const cancellation = new AbortController();
+        let pending: Promise<unknown> | undefined;
+        const cached = (root: string) => runtime.launcherRoutes.getSnapshot({ workspaceRoot: root, discovery: 'cached' });
+        const insideHome = (path: string) => path === home || path.startsWith(`${home}${sep}`);
+        try {
+            pending = runtime.inventoryRoutes.watchSnapshot({ observationOnly: true, signal: cancellation.signal,
+                launcherScopes: [{ workspaceRoot: home }, { workspaceRoot: project }] });
+            await vi.waitFor(async () => {
+                expect(scripts(await cached(home))).toContain('home:dev');
+                expect(scripts(await cached(project))).toContain('child:dev');
+            });
+            const expected = [home, join(home, '.happier'), project, child].sort();
+            // The first publication follows topology enrollment, so these counts
+            // exclude reconciliation work caused by the subsequent writes.
+            expect.soft([...observations.attachments].filter(insideHome).sort()).toEqual(expected);
+            expect.soft(observations.topologyDirectories.filter(insideHome).sort()).toEqual(expected);
+            await writeManifest('jobs');
+            await vi.waitFor(async () => expect((await cached(home)).targets.map(target => target.declaration?.selection))
+                .toContainEqual({ kind: 'manifest', name: 'jobs' }));
+            await writeScripts(home, 'home', 'preview');
+            await vi.waitFor(async () => expect(scripts(await cached(home))).toContain('home:preview'));
+            await writeScripts(child, 'child', 'start');
+            await vi.waitFor(async () => expect(scripts(await cached(project))).toContain('child:start'));
+            expect(scripts(await cached(home))).not.toContain('unrelated:dev');
+            expect(observations.directories.filter(path => path === join(home, 'cache') || path.startsWith(`${join(home, 'cache')}${sep}`))).toHaveLength(0);
+        } finally {
+            cancellation.abort();
+            await pending;
+            await runtime.stop();
+            vi.unstubAllEnvs();
+            await rm(base, { recursive: true, force: true });
         }
     });
 
