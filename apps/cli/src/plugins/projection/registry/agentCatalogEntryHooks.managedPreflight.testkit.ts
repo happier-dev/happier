@@ -77,7 +77,7 @@ export async function createManagedPreflightFixture(
   });
   const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
   return { root, adapter, inventory, pendingMarker, startingMarker, pid: () => pid,
-    async retire() { retirement.abort(); await owner.retireGeneration(occurrenceId, pluginId); },
+    async retire() { retirement.abort(); await owner.retireGeneration!(occurrenceId, pluginId); },
     stop: () => owner.dispose(), dispose: async () => { await owner.dispose(); await rm(root, { recursive: true, force: true }); } };
 }
 

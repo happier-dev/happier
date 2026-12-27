@@ -90,6 +90,9 @@ function readAppRows(messages: Iterable<Message>): AppRow[] {
   });
 }
 
+/** The App reads the same stored state with its own type for it. */
+type ReducerAgentState = Parameters<typeof reducer>[2];
+
 function observeAppRows(conversation: EngineConversation) {
   const live = createReducer();
   const liveMessages = new Map<string, Message>();
@@ -97,7 +100,7 @@ function observeAppRows(conversation: EngineConversation) {
   return {
     live() {
       const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
-      const { messages } = reducer(live, rows.slice(consumed), agentState);
+      const { messages } = reducer(live, rows.slice(consumed), agentState as ReducerAgentState);
       consumed = rows.length;
       for (const message of messages) liveMessages.set(message.id, message);
       return readAppRows(sidechainId ? projectSidechainMessages(live, sidechainId) : liveMessages.values());
@@ -105,7 +108,7 @@ function observeAppRows(conversation: EngineConversation) {
     reopened() {
       const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
       const reopened = createReducer();
-      const { messages } = reducer(reopened, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const { messages } = reducer(reopened, rows, agentState as ReducerAgentState, [], { mainHistoryStartLoaded: true });
       return readAppRows(sidechainId ? projectSidechainMessages(reopened, sidechainId) : messages);
     },
   };

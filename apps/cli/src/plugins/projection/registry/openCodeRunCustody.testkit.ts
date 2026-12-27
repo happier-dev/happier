@@ -107,7 +107,7 @@ export async function hostOpenCodeCustodyFixture(input: Readonly<{
     return {
       exec,
       logger: { debug: noop, info: noop, warn: noop, error: noop },
-      abort: { signal, compose: signals => AbortSignal.any(signals) },
+      abort: { signal, compose: signals => AbortSignal.any([...signals]) },
       config: { values: {} },
       env: { list: () => ({}) },
       managedServices,
@@ -135,7 +135,7 @@ export async function hostOpenCodeCustodyFixture(input: Readonly<{
       createSessionContext: ({ services, signal }) => ({
         context: composeNativeAgentSessionRuntimeContext({
           identity, contributionId: 'opencode', invokedAtMs: Date.now(), sessionId, signal,
-          services: { ...services, ...processServices, logger: { debug: noop, info: noop, warn: noop, error: noop },
+          services: { ...services, ...processServices, logger: { debug: noop, info: noop, warn: noop, error: noop, diagnostic: noop },
             storage: { ...services.storage, daemonSession: { ...services.storage.daemonSession, get: async () => null, set: async () => {} } } },
           sessionServices: createNativeAgentSessionHostServices({
             owners: {
@@ -148,7 +148,7 @@ export async function hostOpenCodeCustodyFixture(input: Readonly<{
               dispose: async () => {},
             },
             agentId: 'opencode', sessionId, directory: cwd, signal, isCurrent: () => true,
-            session: { sessionId, updateMetadata: noop, enqueueAgentMessageCommitted: unused },
+            session: { sessionId, updateMetadata: async () => {}, enqueueAgentMessageCommitted: unused },
             publications: createNativeAgentSessionPublications({
               session: null, signal, isCurrent: () => true, supportsInFlightSteer: false,
             }).services,

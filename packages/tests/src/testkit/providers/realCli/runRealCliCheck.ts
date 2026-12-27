@@ -179,8 +179,9 @@ export async function startRealCliCheck(testDir: string) {
       });
       // Some Agents ask for the sign-in when the conversation opens, before any turn.
       const refusal = started.ok ? undefined : SessionSpawnNewActionResultV1Schema.safeParse(started.details).data;
-      if (refusal?.type === 'error' && isMissingAccount(state, refusal.launchError)) {
-        return { agentId, status: 'no account', detail: `${refusal.launchError?.code} (${about})` };
+      const launchError = refusal?.type === 'error' && 'launchError' in refusal ? refusal.launchError : undefined;
+      if (isMissingAccount(state, launchError)) {
+        return { agentId, status: 'no account', detail: `${launchError?.code} (${about})` };
       }
       if (!started.ok) throw new Error(`session.spawn_new refused: ${JSON.stringify(started)}`);
       const created = SessionSpawnNewActionResultV1Schema.parse(started.result);
