@@ -13,6 +13,7 @@ import { createCliWidgetDefinitionActionDepsV1 } from '../widgetDefinitionAction
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, countWidgetInstancesV1, isSameWidgetDefinitionV1, widgetCandidateDefinitionV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 import { readWidgetActionSurfacePortV1 } from '@happier-dev/protocol/widgets/executeWidgetInstanceActionV1';
 import { readWidgetActionSessionTargetV1 } from '@happier-dev/protocol/widgets/actionsV1';
+import { readWidgetInputTargetV1 } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
 import { WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_INPUTS_VALIDATE_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import type { HomeHubLayoutValue } from '@happier-dev/protocol/home';
@@ -389,6 +390,27 @@ widgetCatalog: { describeSurface: async (surface, context, signal) => {
           availability: summary.bodyKind === 'declarative' || summary.bodyKind === 'html' || summary.bodyKind === 'builtin' || summary.sourceDefinition && candidates.some(candidate => candidate.availability === 'available'
             && isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), summary.sourceDefinition!)) ? 'available' : 'unavailable',
           instanceCount: countWidgetInstancesV1(instances, reference) });
+      }
+      for (const { definition } of instances) {
+        if (definition.kind !== 'inline' || entries.some(entry => isSameWidgetDefinitionV1(entry.definition, definition))) continue;
+        const authored = definition.definition;
+        const body = authored.body;
+        const installed = body.kind === 'installed'
+          ? candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), body))
+          : undefined;
+        const publicPresentation = authored.publicPresentation
+          ?? (installed && 'publicPresentation' in installed ? installed.publicPresentation : undefined);
+        entries.push({
+          definition,
+          title: authored.name,
+          target: installed?.target === 'project' ? 'project' : readWidgetInputTargetV1(authored).kind === 'session' ? 'session' : 'app',
+          fields: [...authored.inputs.fields],
+          inputSchema: authored.inputSchema,
+          sizeDeclaration: authored.sizeDeclaration,
+          ...(publicPresentation ? { publicPresentation } : {}),
+          availability: body.kind === 'installed' ? installed?.availability ?? 'unavailable' : 'available',
+          instanceCount: countWidgetInstancesV1(instances, definition),
+        });
       }
       return entries;
     } },
