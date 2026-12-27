@@ -17,6 +17,8 @@ import {
 import { storage } from '@/sync/domains/state/storageStore';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import * as machineDisplayNames from '@/utils/sessions/machineDisplayNames';
+import { MachineChoiceAddRow, useMachineChoices } from '@/components/machines/policy/MachineChoiceRows';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from './selectionPreferences';
 import { useMachineAdministrationExecutionTargetBinding } from './useExecutionTargetBinding';
@@ -758,8 +760,13 @@ describe('machine administration target demand', () => {
         await network.addHome(serverUrl, scope.accountId);
         await setActiveServerId(profile.id);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-        const machine = createPublishedMachineFixture({ id: 'online-plugin-machine', activeAt: Date.now() });
-        const other = createPublishedMachineFixture({ id: 'other-plugin-machine', activeAt: Date.now() });
+        const metadata = createMachineFixture().metadata!;
+        const machine = createPublishedMachineFixture({ id: 'online-plugin-machine', activeAt: Date.now(),
+            metadata: { ...metadata, displayName: 'Build', host: 'alice' } });
+        const other = createPublishedMachineFixture({ id: 'other-plugin-machine', activeAt: Date.now(),
+            metadata: { ...metadata, displayName: 'Build', host: 'Build' },
+            access: { custodian: { accountId: scope.accountId, displayName: 'Alice' },
+                role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
         const selectionKey = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins;
         try {
             storage.setState((state) => ({
@@ -787,6 +794,23 @@ describe('machine administration target demand', () => {
                 expect(hook.getCurrent().selectedTarget).toBeNull();
                 expect(hook.getCurrent().resolveExecutionTarget()).toBeNull();
                 expect(readMachineAdministrationTargetPreferencesFixture()[selectionKey]).toBeUndefined();
+                const chosen: string[] = [];
+                function PolicyMenu() {
+                    const { addItems } = useMachineChoices([], 'policy');
+                    return <MachineChoiceAddRow testIDPrefix="policy" note="Other machines" emptyLabel="All machines chosen"
+                        addItems={addItems} onAdd={id => chosen.push(id)} />;
+                }
+                const screen = await renderScreen(<PolicyMenu />);
+                try {
+                    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'policy:add');
+                    const rows = new Map(menu?.props.items.map((row: { id: string; title: string }) => [row.id, row.title]));
+                    expect(rows.get(machine.id)).toBe('Build · onli');
+                    expect(rows.get(other.id)).toBe('Build · othe');
+                    await act(async () => { menu!.props.onSelect(machine.id); menu!.props.onSelect(other.id); });
+                    expect(chosen).toEqual([machine.id, other.id]);
+                } finally {
+                    await screen.unmount();
+                }
                 await act(async () => storage.setState({ machineListByServerId: { [profile.id]: [other,
                     createPublishedMachineFixture({ ...machine, metadata: { ...machine.metadata!, displayName: 'Renamed machine' } }),
                 ] } }));

@@ -39,6 +39,20 @@ describe('resolveMachineDisplayNameParts', () => {
             .get('aaaa-machine')?.hint).toBe('aaaa');
     });
 
+    it('resolves colliding host and owner hints without reusing a retained hint', () => {
+        const machines: Source[] = [
+            { id: 'aaaa-machine', name: 'Build', host: 'alice' },
+            { id: 'bbbb-machine', name: 'Build', host: 'Build', ownerName: 'Alice' },
+            { id: 'cccc-machine', name: 'Build', host: 'AAAA' },
+        ];
+        for (const roster of [machines, [...machines].reverse()]) {
+            const names = resolveMachineDisplayNameParts(roster);
+            expect(names.get('aaaa-machine')?.hint).toBe('aaaa-');
+            expect(names.get('bbbb-machine')?.hint).toBe('bbbb');
+            expect(names.get('cccc-machine')?.hint).toBe('AAAA');
+        }
+    });
+
     it('reads each Machine a constant number of times however many share its name', () => {
         // QA A holds 483 same-named Machines; the resolver read 233,289 host fields for them in one pass.
         for (const count of [7, 137, 483]) {

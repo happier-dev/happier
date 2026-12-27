@@ -46,8 +46,8 @@ function uniqueIdHints(ids: readonly string[]): ReadonlyMap<string, string> {
 type NamedMachine = Readonly<{ name: string; host: string; machine: MachineNameSource }>;
 
 /**
- * Same-name machines use a distinct host, otherwise the shortest unique stable id prefix. Machines are grouped by
- * name once and compared only within their group, so a fleet of same-named Machines costs one pass, not one per pair.
+ * Same-name Machines use a distinct host or owner, then a stable id hint when neither is distinct.
+ * The chosen hints share one namespace inside each name group.
  */
 export function resolveMachineDisplayNameParts(machines: readonly MachineNameSource[]): ReadonlyMap<string, Readonly<{ name: string; hint: string | null }>> {
     const groups = new Map<string, NamedMachine[]>();
@@ -67,32 +67,52 @@ export function resolveMachineDisplayNameParts(machines: readonly MachineNameSou
     for (const [key, group] of groups) {
         const hostCounts = new Map<string, number>();
         const ownerCounts = new Map<string, number>();
-        for (const { machine } of group) {
+        for (const { host, machine } of group) {
+            const hostKey = host.toLocaleLowerCase();
+            hostCounts.set(hostKey, (hostCounts.get(hostKey) ?? 0) + 1);
             const owner = machine.ownerName?.trim().toLocaleLowerCase();
             if (owner) ownerCounts.set(owner, (ownerCounts.get(owner) ?? 0) + 1);
         }
-        if (group.length > 1) for (const { host } of group) {
-            const hostKey = host.toLocaleLowerCase();
-            hostCounts.set(hostKey, (hostCounts.get(hostKey) ?? 0) + 1);
-        }
-        let idHints: ReadonlyMap<string, string> | null = null;
+        const chosen = new Map<string, string>();
+        const hintCounts = new Map<string, number>();
         for (const { name, host, machine } of group) {
             if (group.length < 2 || machine.disambiguate === false) {
                 resolved.set(machine.id, { name, hint: null });
                 continue;
             }
             const hostKey = host.toLocaleLowerCase();
-            if (host.length > 0 && hostKey !== key && hostCounts.get(hostKey) === 1) {
-                resolved.set(machine.id, { name, hint: host });
-                continue;
+            const owner = machine.ownerName?.trim();
+            const hint = host && hostKey !== key && hostCounts.get(hostKey) === 1 ? host
+                : owner && ownerCounts.get(owner.toLocaleLowerCase()) === 1 ? owner : null;
+            if (hint) {
+                const hintKey = hint.toLocaleLowerCase();
+                hintCounts.set(hintKey, (hintCounts.get(hintKey) ?? 0) + 1);
+                chosen.set(machine.id, hint);
             }
-            const ownerName = machine.ownerName?.trim();
-            if (ownerName && ownerCounts.get(ownerName.toLocaleLowerCase()) === 1) {
-                resolved.set(machine.id, { name, hint: ownerName });
-                continue;
+        }
+        const fallback = new Map<string, string>();
+        const used = new Set<string>();
+        for (const { name, machine: { id } } of group) {
+            if (resolved.has(id)) continue;
+            const hint = chosen.get(id);
+            if (hint && hintCounts.get(hint.toLocaleLowerCase()) === 1) {
+                resolved.set(id, { name, hint });
+                used.add(hint.toLocaleLowerCase());
+            } else {
+                fallback.set(id, name);
             }
-            idHints ??= uniqueIdHints(group.map((entry) => entry.machine.id));
-            resolved.set(machine.id, { name, hint: idHints.get(machine.id) ?? machine.id });
+        }
+        if (fallback.size) {
+            for (const [id, prefix] of uniqueIdHints(group.map(({ machine }) => machine.id))) {
+                const name = fallback.get(id);
+                if (name === undefined) continue;
+                let hint = prefix;
+                while (used.has(hint.toLocaleLowerCase())) {
+                    hint = hint.length < id.length ? id.slice(0, hint.length + 1) : `${hint}·`;
+                }
+                resolved.set(id, { name, hint });
+                used.add(hint.toLocaleLowerCase());
+            }
         }
     }
     // Callers read names in inventory order.
