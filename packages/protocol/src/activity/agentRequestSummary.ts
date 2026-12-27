@@ -320,7 +320,7 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
   const permission = asRecord(obj?.permission);
   const questions = isStructuredAgentQuestion({ ...params, requestKind: params.kind })
     ? extractQuestionSummaries(params.toolInput) : [];
-  const mutation = resolveToolMutationClassification(params.toolName);
+  const mutation = resolveToolMutationClassification(params.toolName, params.toolInput);
   // A file tool's own `command` says how it edits ("strReplace"); it runs nothing.
   const shellCommand = mutation === null || mutation === 'opaque_executor' || mutation === 'container'
     ? extractShellCommand(params.toolInput) : null;

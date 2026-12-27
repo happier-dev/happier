@@ -130,10 +130,14 @@ const fileFields = [...shared.inputHints.fields.slice(0, 3),
   { path: 'languageId', title: 'Language id', widget: 'text' as const }];
 const editApplyInputHints = { fields: [...fileFields,
   { path: 'files', title: 'Reviewed file edits', widget: 'json' as const, required: true }] };
-function editOperationSafety(input: unknown): 'safe' | 'danger' {
+export function isCodeIntelligenceEditPreview(input: unknown): boolean {
   return input !== null && typeof input === 'object' && 'operation' in input
     && input.operation !== null && typeof input.operation === 'object' && 'kind' in input.operation
-    && input.operation.kind === 'preview' ? 'safe' : 'danger';
+    && input.operation.kind === 'preview';
+}
+
+function editOperationSafety(input: unknown): 'safe' | 'danger' {
+  return isCodeIntelligenceEditPreview(input) ? 'safe' : 'danger';
 }
 function editOperationOutput(kinds: readonly string[]): CodeIntelligenceEditOutputSchema {
   return z.union([semanticPreviewOutput(kinds), DaemonLspApplyResponseSchema]);

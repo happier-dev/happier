@@ -28,6 +28,27 @@ describe('readToolCallMutationPaths', () => {
         }
         expect(isToolPotentiallyMutableForScm('mcp__happier__code_rename_apply')).toBe(true);
     });
+    it.each(['code_format_apply', 'code_imports_organize'])('tracks reviewed writes from %s through settlement', (toolName) => {
+        const name = `mcp__happier__${toolName}`;
+        const target = { machineId: 'machine', rootPath: '/workspace', path: 'example.ts' };
+        const preview = { ...target, operation: { kind: 'preview' } };
+        expect(isToolPotentiallyMutableForScm(name, preview)).toBe(false);
+        expect([...readToolCallMutationPaths({ name, input: preview, state: 'running' }).paths]).toEqual([]);
+
+        const path = '/workspace/example.ts';
+        const input = { ...target, operation: { kind: 'apply', files: [
+            { path: 'example.ts', expectedHash: 'a'.repeat(64), edits: [] },
+            { path: 'unchanged.ts', expectedHash: 'b'.repeat(64), edits: [] },
+        ] } };
+        expect.soft(isToolPotentiallyMutableForScm(name, input)).toBe(true);
+        const running = readToolCallMutationPaths({ name, input, state: 'running' });
+        expect.soft([...running.mutations]).toEqual([[path, { kind: 'modify' }], ['/workspace/unchanged.ts', { kind: 'modify' }]]);
+        const settled = readToolCallMutationPaths({ name, input, state: 'completed', result: { structuredContent: {
+            ok: true, results: [{ path: 'example.ts', status: 'replaced' }, { path: 'unchanged.ts', status: 'failed' }],
+        } } });
+        expect([...settled.mutations]).toEqual([[path, { kind: 'modify' }]]);
+    });
+
     it('shares canonical provider normalization and retains per-path mutation kinds', () => {
         const result = readToolCallMutationPaths({ name: 'NativePatch', input: {
             _happier: { canonicalToolName: 'Patch' },

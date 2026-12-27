@@ -696,7 +696,7 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
                 collaborationTools.push({ id: tool.id, name: tool.name, input: tool.input, result: tool.result,
                     observedAtMs, nativeAgentId: message.nativeAgentId });
                 if (tool.kind !== 'call' || observedAtMs === null) continue;
-                const classification = resolveToolMutationClassification(tool.name);
+                const classification = resolveToolMutationClassification(tool.name, tool.input);
                 const kind = classification === 'read_only' ? 'read' : classification === 'opaque_executor' ? 'execute'
                     : classification === 'container' ? 'delegate' : classification === null || classification === 'mutating_unknown'
                         ? 'unknown' : 'change';

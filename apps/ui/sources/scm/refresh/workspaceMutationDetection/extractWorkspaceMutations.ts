@@ -1,6 +1,6 @@
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 import { deriveCanonicalPatchFileDiffs } from '@happier-dev/protocol/tools/v2';
-import { resolveToolMutationClassification } from '@/sync/domains/tools/toolMutationClassification';
+import { readCodeIntelligenceWorkspaceEditKind, readCodeIntelligenceWorkspaceEditSource, resolveToolMutationClassification } from '@/sync/domains/tools/toolMutationClassification';
 import { LanguageIntelligenceCodeActionOperationSchema } from '@happier-dev/protocol/machines/languageIntelligence';
 import { DaemonWorkspaceFileReplaceApplyResponseSchema, WorkspaceFileEditSetFileSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionToolResultCandidates } from '@/components/sessions/transcript/references/happierActionToolResult';
@@ -211,9 +211,12 @@ export function readToolCallMutationPaths(toolPart: Readonly<{ name: string; inp
     let hasUnknownMutations = false;
     const { name, input: toolInput } = toolPart;
     const actionId = readHappierActionCallId(name, toolInput);
-    if (actionId === 'code.rename.apply' || actionId === 'code.file.rename.apply' || actionId === 'code.codeAction.apply') {
-        const mutations = new Map<string, ToolCallFileMutation>();
+    const source = readCodeIntelligenceWorkspaceEditSource(actionId);
+    if (source) {
         const operands = readHappierActionCallInput(name, toolInput);
+        const edit = readCodeIntelligenceWorkspaceEditKind(source, operands);
+        const mutations = new Map<string, ToolCallFileMutation>();
+        if (edit === 'preview') return { paths, hasUnknownMutations, mutations };
         const rootPath = isRecord(operands) && typeof operands.rootPath === 'string' ? operands.rootPath : null;
         const add = (path: string, renameTo?: string) => {
             if (!rootPath) return;
@@ -228,14 +231,18 @@ export function readToolCallMutationPaths(toolPart: Readonly<{ name: string; inp
         if (toolPart.state === 'completed' || toolPart.state === 'error' || toolPart.result !== undefined) {
             for (const receipt of readGuardedWriterMutations(toolPart.result, toolInput)) add(receipt.path, receipt.renameTo);
         } else {
-            if (actionId === 'code.codeAction.apply') {
+            if (edit === 'code_action') {
                 const parsed = LanguageIntelligenceCodeActionOperationSchema.safeParse(isRecord(operands) ? operands.operation : undefined);
                 if (parsed.success) {
                     for (const file of parsed.data.action.files) add(file.path, file.renameTo);
                     hasUnknownMutations = parsed.data.action.hasCommand;
                 }
             } else {
-                if (isRecord(operands) && Array.isArray(operands.files)) for (const entry of operands.files) {
+                const operation = isRecord(operands) ? operands.operation : undefined;
+                const fileSet = edit === 'reviewed_files'
+                    ? (isRecord(operation) && operation.kind === 'apply' ? operation : undefined)
+                    : operands;
+                if (isRecord(fileSet) && Array.isArray(fileSet.files)) for (const entry of fileSet.files) {
                     const parsed = WorkspaceFileEditSetFileSchema.safeParse(entry);
                     if (parsed.success) add(parsed.data.path, parsed.data.renameTo);
                 }

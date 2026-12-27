@@ -685,7 +685,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
             if (!toolCallMessage || toolCallMessage.kind !== 'tool-call') {
                 return true;
             }
-            return toolCallMessage.tool?.name ? isToolPotentiallyMutableForScm(toolCallMessage.tool?.name) : true;
+            return toolCallMessage.tool?.name ? isToolPotentiallyMutableForScm(toolCallMessage.tool.name, toolCallMessage.tool.input) : true;
         },
         applyMessages: (
             sessionId: string,
