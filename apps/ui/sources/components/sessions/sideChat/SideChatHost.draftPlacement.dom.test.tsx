@@ -8,6 +8,20 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 
+vi.mock('socket.io-client', async (importOriginal) =>
+  (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+
+const lifecycleSpawn = React.createContext<SessionSpawnNewActionExecutor | null>(null);
+
+const launchAlerts = vi.hoisted(() => vi.fn());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { alert: launchAlerts } }).module);
+
+const launchErrors = vi.hoisted(() => [] as unknown[]);
+vi.mock('@/utils/system/sentry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/utils/system/sentry')>(),
+  captureExceptionIfEnabled: (error: unknown) => { launchErrors.push(error); },
+}));
+
 const scope = vi.hoisted(() => ({ serverId: 'home', accountId: 'acct-1' }));
 
 vi.mock('react-native', async () => ({
@@ -29,14 +43,22 @@ vi.mock('./SideChatFloatingFrame', async () => import('./SideChatFloatingFrame.w
 // It reports its composer band as the real draft does, from a layout jsdom doesn't have.
 vi.mock('./SideChatDraft', async () => {
   const { ReportComposerBandHeightContext } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardContext');
+  const { SideChatDraft } = await vi.importActual<typeof import('./SideChatDraft')>('./SideChatDraft');
   return {
-    SideChatDraft: ({ params }: { params?: Record<string, unknown> }) => {
+    SideChatDraft: (props: React.ComponentProps<typeof SideChatDraft>) => {
       const report = React.useContext(ReportComposerBandHeightContext);
+      const spawn = React.useContext(lifecycleSpawn);
       React.useEffect(() => { report?.(200); }, [report]);
-      return <div data-testid="mock-side-chat-draft" data-params={JSON.stringify(params ?? {})} />;
+      return spawn ? <SideChatDraft {...props} />
+        : <div data-testid="mock-side-chat-draft" data-params={JSON.stringify(props.params ?? {})} />;
     },
   };
 });
+// Keep the real embedded host and launch hook. Replace the editor controls and
+// put the synthetic Machine behind the embedded host's spawn transport seam.
+vi.mock('@/components/sessions/new/NewSessionScreenEntry', () => ({ NewSessionScreenEntry: LifecycleComposer }));
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
+  (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('@/components/sessions/panes/SessionInPane', () => ({ SessionInPane: () => null }));
 vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets', async importOriginal => ({
   ...await importOriginal<typeof import('@/components/sessions/presentation/sessionComposerPresentationTargets')>(),
@@ -73,7 +95,27 @@ import { t } from '@/text';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
-import { prepareLocalSessionDraftScope } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import {
+  configureSessionDraftRepository, deleteSessionDraft, flushSessionDraft, flushSessionDraftLocally,
+  prepareLocalSessionDraftScope, resetSessionDraftRepositoryForTests, writeSessionDraftLocalSupplement,
+} from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import {
+  canonicalSessionDraftAddressV2, SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ,
+  SessionDraftMutateRequestV2Schema, SessionDraftReadRequestV2Schema, type SessionDraftRecordV2,
+} from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { restoreServerAccountForTest, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
+import { useCreateNewSession } from '@/components/sessions/new/hooks/useCreateNewSession';
+import { NewSessionEmbeddedHostProvider, useNewSessionEmbeddedHost, useNewSessionHostNavigation } from '@/components/sessions/new/navigation/newSessionHost';
+import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { SessionCockpitChromeRegistryProvider, useSessionCockpitComposerRects } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SideChatHost } from './SideChatHost';
@@ -480,6 +522,8 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
   document.body.append(container);
   const root = createRoot(container);
   const account = await activateStorageAccountScope(scope);
+  const otherHome = { ...scope, serverId: 'other-home' };
+  let otherAccount: Awaited<ReturnType<typeof activateStorageAccountScope>> | undefined;
   try {
     await prepareLocalSessionDraftScope(scope);
     await act(async () => root.render(
@@ -491,18 +535,18 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
         </AppPaneProvider></MainAppTabStateProvider>
       </CurrentRouteLocationProvider>,
     ));
-    const handler = createPluginOpenSideChatHostApiHandler({
+    const readHandler = () => createPluginOpenSideChatHostApiHandler({
       sideChat: context!, accountLifetime: captureActiveServerAccountScopeLifetime()!,
       pluginId, contributionLocalId, isCurrent: () => true, readRecordRef: () => recordRef,
     });
-    const open = async (prompt: string, requestId: string, revision?: number) => {
+    const open = async (prompt: string, requestId: string, revision?: number, record = recordRef) => {
       const seed = { prompt, ...(revision === undefined ? {} : { currentUiContext: {
         navigation: { area: 'design', screen: 'work', presentation: 'screen' as const, title: `Release · revision ${revision}` },
         entity: { kind: 'design-work', label: 'Release', reference: 'release-design' }, detail: { revision }, commands: [],
       } }) };
       await act(async () => {
-        expect(await handler({
-          version: 1, method: 'openSideChat', payload: { kind: 'seed', seed }, requestId,
+        expect(await readHandler()({
+          version: 1, method: 'openSideChat', payload: { kind: 'seed', seed, record }, requestId,
           surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'design-studio',
             placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
         })).toBeNull();
@@ -535,10 +579,14 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
     await act(async () => {
       pageComposer.replaceDocument({ ...pageComposer.read().document, text: 'Help me edit this Design work. Make it blue.' });
     });
-    await open('Review these selected layers.', 'elsewhere');
+    const anotherRecord = { ...recordRef, id: 'another-design' };
+    await open('Help me edit this Design work.', 'another-record', 14, anotherRecord);
     expect(draftId()).not.toBe(pageId);
+    const otherComposer = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId() } });
+    expect(otherComposer.read().document.text).toBe('Help me edit this Design work.');
     await open('Help me edit this Design work.', 'again', 14);
     expect(draftId()).toBe(pageId);
+    expect(pageComposer.read().document.text).toBe('Help me edit this Design work. Make it blue.');
     // Once the composer has admitted the page it was opened from, the draft carries it as an attachment.
     const saved = readNewSessionDraftProjectionFromRepository({ scope, draftId: pageId })!.draft;
     writeNewSessionDraftToRepository({ scope, draftId: pageId, draft: { ...saved, composerAttachmentSeeds: [],
@@ -551,15 +599,305 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
     // The design has changed since: that draft still describes the old one.
     await open('Help me edit this Design work.', 'newer', 15);
     expect(draftId()).not.toBe(pageId);
+
+    await act(async () => {
+      otherAccount = await activateStorageAccountScope(otherHome);
+      await prepareLocalSessionDraftScope(otherHome);
+    });
+    await open('Help me edit this Design work.', 'another-home', 14);
+    expect(draftId()).not.toBe(pageId);
+    const homeComposer = createNewSessionComposerDocumentOwner({ scope: otherHome, ref: { kind: 'newSession', instanceId: draftId() } });
+    expect(homeComposer.read().document.text).toBe('Help me edit this Design work.');
+    await act(async () => { otherAccount?.dispose(); });
+    await open('Help me edit this Design work.', 'back-home', 14);
+    expect(draftId()).toBe(pageId);
+    expect(pageComposer.read().document.text).toBe('Help me edit this Design work. Make it blue.');
   } finally {
     try {
       await act(async () => root.unmount());
     } finally {
       restoreBrowserLocks();
+      otherAccount?.dispose();
       account.dispose();
       container.remove();
     }
   }
+});
+
+function LifecycleComposer() {
+  const host = useNewSessionEmbeddedHost()!;
+  const spawn = React.useContext(lifecycleSpawn)!;
+  return <NewSessionEmbeddedHostProvider host={{ ...host, executeSpawnAction: spawn }}>
+    <LifecycleSendControls draftScope={{ serverId: host.params.draftServerId as string, accountId: host.params.draftAccountId as string }}
+      draftId={host.params.draftId as string} />
+  </NewSessionEmbeddedHostProvider>;
+}
+
+function LifecycleSendControls({ draftScope, draftId }: {
+  draftScope: typeof scope; draftId: string;
+}) {
+  const { router } = useNewSessionHostNavigation();
+  const address = { kind: 'newSession' as const, draftId };
+  const draft = readNewSessionDraftProjectionFromRepository({ scope: draftScope, draftId })?.draft;
+  const [promptStore] = React.useState(() => createNewSessionPromptStore(draft?.input ?? ''));
+  const [creating, setIsCreating] = React.useState(false);
+  const { handleCreateSession, startFailureLine } = useCreateNewSession({
+    draftId, draftScope, launchUserAttemptId: draft?.launchUserAttemptId,
+    onLaunchUserAttemptIdChange: launchUserAttemptId => writeSessionDraftLocalSupplement({
+      scope: draftScope, address, patch: { launchUserAttemptId },
+    }),
+    launchIntentSignature: draftId, router,
+    selectedMachineId: machine.id, selectedMachine: machine, selectedPath: '/Users/tester/project',
+    targetServerId: draftScope.serverId, allowedTargetServerIds: [draftScope.serverId],
+    setIsCreating, setIsResumeSupportChecking: () => {}, selectedProfileId: null, profileMap: new Map(),
+    recentMachinePaths: [], agentType: 'codex', staticAgentId: 'codex', permissionMode: 'default', modelMode: 'default', promptStore,
+    resumeSessionId: '', agentNewSessionOptions: null,
+    machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
+    secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {}, resolveSavedSecretReference,
+    sessionOnlySecretValueByProfileIdByEnvVarName: {}, selectedMachineCapabilities: {},
+  });
+  return <button type="button" data-testid="lifecycle-send" data-draft-id={draftId} disabled={creating}
+    onClick={() => {
+      promptStore.setPrompt(createNewSessionComposerDocumentOwner({ scope: draftScope,
+        ref: { kind: 'newSession', instanceId: draftId } }).read().document.text);
+      void handleCreateSession();
+    }}>{startFailureLine ? JSON.stringify(startFailureLine) : creating ? 'Starting' : 'Send'}</button>;
+}
+
+const lifecycleRecord = { kind: 'design-work', id: 'release-design' };
+const lifecycleSeed = {
+  prompt: 'Help me edit this Design work.',
+  currentUiContext: {
+    navigation: { area: 'design', screen: 'work', presentation: 'screen' as const, title: 'Release · revision 14' },
+    entity: { kind: 'design-work', label: 'Release', reference: 'release-design' }, detail: { revision: 14 }, commands: [],
+  },
+};
+const editedLifecyclePrompt = 'My actual instructions for the first Session.';
+
+async function withSeedLifecycle(
+  accountId: string,
+  synced: boolean,
+  test: (harness: Awaited<ReturnType<typeof mountSeedLifecycle>>) => Promise<void>,
+) {
+  const harness = await mountSeedLifecycle(accountId, synced);
+  try { await test(harness); } finally { await harness.dispose(); }
+}
+
+async function mountSeedLifecycle(accountId: string, synced: boolean) {
+  const homes = createHomeGovernanceHarness();
+  installHomeGovernanceBoundaries(homes);
+  const serverUrl = `https://${accountId}.test`;
+  const serverId = await homes.addHome({ name: 'Design Home', serverUrl, accountId, currentAccount: true });
+  homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+  homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
+  const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: synced } } } });
+  homes.answer(serverId, '/v1/features', { body: features });
+  homes.answer(serverId, '/v1/features/authenticated', { body: features });
+  const remoteRecords = new Map<string, SessionDraftRecordV2>();
+  homes.answer(serverId, `POST ${SESSION_DRAFT_V2_ROUTE_READ}`, { select: input => {
+    const { address } = SessionDraftReadRequestV2Schema.parse(input);
+    const record = remoteRecords.get(canonicalSessionDraftAddressV2(address));
+    return { body: record ? { status: record.content ? 'present' : 'deleted', record } : { status: 'absent' } };
+  } });
+  homes.answer(serverId, `POST ${SESSION_DRAFT_V2_ROUTE_LIST}`, {
+    select: () => ({ body: { items: [...remoteRecords.values()].filter(record => record.content !== null) } }),
+  });
+  for (const route of [SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_ROUTE_MUTATE]) {
+    homes.answer(serverId, `POST ${route}`, { select: input => {
+      const { address, expectedRevision, content } = SessionDraftMutateRequestV2Schema.parse(input);
+      const key = canonicalSessionDraftAddressV2(address);
+      const current = remoteRecords.get(key);
+      if ((current?.revision ?? 'absent') !== expectedRevision) {
+        return { body: { status: 'conflict', current: current ?? { status: 'absent' } } };
+      }
+      const record = { address, content, revision: (current?.revision ?? 0) + 1,
+        createdAt: current?.createdAt ?? 1, updatedAt: (current?.updatedAt ?? 0) + 1 };
+      remoteRecords.set(key, record);
+      return { body: { status: 'updated', record } };
+    } });
+  }
+  const syncBridge = await loadSyncSingletonForTests();
+  const account = await restoreServerAccountForTest({ serverUrl, accountId, request: homes.request,
+    configureSocket: configureConnectedServerSocketBoundary,
+    credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) } });
+  installHomeGovernanceBoundaries(homes);
+  const draftScope = captureActiveServerAccountScopeLifetime()!.scope;
+  expect(draftScope).toEqual({ serverId, accountId });
+  let context: React.ContextType<typeof SideChatContext> = null;
+  function Capture() { context = React.useContext(SideChatContext); return null; }
+  const container = document.body.appendChild(document.createElement('div'));
+  let root = createRoot(container);
+  const heldStart = createDeferred<void>();
+  const submitted: { text: string | undefined; sessionId: string; creationKey: string }[] = [];
+  const spawn: SessionSpawnNewActionExecutor = async input => {
+    const sessionId = `created-from-${accountId}-${submitted.length + 1}`;
+    submitted.push({ text: input.initialInput?.text, sessionId, creationKey: input.creationKey });
+    if (submitted.length === 1) await heldStart.promise;
+    const born = createSessionFixture({ id: sessionId, serverId });
+    const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [sessionId]: born }));
+    const endpoint = `/v2/sessions/${sessionId}`;
+    homes.answer(serverId, `GET ${endpoint}`, { select: async () => {
+      const response = sessionHttp.handle(new URL(endpoint, serverUrl), { method: 'GET' });
+      if (!response) throw new Error('Missing created Session fixture');
+      return { status: response.status, body: await response.json() };
+    } });
+    homes.answer(serverId, `GET /v1/sessions/${sessionId}/messages`, { body: { messages: [], hasMore: false } });
+    return { ok: true, result: { type: 'success', disposition: 'created', sessionId,
+      executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+      initialInput: { status: 'accepted', localId: `input-${sessionId}` } } };
+  };
+  const render = async () => {
+    await prepareLocalSessionDraftScope(draftScope);
+    await act(async () => root.render(
+      <lifecycleSpawn.Provider value={spawn}>
+        <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
+          <MainAppTabStateProvider><AppPaneProvider>
+            <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+              <CurrentUiContextProvider><SideChatHost enabled><Capture /></SideChatHost></CurrentUiContextProvider>
+            </PluginSurfaceFocusEligibilityProvider>
+          </AppPaneProvider></MainAppTabStateProvider>
+        </CurrentRouteLocationProvider>
+      </lifecycleSpawn.Provider>,
+    ));
+  };
+  const record = lifecycleRecord;
+  const editor = () => container.querySelector<HTMLButtonElement>('[data-testid="lifecycle-send"]');
+  const open = async () => {
+    const pluginId = 'happier.design';
+    const contributionLocalId = 'studio';
+    await act(async () => {
+      expect(await createPluginOpenSideChatHostApiHandler({
+        sideChat: context!, accountLifetime: captureActiveServerAccountScopeLifetime()!,
+        pluginId, contributionLocalId, isCurrent: () => true, readRecordRef: () => record,
+      })({ version: 1, method: 'openSideChat', payload: { kind: 'seed', seed: lifecycleSeed, record },
+        requestId: 'release-design-14',
+        surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'design-studio',
+          placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+      })).toBeNull();
+      await vi.dynamicImportSettled();
+    });
+    await vi.waitFor(() => expect(editor()).toBeTruthy());
+  };
+  const draftId = () => editor()!.dataset.draftId!;
+  const draft = (id = draftId()) => readNewSessionDraftProjectionFromRepository({ scope: draftScope, draftId: id })?.draft;
+  const draftTarget = (id: string) => ({ scope: draftScope, address: { kind: 'newSession' as const, draftId: id } });
+  const edit = async (text: string) => {
+    const owner = createNewSessionComposerDocumentOwner({ scope: draftScope, ref: { kind: 'newSession', instanceId: draftId() } });
+    await act(async () => owner.replaceDocument({ ...owner.read().document, text }));
+    expect(await flushSessionDraft(draftTarget(draftId()))).toMatchObject({ status: synced ? 'clean' : 'local-only' });
+  };
+  const send = async () => {
+    launchAlerts.mockClear();
+    launchErrors.length = 0;
+    await act(async () => { editor()!.click(); });
+    expect(launchErrors.map(error => error instanceof Error ? error.stack : String(error))).toEqual([]);
+    expect(launchAlerts.mock.calls).toEqual([]);
+  };
+  const waitForSession = (index: number) => vi.waitFor(() => {
+    const id = submitted[index]?.sessionId;
+    expect(launchErrors.map(error => error instanceof Error ? error.stack : String(error))).toEqual([]);
+    expect(id).toBeTruthy();
+    expect(storage.getState().sessions[id!]?.id).toBe(id);
+    expect(editor(), 'the consumed editor hands off to the Session').toBeNull();
+    return id!;
+  });
+  const expectFresh = () => {
+    expect(draft()?.input).toBe(lifecycleSeed.prompt);
+    expect(draft()?.launchUserAttemptId ?? null).toBeNull();
+    expect(editor()?.disabled).toBe(false);
+  };
+  const dispose = async () => {
+    heldStart.resolve(undefined);
+    try { await act(async () => root.unmount()); } finally {
+      configureSessionDraftRepository({ syncEnabled: false });
+      resetSessionDraftRepositoryForTests();
+      await account.dispose();
+      await homes.reset();
+      syncBridge.dispose();
+      container.remove();
+    }
+  };
+  try { await render(); } catch (error) { await dispose(); throw error; }
+  return { open, editor, draftId, draft, draftTarget, edit, send, heldStart, submitted, waitForSession,
+    expectFresh, remoteRecord: (id: string) => remoteRecords.get(canonicalSessionDraftAddressV2(draftTarget(id).address)),
+    dispose, reload: async () => {
+      await flushSessionDraftLocally(draftTarget(draftId()));
+      await act(async () => root.unmount());
+      resetSessionDraftRepositoryForTests();
+      root = createRoot(container);
+      await render();
+    } };
+}
+
+it.each([false, true])('opens and sends the same seed again after its first Session (sync enabled: %s)', async synced => {
+  await withSeedLifecycle(synced ? 'repeat-synced' : 'repeat-local', synced, async h => {
+    await h.open();
+    const first = h.editor();
+    const originalId = h.draftId();
+    await h.edit(editedLifecyclePrompt);
+    if (synced) expect(h.remoteRecord(originalId)?.content).toBeTruthy();
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted[0]?.text).toBe(editedLifecyclePrompt));
+    await act(async () => h.heldStart.resolve(undefined));
+    const firstSessionId = await h.waitForSession(0);
+    expect(h.draft(originalId)?.input ?? '').toBe('');
+    const tombstone = h.remoteRecord(originalId);
+    if (synced) expect(tombstone?.content).toBeNull();
+
+    await h.open();
+    expect(h.editor()).not.toBe(first);
+    h.expectFresh();
+    const secondId = h.draftId();
+    await flushSessionDraft(h.draftTarget(secondId));
+    if (synced) {
+      expect(h.remoteRecord(secondId)?.content).toBeTruthy();
+      if (secondId === originalId) expect(h.remoteRecord(secondId)!.revision).toBeGreaterThan(tombstone!.revision);
+    }
+    await h.reload();
+    expect(h.draft(secondId)?.input).toBe(lifecycleSeed.prompt);
+    await h.open();
+    h.expectFresh();
+    await h.send();
+    const secondSessionId = await h.waitForSession(1);
+    expect(secondSessionId).not.toBe(firstSessionId);
+    expect(h.submitted[1]?.creationKey).not.toBe(h.submitted[0]?.creationKey);
+    expect(h.submitted[1]?.text).toBe(lifecycleSeed.prompt);
+  });
+});
+
+it('keeps the existing editor when the same seed is pressed while Send waits for the Machine', async () => {
+  await withSeedLifecycle('repeat-starting', false, async h => {
+    await h.open();
+    await h.edit(editedLifecyclePrompt);
+    const editor = h.editor();
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted[0]?.text).toBe(editedLifecyclePrompt));
+    const firstAttempt = h.draft()?.launchUserAttemptId;
+    expect(firstAttempt).toBeTruthy();
+    await h.open();
+    expect(h.editor()).toBe(editor);
+    expect(h.editor()?.disabled).toBe(true);
+    expect(h.draft()?.launchUserAttemptId).toBe(firstAttempt);
+    expect(h.draft()?.input).toBe(editedLifecyclePrompt);
+    expect(h.submitted).toHaveLength(1);
+    await act(async () => h.heldStart.resolve(undefined));
+    await h.waitForSession(0);
+  });
+});
+
+it('opens a fresh seed when the previous draft was explicitly deleted', async () => {
+  await withSeedLifecycle('repeat-deleted', false, async h => {
+    await h.open();
+    await h.edit(editedLifecyclePrompt);
+    const editor = h.editor();
+    let deleted = false;
+    await act(async () => { deleted = await deleteSessionDraft(h.draftTarget(h.draftId())); });
+    expect(deleted).toBe(true);
+    expect(h.draft()).toBeUndefined();
+    await h.open();
+    expect(h.editor()).not.toBe(editor);
+    h.expectFresh();
+  });
 });
 
 it('tells what floats over the window what to keep clear of, floating, docked and minimized', async () => {

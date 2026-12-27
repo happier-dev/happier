@@ -543,12 +543,12 @@ describe('SideChatHost on a desktop window', () => {
     }
   });
 
-  it.each(['happier.design/design-app', 'happier.social/posts'])('floats a new draft from %s by default and respects an explicit Dock on remount', async contribution => {
+  it('floats a new draft by default and respects an explicit Dock on remount', async () => {
     getPersistenceStorage().delete(deviceKey);
     let context: React.ContextType<typeof SideChatContext> = null;
     function CaptureContext() { context = React.useContext(SideChatContext); return null; }
     const openDraft = () => context!.openDraft(scope, {
-      params: {}, pluginSource: { contribution, seed: { prompt: 'Review this draft.' } },
+      params: {},
     });
     const host = await renderDesktopHost(<CaptureContext />);
     try {

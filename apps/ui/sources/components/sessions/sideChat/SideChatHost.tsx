@@ -4,7 +4,6 @@ import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_ICON_BUTTON_SIZE, resolveFloatingWindowRect, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
 import { captureSideChatCurrentUiRoute, claimSideChatCurrentUiRoute, readSideChatRendererId,
     subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
@@ -51,7 +50,7 @@ import { resolveWorkspaceDestinationEntityItem } from '@/components/appShell/wor
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { placeSideChatDraft } from './sideChatDraftPlacement';
-import { SideChatContext, type SideChatPluginDraftSource, type SideChatTarget } from './SideChatProvider';
+import { SideChatContext, type SideChatTarget } from './SideChatProvider';
 import {
     SideChatDockedContext,
     SideChatInFlowLauncherContext,
@@ -440,19 +439,13 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 frame: raised === frame ? draft.frame : { ...draft.frame, zOrder: raised.zOrder },
             } : draft);
     }, []);
-    const resumePluginDraft = React.useCallback((scope: ServerAccountScope, record: CurrentUiContextRecordRef, source: SideChatPluginDraftSource) => {
+    const resumeDraft = React.useCallback((scope: ServerAccountScope, draftId: string) => {
         const current = draftPresented.current;
         if (!lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)
-            || !current || current.owner !== presentation) return null;
-        const seed = current.seed;
-        if (current.route.recordPin?.kind !== record.kind || current.route.recordPin.id !== record.id
-            || seed?.pluginSource?.contribution !== source.contribution
-            || !pluginJsonValuesEqual(seed.pluginSource.seed, source.seed)) return null;
-        const { draftId, dataId } = seed.params;
-        if (typeof draftId !== 'string') return null;
+            || !current || current.owner !== presentation || current.seed?.params.draftId !== draftId) return false;
         restoreDraft(current);
         closeSwitcher();
-        return { draftId, dataId: typeof dataId === 'string' ? dataId : null };
+        return true;
     }, [closeSwitcher, lifetime, presentation, restoreDraft]);
     const closeNew = React.useCallback(() => {
         setDraft(null);
@@ -562,8 +555,8 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         }
     });
     const value = React.useMemo(() => lifetime && presentation ? {
-        serverId: lifetime.scope.serverId, presentation, open, openDraft, promoteArtifactDraft, resumePluginDraft, toggleSwitcher,
-    } : null, [lifetime, presentation, open, openDraft, promoteArtifactDraft, resumePluginDraft, toggleSwitcher]);
+        serverId: lifetime.scope.serverId, presentation, open, openDraft, promoteArtifactDraft, resumeDraft, toggleSwitcher,
+    } : null, [lifetime, presentation, open, openDraft, promoteArtifactDraft, resumeDraft, toggleSwitcher]);
     const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => (
         lifetime ? openDraft(lifetime.scope, {
             params: { draftId: options.draftId },

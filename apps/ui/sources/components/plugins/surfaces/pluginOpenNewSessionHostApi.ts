@@ -10,12 +10,15 @@ import {
     type SessionNewSessionSeedOutcome,
 } from '@happier-dev/protocol/plugins/ui';
 
+import { v5 as uuidv5 } from 'uuid';
+
 import type { openOrdinaryNewSessionSeed } from '../../sessions/new/newSessionSeedNavigation';
 import type { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -293,30 +296,36 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
             if (result.status === 'applied' || isSideChatOpenPresented(result)) return null;
             return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', result.reason);
         }
-        const pluginSource = recordRef ? {
-            contribution: buildQualifiedPluginContributionKey({ pluginId: input.pluginId, localId: input.contributionLocalId }),
-            seed: parsed.data.seed,
-        } : undefined;
+        const draftId = recordRef ? uuidv5(serverAccountScopedResourceKey(scope, 'happier.side-chat-seed.v1',
+            buildQualifiedPluginContributionKey({ pluginId: input.pluginId, localId: input.contributionLocalId }),
+            recordRef.kind, recordRef.id, stableJsonStringify(parsed.data.seed)), uuidv5.URL) : undefined;
         return createPluginOpenNewSessionHandler({
             ...input,
             executeSelectedOperation: async () => errorPayload('invalid_payload', 'side_chat_prepared_workspace_unsupported'),
             openNewSession: async params => {
                 const { buildNewSessionSeedRoute, openOrdinaryNewSessionSeed } = await import('../../sessions/new/newSessionSeedNavigation');
-                if (recordRef && pluginSource && params.isCurrent() && !params.signal?.aborted) {
-                    const resumed = input.sideChat.resumePluginDraft?.(scope, recordRef, pluginSource);
-                    if (resumed) return { kind: 'opened', ...resumed };
-                    const { findUnsentSeededDraft } = await import('../../sessions/new/findUnsentSeededDraft');
-                    const unsent = params.isCurrent() ? findUnsentSeededDraft({ scope, pluginId: input.pluginId, seed: params.seed }) : null;
-                    if (unsent && typeof unsent.draftId === 'string'
-                        && input.sideChat.openDraft(scope, { params: unsent, recordRef, pluginSource })) {
-                        return { kind: 'opened', draftId: unsent.draftId, dataId: null };
+                if (draftId) {
+                    const { readNewSessionDraftProjectionFromRepository } = await import(
+                        '../../sessions/composer/newSessionDraftRepositoryAdapter');
+                    if (!params.isCurrent()) return { kind: 'stale', reason: 'host_retired' };
+                    if (params.signal?.aborted) return { kind: 'unavailable', reason: 'aborted' };
+                    const draft = readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })?.draft;
+                    if (draft) {
+                        if (input.sideChat.resumeDraft?.(scope, draftId)) return { kind: 'opened', draftId, dataId: null };
+                        const draftParams = { draftId, draftServerId: scope.serverId, draftAccountId: scope.accountId,
+                            ...(draft.selectedMachineId && draft.selectedPath ? {
+                                machineId: draft.selectedMachineId, path: draft.selectedPath,
+                            } : {}) };
+                        return input.sideChat.openDraft(scope, { params: draftParams, recordRef })
+                            ? { kind: 'opened', draftId, dataId: null } : { kind: 'stale', reason: 'host_retired' };
                     }
                 }
                 let accepted = false;
                 const result = await openOrdinaryNewSessionSeed({ ...params, presentation: {
+                    ...(draftId ? { createDraftId: () => draftId } : {}),
                     navigateToNewSession: entry => {
                         accepted = input.sideChat.openDraft(scope, {
-                            params: buildNewSessionSeedRoute(entry, scope).params, recordRef, pluginSource,
+                            params: buildNewSessionSeedRoute(entry, scope).params, recordRef,
                         });
                     },
                 } });

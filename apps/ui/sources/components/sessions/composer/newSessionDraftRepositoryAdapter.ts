@@ -25,6 +25,7 @@ import {
     clearSessionDraftCurrentnessLocal,
     getSessionDraftSnapshot,
     getSessionComposerDraftSnapshot,
+    isNewSessionDraftListed,
     writeNewSessionDraft,
     writeSessionDraftLocalSupplement,
     type SessionDraftConflict,
@@ -94,12 +95,16 @@ export function hasNewSessionDraftPrimaryTeamConflict(conflict: SessionDraftConf
 export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     scope: ServerAccountScope;
     draftId: string;
+    listedOnly?: boolean;
 }>): NewSessionDraftRepositoryProjection | null {
-    const snapshot = getSessionComposerDraftSnapshot(input.scope, { kind: 'newSession', draftId: input.draftId });
+    const address = { kind: 'newSession' as const, draftId: input.draftId };
+    const snapshot = getSessionComposerDraftSnapshot(input.scope, address);
     if (!snapshot || snapshot.targetKind !== 'newSession') return null;
+    const retained = input.listedOnly ? getSessionDraftSnapshot(input.scope, address) : null;
+    if (input.listedOnly && (!retained?.materialized || !isNewSessionDraftListed({ ...retained, readView: snapshot }))) return null;
     const cached = draftProjectionSnapshots.get(snapshot);
     if (cached) return cached;
-    const fields = getSessionDraftAuthoringFieldValues(getSessionDraftSnapshot(input.scope, { kind: 'newSession', draftId: input.draftId })?.document);
+    const fields = getSessionDraftAuthoringFieldValues((retained ?? getSessionDraftSnapshot(input.scope, address))?.document);
     const authoring = readSyncedSessionAuthoringFields(fields);
     const predecessorAuthoring = projectPredecessorSessionDraftAuthoringFields(fields, snapshot.updatedAt);
     const attachments = Array.isArray(snapshot.composer.attachments.value)
