@@ -27,7 +27,7 @@ it('observes a Run question, refuses the retired answer and delivers a Run Follo
   let failure: unknown;
   try {
     const home = await startProjectDaemonFixture({
-      testDir, dbProvider: 'postgres',
+      testDir, dbProvider: 'postgres', personActionSurface: 'coreAction',
       serverEnv: { DATABASE_URL: database.homeDatabaseUrl },
     });
     fixture = home;
@@ -74,18 +74,21 @@ it('observes a Run question, refuses the retired answer and delivers a Run Follo
     const answerInput = (requestId: string) => ({
       sessionId, requestId, answers: [{ question: 'path', answer: 'choice-1' }],
     });
+    const answer = (requestId: string) => account.executeAsPerson('session.user_action.answer', answerInput(requestId), {
+      defaultSessionId: sessionId,
+    });
     const nativeAnswers = async () => (await readFakeClaudeLogEvents(native.logPath))
       .filter(event => event.type === 'work_loop_question_answer' && event.accepted === true);
 
     const firstRunId = await start('first');
     const firstRequestId = await waitForQuestion(firstRunId);
-    expect(await execute('session.user_action.answer', answerInput(firstRequestId))).toMatchObject({ ok: true });
+    expect(await answer(firstRequestId)).toMatchObject({ ok: true, result: { ok: true } });
     await waitFor(async () => (await nativeAnswers()).length === 1, { context: 'first answer reaches Claude once' });
 
     const secondRunId = await start('replacement');
     const secondRequestId = await waitForQuestion(secondRunId);
     expect(secondRequestId).not.toBe(firstRequestId);
-    expect(await call('session.user_action.answer', answerInput(firstRequestId)))
+    expect(await answer(firstRequestId))
       .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
     expect(await waitForQuestion(secondRunId)).toBe(secondRequestId);
     expect(await nativeAnswers()).toHaveLength(1);
@@ -96,7 +99,7 @@ it('observes a Run question, refuses the retired answer and delivers a Run Follo
       const armed = SetOtherAccountFollowResponseV1Schema.parse(await execute('follow.set', { ...follow, once }));
       expect(armed.follow.once).toEqual(once);
     }
-    expect(await execute('session.user_action.answer', answerInput(secondRequestId))).toMatchObject({ ok: true });
+    expect(await answer(secondRequestId)).toMatchObject({ ok: true, result: { ok: true } });
     await waitFor(async () => (await nativeAnswers()).length === 2, { context: 'second answer reaches Claude once' });
     await execute('execution.run.stop', { sessionId, runId: secondRunId });
     await execute('execution.run.wait', { sessionId, runId: secondRunId, condition: 'terminal', timeoutSeconds: 30 });
