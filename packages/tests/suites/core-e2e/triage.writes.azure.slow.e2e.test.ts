@@ -174,6 +174,8 @@ it('QB-65 adds only selected identities, confirms votes and membership, and neve
   const account = connectedOutputs['connectedServices.authentication.submitManual'].parse(connected.result);
   expect(account.status).toBe('connected');
   if (account.status !== 'connected') throw new Error(`Azure Account connection not established (${account.status})`);
+  // The chooser consumes the active Account profile published after Connect.
+  await triageClient.waitForConnectedAccountProfile(account.account);
   const selected = await triageClient.executeConfirmed('connectedServices.purposes.default.set', {
     purpose: { consumer: { pluginId, localId: AZURE_DEVOPS_TRIAGE_ACTION_IDS.listInstances }, purpose: AZURE_DEVOPS_TRIAGE_PURPOSE },
     target: { kind: 'account', account: account.account },

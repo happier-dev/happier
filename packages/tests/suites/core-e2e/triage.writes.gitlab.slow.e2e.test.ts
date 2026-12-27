@@ -215,6 +215,8 @@ it('QB-66 preserves concurrent siblings across all six configured GitLab deltas 
   }));
   expect(connected).toMatchObject({ status: 'connected' });
   if (connected.status !== 'connected') throw new Error(`GitLab credential settled ${connected.status}`);
+  // The chooser consumes the active Account profile published after Connect.
+  await client!.waitForConnectedAccountProfile(connected.account);
   expect(await action('connectedServices.purposes.default.set', {
     purpose: { consumer: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_ACTION_IDS.listInstances },
       purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE },
