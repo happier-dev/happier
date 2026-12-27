@@ -63,8 +63,6 @@ export type ManagedActivityInventory = Readonly<{
     readDecision(): Promise<ActivityDecisionV1>;
     /** Accepted projection only; does not start observations or retain an invalid idle proof. */
     getCurrentDecision(): ActivityDecisionV1;
-    /** Whether work ran since observation started; undefined while nothing has been observed yet. */
-    hasObservedWork(): boolean | undefined;
     /** Aggregate retention decisions, published only when their value changes. */
     subscribe(listener: (decision: ActivityDecisionV1) => void): () => void;
     /** Per-item facts, excluding the aggregate Machine retention anchor. */
@@ -261,7 +259,6 @@ export function createManagedActivityInventory(params: Readonly<{
     let loggedUnknownSources = '';
     let disposed = false;
     let ownerEdge = 0;
-    let workObserved = false;
     const producerObservations = new Map<LiveWorkProducerV1, Promise<Omit<LiveWorkInventoryV1, 'idleSince'>>>();
     let inFlight: Readonly<{ ownerEdge: number; allOwners: boolean; result: Promise<LiveWorkInventoryV1> }> | null = null;
     let unsubscribe: Array<() => void> | null = null;
@@ -316,7 +313,6 @@ export function createManagedActivityInventory(params: Readonly<{
                 coverage = 'unknown';
                 unknownSources.push(params.producers[index]?.name ?? 'unnamed');
             }
-            workObserved ||= items.some(isRunningWork);
             // A retired observation neither blocks its successor nor changes the
             // successor's idle anchor/publication when its transport finally replies.
             if (observedEdge !== ownerEdge || inFlight?.result !== next) return { items, coverage: 'unknown' as const };
@@ -386,7 +382,6 @@ export function createManagedActivityInventory(params: Readonly<{
         readDecision: async () => projectManagedActivityDecision(await read()),
         getCurrentDecision: () => priorDecision === undefined || (priorDecision.kind === 'idle' && idleSince === undefined)
             ? { kind: 'unknown', reasons: ['coverage_unknown'] } : priorDecision,
-        hasObservedWork: () => unsubscribe === null ? undefined : workObserved,
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         subscribeFacts(listener) {
             factListeners.add(listener);

@@ -506,8 +506,6 @@ export async function checkDaemonStatePingAware(cliHomeDir, options = {}) {
       distClosureFingerprint: ping.distClosureFingerprint ?? null,
       runtimeEntrypoint: ping.state?.startedWithRuntimeEntrypoint ?? null,
       sourceRuntimeReloadRequired: ping.state?.sourceRuntimeReloadRequired ?? null,
-      startupSource: ping.state?.startupSource ?? null,
-      workObserved: ping.workObserved,
     };
   }
   return {
