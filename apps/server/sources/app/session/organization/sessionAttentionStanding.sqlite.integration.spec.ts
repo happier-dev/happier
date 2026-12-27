@@ -35,9 +35,9 @@ function createStandingRouteBuilder() {
         },
     });
     return {
-        invoke: async (input: Readonly<{ userId: string; params: Readonly<{ sessionId: string }>; body: unknown }>) => {
+        invoke: async (input: Readonly<{ userId: string; params: Readonly<{ sessionId: string; besideSessionIds?: readonly string[] }>; body: unknown }>) => {
             const { reply, response } = await batch.invoke({ userId: input.userId,
-                body: { sessionIds: [input.params.sessionId], op: { kind: "attentionStanding", request: input.body } } });
+                body: { sessionIds: [input.params.sessionId, ...input.params.besideSessionIds ?? []], op: { kind: "attentionStanding", request: input.body } } });
             const entry = SessionOrganizationBatchResponseV1Schema.parse(response).results[0]!;
             return { reply, response: entry.ok ? entry.result : entry };
         },
@@ -207,7 +207,7 @@ describe("session attention standings on SQLite", () => {
         ).resolves.toBe(0);
     });
 
-    it("sets a reminder for an unfollowed reader with an inert retained cursor without re-enrolling tracking", async () => {
+    it.each(["alone", "beside a Session of their own"] as const)("sets a reminder for an unfollowed reader with an inert retained cursor without re-enrolling tracking, %s", async (selection) => {
         const owner = await db.account.create({
             data: { publicKey: `pk-${randomUUID()}` },
             select: { id: true },
@@ -217,6 +217,8 @@ describe("session attention standings on SQLite", () => {
             select: { id: true },
         });
         const sessionId = await createSession(owner.id);
+        const ownSessionId = await createSession(reader.id);
+        await db.session.updateMany({ where: { id: { in: [sessionId, ownSessionId] } }, data: { seq: 4 } });
         await db.sessionGrant.create({
             data: { principalKind: 'account',
                 sessionId,
@@ -229,7 +231,7 @@ describe("session attention standings on SQLite", () => {
             data: {
                 accountId: reader.id,
                 sessionId,
-                lastViewedSessionSeq: 0,
+                lastViewedSessionSeq: 1,
                 unreadSince: new Date(1_000),
             },
         });
@@ -237,7 +239,7 @@ describe("session attention standings on SQLite", () => {
         const remindAt = Date.now() + 60_000;
         const response = await createStandingRouteBuilder().invoke({
             userId: reader.id,
-            params: { sessionId },
+            params: { sessionId, ...(selection === "alone" ? {} : { besideSessionIds: [ownSessionId] }) },
             body: { remindAt },
         });
 
@@ -245,10 +247,12 @@ describe("session attention standings on SQLite", () => {
         expect(response.response).toEqual({
             standing: { sessionId, standing: false, remindAt, updatedAt: expect.any(Number) },
         });
-        await expect(db.accountSessionReadState.findUnique({
-            where: { accountId_sessionId: { accountId: reader.id, sessionId } },
+        const readCursor = (id: string) => db.accountSessionReadState.findUnique({
+            where: { accountId_sessionId: { accountId: reader.id, sessionId: id } },
             select: { lastViewedSessionSeq: true, unreadSince: true },
-        })).resolves.toEqual({ lastViewedSessionSeq: 0, unreadSince: new Date(1_000) });
+        });
+        await expect(readCursor(sessionId)).resolves.toEqual({ lastViewedSessionSeq: 1, unreadSince: new Date(1_000) });
+        if (selection !== "alone") await expect(readCursor(ownSessionId)).resolves.toEqual({ lastViewedSessionSeq: 4, unreadSince: null });
         await expect(db.accountSessionFollow.count({ where: { accountId: reader.id, sessionId } })).resolves.toBe(0);
     });
 

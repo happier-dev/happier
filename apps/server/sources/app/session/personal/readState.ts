@@ -977,6 +977,8 @@ async function applyReadCursorOperationInTx(
         current = await seedViewerReadStateAtCeilingInTx(tx, { accountId, sessionId, lastViewedSessionSeq });
     }
     if (current === null) return { ok: false, error: tracked ? "internal" : "session-not-tracked" };
+    // A composed acknowledgement leaves the retained position of a Session this person doesn't follow.
+    if (!tracked && operation.kind === "mark-read" && !params.explicitActorAction) return { ok: false, error: "session-not-tracked" };
 
     const conservativeMainMessageSeq = operation.kind === "mark-unread"
         && typeof initialVisibleSeq === "number"
@@ -1180,7 +1182,7 @@ export async function applyViewerMarkReadBatchInTx(
                 followFacts: projectSessionFollowFacts(followRow),
             });
         const current = readStateBySessionId.get(sid) ?? null;
-        if (current === null) {
+        if (!tracked || current === null) {
             results.set(sid, { ok: false, error: tracked ? "internal" : "session-not-tracked" });
             continue;
         }
