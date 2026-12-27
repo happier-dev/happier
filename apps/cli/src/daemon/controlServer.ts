@@ -1605,16 +1605,21 @@ export function createDaemonControlApp({
     if (isDaemonQuiescing()) return reply.code(503).send(daemonAdmissionRefusedResponse());
     const tracked = getChildren().find(child => child.happySessionId === request.body.sessionId);
     const lifetime = createDaemonControlRequestLifetime(request, reply);
+    const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
     const execute = async (requester: TrackedSession['requesterSessionRuntimeContext'] | null, guest?: RpcHandlerContext['machineAdmission']) => {
       if (!canExecuteSessionRuntimeAction(request.body, () => guest ?? (requester
         ? { role: requester.bootstrap.savedSecretOperationContext.machineAdmission?.role } : undefined))) {
         return { result: { ok: false, errorCode: 'access_denied', error: 'access_denied' } };
       }
+      // Whom the Session acts for: its requester, else this daemon's Account. A guest without a sign-in here stays unnamed.
+      const starterAccountId = (requester?.bootstrap.attribution ?? attribution ?? tracked?.scopedSessionRequester?.attribution)?.accountId;
+      const accountId = starterAccountId ?? (tracked ? externalActionApi?.currentAccountId : undefined);
       const result = await (runtimeActionExecute ?? createUnavailableRuntimeActionExecutor())({
         actionId: request.body.actionId,
         input: request.body.input,
         context: { defaultSessionId: request.body.sessionId, signal: lifetime.signal,
           authority: 'account_automation',
+          ...(accountId && !guest ? { runtimeAccountId: accountId } : {}),
           ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
           // The admission holds for as long as this exact Session is tracked here.
           ...(guest ? { machineAdmission: guest,
@@ -1628,7 +1633,6 @@ export function createDaemonControlApp({
       };
     };
     try {
-      const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
       if (tracked?.requesterSessionRuntimeContext || (!attribution && !tracked?.scopedSessionRequester)) {
         return await execute(tracked?.requesterSessionRuntimeContext);
       }

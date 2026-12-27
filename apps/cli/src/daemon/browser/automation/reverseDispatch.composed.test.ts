@@ -14,6 +14,11 @@ import { createBrowserSidecarCdpControlAdapter } from '../sidecar/controlAdapter
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserAutomationReverseDispatcher } from './reverseDispatch';
 import { createDaemonRuntimeActionExecutor } from '../../runtimeActionExecutor';
+import { createDaemonControlApp } from '../../controlServer';
+import { buildDaemonControlHttpHeaders } from '../../controlHttp';
+import { legacyPidSessionTrackingKey } from '../../sessions/sessionTrackingKey';
+import type { TrackedSession } from '../../types';
+import { BROWSER_RUNTIME_ACTION_CONTROL_PATH } from '../actions/controlTransport';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
@@ -49,6 +54,46 @@ describe('daemon browser reverse dispatch protocol boundary', () => {
       expect(result).toMatchObject({ ok: false, errorCode: 'client_not_available' });
       expect(calls).toBe(0);
     }
+  });
+
+  it('reloads the page mounted in the App for the owner’s Session and for no other person’s', async () => {
+    const requesterContext = { bootstrap: { homeServerIdentityId: 'home', savedSecretOperationContext: {},
+      attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' } } };
+    const children = [{ happySessionId: 'alice-session', pid: 4242 },
+      { happySessionId: 'bob-session', pid: 4243, requesterSessionRuntimeContext: requesterContext }]
+      .map(child => ({ trackingKey: legacyPidSessionTrackingKey(child.pid), startedBy: 'daemon', ...child }) as unknown as TrackedSession);
+    let reloads = 0;
+    const uiAutomation = createBrowserAutomationReverseDispatcher({ getMachineClient: () => ({
+      // The Machine socket reaches only its own Account's Apps, as ApiMachineClient decides before it sends.
+      callConnectedClientRpc: async (_method, _payload, options) => {
+        if (options?.principalAccountId !== 'alice') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        reloads++;
+        return { ok: true, result: { v: 1, status: 'dispatched', commandId: 'reload', adapterKind: 'localPreview', events: [] } };
+      },
+    }) });
+    const app = createDaemonControlApp({ getChildren: () => children, machineId: 'machine', controlToken: 'control-token',
+      stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      externalActionApi: { currentServerId: 'home', currentAccountId: 'alice', executor: createActionExecutor({} as never),
+        verifyPat: async () => { throw new Error('No external request in this test'); },
+        resolveTarget: async () => { throw new Error('No external request in this test'); } },
+      runtimeActionExecute: createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' },
+        resolveRouteOwners: () => ({ browserUiAutomation: { ownsAutomationView: () => false, uiAutomation } }),
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+          browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, automation: { enabled: true } } } }) }) }),
+    });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const reload = async (sessionId: string) => await (await fetch(`${address}${BROWSER_RUNTIME_ACTION_CONTROL_PATH}`, { method: 'POST',
+      headers: buildDaemonControlHttpHeaders('control-token'),
+      body: JSON.stringify({ actionId: 'browser.reload', sessionId, approvalAdmitted: true,
+        input: { kind: 'reload', commandId: 'reload', ...view } }) })).json() as { result: unknown };
+    try {
+      const own = await reload('alice-session');
+      expect(own, JSON.stringify(own)).toMatchObject({ result: { status: 'dispatched', commandId: 'reload' } });
+      expect(await reload('bob-session')).toMatchObject({ result: { status: 'failed', error: { code: 'view_not_found' } } });
+      expect(await reload('unknown-session')).toMatchObject({ result: { status: 'failed', error: { code: 'view_not_found' } } });
+      expect(reloads).toBe(1);
+    } finally { await app.close(); }
   });
 
   it('refuses two live clients advertising the same exact view without choosing the first', async () => {
