@@ -160,6 +160,55 @@ describe('ReviewProfile', () => {
       await rm(fixture.rootPath, { recursive: true, force: true });
     }
   }));
+  it('uses the retained worktree diff for a prompt Review while the index is unmerged', async () =>
+    runWithScmAccountScope('review-unmerged-checkout', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-unmerged-checkout-' });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+      const tracked = join(fixture.rootPath, fixture.trackedPath);
+      const registry = createDeploymentGitRegistry();
+      const capture = () => captureScmComparison({ cwd: fixture.rootPath, registry, source: { kind: 'workingTree' } });
+      const comparisonIds = new Set<string>();
+      try {
+        await writeFile(tracked, 'Retained change for review.\n');
+        const { comparison } = await capture();
+        comparisonIds.add(comparison.id);
+        expect(comparison.inventory.state).toBe('complete');
+        const prepare = () => ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath,
+          resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }), request: {
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review.',
+            permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+            intentInput: { comparisonId: comparison.id },
+          } });
+        expect((await prepare())?.intentInput).toMatchObject({ scmReviewScope: { checkout: { status: 'working_tree' } } });
+
+        git('add', fixture.trackedPath); git('commit', '-m', 'Current worktree becomes a commit');
+        git('switch', '-c', 'conflicting-change', fixture.headCommit);
+        await writeFile(tracked, 'Different change from the other branch.\n');
+        git('add', fixture.trackedPath); git('commit', '-m', 'Other branch changes the same line');
+        git('switch', fixture.branchName);
+        expect(() => git('merge', 'conflicting-change')).toThrow();
+        expect(git('ls-files', '--unmerged')).toContain(fixture.trackedPath);
+
+        const patch = await prepare();
+        expect(patch?.intentInput).toMatchObject({ scmReviewScope: {
+          status: 'supported', checkout: { status: 'mismatch' }, selectedPaths: [fixture.trackedPath],
+        } });
+        const prompt = ReviewProfile.buildPrompt({ sessionId: null, runId: 'captured', callId: 'captured', sidechainId: 'captured',
+          intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+          startedAtMs: 1, instructions: 'Review the retained diff.', intentInput: patch?.intentInput });
+        expect(prompt).toContain('+Retained change for review.');
+        expect(prompt).not.toContain('Different change from the other branch.');
+
+        const fresh = await capture();
+        comparisonIds.add(fresh.comparison.id);
+        expect(fresh.comparison.inventory).toMatchObject({ state: 'unavailable', files: [] });
+      } finally {
+        for (const comparisonId of comparisonIds) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+        await rm(fixture.rootPath, { recursive: true, force: true });
+      }
+    })));
+
   it('observes only the chosen files of a prepared round in the checkout', async () =>
     runWithScmAccountScope('review-prepared-selection', () => runWithRealGitScmRuntime(async () => {
       const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-prepared-selection-' });

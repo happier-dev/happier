@@ -570,10 +570,18 @@ async function readWorkingTreeComparisonBase(rootPath: string, captureTarget: ()
   return { before: baseTreeOid, baseTreeOid, commitTarget: undefined };
 }
 
-async function readWorkingTreeComparisonIndex(rootPath: string): Promise<string> {
+function readWorkingTreeComparisonIndex(rootPath: string): Promise<string>;
+function readWorkingTreeComparisonIndex(rootPath: string, options: { allowUnmerged: true }): Promise<string | undefined>;
+async function readWorkingTreeComparisonIndex(rootPath: string, options?: { allowUnmerged: true }): Promise<string | undefined> {
   const index = await runGitCheckpointCommand({ cwd: rootPath, args: ['write-tree'] });
-  if (!index.success || !index.stdout.trim()) throw new Error(index.stderr || 'Staged comparison endpoint is unavailable');
-  return index.stdout.trim();
+  const oid = index.stdout.trim();
+  if (index.success && oid) return oid;
+  if (!index.success && options?.allowUnmerged) {
+    // An unmerged index cannot match a captured tree, but the retained diff is still usable.
+    const unmerged = await runGitCheckpointCommand({ cwd: rootPath, args: ['ls-files', '--unmerged'] });
+    if (unmerged.success && unmerged.stdout.length > 0) return undefined;
+  }
+  throw new Error(index.stderr || 'Staged comparison endpoint is unavailable');
 }
 
 /**
@@ -589,7 +597,8 @@ export async function readCurrentWholeWorkingTreeComparison(input: Readonly<{
   const { before, baseTreeOid, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () =>
     captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry }));
   if (commitTarget?.headOid === null) return undefined;
-  const indexOid = await readWorkingTreeComparisonIndex(rootPath);
+  const indexOid = await readWorkingTreeComparisonIndex(rootPath, { allowUnmerged: true });
+  if (!indexOid) return undefined;
   const pending = await gitCheckpointAdapter.readTree(context);
   if (!pending.success) throw new Error(pending.error);
   let headTreeOid = baseTreeOid;
