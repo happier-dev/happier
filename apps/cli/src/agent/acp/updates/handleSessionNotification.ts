@@ -209,7 +209,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
     const ctx = params.createHandlerContext();
     if (nativeChild?.retained && nativeChild.turnId && nativeChild.launchToolCallId
       && (sessionUpdateType === 'tool_call' || sessionUpdateType === 'tool_call_update')) {
-      ctx.toolCalls.handleRawUpdate(update, nativeChild.turnId);
+      ctx.toolCalls.handleRawUpdate(update, nativeChild.turnId, ctx.emit);
       return;
     }
 

@@ -10,7 +10,7 @@ export function markToolCallRunningAfterPermission(toolCallId: string, ctx: Hand
 
 export function handleToolCallUpdate(update: SessionUpdate, ctx: HandlerContext): HandlerResult {
     const known = typeof update.toolCallId === 'string' ? ctx.toolCalls.readCall(update.toolCallId) : null;
-    ctx.toolCalls.handleRawUpdate(update);
+    ctx.toolCalls.handleRawUpdate(update, undefined, ctx.emit);
     return {
         handled: true,
         toolCallCountSincePrompt: ctx.toolCallCountSincePrompt + (known ? 0 : 1),
@@ -19,7 +19,7 @@ export function handleToolCallUpdate(update: SessionUpdate, ctx: HandlerContext)
 
 export function handleToolCall(update: SessionUpdate, ctx: HandlerContext): HandlerResult {
     const known = typeof update.toolCallId === 'string' ? ctx.toolCalls.readCall(update.toolCallId) : null;
-    ctx.toolCalls.handleRawUpdate(update);
+    ctx.toolCalls.handleRawUpdate(update, undefined, ctx.emit);
     return {
         handled: true,
         toolCallCountSincePrompt: ctx.toolCallCountSincePrompt + (known ? 0 : 1),
