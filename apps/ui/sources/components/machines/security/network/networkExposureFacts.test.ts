@@ -44,6 +44,16 @@ describe('Network joins admitted service, membership and installed Domain facts'
       .toEqual({ kind: 'open', ports: [9443], ssh: false, services: resolveMachineNetworkProviderTitle(provider) });
   });
 
+  it.each([
+    { kind: 'none' } as const,
+    { kind: 'provider', selection: { ...selection, provider: { kind: 'builtin', id: 'tailscaleFunnel' } } } as const,
+  ])('keeps installed public Domain exposure after changing the default to $kind', defaultServiceIngress => {
+    const currentFacts = { ...facts, posture: { ...facts.posture!, defaultServiceIngress },
+      observation: { ...facts.observation!, ingress: [] } };
+    expect(projectMachineNetworkExposureFacts({ ...input, facts: currentFacts }).ports)
+      .toEqual(expect.arrayContaining([{ audience: 'internet', port: 9443, hostAddress: null, protocol: 'tcp', domainId: 'shop' }]));
+  });
+
   it('says when another Environment or a further page was not read', () => {
     expect(projectMachineNetworkExposureFacts(input).incomplete).toBeUndefined();
     expect(projectMachineNetworkExposureFacts({ ...input, hasUnreadPages: true }).incomplete).toBe(true);

@@ -1,7 +1,7 @@
 import type { DeploymentDomainReadItemV1, DeploymentEnvironmentReadCollectionV1 } from '@happier-dev/deployments';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 import type { MachineNetworkFacts } from './networkSurface';
-import { accessProviderRefsEqualV1, type AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import type { AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { DeploymentDomainNetworkExposureV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { projectMachineNetworkAccessFacts } from './networkAccessFacts';
@@ -47,9 +47,6 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
   const ports: MachineNetworkPortFact[] = [];
   const privateAddresses = new Map(input.facts.observation?.privateNetworks.filter(network => network.state === 'ready')
     .flatMap(network => network.addresses.map(address => [address, network] as const)));
-  const saved = input.facts.posture?.defaultServiceIngress;
-  const capability = saved?.kind === 'provider' ? input.facts.observation?.ingress.find(candidate =>
-    accessProviderRefsEqualV1(candidate.provider, saved.selection.provider)) : null;
   const classifyBinding = (hostAddress: string | null): Pick<MachineNetworkPortFact, 'audience' | 'networkIdentity'> => {
     if (hostAddress && isLoopbackHostname(hostAddress)) return { audience: 'thisMachine' };
     const network = hostAddress ? privateAddresses.get(hostAddress) : null;
@@ -81,9 +78,7 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
           : { state: 'unavailable', reason: observation.reason } as const) });
       if (observation.kind !== 'ready') continue;
       // Neither a wildcard socket nor provider port requirements establish installed exposure.
-      const publicIngress = capture.listener === 'public' && observation.listener === 'public'
-        && saved?.kind === 'provider' && provider && accessProviderRefsEqualV1(saved.selection.provider, provider)
-        && capability?.state === 'ready' && capability.exposure === 'public';
+      const publicIngress = capture.listener === 'public' && observation.listener === 'public';
       for (const listener of observation.listeners) for (const endpoint of listener.endpoints) {
         const audience = endpoint.audience === 'loopback' ? 'thisMachine'
           : endpoint.audience === 'privateNetwork' ? 'privateNetwork'
