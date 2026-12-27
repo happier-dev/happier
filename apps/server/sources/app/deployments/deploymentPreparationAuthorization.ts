@@ -1918,7 +1918,7 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
     const childEffect = effectActionId === deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || configureEffect || domainEffect || deployEffect
         || copyDataLink !== undefined;
     if (domainEffect && !child) return null;
-    const environmentId = childEffect || receiptRead || effectActionId === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 || proof.path.startsWith('/v1/artifacts/')
+    const environmentId = childEffect || proof.path.startsWith('/v1/artifacts/')
         ? await readPreviewCreateEnvironmentIdInTx(tx, binding, admission) : null;
     if (childEffect && (admission.mode !== 'apply'
         || !admission.copyFrom && !admission.catalogApp && !admission.preview && !adoptBindings || !environmentId)) return null;

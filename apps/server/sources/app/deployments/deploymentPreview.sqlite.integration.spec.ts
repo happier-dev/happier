@@ -192,7 +192,7 @@ describe('preview Environment relation admission', () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const postCreate = (payload: unknown) => app.inject({ method: 'POST', url: '/v1/deployments/environments',
                 headers: { 'x-test-user-id': owner.id, 'content-type': 'application/json' }, payload: JSON.stringify(payload) });
-            const postSignedCreate = async (payload: typeof input) => {
+            const postSignedCreate = async (payload: typeof input, readTemplate = false) => {
                 const actionId = 'deployments.environments.create';
                 const path = '/v1/deployments/environments';
                 const target = { kind: 'machine' as const, machineId: machine.id };
@@ -207,6 +207,32 @@ describe('preview Environment relation admission', () => {
                 const signedApp = createAuthenticatedTestApp({ authentication: 'real' });
                 try {
                     registerDeploymentRoutes(signedApp);
+                    if (readTemplate) {
+                        const method = 'GET';
+                        const path = `/v1/deployments/environments/${parent.environmentId}?serverId=${serverId}`;
+                        const effectActionId = 'deployments.environments.get';
+                        let allocationReads = 0;
+                        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                            if (model === 'DeploymentEnvironment' && action === 'findMany'
+                                && (args as { where?: { previewPullRequestId?: string } }).where?.previewPullRequestId === input.preview.pullRequestId) {
+                                allocationReads++;
+                            }
+                        } });
+                        const response = await signedApp.inject({ method, url: path, headers: {
+                            ...currentAccountStoredContentCompatibilityHeaders,
+                            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                                authorizationToken: authorization.token, effectActionId, target, installationId,
+                                requestId: envelope.requestId, method, path, privateKey: keys.secretKey }),
+                        } }).finally(stop);
+                        expect(response.statusCode, response.body).toBe(200);
+                        expect(response.json()).toMatchObject({ ok: true, environment: {
+                            id: parent.environmentId, revision: input.preview.expectedTemplateRevision,
+                        } });
+                        expect(allocationReads).toBe(1);
+                    }
                     return await signedApp.inject({ method: 'POST', url: path, payload, headers: {
                             ...currentAccountStoredContentCompatibilityHeaders,
                             'content-type': 'application/json',
@@ -235,7 +261,7 @@ describe('preview Environment relation admission', () => {
             const stop = observeSqliteRequests({ before: ({ model, action }) => {
                 if (model === 'DeploymentEnvironment' && action === 'updateMany') environmentUpdates++;
             } });
-            const response = await postSignedCreate(input).finally(stop);
+            const response = await postSignedCreate(input, true).finally(stop);
             const after = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
             const publications = Number(after.seq - accountBefore.seq);
             console.info('PREVIEW_CREATE_COST', { environmentUpdates, publications });

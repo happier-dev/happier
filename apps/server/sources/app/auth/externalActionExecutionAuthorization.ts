@@ -3270,7 +3270,10 @@ async function verifyCommon(
     const deploymentPreparationSourceRead = await readDeploymentPreparationSourceHttpPurposeInTx(db, binding, effectActionId.data, proof);
     if (deploymentPreparationSourceRead === false) return refuse('deployment_preparation');
     const createPreparationAdmission: DeploymentCreateHttpPurpose | null = createPreparationEffect
-        ? acceptedPreparationRead && isDeploymentDomainMetadataReadActionIdV1(acceptedPreparationRead.actionId)
+        ? acceptedPreparationRead && (isDeploymentDomainMetadataReadActionIdV1(acceptedPreparationRead.actionId)
+            || acceptedPreparationRead.actionId === effectActionId.data
+                && (acceptedPreparationRead.actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+                    || isDeploymentReceiptReadActionIdV1(acceptedPreparationRead.actionId)))
             ? { rootActionId: 'deployments.environments.create', effectActionId: effectActionId.data }
             : await readDeploymentCreateHttpPurposeInTx(db, binding, effectActionId.data, proof, isReadOnlyArtifactHttpPurpose,
             (_nativeProof, readActionId) => readActionId ? isAccountActionHttpOperation(readActionId, proof)
