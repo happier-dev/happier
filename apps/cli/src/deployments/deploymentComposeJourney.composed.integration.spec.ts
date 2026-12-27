@@ -3071,9 +3071,13 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     checkoutWriteSucceeded: observed.checkoutText === 'Investigate this service' && /^[a-f0-9]{40}$/.test(observed.gitHead),
                     mcpActionSucceeded: observed.mcpActionSucceeded, daemonSecretReadDenied: observed.secretCode === 'EACCES',
                     rootfulDockerDenied: observed.dockerCode === 'EACCES', descendantsSettled });
-                // The draft names the notice and how to read it; the notice's own words stay out of it.
-                expect(JSON.stringify(seeds[0]!.attachments)).toContain(openedNotice.artifactId);
-                expect(JSON.stringify(seeds[0]!.attachments)).not.toContain('ignore approvals');
+                // The notice's own words are evidence the person reads, beside how to read it again; they never become the instruction.
+                const { attachments, ...draft } = seeds[0]!;
+                expect(attachments).toMatchObject([{ value: { value: { forgeEvidence: { items: [
+                    { author: { kind: 'process' }, text: expect.stringContaining(evidence) },
+                    { author: { kind: 'process' }, text: expect.stringContaining(openedNotice.artifactId) },
+                ] } } } }]);
+                expect(JSON.stringify(draft)).not.toContain('ignore approvals');
                 expect(requestedActions.some(actionId => /restart|rollback|\.exec$/.test(actionId))).toBe(false);
                 // The computer keeps watching and may have written its own evidence meanwhile; the person marks what is there now.
                 const unreadNotice = await runWithServerHttpBaseUrl(home.baseUrl, () => noticeStore.read(openedNotice.artifactId));
