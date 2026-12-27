@@ -382,12 +382,13 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('retries an unacknowledged gap report after saving the recovered folder baseline', async () => {
+    /** A saved empty baseline, one file missed while stopped, and the real runner against a Home that records reports. */
+    async function setupMissedFile(reportGap: () => void = () => {}) {
         const dir = await makeTempWatchDir();
         const { context: storageContext, store } = createMemoryStorageContext();
         const definition = makeDefinition(dir);
         const first = createFolderArrivalEventSourceAdapter();
-        const watcher = first.subscribeWake!(() => {});
+        const watcher = first.subscribeWake!(() => Promise.resolve());
         const attempt = { context: storageContext, definition, definitions: [definition],
             source: first.decode(definition)!, isCurrent: async () => true };
         try {
@@ -398,46 +399,138 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
         await writeFile(join(dir, 'missed.pdf'), 'arrived offline');
 
-        const controller = new AbortController();
-        const attemptedVersions: number[] = [];
         const confirmed: string[] = [];
-        const context = {
-            ...storageContext, signal: controller.signal, plugin: { id: pluginId },
-            services: {
-                ...storageContext.services,
-                events: { host: { subscribe: () => ({ dispose() {} }) } },
-                actions: {
-                    ...storageContext.services.actions,
-                    async execute(id: string, input: { kind?: string; knownRevision?: string; code?: string }) {
-                        if (id === 'automation.event.sources.list') {
-                            return input.knownRevision === '1' ? { kind: 'unchanged', revision: '1' }
-                                : { kind: 'page', revision: '1', definitions: [definition], nextCursor: null };
-                        }
-                        if (id !== 'automation.event.source.status.report') throw new Error(`Unexpected action ${id}`);
-                        if (input.kind !== 'source') return {};
-                        if (input.code === 'observation_gap') {
-                            attemptedVersions.push([...store.values()][0]!.version);
-                            if (attemptedVersions.length === 1) throw new Error('Home temporarily refused the gap report');
-                        }
-                        if (input.code !== undefined) confirmed.push(input.code);
-                        return {};
+        const startObserver = () => {
+            const controller = new AbortController();
+            const context = {
+                ...storageContext, signal: controller.signal, plugin: { id: pluginId },
+                services: {
+                    ...storageContext.services,
+                    events: { host: { subscribe: () => ({ dispose() {} }) } },
+                    actions: {
+                        ...storageContext.services.actions,
+                        async execute(id: string, input: { kind?: string; knownRevision?: string; code?: string }) {
+                            if (id === 'automation.event.sources.list') {
+                                return input.knownRevision === '1' ? { kind: 'unchanged', revision: '1' }
+                                    : { kind: 'page', revision: '1', definitions: [definition], nextCursor: null };
+                            }
+                            if (id !== 'automation.event.source.status.report') throw new Error(`Unexpected action ${id}`);
+                            if (input.kind !== 'source') return {};
+                            if (input.code === 'observation_gap') reportGap();
+                            if (input.code !== undefined) confirmed.push(input.code);
+                            return {};
+                        },
                     },
                 },
-            },
-        } as unknown as BackgroundServiceContext;
-        let clock = 1_000;
-        const running = runCheckpointedPluginEventObserverV1({
-            context, source: createFolderArrivalEventSourceAdapter(),
-            now: () => clock, sleep: async delay => { clock += delay; },
+            } as unknown as BackgroundServiceContext;
+            let clock = 1_000;
+            const running = runCheckpointedPluginEventObserverV1({
+                context, source: createFolderArrivalEventSourceAdapter(),
+                now: () => clock,
+                // Yield like a real wait, so an immediate retry can't starve the test.
+                sleep: async delay => { clock += delay; await new Promise(resolve => setTimeout(resolve, 1)); },
+            });
+            return { async stop() { controller.abort(); await running; } };
+        };
+        const savedFiles = () => Object.keys(([...store.values()][0]!.value as { files: Record<string, unknown> }).files);
+        return { storageContext, confirmed, startObserver, savedFiles };
+    }
+
+    it('reports a refused gap again before saving the recovered folder baseline', async () => {
+        const savedAtReport: string[][] = [];
+        const { confirmed, startObserver, savedFiles } = await setupMissedFile(() => {
+            savedAtReport.push(savedFiles());
+            if (savedAtReport.length === 1) throw new Error('Home temporarily refused the gap report');
         });
+        const observer = startObserver();
         try {
-            await vi.waitFor(() => expect(attemptedVersions[0]).toBe(1));
-            await vi.waitFor(() => expect(confirmed).toEqual(['observation_gap', 'none']));
-            expect(attemptedVersions).toEqual([1, 1]);
-            expect([...store.values()][0]?.value).toMatchObject({ files: { 'missed.pdf': { sizeBytes: 15 } } });
+            await vi.waitFor(() => expect(savedFiles()).toEqual(['missed.pdf']));
+            expect(savedAtReport).toEqual([[], []]);
+            expect(confirmed.filter(code => code === 'observation_gap')).toHaveLength(1);
         } finally {
-            controller.abort();
-            await running;
+            await observer.stop();
+        }
+    });
+
+    it('still reports a missed file after a restart when Home refused the first gap report', async () => {
+        let reachable = false;
+        let refused = 0;
+        const { confirmed, startObserver, savedFiles } = await setupMissedFile(() => {
+            if (reachable) return;
+            refused += 1;
+            throw new Error('Home is not reachable');
+        });
+        const stopped = startObserver();
+        await vi.waitFor(() => expect(refused).toBeGreaterThan(0));
+        await stopped.stop();
+        expect(confirmed).not.toContain('observation_gap');
+
+        reachable = true;
+        const restarted = startObserver();
+        try {
+            await vi.waitFor(() => expect(confirmed).toContain('observation_gap'));
+            await vi.waitFor(() => expect(savedFiles()).toEqual(['missed.pdf']));
+        } finally {
+            await restarted.stop();
+        }
+    });
+
+    it('still reports a missed file when saving the recovered baseline fails once', async () => {
+        const { storageContext, confirmed, startObserver, savedFiles } = await setupMissedFile();
+        const save = vi.spyOn(storageContext.services.storage.account!.kv, 'set')
+            .mockRejectedValueOnce(new Error('transient KV write failure'));
+        const observer = startObserver();
+        try {
+            await vi.waitFor(() => expect(save.mock.calls.length).toBeGreaterThan(1));
+            await vi.waitFor(() => expect(savedFiles()).toEqual(['missed.pdf']));
+            expect(confirmed.at(-1)).toBe('observation_gap');
+        } finally {
+            await observer.stop();
+        }
+    });
+
+    it.each(['removed', 'replaced'] as const)('does not emit a settled file that was %s while the watcher was disconnected', async change => {
+        const dir = await makeTempWatchDir();
+        const staging = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(dir, 30);
+        const watchers: EventEmitter[] = [];
+        const watchAtBoundary = ((_path: string, callback: (event: string, filename: string | null) => void) => {
+            const watcher = Object.assign(new EventEmitter(), { close() {} });
+            watcher.on('change', callback);
+            watchers.push(watcher);
+            return watcher;
+        }) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+            await writeFile(join(dir, 'a.pdf'), 'old');
+            watchers[0]!.emit('change', 'rename', 'a.pdf');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+
+            watchers[0]!.emit('error', new Error('connection lost'));
+            if (change === 'removed') await unlink(join(dir, 'a.pdf'));
+            else {
+                await writeFile(join(staging, 'a.pdf'), 'replacement');
+                await rename(join(staging, 'a.pdf'), join(dir, 'a.pdf'));
+            }
+            const reconnected = await adapter.observe(args);
+            expect(reconnected.observations).toEqual([]);
+            expect(reconnected.status?.code).toBe(change === 'removed' ? 'watcher_error' : 'observation_gap');
+            await adapter.save({ ...args, checkpoint: reconnected.checkpoint! });
+
+            wake.mockClear();
+            await writeFile(join(dir, 'b.pdf'), 'new');
+            watchers[1]!.emit('change', 'rename', 'b.pdf');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+            const arrival = await adapter.observe(args);
+            expect(arrival.observations.map(({ payload }) => payload)).toEqual([expect.objectContaining({ relativePath: 'b.pdf' })]);
+        } finally {
+            sub.dispose();
         }
     });
 

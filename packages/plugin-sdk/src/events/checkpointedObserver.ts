@@ -376,12 +376,17 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                             if (await reportPluginEventSourceStatus(cycleContext, report)) reportedStatuses.set(key, signature);
                             else acknowledged = false;
                         }
-                        if (!acknowledged && status.code === 'observation_gap') {
-                            sourceState.nextEligibleAt = eligibility(source.retryAt({
-                                error: new Error('Event source gap report was not acknowledged'), now: now(), definition,
-                            }));
-                        }
                         return acknowledged;
+                    };
+                    const saveCheckpoint = async (attempt: PluginCheckpointedEventAttemptContextV1<TSource>,
+                        result: PluginCheckpointedEventAttemptResultV1<TCheckpoint>, disposition: PluginEventDispositionV1) => {
+                        if (result.checkpoint === undefined) return;
+                        // Once saved, the new baseline cannot show this gap again.
+                        if (result.status?.code === 'observation_gap' && !(await reportSource(result.status, result.nextEligibleAt))) {
+                            throw new Error('Event source gap report was not acknowledged');
+                        }
+                        cycleContext.signal.throwIfAborted();
+                        await source.save({ ...attempt, checkpoint: result.checkpoint, disposition });
                     };
                     const finish = async (result: PluginCheckpointedEventAttemptResultV1<TCheckpoint>, disposition: PluginEventDispositionV1,
                         reportedEligibleAt: number | null) => {
@@ -419,10 +424,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                             const disposition = completed.outcome.disposition;
                             // The runner serializes checkpoint effects with observations;
                             // an approval callback never writes or retires a newer cursor.
-                            if (disposition.kind === 'checkpointSafe' && completed.result.checkpoint !== undefined) {
-                                cycleContext.signal.throwIfAborted();
-                                await source.save({ ...completed.context, checkpoint: completed.result.checkpoint, disposition });
-                            }
+                            if (disposition.kind === 'checkpointSafe') await saveCheckpoint(completed.context, completed.result, disposition);
                             await finish(completed.result, disposition, completed.nextEligibleAt);
                             if (!requested) continue;
                         }
@@ -430,9 +432,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         if (!requested && (next === null || (next !== undefined && next > now()))) {
                             // A new subscriber inherits this source's last produced status;
                             // per-member acknowledgement signatures only suppress equal writes.
-                            if (sourceState.status && (sourceState.status.code !== 'observation_gap' || next === null)) {
-                                await reportSource(sourceState.status, next);
-                            }
+                            if (sourceState.status) await reportSource(sourceState.status, next);
                             continue;
                         }
                         const decoded = source.decode(definition);
@@ -443,8 +443,6 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                             continue;
                         }
                         if (!(await isCurrent())) continue;
-                        // The saved baseline cannot reproduce this gap on the next scan.
-                        if (sourceState.status?.code === 'observation_gap' && !(await reportSource(sourceState.status, null))) continue;
                         const attemptContext: PluginCheckpointedEventAttemptContextV1<TSource> = { context: cycleContext, definition, definitions: group, source: decoded, isCurrent };
                         const startedAt = now();
                         const result = await source.observe(attemptContext);
@@ -472,7 +470,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         const detached = input.mode !== 'once' && source.observeWhileAdmissionPending === true && result.observations.length > 0;
                         const processing = processCheckpointedAttempt({ context: cycleContext, definitions: group, observations: result.observations, complete: result.complete,
                             isCurrent, save: async disposition => {
-                                if (!detached && result.checkpoint !== undefined) await source.save({ ...attemptContext, checkpoint: result.checkpoint, disposition });
+                                if (!detached) await saveCheckpoint(attemptContext, result, disposition);
                             } }, pending, typeof source.checkpointOnOccurrenceConflict === 'function'
                                 ? source.checkpointOnOccurrenceConflict(attemptContext.source) : source.checkpointOnOccurrenceConflict);
                         if (detached) {

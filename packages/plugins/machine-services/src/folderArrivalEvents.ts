@@ -262,6 +262,8 @@ export function createFolderArrivalEventSourceAdapter(
         watcher: FSWatcher | null;
         watcherError: string | null;
         observationGap: boolean;
+        /** A reconciled directory whose baseline is not saved yet; an observation repeats it until then. */
+        reconciliationUnsaved: boolean;
         settleTimers: Map<string, ReturnType<typeof setTimeout>>;
         settledQueue: Map<string, PendingSettledChange>;
         emittedSettled: WeakSet<PendingSettledFile>;
@@ -273,6 +275,8 @@ export function createFolderArrivalEventSourceAdapter(
     function disposeWatchState(state: LiveWatchState): void {
         for (const timer of state.settleTimers.values()) clearTimeout(timer);
         state.settleTimers.clear();
+        // The next watcher starts from a directory scan, which replaces what this one had settled.
+        state.settledQueue.clear();
         try {
             state.watcher?.close();
         } catch {
@@ -374,6 +378,7 @@ export function createFolderArrivalEventSourceAdapter(
             watcher: null,
             watcherError: null,
             observationGap: false,
+            reconciliationUnsaved: false,
             settleTimers: new Map(),
             settledQueue: new Map(),
             emittedSettled: new WeakSet(),
@@ -489,8 +494,9 @@ export function createFolderArrivalEventSourceAdapter(
             }
 
             // Reconcile unknown entries on a gap while preserving pending named arrivals on the live watcher.
-            const reconcile = newlyAttached || state.observationGap;
+            const reconcile = newlyAttached || state.observationGap || state.reconciliationUnsaved;
             state.observationGap = false;
+            state.reconciliationUnsaved = reconcile;
             let nextFiles: Map<string, FileSnapshot> | null = null;
             try {
                 if (reconcile) {
@@ -621,14 +627,12 @@ export function createFolderArrivalEventSourceAdapter(
                 expectedVersion: checkpoint.expectedVersion,
                 signal: context.signal,
             });
-            if (checkpoint.committedSettled && checkpoint.committedSettled.length > 0) {
-                const state = liveWatchers.get(checkpoint.stateKey ?? watchStateKey(definition.sourceInstanceId, source));
-                if (state) {
-                    for (const [relativePath, committed] of checkpoint.committedSettled) {
-                        if (state.settledQueue.get(relativePath) === committed) {
-                            state.settledQueue.delete(relativePath);
-                        }
-                    }
+            const state = liveWatchers.get(checkpoint.stateKey ?? watchStateKey(definition.sourceInstanceId, source));
+            if (!state) return;
+            state.reconciliationUnsaved = false;
+            for (const [relativePath, committed] of checkpoint.committedSettled ?? []) {
+                if (state.settledQueue.get(relativePath) === committed) {
+                    state.settledQueue.delete(relativePath);
                 }
             }
         },
