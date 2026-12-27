@@ -600,6 +600,7 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
     sendAgentMessage: vi.fn(),
     enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true, delivered: false })),
     sendSessionEvent: vi.fn(),
+    settleExplicitStopTurn: vi.fn(async () => undefined),
     // The simulated Home acknowledges the current publisher's divider.
     commitRouteModelTransitionDivider: vi.fn<ApiSessionClient['commitRouteModelTransitionDivider']>(async () => {}),
     // The transcript transport admits Ready into durable custody before notification.

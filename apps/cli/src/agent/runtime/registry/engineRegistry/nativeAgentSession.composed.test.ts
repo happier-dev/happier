@@ -8299,7 +8299,7 @@ describe('native Agent session host adapter', () => {
                     clients: { spawn: async () => handle } as unknown as HostPluginServices['exec']['clients'],
                 },
             },
-            logger: unavailable.logger,
+            logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
             cwd: '/tmp/pi-config',
             env: {},
             sessionId: 'pi-config',
