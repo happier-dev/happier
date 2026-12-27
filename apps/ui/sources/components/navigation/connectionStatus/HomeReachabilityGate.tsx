@@ -198,7 +198,7 @@ export function useSessionHomeUnusableNotice(serverId: string | null | undefined
     React.useEffect(() => {
         if (status === 'online' || status === null) setUnanswered(false);
     }, [serverId, status]);
-    const notice = useHomeNotice(useReportedHomeServerId(), status === 'offline' || unanswered);
+    const notice = useHomeNotice(useReportedHomeServerId(), status === 'offline' || unanswered, status);
     /** False when this device's connection is to another Home: that line and its Retry speak only for the Home in use. */
     const reportUnanswered = React.useCallback((next: boolean): boolean => {
         if (status === null) return false;
@@ -212,18 +212,20 @@ export function useSessionHomeUnusableNotice(serverId: string | null | undefined
  * Why the Home this device uses can't be used, and how to recover: a refused certificate, another Home at its
  * address, or no answer. A list's notice and a Session's status line say the same words.
  */
-function useHomeNotice(serverId: string | null, shown: boolean) {
-    const endpointReason = React.useSyncExternalStore(subscribeAppliedHomeSummary,
+function useHomeNotice(serverId: string | null, shown: boolean, status: ReturnType<typeof readAppliedHomeEndpointStatus> | null) {
+    const endpointReason = React.useSyncExternalStore(subscribeAppliedHomeEndpoint,
         readAppliedHomeEndpointReason, readAppliedHomeEndpointReason);
     // Named in a sentence: the Home's name, else its host (never "This Home" mid-sentence, never a whole address).
     const profile = React.useMemo(() => serverId ? getServerProfileById(serverId) : null, [serverId]);
-    const certificate = useHomeCertificateProblem(profile, shown ? endpointReason : null, retryHome);
-    if (!shown) return null;
-    const home = resolveHomeNameOrHost(profile);
     const answeredAsOther = endpointReason === HOME_IDENTITY_MISMATCH_AUTH_CODE;
-    const retry = { label: t('common.retry'), testID: 'home-unreachable-retry', onPress: retryHome };
+    const canRepair = status !== null && status !== 'online' && status !== 'auth_failed' && !answeredAsOther;
+    const certificate = useHomeCertificateProblem(canRepair ? profile : null,
+        canRepair && shown ? endpointReason : null, retryHome, 'home');
+    if (!shown && !certificate?.hasTrialFailure) return null;
+    const home = resolveHomeNameOrHost(profile);
+    const retry = { label: t('common.retry'), testID: 'home-unreachable-retry', onPress: certificate?.retry ?? retryHome };
     return {
-        profile, home, certificate, answeredAsOther,
+        profile, home, certificate, answeredAsOther, retry,
         line: certificate?.title
             ?? (answeredAsOther ? t('errors.homeIdentityMismatch', { home }) : t('sidebarFooter.homeUnreachableLine', { home })),
         action: certificate?.action ?? retry,
@@ -251,20 +253,25 @@ export function HomeReachabilityGate(props: Readonly<{
     /** `line` only: drawn inline in a page header's notice slot, with the time the kept content was read. */
     presentation?: 'inline';
     asOf?: number | null;
+    /** Wrap a card-style line when it is visible. */
+    wrapNotice?: (notice: React.ReactElement) => React.ReactElement;
 }>) {
     const { onUnavailable, relevantServerIds } = props;
     // Name the Home whose health this reports: the applied one (during a switch the requested Home
     // is not yet the one the transport is talking to), as the footer's Home line does.
     const serverId = useReportedHomeServerId();
-    const shown = useActiveHomeUnavailable() && (relevantServerIds === undefined
-        || (serverId !== null && relevantServerIds.some((id) => areServerProfileIdentifiersEquivalent(id, serverId))));
-    const notice = useHomeNotice(serverId, shown);
+    const relevant = relevantServerIds === undefined
+        || (serverId !== null && relevantServerIds.some((id) => areServerProfileIdentifiersEquivalent(id, serverId)));
+    const status = React.useSyncExternalStore(subscribeAppliedHomeEndpoint,
+        readAppliedHomeEndpointStatus, readAppliedHomeEndpointStatus);
+    const shown = status === 'offline' && relevant;
+    const notice = useHomeNotice(serverId, shown, relevant ? status : null);
     React.useLayoutEffect(() => {
         if (shown) onUnavailable?.();
     }, [onUnavailable, shown]);
 
     if (!notice) return <>{props.children}</>;
-    const { home, line, certificate, answeredAsOther, action, secondaryAction } = notice;
+    const { home, line, certificate, answeredAsOther, retry, action, secondaryAction } = notice;
     if (props.variant === 'line' && props.presentation === 'inline') {
         return (
             <SurfaceFreshnessLine
@@ -278,7 +285,7 @@ export function HomeReachabilityGate(props: Readonly<{
         );
     }
     if (props.variant === 'line') {
-        return (
+        const card = (
             <SurfaceStateCard
                 testID="home-unreachable"
                 size="line"
@@ -290,8 +297,9 @@ export function HomeReachabilityGate(props: Readonly<{
                 secondaryAction={secondaryAction}
             />
         );
+        return props.wrapNotice?.(card) ?? card;
     }
-    return <HomeUnreachablePane home={home} onRetry={retryHome}
+    return <HomeUnreachablePane home={home} onRetry={retry.onPress}
         {...(certificate ? { title: certificate.title, body: certificate.body, repair: certificate.action, retryAlongsideRepair: certificate.retryAlongsideRepair }
             : answeredAsOther ? { body: line } : { onStartHome: resolveStartHostedHome(notice.profile) })} />;
 }

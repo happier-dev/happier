@@ -839,10 +839,12 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     );
     // The widgets' reads wait on the Home: one line says why, and the sections keep their room. A visible
     // column already says it above its own rows.
-    const homeNotice = homeUnavailable && !columnSaysHome ? (
-        <HomeHubReadingColumn>
-            <ItemGroup surface="none"><HomeReachabilityGate variant="line">{null}</HomeReachabilityGate></ItemGroup>
-        </HomeHubReadingColumn>
+    const homeNotice = !columnSaysHome ? (
+        <HomeReachabilityGate variant="line" wrapNotice={notice => (
+            <HomeHubReadingColumn>
+                <ItemGroup surface="none">{notice}</ItemGroup>
+            </HomeHubReadingColumn>
+        )}>{null}</HomeReachabilityGate>
     ) : null;
     // Under a phone's hero the notice is part of the lead the hero's foot keeps above the floating bar.
     const noticeInLead = phone && heroActive;

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { ModalProvider } from '@/modal';
 import {
@@ -13,6 +13,12 @@ import {
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { t } from '@/text';
 
+vi.mock('react-native', async importOriginal => {
+    const actual = await importOriginal<typeof import('react-native')>();
+    const { reactNativeWebAppState } = await import('@/dev/testkit/mocks/reactNative');
+    return { ...actual, AppState: reactNativeWebAppState.appState };
+});
+
 const nativePicker = vi.hoisted(() => {
     const selected = { status: 'selected', binding: {
         label: 'Fixture certificate', issuer: 'Fixture CA', expiresAt: null,
@@ -21,7 +27,10 @@ const nativePicker = vi.hoisted(() => {
     return {
         selected,
         savedOrigin: '',
+        savedBinding: null as null | Omit<typeof selected.binding, 'label'> & { label: string },
         savedPort: 49152,
+        direct: false,
+        beforeListening: undefined as ((binding: string) => Promise<void>) | undefined,
         beforeChoice: undefined as (() => Promise<void>) | undefined,
         committed: [] as string[],
         // The device's file picker and its password sheet (iOS PKCS#12), scripted per test.
@@ -43,7 +52,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
     }),
     homeClientCertificateNative: {
         async readBinding(origin: string) {
-            return origin === nativePicker.savedOrigin ? nativePicker.selected.binding : null;
+            return origin === nativePicker.savedOrigin ? nativePicker.savedBinding ?? nativePicker.selected.binding : null;
         },
         async choose() {
             await nativePicker.beforeChoice?.();
@@ -55,6 +64,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
             return origin === nativePicker.savedOrigin ? { status: 'ready', bindingId: 'saved' } : { status: 'unbound' };
         },
         async startEndpoint(_origin: string, bindingId: string) {
+            if (nativePicker.direct) return { handle: bindingId, capability: bindingId, direct: true, port: 443 };
             return { handle: bindingId, capability: 'local-only', port: bindingId === 'saved' ? nativePicker.savedPort : 49152 };
         },
         async commitTrial(_origin: string, attempt: string) {
@@ -62,7 +72,10 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
             return nativePicker.selected;
         },
         async stopEndpoint() {},
-        async isEndpointListening() { return true; },
+        async isEndpointListening(_origin: string, binding: string) {
+            await nativePicker.beforeListening?.(binding);
+            return true;
+        },
         async removeBinding() { return { status: 'removed', previousBindingId: null }; },
         addListener() { return { remove() {} }; },
     },
@@ -81,7 +94,10 @@ const { HomeClientCertificateSavedSelectionProvider, useHomeClientCertificate } 
 
 afterEach(async () => {
     nativePicker.savedOrigin = '';
+    nativePicker.savedBinding = null;
     nativePicker.savedPort = 49152;
+    nativePicker.direct = false;
+    nativePicker.beforeListening = undefined;
     nativePicker.beforeChoice = undefined;
     nativePicker.committed.length = 0;
     nativePicker.choices.length = 0;
@@ -373,7 +389,7 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
     const { serverId } = await account.restore({ machines: [], currentAccount: true });
     const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
     const { storage } = await import('@/sync/domains/state/storage');
-    const { HomeReachabilityGate, useActiveHomeUnavailable } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
+    const { HomeReachabilityGate } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
     const { bindEndpointConnectivityStateToRealtimeStore } = await import('@/sync/runtime/connectivity/bindManagedConnectionStateToRealtimeStore');
     const address = getServerProfileById(serverId)!.serverUrl;
     nativePicker.savedOrigin = address;
@@ -401,7 +417,7 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
         lastDisconnectedAt: 2, lastErrorMessage: null, failure: { code: 'client_certificate_rejected', retryable: false },
     } as const;
     function ForegroundHome() {
-        return useActiveHomeUnavailable() ? <HomeReachabilityGate variant="line">{null}</HomeReachabilityGate> : null;
+        return <HomeReachabilityGate variant="line">{null}</HomeReachabilityGate>;
     }
     publish(rejected, scope);
     try {
@@ -429,8 +445,9 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
         await act(async () => publish({
             ...rejected, failure: { code: 'client_certificate_expired', retryable: false },
         }, scope));
+        expect(screen.getTextContent(screen.findHostByTestId('home-unreachable')!)).toContain(t('homesJourneys.homeUnreachable'));
         await act(async () => publish(rejected, scope));
-        expect(screen.getTextContent(screen.findHostByTestId('home-unreachable')!)).toContain(t('homesJourneys.certificate.rejectedTitle'));
+        expect(screen.getTextContent(screen.findHostByTestId('home-unreachable')!)).toContain(t('homesJourneys.homeUnreachable'));
 
         await act(async () => publish({ ...rejected, phase: 'online', reason: null, failure: null }, scope));
         expect(screen.findHostByTestId('home-unreachable')).toBeNull();
@@ -440,6 +457,133 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
         expect(screen.findHostByTestId('home-unreachable')).toBeNull();
     } finally {
         unbind();
+    }
+});
+
+it.each(['line', 'pane'] as const)('keeps Blair’s bare 400 when saved Alex is refused again (%s)', async (variant) => {
+    const { apiSocket } = await import('@/sync/api/session/apiSocket');
+    const { createServerAccountConnectionProbeHttpResponse } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { reactNativeWebAppState } = await import('@/dev/testkit/mocks/reactNative');
+    const { startNativeLoopbackTunnelRuntimeAppStateLifecycle } = await import('@/sync/runtime/nativeLoopbackTunnels/runtime');
+    startNativeLoopbackTunnelRuntimeAppStateLifecycle();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { HomeReachabilityGate } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
+    const action = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
+    const execute = vi.spyOn(action, 'executeSavedHomeCertificateChange');
+    const address = 'https://provider-settings-account.test';
+    const alex = { ...nativePicker.selected.binding, label: 'Alex' };
+    nativePicker.savedBinding = alex;
+    nativePicker.savedOrigin = address;
+    nativePicker.direct = true;
+    await account.restore({ machines: [], currentAccount: true });
+
+    const allowAlex = createDeferred<void>();
+    const verifySavedEndpoint = createDeferred<void>();
+    let alexRequests = 0;
+    let reopening = false;
+    const trialPaths: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        const binding = headers.get('x-happier-home-client-certificate-admission');
+        if (binding === 'staged') {
+            trialPaths.push(url.pathname);
+            return new Response('<html><title>400 Bad Request</title></html>', { status: 400, headers: { 'content-type': 'text/html' } });
+        }
+        if (binding === 'saved' && (url.pathname === '/v1/auth/ping' || url.pathname === '/health')) {
+            if (reopening) {
+                ++alexRequests;
+                await allowAlex.promise;
+            }
+            return new Response('<html>The SSL certificate error</html>', { status: 400, headers: { 'content-type': 'text/html' } });
+        }
+        return createServerAccountConnectionProbeHttpResponse(url.pathname) ?? account.home.request(input, init);
+    });
+
+    await act(async () => {
+        await expect(apiSocket.recheckHome()).rejects.toMatchObject({ code: 'client_certificate_rejected' });
+    });
+    const readEndpointVerdict = () => ({
+        status: storage.getState().endpointStatus,
+        reason: storage.getState().endpointReason,
+    });
+    expect(readEndpointVerdict()).toEqual({ status: 'offline', reason: 'client_certificate_rejected' });
+    const endpointVerdicts: ReturnType<typeof readEndpointVerdict>[] = [];
+    const unsubscribe = storage.subscribe(() => { endpointVerdicts.push(readEndpointVerdict()); }, {
+        endpointStatus: true, endpointReason: true,
+    });
+
+    let mounts = 0;
+    let unmounts = 0;
+    function Gate() {
+        React.useEffect(() => {
+            ++mounts;
+            return () => { ++unmounts; };
+        }, []);
+        return <HomeReachabilityGate variant={variant}>{null}</HomeReachabilityGate>;
+    }
+    const screen = await renderScreen(<ModalProvider><Gate /></ModalProvider>);
+    const refused = t('homesJourneys.certificate.rejectedTitle');
+    const generic = t('welcome.homeUnreachableTitle', { home: address });
+    expect(screen.getTextContent()).toContain(refused);
+
+    try {
+        await screen.pressByTestIdAsync('home-unreachable-certificate');
+        await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+        expect(mounts).toBe(1);
+        expect(unmounts).toBe(0);
+        nativePicker.choices.push({ status: 'selected', binding: { ...alex, label: 'Blair' } });
+        nativePicker.beforeListening = async binding => {
+            if (binding === 'saved') await verifySavedEndpoint.promise;
+        };
+        nativePicker.beforeChoice = async () => {
+            await act(async () => { reactNativeWebAppState.emit('background'); });
+            reopening = true;
+            await act(async () => { reactNativeWebAppState.emit('active'); });
+        };
+        await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+        await vi.waitFor(() => expect(endpointVerdicts, JSON.stringify(endpointVerdicts)).toContainEqual({
+            status: 'offline', reason: 'server_unreachable',
+        }));
+        verifySavedEndpoint.resolve();
+        await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+        await expect(execute.mock.results[0]?.value).resolves.toEqual({ code: 'http_bad_request' });
+        await vi.waitFor(() => expect(nativePicker.cancelled).toHaveLength(1));
+        expect(trialPaths.sort()).toEqual(['/health', '/v1/features']);
+        await vi.waitFor(() => expect(Boolean(screen.findHostByTestId('home-address-decision.choose-certificate'))).toBe(false));
+        expect(nativePicker.committed).toEqual([]);
+        expect(screen.getTextContent()).toContain(generic);
+
+        // Ask the saved Home again through its live supervisor, holding Alex's
+        // reply until the trial is finished.
+        let reprobe = Promise.resolve();
+        await act(async () => {
+            reprobe = apiSocket.recheckHome();
+            void reprobe.catch(() => {});
+        });
+        await vi.waitFor(() => expect(alexRequests).toBeGreaterThan(0));
+        await act(async () => {
+            allowAlex.resolve();
+            await reprobe.catch(() => {});
+        });
+        expect(readEndpointVerdict()).toEqual({ status: 'offline', reason: 'client_certificate_rejected' });
+        expect(await (await import('@/sync/runtime/homeClientCertificates/runtime')).readHomeClientCertificateBinding(address))
+            .toEqual(alex);
+        expect({ mounts, unmounts }).toEqual({ mounts: 1, unmounts: 0 });
+        const notice = screen.findHostByTestId('home-unreachable');
+        expect(notice).not.toBeNull();
+        expect(screen.getTextContent(notice!), JSON.stringify(endpointVerdicts)).toContain(generic);
+        expect(screen.getTextContent(notice!)).toContain(t('homesJourneys.homeUnreachable'));
+        expect(screen.getTextContent(notice!)).not.toContain(refused);
+
+        await screen.pressByTestIdAsync('home-unreachable-retry');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(refused));
+        expect(screen.getTextContent()).not.toContain(generic);
+    } finally {
+        verifySavedEndpoint.resolve();
+        allowAlex.resolve();
+        execute.mockRestore();
+        unsubscribe();
     }
 });
 
