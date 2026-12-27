@@ -104,6 +104,25 @@ test('named daemon CLI commands share the host cache on a Stack without QA targe
     assert.equal(env.NODE_COMPILE_CACHE, undefined);
   });
 
+test('named daemons of one Stack share its tools folder, and no other daemon inherits it',
+  { skip: process.platform === 'win32' }, async t => {
+    const fixture = await createTempFixture(t);
+    const start = async (stack, cliIdentity, baseEnv = {}) => (await getDaemonEnv({
+      baseEnv: { HAPPIER_STACK_CANONICAL_HOME_DIR: fixture.path('canonical-home'), ...baseEnv },
+      cliHomeDir: cliIdentity === 'default' ? fixture.path(stack, 'cli') : fixture.path(stack, 'cli-identities', cliIdentity),
+      stackName: stack,
+      cliIdentity,
+    })).HAPPIER_MANAGED_TOOLS_ROOT;
+    const shared = await start('one', 'account-a');
+    assert.equal(shared, fixture.path('one', 'cli-identity-tools'));
+    assert.equal(await start('one', 'account-b'), shared);
+    // A command inside a Session of account-a starts these with that Session's environment.
+    const inherited = { HAPPIER_MANAGED_TOOLS_ROOT: shared };
+    assert.equal(await start('two', 'default', inherited), undefined);
+    assert.equal(await start('two', 'account-a', inherited), fixture.path('two', 'cli-identity-tools'));
+    assert.equal(await start('one', 'account-a', { HAPPIER_MANAGED_TOOLS_ROOT: '/own/tools' }), '/own/tools');
+  });
+
 test('getDaemonEnv publishes a Windows source command and preserves case-insensitive PATH/PATHEXT identity', async t => {
   const fixture = await createTempFixture(t);
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');

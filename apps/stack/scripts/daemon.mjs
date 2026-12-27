@@ -34,7 +34,7 @@ import { getComponentDir, getRepoDir, getRootDir, resolveStackBaseDir, resolveSt
 import { parseEnvToObject } from './utils/env/dotenv.mjs';
 import { ensureEnvFileUpdated } from './utils/env/env_file.mjs';
 import { getCliHomeDirFromEnvOrDefault } from './utils/stack/dirs.mjs';
-import { configureStackCliIdentityCompileCache } from './utils/stack/cli_identities.mjs';
+import { configureStackCliIdentitySharedFolders } from './utils/stack/cli_identities.mjs';
 import {
   isCliDirectExecutableCommand,
   probeCliDistRuntimeImport,
@@ -1810,7 +1810,7 @@ export async function getDaemonEnv({
       resolveStackDaemonStartVerifyTimeoutMs(scopedEnv),
     );
   }
-  configureStackCliIdentityCompileCache({ env: scopedEnv, cliHomeDir, cliIdentity: cliIdentity ?? scopedEnv.HAPPIER_STACK_CLI_IDENTITY });
+  configureStackCliIdentitySharedFolders({ env: scopedEnv, cliHomeDir, cliIdentity: cliIdentity ?? scopedEnv.HAPPIER_STACK_CLI_IDENTITY });
   return await sourceDaemonCommandEnv({ cliHomeDir, cliLaunchSpec, env: {
     ...applyStackCredentialScopeEnv({ serverUrl: internalServerUrl, env: scopedEnv }),
     HAPPIER_SERVER_URL: internalServerUrl,

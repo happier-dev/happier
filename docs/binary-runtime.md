@@ -1353,11 +1353,13 @@ V8 compile cache by default, including daemon startup and the Session host.
 The default directory is `cache/node-compile-cache` under the active Happier
 Home. On POSIX the CLI gives the identity cache directory owner-only permissions.
 Windows uses the Home directory's inherited access controls. On POSIX hosts the
-stack's `configureStackCliIdentityCompileCache` instead points the CLI processes
+stack's `configureStackCliIdentitySharedFolders` instead points the CLI processes
 of every named identity of any stack, Session runners included, at one owner-only
 `cache/qa-node-compile-cache-<uid>` under the stack's canonical home, passed as
 `HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR`; a stack's default identity keeps its
-Home cache. Operators can set
+Home cache. The same function gives all named identities of one stack a single
+tools folder, `cli-identity-tools` in the stack's folder, through
+`HAPPIER_MANAGED_TOOLS_ROOT`; a value set by the caller wins. Operators can set
 `NODE_COMPILE_CACHE` to choose a directory or `NODE_DISABLE_COMPILE_CACHE=1` to
 disable caching. If cache initialization fails, the CLI reports
 `HAPPIER_COMPILE_CACHE_UNAVAILABLE` on stderr and continues startup.
