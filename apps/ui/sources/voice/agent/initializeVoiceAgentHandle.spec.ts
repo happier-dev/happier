@@ -67,7 +67,7 @@ let rootRunnerStatusEntered = createDeferred<void>();
 function admittedStart() {
     const admission = start.mock.calls.at(-1)?.[0].start;
     if (!admission?.backendTarget) throw new Error('Expected the real daemon start admission with a backend target');
-    return { ...admission, backendTarget: admission.backendTarget };
+    return Object.assign({}, admission, { backendTarget: admission.backendTarget });
 }
 function admittedPolicy() {
     return ExecutionRunVoiceAgentIntentInputV1Schema.parse(admittedStart().intentInput).voicePolicy;

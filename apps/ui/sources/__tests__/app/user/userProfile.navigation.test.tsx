@@ -7,6 +7,7 @@ import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { Modal } from '@/modal';
+import type { UserProfile } from '@/sync/domains/social/friendTypes';
 import { storage } from '@/sync/domains/state/storageStore';
 import { handleRelationshipUpdatedSocketUpdate } from '@/sync/engine/social/syncFeed';
 import { t } from '@/text';
@@ -24,7 +25,7 @@ const { default: UserProfileScreen } = await import('@/app/(app)/user/[id]');
 const accountId = 'viewer';
 const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
 const alice = { id: 'alice', name: 'Alice', firstName: 'Alice', lastName: null, username: 'alice', bio: null,
-    avatar: null, status: 'none', publicKey: null, badges: [] } as const;
+    avatar: null, status: 'none', publicKey: null, badges: [] } satisfies UserProfile;
 const bob = { ...alice, id: 'bob', name: 'Bob', firstName: 'Bob', username: 'bob' } as const;
 let serverId: string;
 
