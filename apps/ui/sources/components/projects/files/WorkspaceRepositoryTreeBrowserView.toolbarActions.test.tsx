@@ -113,12 +113,6 @@ vi.mock('@/modal', () => {
 });
 
 
-vi.mock('@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle', () => ({
-    isIrohMachineTransferLifecycleAvailable: () => false,
-    probeIrohMachineTransferLifecycleAvailability: async () => false,
-    subscribeIrohMachineTransferLifecycleAvailability: () => () => {},
-}));
-
 vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
     useServerFeaturesSnapshotForServerId: () => ({
         status: 'ready',
@@ -126,7 +120,8 @@ vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
             features: {
                 machines: {
                     enabled: true,
-                    transfer: { enabled: true },
+                    transfer: { enabled: true, directPeer: { enabled: true } },
+                    peerMediation: { enabled: true },
                 },
             },
             capabilities: {},
@@ -502,6 +497,78 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
         expect(getCachedWorkspaceRepositoryDirectoryEntries(cache)).toBeNull();
         expect(getCachedWorkspaceRepositoryDirectoryEntries(other)?.map(entry => entry.name)).toEqual(['keep.ts']);
         expect(workspaceScmControllerState.refresh).toHaveBeenCalled();
+    });
+
+    it('keeps desktop workspace uploads available after the window is hidden and shown', async () => {
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const { bindNativeLoopbackTunnelRuntimeActivity } = await import('@/sync/runtime/nativeLoopbackTunnels/runtime');
+        const { isRuntimeActive, subscribeToRuntimeActiveChange } = await import('@/utils/runtime/isRuntimeActive');
+        const { invalidateIrohMachineTransferLifecycleAvailability, irohMachineTransferRuntimeActivity,
+            startIrohMachineTransferTunnel } = await import('@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle');
+        const documentBoundary = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+        const invoke = vi.fn(async (command: string, _args?: unknown) => {
+            if (command === 'iroh_get_availability') return { available: true };
+            if (command === 'iroh_start_machine_tunnel') return { leaseId: 'workspace-lease', localPort: 48001 };
+            if (command === 'iroh_stop_machine_tunnel') return undefined;
+            throw new Error(`Unexpected desktop command: ${command}`);
+        });
+        const endpointId = 'a'.repeat(64);
+        const store = getStorage();
+        const previousEligibility = store.getState().localSettings.homeApplicationCarrierEligibility;
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+        invalidateIrohMachineTransferLifecycleAvailability();
+        const { WorkspaceRepositoryTreeBrowserView } = await import('./WorkspaceRepositoryTreeBrowserView');
+        const scope = { serverId, machineId: 'm1', rootPath: '/repo' };
+        const machine = createMachineFixture({
+            id: scope.machineId, activeAt: Date.now(),
+            operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId } },
+            operationProtocolCapabilitiesRevision: 1,
+            daemonState: { status: 'running', transfer: {
+                supported: { import: true, export: true },
+                listenerClasses: { loopback_http: { enabled: true, configured: true, active: false },
+                    tailscale_serve_https: { enabled: false, configured: false, active: false } },
+                lifecycle: { mode: 'lazy_idle_shutdown', version: 1 },
+            } },
+        });
+        await act(async () => {
+            publishMachineActivityForTest([machine]);
+            store.setState({ machines: { m1: machine }, machineListByServerId: { [serverId]: [machine] } });
+            store.getState().applyLocalSettings({ homeApplicationCarrierEligibility: 'automatic' }, { persist: false });
+        });
+        const render = (onOpenFile: () => void) => <WorkspaceRepositoryTreeBrowserView scope={scope} onOpenFile={onOpenFile} />;
+        const screen = await renderScreen(render(onOpenFileSpy));
+        const uploadItem = () => menuItem(screen, 'repository-tree-create-menu', 'repository-tree-upload-files');
+        vi.stubGlobal('document', documentBoundary);
+        const lifecycle = bindNativeLoopbackTunnelRuntimeActivity({
+            isActive: isRuntimeActive,
+            subscribe: subscribeToRuntimeActiveChange,
+            runtimes: [irohMachineTransferRuntimeActivity],
+        });
+        try {
+            await vi.waitFor(() => expect(uploadItem()?.disabled).toBe(false));
+            const lease = await startIrohMachineTransferTunnel({ endpointId, handshakeJson: '{}' });
+            await act(async () => {
+                documentBoundary.visibilityState = 'hidden';
+                documentBoundary.dispatchEvent(new Event('visibilitychange'));
+            });
+            expect(invoke).toHaveBeenCalledWith('iroh_stop_machine_tunnel', { leaseId: lease.leaseId });
+            await act(async () => {
+                documentBoundary.visibilityState = 'visible';
+                documentBoundary.dispatchEvent(new Event('visibilitychange'));
+            });
+            await screen.update(render(vi.fn()));
+
+            expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+                'iroh_get_availability', 'iroh_start_machine_tunnel', 'iroh_stop_machine_tunnel',
+            ]);
+            expect(uploadItem()?.disabled).toBe(false);
+        } finally {
+            lifecycle.remove();
+            vi.unstubAllGlobals();
+            await screen.unmount();
+            invalidateIrohMachineTransferLifecycleAvailability();
+            store.getState().applyLocalSettings({ homeApplicationCarrierEligibility: previousEligibility }, { persist: false });
+        }
     });
 
     it('keeps transfer actions unavailable for a daemon without a current transfer declaration', async () => {

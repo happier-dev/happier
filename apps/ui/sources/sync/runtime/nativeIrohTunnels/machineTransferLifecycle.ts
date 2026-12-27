@@ -108,7 +108,7 @@ function createOwnedMachineTransferLeaseRelease(
  */
 export const irohMachineTransferRuntimeActivity = Object.freeze({
     markSuspended(): void {
-        invalidateIrohMachineTransferLifecycleAvailability();
+        // Visibility retires finite leases while the desktop host's capability stays settled.
         for (const owned of [...ownedMachineTransferLeases.values()]) {
             // A failed stop remains in the retained cleanup map and is retried
             // by the next start or global Iroh disposal.
