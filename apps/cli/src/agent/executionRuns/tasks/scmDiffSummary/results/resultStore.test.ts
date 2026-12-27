@@ -568,6 +568,23 @@ describe('saved SCM result owner', () => {
         analysis: { parts: { completed: 3, total: 4, phase: 'merge' } } },
     } });
   });
+  it.each([true, false])('keeps a partial walkthrough after renaming a stop (unassigned change: %s)', async (unassigned) => {
+    const { directory, store } = await setup();
+    const walkthrough = output.outputs!.walkthrough!.value!;
+    const progress = { state: 'partial' as const, reasonCode: 'SUMMARY_FAILED' as const, reason: 'Walkthrough generation ended early' };
+    const value = { ...walkthrough, stops: unassigned ? walkthrough.stops.slice(0, 1) : walkthrough.stops };
+    const created = await store.create({ cwd, sessionId: 'session-1', output: { ...output, outputs: {
+      ...output.outputs, walkthrough: { ...progress, value },
+    } } });
+    const request = { cwd, sessionId: 'session-1', resultId: created.resultId };
+
+    const edited = await store.edit({ ...request, expectedRevision: 0,
+      edit: { kind: 'renameStop', stopId: 's1', title: 'Edited title' } });
+    expect(edited).toMatchObject({ success: true, result: { revision: 1, output: { outputs: {
+      walkthrough: { ...progress, value: { stops: [{ ...value.stops[0], title: 'Edited title' }, ...value.stops.slice(1)] } },
+    } } } });
+    expect(await createScmDiffSummaryResultStore({ directory }).read(request)).toEqual(edited);
+  });
   it('projects edited titles, moved/changed stops and the immediate update notice across reload and Undo', async () => {
     const { directory, store, request } = await setup();
     const renamed = await store.edit({ ...request, expectedRevision: 0, edit: { kind: 'renameStop', stopId: 's2', title: 'My title' } });

@@ -358,16 +358,28 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
       }
     }
   }
-  function replaceValues(stored: Stored, model: ScmDiffSummaryModelOutput, kinds: readonly ScmDiffSummaryOutputKind[], envelope?: Pick<ScmDiffSummaryGenerateOutput, 'analysis' | 'producer'>) {
+  function replaceValues(
+    stored: Stored,
+    model: ScmDiffSummaryModelOutput,
+    kinds: readonly ScmDiffSummaryOutputKind[],
+    options?: { envelope?: Pick<ScmDiffSummaryGenerateOutput, 'analysis' | 'producer'>; preserveProgress?: true },
+  ) {
+    const envelope = options?.envelope;
     const output = stored.result.output;
     if (!output.comparison) throw new Error('Saved comparison is required');
     const outputs: ScmDiffSummaryOutputs = { ...output.outputs };
     const summary = model.summaryMarkdown ? { summaryMarkdown: model.summaryMarkdown,
       ...(model.risks ? { risks: model.risks } : {}), ...(model.testImpact ? { testImpact: model.testImpact } : {}),
       ...(model.suggestedPrBody ? { suggestedPrBody: model.suggestedPrBody } : {}) } : undefined;
-    if (summary) outputs.summary = { state: 'complete', value: summary };
-    if (model.walkthrough) outputs.walkthrough = { state: 'complete', value: model.walkthrough };
-    if (model.commitPlan) outputs.commitPlan = { state: 'complete', value: model.commitPlan };
+    function replaceValue<T>(value: T, previous?: ScmDiffSummaryOutputs[ScmDiffSummaryOutputKind]) {
+      const progress = options?.preserveProgress && previous?.value !== undefined
+        ? previous
+        : { state: 'complete' as const };
+      return { ...progress, value };
+    }
+    if (summary) outputs.summary = replaceValue(summary, outputs.summary);
+    if (model.walkthrough) outputs.walkthrough = replaceValue(model.walkthrough, outputs.walkthrough);
+    if (model.commitPlan) outputs.commitPlan = replaceValue(model.commitPlan, outputs.commitPlan);
     const requestedOutputs = [...new Set([...(output.requestedOutputs ?? []), ...kinds])];
     for (const kind of requestedOutputs) outputs[kind] ??= { state: 'pending' };
     assertPublishedCommitGroupsPreserved(stored, outputs.commitPlan?.value);
@@ -613,7 +625,7 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
         const normalized = normalizeScmDiffSummaryModelOutput(model, { comparison: output.comparison!, requestedOutputs: [kind],
           allowHostReviewExplanations: true, referenceMode: 'canonical',
           requireCompleteCoverage: output.outputs?.[kind]?.state === 'complete' });
-        return updated(stored, replaceValues(stored, normalized, [kind]), 'capture', edit);
+        return updated(stored, replaceValues(stored, normalized, [kind], { preserveProgress: true }), 'capture', edit);
       });
     },
     async undo(input) {
@@ -760,7 +772,7 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
             normalized = { walkthrough: { ...current, stops } };
           }
           if (normalized.walkthrough) normalized = { ...normalized, walkthrough: preserveWalkthroughEdits(normalized.walkthrough, stored.result) };
-          const next = updated(stored, replaceValues(stored, normalized, pending.outputs, input.outputEnvelope));
+          const next = updated(stored, replaceValues(stored, normalized, pending.outputs, { envelope: input.outputEnvelope }));
           next.inputs = next.inputs.filter((request) => request.inputId !== input.inputId);
           return { success: true, result: (await save(next)).result };
         } catch (error) { return failure('invalid_output', error instanceof Error ? error.message : 'Invalid structured output'); }
