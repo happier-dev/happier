@@ -121,10 +121,14 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
  * identity remains the local execution basis.
  */
 function readLatestOpaquePresetNativeProjection(opened: ManagedMachinePresetContentV1) {
+    const native = opened.nativeResult;
     const control = opened.nativeControlResult;
     if (control?.kind === 'rebuild') {
         if (control.result.kind === 'bound') return { resource: control.result.resource };
-        if (control.result.kind === 'unknown') return { recovery: control.result.recovery };
+        if (control.result.kind === 'unknown') return {
+            ...(native?.kind === 'bound' ? { resource: native.resource } : {}),
+            recovery: control.result.recovery,
+        };
     }
     if (control?.kind === 'delete') {
         // Home retains allocation `bound` until the accepted Delete settles.
@@ -132,12 +136,11 @@ function readLatestOpaquePresetNativeProjection(opened: ManagedMachinePresetCont
         // resource and the new operation reference; dropping the former makes the
         // local full projection invalid before the observer can finish.
         if (control.result.kind === 'accepted') return {
-            ...(opened.nativeResult?.kind === 'bound' ? { resource: opened.nativeResult.resource } : {}),
+            ...(native?.kind === 'bound' ? { resource: native.resource } : {}),
             nativeOperationRef: control.result.nativeOperationRef,
         };
         if (control.result.kind === 'confirmed') return {};
     }
-    const native = opened.nativeResult;
     return native?.kind === 'bound' ? { resource: native.resource }
         : native?.kind === 'pending' ? { nativeOperationRef: native.nativeOperationRef }
             : native?.kind === 'unknown' ? { recovery: native.recovery } : {};

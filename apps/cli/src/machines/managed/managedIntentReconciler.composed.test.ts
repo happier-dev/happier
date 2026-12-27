@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineV1Schema, ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetContentV1Schema, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ManagedControlAdmissionInputV1Schema, ManagedControllerIntentReportV1Schema, ManagedControllerReportV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerCurrentInputV1Schema, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
@@ -37,7 +37,7 @@ import { executeManagedMachinePolicyAction } from '@/daemon/startup/managedMachi
 import { bindPresetAcquiredMachine, createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
 import { createManagedGuestLocalStop } from '@/daemon/startup/createManagedGuestLocalStop';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -506,12 +506,12 @@ it('preserves the native pre-handler refusal and submitted custody when refusal 
 });
 
 /** From here on the Home answers for a computer made from a Preset: its rows are structural, and only the context opens it. */
-function madeFromPreset(test: ReturnType<typeof setup>) {
+function madeFromPreset(test: ReturnType<typeof setup>, settleRebuildReports = false) {
     const { launch, resource } = test.readMachine();
     const preset = { id: 'opaque-preset', revision: 1, contentEncryptionMode: 'plain' as const };
-    const content = { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'opaque-preset',
+    let content: ManagedMachinePresetStoredContentV1 = { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'opaque-preset',
         // A Preset keeps the chosen connection, not its revision.
-        launch: { ...launch, credentials: launch.credentials?.map(({ purpose, account }) => ({ purpose, account })) },
+        launch: { ...launch, ...(launch.credentials ? { credentials: launch.credentials.map(({ purpose, account }) => ({ purpose, account })) } : {}) },
         nativeResult: { kind: 'bound', resource } }) };
     const toStructural = (row: Record<string, unknown>) => {
         const { launch: _launch, resource: _resource, observation, ...rest } = row as Partial<ReturnType<typeof test.readMachine>>;
@@ -520,9 +520,20 @@ function madeFromPreset(test: ReturnType<typeof setup>) {
     };
     const home = test.post.getMockImplementation()!;
     test.post.mockImplementation(async (url, body, config) => {
+        if (settleRebuildReports && String(url).endsWith('/report-intent')) {
+            const report = ManagedControllerIntentReportV1Schema.parse(body);
+            if (!('presetContent' in report)) throw new Error('Expected an opaque rebuild report');
+            content = report.presetContent;
+            test.reports.push(report);
+            if (report.result.kind === 'bound') {
+                test.setMachine({ submittedNativeEffect: undefined, enrolledMachineId: undefined });
+            }
+            return { status: 200, data: { machine: toStructural(test.readMachine()) } };
+        }
         const response = await home(url, body, config) as { status: number; data: unknown };
         const data = response.data;
-        if (String(url).endsWith('/actions/get')) return { ...response, data: toStructural(data as Record<string, unknown>) };
+        if (String(url).endsWith('/actions/get')) return { ...response,
+            data: { machine: toStructural(data as Record<string, unknown>), presetContent: { content, recipientEnvelope: null } } };
         if (!data || typeof data !== 'object' || !('machine' in data) || !data.machine || typeof data.machine !== 'object') return response;
         const machine = toStructural(data.machine as Record<string, unknown>);
         const carrier = /\/(admit-control|context)$/.test(String(url)) ? { presetContent: { content, recipients: [] } } : {};
@@ -3910,6 +3921,40 @@ describe('managed native intent through the accepted Action', () => {
         expect(test.readMachine().enrolledMachineId).toBeUndefined();
         expect(test.effects).toEqual(['reconcile']);
         expect(test.reports).toEqual([expect.objectContaining({ result: { kind: 'bound', resource: replacement } })]);
+    });
+
+    it('reopens the opaque replacement after an unknown rebuild and only observes it on Check now', async () => {
+        const replacement = { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {},
+            devcontainerObservation: { nativeResourceId: 'replacement', user: 'coder', workspaceFolder: '/work', storage: { kind: 'child' as const, childPath: '/work' } } };
+        const test = setup(undefined, undefined, 'rebuild', undefined, undefined, undefined, true, undefined, {
+            nativeRoleResults: {
+                rebuild: { kind: 'unknown', recovery: { reference: 'replacement', reason: 'native_rebuild_unknown' } },
+                reconcile: () => ({ kind: 'bound', resource: replacement }),
+            },
+        });
+        test.setMachine({ resource: replacement, enrolledMachineId: undefined });
+        const { driverInput } = madeFromPreset(test, true);
+        const { homeId, id, controller } = test.readMachine();
+        const [rebuild] = await Promise.allSettled([createManagedMachineAcquisitionDriver(driverInput).execute(MANAGED_REBUILD_ACTION_ID_V1,
+            { homeId, managedMachineId: id, kind: 'rebuild', reviewedEffectDigest: 'reviewed-effects', expectedRevision: 1 }, test.options)
+        ]);
+        expect(test.reports[0]).toMatchObject({ result: { kind: 'unknown' } });
+
+        const target = { kind: 'machine' as const, machineId: controller!.machineId };
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+            serverIdentityId: homeId, accountId: 'owner', custodianAccountId: 'owner',
+            authentication: { kind: 'account', tokenEpoch: 1 }, ...controller, actionId: MANAGED_INSPECT_ACTION_ID_V1,
+            requestId: 'control', requestEnvelopeDigest: 'A'.repeat(43), target,
+        } });
+        await expect(createManagedMachineAcquisitionDriver(driverInput).execute(MANAGED_INSPECT_ACTION_ID_V1,
+            { homeId, managedId: id }, { ...test.options, context: { ...test.options.context, surface: 'ui',
+                runtimeAccountId: 'owner', actionRequestId: 'control', externalActionExecutionAuthorization: authorization,
+                externalActionTarget: target, actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }) } }))
+            .resolves.toMatchObject({ machine: { allocation: 'bound' } });
+        expect(test.effects).toEqual(['rebuild', 'reconcile']);
+        expect(test.nativeInputs[1]).toMatchObject({ nativeOperation: replacement.value });
+        expect(test.readMachine().enrolledMachineId).toBeUndefined();
+        expect(rebuild).toMatchObject({ status: 'fulfilled', value: { ok: false, errorCode: 'action_outcome_unknown' } });
     });
 
     it('persists an issued rebuild replacement before cancellation prevents fresh enrollment', async () => {
