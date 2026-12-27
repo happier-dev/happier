@@ -233,7 +233,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         const execution = answered.kind === "response" ? readRemoteMcpExecution(answered).execution : undefined;
         if (execution?.ok !== true || execution.result === null || typeof execution.result !== "object"
             || "kind" in execution.result && execution.result.kind === "approval_request_created") {
-            log({ module: "mcp-events", actionId, kind: answered.kind, errorCode: execution?.errorCode
+            log({ module: "mcp-events", actionId, kind: answered.kind, errorCode: (execution?.ok === false ? execution.errorCode : undefined)
                 ?? ("code" in answered ? answered.code : "errorCode" in answered ? answered.errorCode : undefined) }, "Sending an event without its content");
             return undefined;
         }

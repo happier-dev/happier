@@ -384,9 +384,9 @@ function formatMcpOpenApproval(artifactId: string) {
 
 function formatMcpActionFailure(
     { ok: _ok, errorCode, error, ...details }: ActionExecuteFailure,
-    recovery?: Readonly<{ retryWith: "machineId" }>,
+    presentation?: Readonly<{ retryWith?: "machineId"; message?: string }>,
 ) {
-    return formatMcpToolError(errorCode, { ...details, ...(error === errorCode ? {} : { message: error }), ...recovery });
+    return formatMcpToolError(errorCode, { ...details, ...presentation, ...(error === errorCode ? {} : { message: error }) });
 }
 
 async function executeRemoteMcpToolCall(params: Readonly<{
@@ -657,22 +657,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             }
             return formatMcpToolSuccess(outcome);
         }
-        const errorCode =
-            typeof execution.errorCode === "string" && execution.errorCode.length > 0
-                ? execution.errorCode
-                : typeof execution.error === "string" && execution.error.length > 0
-                    ? execution.error
-                    : "action_failed";
-        return formatMcpToolError(errorCode, {
-            ...(errorCode === "e2ee_machine_required" ? ownMachineRequired : {}),
-            ...(typeof execution.error === "string" && execution.error !== errorCode
-                ? { message: execution.error }
-                : {}),
-            ...(execution.details !== undefined ? { details: execution.details } : {}),
-            ...(execution.failureCause !== undefined
-                ? { failureCause: execution.failureCause }
-                : {}),
-        });
+        return formatMcpActionFailure(execution,
+            execution.errorCode === "e2ee_machine_required" ? ownMachineRequired : undefined);
     }
 
     return formatMcpToolSuccess(parsed);

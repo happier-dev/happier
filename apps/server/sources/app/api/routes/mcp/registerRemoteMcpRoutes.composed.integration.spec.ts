@@ -8,14 +8,15 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
-import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { getActionSpec, listActionSpecMcpToolBindings, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
-import { ExternalActionDaemonDispatchRequestSchema, prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { createWorkflowDefinitionActions, ExternalActionDaemonDispatchRequestSchema, normalizeWorkflowActionThrownError, prepareExternalActionResponseEnvelopeV1, type WorkflowDefinitionArtifactOperations } from "@happier-dev/protocol/actions";
+import { WorkflowDefinitionCreateRequestV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import {
     MCP_PROTOCOL_VERSION_2025_11_25,
@@ -1354,18 +1355,41 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             daemon = connectSocket(address, { transports: ["websocket"], reconnection: false, autoConnect: false });
             const received: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
             const contributedId = "acme.design/actions/freeze";
-            // The daemon process is the transport boundary. Home admission and delivery are real.
-            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+            const createAction = WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1;
+            const storedWorkflow: { artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations["read"]>> } = { artifact: null };
+            const workflowDefinitions = createWorkflowDefinitionActions({
+                artifactStore: {
+                    list: async () => ({ items: [] }),
+                    read: async id => storedWorkflow.artifact?.artifactId === id ? storedWorkflow.artifact : null,
+                    create: async request => {
+                        storedWorkflow.artifact = { ...request, ownerAccountId: plain.id, access: "owner",
+                            updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 } };
+                    },
+                    update: async () => { throw new Error("Unexpected Artifact update"); },
+                    delete: async () => { throw new Error("Unexpected Artifact deletion"); },
+                },
+                encodeListCursor: row => row.artifactId,
+                saveWorkflowSchedule: async () => {
+                    throw Object.assign(new Error("Schedule already exists"), { code: "automation_create_conflict", status: 409 });
+                },
+            });
+            // The socket stands in for the daemon, using the real Workflow owner for the save.
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
                 const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
                 received.push(dispatch);
                 const definition = { id: contributedId };
-                const result = dispatch.actionId === "action.spec.search" ? { actionSpecs: [definition] }
-                    : dispatch.actionId === "action.spec.get" ? { actionSpec: definition }
-                    : { admittedTargetConfirmed: true };
-                const prepared = prepareExternalActionResponseEnvelopeV1({
-                    v: 1, actionId: dispatch.actionId, requestId: dispatch.envelope.requestId,
-                    execution: { ok: true, result },
-                });
+                const requestId = dispatch.envelope.requestId;
+                const execution = dispatch.actionId === createAction
+                    ? await workflowDefinitions.create(WorkflowDefinitionCreateRequestV1Schema.parse(dispatch.envelope.input), undefined, {
+                        surface: "ui", authority: "present_user", runtimeAccountId: plain.id, actionCaller: { kind: "host" },
+                    }).then(result => ({ ok: true as const, result }), (error: unknown) => ({
+                        ...normalizeWorkflowActionThrownError(error, undefined, false, createAction),
+                        requestId,
+                    }))
+                    : { ok: true as const, result: dispatch.actionId === "action.spec.search" ? { actionSpecs: [definition] }
+                        : dispatch.actionId === "action.spec.get" ? { actionSpec: definition }
+                        : { admittedTargetConfirmed: true } };
+                const prepared = prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: dispatch.actionId, requestId, execution });
                 acknowledge({ kind: "response", body: new TextEncoder().encode(prepared.body) });
             });
             const connected = once(daemon, "connect");
@@ -1539,6 +1563,39 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             })).toMatchObject({ isError: true, payload: { errorCode: "invalid_parameters" } });
             expect(received).toHaveLength(beforeRejected);
 
+            const createPat = await auth.createApiToken({
+                accountId: plain.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(plain.id, "Workflow author"),
+                grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                    actions: { families: [], ids: [createAction] },
+                }),
+            });
+            const definitionId = crypto.randomUUID();
+            const failure = await call(createPat.token, "action_execute", {
+                actionId: createAction, machineId: machine.id, input: {
+                    definitionId, metadata: { title: "Review" },
+                    definition: { version: 1,
+                        defaults: { agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.claude", localId: "claude" } } },
+                        blocks: [{ kind: "step", id: "prompt", document: { text: "Review", references: [], attachments: [] },
+                            input: [], result: { kind: "text" } }],
+                    },
+                    schedule: { project: { machineId: machine.id, directory: "/workspace" }, triggers: [{
+                        triggerId: crypto.randomUUID(),
+                        trigger: { kind: "schedule", enabled: true,
+                            schedule: { kind: "interval", scheduleExpr: null, everyMs: 60_000, timezone: null } },
+                    }] },
+                },
+            });
+            expect.soft(failure).toMatchObject({ isError: true, payload: {
+                errorCode: "currentness_conflict", effectAttempted: true,
+                requestId: received.at(-1)?.envelope.requestId,
+                workflowScheduleRecovery: { definitionId },
+                failureCause: { phase: createAction, errorClass: "Error", errorCode: "automation_create_conflict", httpStatus: 409 },
+            } });
+
+            expect(storedWorkflow.artifact?.artifactId).toBe(definitionId);
+            expect(received).toHaveLength(beforeRejected + 1);
+
             const socket = [...io.sockets.sockets.values()][0]!;
             const disconnected = once(socket, "disconnect");
             daemon.disconnect();
@@ -1549,7 +1606,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(await call(foreignPat.token)).toMatchObject({
                 isError: true, payload: { errorCode: "target_not_local" },
             });
-            expect(received).toHaveLength(beforeRejected);
+            expect(received).toHaveLength(beforeRejected + 1);
         } finally {
             daemon?.disconnect();
             await io.close();
