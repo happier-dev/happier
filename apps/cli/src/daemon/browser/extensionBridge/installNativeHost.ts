@@ -223,9 +223,15 @@ export function resolveNativeHostManifestTargets(options?: Readonly<{
   });
 }
 
-export function hasNativeHostManifest(options?: Readonly<{ platform?: NativeHostPlatform; homeDir?: string }>): boolean {
-  return resolveNativeHostManifestTargets({ ...options, browsers: SUPPORTED_NATIVE_HOST_BROWSERS })
-    .some((target) => existsSync(target.manifestPath));
+/** Whether a browser on this Machine can start the native host. On Windows it finds the manifest through its registry key. */
+export async function hasNativeHostRegistration(options?: Readonly<{
+  platform?: NativeHostPlatform; homeDir?: string; readWindowsRegistryKey?: ReadWindowsRegistryKey;
+}>): Promise<boolean> {
+  const readRegistry = options?.readWindowsRegistryKey
+    ?? (process.platform === 'win32' ? readWindowsRegistryKeyDefault : undefined);
+  const targets = resolveNativeHostManifestTargets({ ...options, browsers: SUPPORTED_NATIVE_HOST_BROWSERS })
+    .filter(target => existsSync(target.manifestPath));
+  return (await Promise.all(targets.map(target => pointsRegistryAtManifest(target, readRegistry)))).includes(true);
 }
 
 function isFirefoxAddonId(id: string): boolean {
@@ -345,15 +351,19 @@ async function hasWindowsRegistryKeyDefault(registryKey: string): Promise<boolea
 
 type ReadWindowsRegistryKey = (registryKey: string) => Promise<string | null>;
 
+/** Only Windows keeps a registry key beside the manifest; elsewhere the manifest's place is the registration. */
+async function pointsRegistryAtManifest(target: NativeHostManifestTarget, readRegistry: ReadWindowsRegistryKey | undefined): Promise<boolean> {
+  if (!target.registryKey) return true;
+  const registeredPath = await readRegistry?.(target.registryKey);
+  return Boolean(registeredPath) && win32.normalize(registeredPath!).toLowerCase() === win32.normalize(target.manifestPath).toLowerCase();
+}
+
 async function hasExistingChromiumRegistration(
   target: NativeHostManifestTarget,
   wrapperPath: string,
   readRegistry: ReadWindowsRegistryKey | undefined,
 ): Promise<boolean> {
-  if (target.registryKey) {
-    const registeredPath = await readRegistry?.(target.registryKey);
-    if (!registeredPath || win32.normalize(registeredPath).toLowerCase() !== win32.normalize(target.manifestPath).toLowerCase()) return false;
-  }
+  if (!await pointsRegistryAtManifest(target, readRegistry)) return false;
 
   try {
     const manifest: unknown = JSON.parse(await readFile(target.manifestPath, 'utf8'));

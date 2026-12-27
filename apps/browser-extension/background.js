@@ -197,9 +197,12 @@ export function createExtensionController(chromeApi) {
     const paused = [...pausedTabs.values()]
       .filter(({ tabId }) => !attachedTabs.has(tabId))
       .map(({ sessionId, targetId, ...groupMember }) => groupMember);
-    // The group's name, not the one a single tab was opened with: an unnamed tab must not rename it after a restart.
-    const entries = [...attachedTabs.values(), ...paused]
-      .map(entry => ({ ...entry, sessionLabel: sessionGroups.get(entry.ownerSessionId)?.sessionLabel }));
+    // The group's name and Session, not the ones a single tab was opened with: a tab opened without them must not
+    // take them away after a restart.
+    const entries = [...attachedTabs.values(), ...paused].map((entry) => {
+      const group = sessionGroups.get(entry.ownerSessionId);
+      return { ...entry, sessionLabel: group?.sessionLabel, captureSessionId: group?.captureSessionId };
+    });
     await chromeApi.storage.session.set({ [STORAGE_SESSION_KEY]: entries });
   }
 
@@ -303,7 +306,6 @@ export function createExtensionController(chromeApi) {
   }
 
   function setConnectionStatus(nextConnected, errorCode, nextMachineLabel) {
-    if (connected === nextConnected && connectionErrorCode === errorCode && machineLabel === nextMachineLabel) return;
     connected = nextConnected;
     connectionErrorCode = errorCode;
     machineLabel = nextMachineLabel;
@@ -363,14 +365,19 @@ export function createExtensionController(chromeApi) {
     return removed;
   }
 
+  /** A group without a tab of Happier's has ended: its name waits for the Session's next page, nothing else uses it. */
+  function listOpenGroups() {
+    return [...sessionGroups].flatMap(([browserSessionId, group]) => {
+      const inGroup = (record) => record.ownerSessionId === browserSessionId && record.groupId === group.groupId;
+      const pausedTabCount = [...pausedTabs.values()].filter(inGroup).length;
+      const tabCount = [...attachedTabs.values()].filter(inGroup).length + pausedTabCount + group.skippedTabs.size;
+      return tabCount > 0 ? [{ browserSessionId, group, pausedTabCount, tabCount }] : [];
+    });
+  }
+
   function describeTabGroups() {
     const groups = [];
-    for (const [browserSessionId, group] of sessionGroups) {
-      const inGroup = (record) => record.ownerSessionId === browserSessionId && record.groupId === group.groupId;
-      const attachedTabCount = [...attachedTabs.values()].filter(inGroup).length;
-      const pausedTabCount = [...pausedTabs.values()].filter(inGroup).length;
-      const tabCount = attachedTabCount + pausedTabCount + group.skippedTabs.size;
-      if (tabCount === 0) continue;
+    for (const { browserSessionId, group, pausedTabCount, tabCount } of listOpenGroups()) {
       groups.push({
         browserSessionId,
         groupId: group.groupId,
@@ -387,7 +394,7 @@ export function createExtensionController(chromeApi) {
   }
 
   /** Chrome 145 can change a colour without `tabGroups.onUpdated`. Reconcile the groups being viewed or used. */
-  async function readGroupColors(groups = sessionGroups.values()) {
+  async function readGroupColors(groups = listOpenGroups().map(({ group }) => group)) {
     let changed = false;
     await Promise.all([...groups].map(async (group) => {
       // The group may have closed meanwhile; its tabs then report their own removal.
@@ -562,20 +569,26 @@ export function createExtensionController(chromeApi) {
 
   async function ensureSessionTabGroup(tabId, ownerSessionId, sessionLabel, captureSessionId) {
     const existing = sessionGroups.get(ownerSessionId);
-    // A later page may open without a name; the group keeps the one it has.
+    // A later page may open without a name or a Session; the group keeps the ones it has.
     const label = (typeof sessionLabel === 'string' && sessionLabel.trim()) || existing?.sessionLabel || 'session';
     const existingGroupId = existing?.groupId;
     let groupId;
     if (typeof existingGroupId === 'number') {
-      try {
-        groupId = await chromeApi.tabs.group({ tabIds: [tabId], groupId: existingGroupId });
-      } catch {
-        groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
-      }
-    } else {
-      groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
+      groupId = await chromeApi.tabs.group({ tabIds: [tabId], groupId: existingGroupId }).catch(() => undefined);
     }
-    const group = { skippedTabs: new Map(), lastStepTabId: undefined, ...existing, groupId, sessionLabel: label, captureSessionId };
+    if (typeof groupId !== 'number') {
+      groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
+      // Another first page of this Session may have opened its group meanwhile; they share that one.
+      const opened = sessionGroups.get(ownerSessionId)?.groupId;
+      if (typeof opened === 'number' && opened !== existingGroupId) {
+        groupId = await chromeApi.tabs.group({ tabIds: [tabId], groupId: opened });
+      }
+    }
+    const current = sessionGroups.get(ownerSessionId);
+    const group = {
+      skippedTabs: new Map(), lastStepTabId: undefined, ...current, groupId, sessionLabel: label,
+      captureSessionId: captureSessionId || current?.captureSessionId,
+    };
     sessionGroups.set(ownerSessionId, group);
     // Chrome picks the colour of a new group and the person may change it; Happier only names the group.
     const native = await chromeApi.tabGroups?.update(groupId, { title: formatGroupTitle(label) });
@@ -599,12 +612,11 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, captureSessionId, groupId, mine }) {
+  async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, captureSessionId, groupId, mine, attachmentId = crypto.randomUUID() }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
     // Recorded before anything else is awaited: from here on Chrome can report Cancel or a move for this tab.
     const targetId = `tab-${tabId}`;
     const sessionId = `ext-tab-${tabId}`;
-    const attachmentId = crypto.randomUUID();
     const record = {
       tabId,
       targetId,
@@ -1184,6 +1196,7 @@ export function createExtensionController(chromeApi) {
     if (pausedTabs.get(paused.tabId) !== paused) return tabUnavailable;
 
     try {
+      // The same attachment as before Cancel, so the tab keeps its address.
       const record = await attachDebuggerToTab(paused);
       publishAttachedTab(record, tab.url);
       return { ok: true };
@@ -1193,6 +1206,53 @@ export function createExtensionController(chromeApi) {
       }
       return { ok: false, errorCode: 'bridge_command_failed', error: 'The browser could not return control of this tab to Happier.' };
     }
+  }
+
+  /** Drag-in: the person dragged a tab Happier isn't attached to into a tracked `happier · <session>` group. */
+  function joinDraggedTab(tabId, { browserSessionId: ownerSessionId, group: groupInfo }, tab) {
+    const newGroupId = groupInfo.groupId;
+    if (!isAllowedNavigationUrl(tab?.url)) {
+      skipTab(groupInfo, tab, 'browser_page');
+      publishTabGroups();
+      return;
+    }
+    void (async () => {
+      ensureNativeConnection();
+      const admission = await authorizeDragInWithDaemon({
+        tabId,
+        ownerSessionId,
+        url: tab?.url,
+      });
+      if (attachedTabs.has(tabId)) return;
+      if (!admission?.allowed) {
+        // Without a daemon answer nothing was decided, so nothing is said.
+        if (admission && tab?.groupId === newGroupId) {
+          skipTab(groupInfo, tab, 'policy');
+          publishTabGroups();
+        }
+        return;
+      }
+      const currentTab = await chromeApi.tabs.get(tabId);
+      const activeGroup = sessionGroups.get(ownerSessionId);
+      if (!currentTab || currentTab.groupId !== newGroupId || activeGroup?.groupId !== newGroupId) {
+        return;
+      }
+      const record = await attachDebuggerToTab({
+        tabId,
+        ownerSessionId,
+        captureSessionId: activeGroup.captureSessionId,
+        groupId: newGroupId,
+        mine: false,
+      });
+      publishAttachedTab(record, currentTab.url ?? tab?.url);
+    })().catch(async (error) => {
+      if (error instanceof EndedTabAttachment) return;
+      // Chrome refuses some ordinary-looking pages too (its Web Store), or the tab closed meanwhile.
+      const current = await chromeApi.tabs.get(tabId).catch(() => null);
+      if (current?.groupId !== groupInfo.groupId) return;
+      skipTab(groupInfo, current, 'browser_page');
+      publishTabGroups();
+    });
   }
 
   async function init() {
@@ -1281,11 +1341,14 @@ export function createExtensionController(chromeApi) {
         if (changeInfo.status === 'loading' || 'url' in changeInfo) {
           clearNavigationConsoleErrors(tabId);
         }
-        const wasSkipped = ('url' in changeInfo || 'groupId' in changeInfo) && unskipTab(tabId);
+        if (!('url' in changeInfo) && !('groupId' in changeInfo)) return;
+        const newGroupId = 'groupId' in changeInfo ? changeInfo.groupId : tab?.groupId;
+        // Read before a skipped tab is taken off its list: it may be the only one its group holds.
+        const target = newGroupId >= 0 ? listOpenGroups().find(({ group }) => group.groupId === newGroupId) : undefined;
+        const wasSkipped = unskipTab(tabId);
         if (wasSkipped) publishTabGroups();
         // A skipped tab that now shows an ordinary page joins its group like one dragged in.
         if (!('groupId' in changeInfo) && !wasSkipped) return;
-        const newGroupId = 'groupId' in changeInfo ? changeInfo.groupId : tab?.groupId;
         const existing = attachedTabs.get(tabId);
         const paused = pausedTabs.get(tabId);
         if (paused && newGroupId === paused.groupId) return;
@@ -1298,60 +1361,15 @@ export function createExtensionController(chromeApi) {
 
         // Drag-out: user dragged attached tab out of its happier · <session> group. A closing tab leaves its group first too.
         if (existing && newGroupId !== existing.groupId) {
-          void readTabEnd(tabId, 'group_exit').then((reason) => detachTabRecord(tabId, { reason, closeIfMine: false }));
+          void readTabEnd(tabId, 'group_exit').then(async (reason) => {
+            await detachTabRecord(tabId, { reason, closeIfMine: false });
+            // Moved straight into another group: it joins that one like any tab dragged in.
+            if (reason === 'group_exit' && target) joinDraggedTab(tabId, target, tab);
+          });
           return;
         }
 
-        // Drag-in: user dragged an unattached tab into a tracked happier · <session> group
-        if (!existing && typeof newGroupId === 'number' && newGroupId >= 0) {
-          for (const [ownerSessionId, groupInfo] of sessionGroups.entries()) {
-            if (groupInfo.groupId === newGroupId) {
-              if (!isAllowedNavigationUrl(tab?.url)) {
-                skipTab(groupInfo, tab, 'browser_page');
-                publishTabGroups();
-                break;
-              }
-              void (async () => {
-                ensureNativeConnection();
-                const admission = await authorizeDragInWithDaemon({
-                  tabId,
-                  ownerSessionId,
-                  url: tab?.url,
-                });
-                if (attachedTabs.has(tabId)) return;
-                if (!admission?.allowed) {
-                  // Without a daemon answer nothing was decided, so nothing is said.
-                  if (admission && tab?.groupId === newGroupId) {
-                    skipTab(groupInfo, tab, 'policy');
-                    publishTabGroups();
-                  }
-                  return;
-                }
-                const currentTab = await chromeApi.tabs.get(tabId);
-                const activeGroup = sessionGroups.get(ownerSessionId);
-                if (!currentTab || currentTab.groupId !== newGroupId || activeGroup?.groupId !== newGroupId) {
-                  return;
-                }
-                const record = await attachDebuggerToTab({
-                  tabId,
-                  ownerSessionId,
-                  captureSessionId: activeGroup.captureSessionId,
-                  groupId: newGroupId,
-                  mine: false,
-                });
-                publishAttachedTab(record, currentTab.url ?? tab?.url);
-              })().catch(async (error) => {
-                if (error instanceof EndedTabAttachment) return;
-                // Chrome refuses some ordinary-looking pages too (its Web Store), or the tab closed meanwhile.
-                const current = await chromeApi.tabs.get(tabId).catch(() => null);
-                if (current?.groupId !== groupInfo.groupId) return;
-                skipTab(groupInfo, current, 'browser_page');
-                publishTabGroups();
-              });
-              break;
-            }
-          }
-        }
+        if (!existing && target) joinDraggedTab(tabId, target, tab);
       }));
     }
 
@@ -1472,6 +1490,7 @@ export function createExtensionController(chromeApi) {
   function readPopupStatus() {
     return {
       connected,
+      connecting: nativePort !== null && !connected,
       ...(machineLabel ? { machineLabel } : {}),
       ...(connectionErrorCode ? { errorCode: connectionErrorCode } : {}),
       supportsCdpAutomation,

@@ -140,6 +140,7 @@ export function derivePopupViewModel(status, ui = {}) {
   return {
     mode,
     connected,
+    connecting: status?.connecting === true,
     supportsCdpAutomation,
     connectionText,
     captureDisabled: !connected,
@@ -281,6 +282,7 @@ async function initPopup() {
   const groupsEmpty = document.getElementById('groupsEmpty');
   const newGroupBtn = document.getElementById('newGroupBtn');
   const copySetupBtn = document.getElementById('copySetupBtn');
+  const connectBtn = document.getElementById('connectBtn');
   const setupHint = document.getElementById('setupHint');
 
   const captureSection = document.getElementById('captureSection');
@@ -389,6 +391,8 @@ async function initPopup() {
     agentPointerBtn.hidden = !vm.supportsCdpAutomation;
     groupLogsNote.hidden = !vm.supportsCdpAutomation;
     agentPointerBtn.setAttribute('aria-checked', String(vm.agentPointerVisible));
+    connectBtn.disabled = vm.connecting;
+    connectBtn.textContent = vm.connecting ? 'Connecting…' : 'Connect';
     refreshStatusBtn.textContent = vm.connected ? 'Refresh status' : 'Reconnect';
 
     if (vm.mode === 'offline') {
@@ -592,7 +596,7 @@ async function initPopup() {
     }
   });
 
-  refreshStatusBtn?.addEventListener('click', async () => {
+  const connectOrRefresh = async () => {
     setMenuOpen(false);
     if (!uiState.lastStatus?.connected) {
       try {
@@ -603,7 +607,9 @@ async function initPopup() {
       }
     }
     await refreshStatus();
-  });
+  };
+  refreshStatusBtn?.addEventListener('click', connectOrRefresh);
+  connectBtn?.addEventListener('click', connectOrRefresh);
 
   document.addEventListener('click', (e) => {
     if (uiState.menuOpen && !moreMenu.contains(e.target) && e.target !== moreMenuBtn) {

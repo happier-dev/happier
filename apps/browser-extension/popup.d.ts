@@ -24,6 +24,7 @@ type PopupNotice = {
 type PopupViewModel = {
   mode: 'offline' | 'capture_only' | 'empty' | 'groups';
   connected: boolean;
+  connecting: boolean;
   supportsCdpAutomation: boolean;
   connectionText: string;
   captureDisabled: boolean;

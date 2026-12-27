@@ -648,33 +648,6 @@ a.xp-g:hover {
   color: var(--text3);
 }
 
-.xp-stp .w {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--text3);
-  flex: none;
-}
-
-.rv-spin {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1.5px solid var(--p-sheet-border);
-  border-top-color: var(--text2);
-  display: inline-block;
-  flex: none;
-  animation: xp-spin 0.9s linear infinite;
-}
-
-@keyframes xp-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* ── Shared button styles ── */
 .btn {
   height: 32px;
@@ -931,8 +904,7 @@ a.xp-g:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bx-live-dot.pulse::after,
-  .rv-spin {
+  .bx-live-dot.pulse::after {
     animation: none !important;
   }
 }

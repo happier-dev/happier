@@ -292,6 +292,119 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('keeps the Session of a group when a later page opens in it without one, also after a restart', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      const scoped = [...ext.mock.tabs.keys()][0]!;
+      await ext.bridge.openPage({ url: 'https://example.test/next', focus: false, browserSessionId: 'surface-sess-auth',
+        viewId: 'view-2', requester: ext.requester });
+      expect(await ext.daemonGroups()).toMatchObject([{ sessionId: 'sess-auth', tabCount: 2 }]);
+
+      ext.mock.emitTabRemoved(scoped);
+      await vi.waitFor(async () => expect(await ext.daemonGroups()).toMatchObject([{ sessionId: 'sess-auth', tabCount: 1 }]));
+      ext.mock.stopWorker();
+      const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+      await createExtensionController(ext.mock.chrome).init();
+      expect(await ext.mock.sendPopupMessage({ kind: 'popup_status' })).toMatchObject({ groups: [{ sessionId: 'sess-auth' }] });
+    } finally { ext.dispose(); }
+  });
+
+  it('names the group of an attached tab after its Session, unless a name was given', async () => {
+    const ext = await connectExtension({ 'sess-auth': 'Fix the login form', 'sess-other': 'Other work' });
+    try {
+      for (const [id, sessionId, sessionLabel] of [[70, 'sess-auth', undefined], [71, 'sess-other', 'My name']] as const) {
+        ext.mock.tabs.set(id, { id, url: 'https://example.test/', title: 'Example', groupId: -1, windowId: 1 });
+        await ext.bridge.attachTab({ tabId: id, browserSessionId: sessionId, callerSessionId: sessionId, sessionLabel, requester: ext.requester });
+      }
+      expect((await ext.daemonGroups())!.map(group => group.title)).toEqual([
+        expect.stringContaining('Fix the login form'), expect.stringContaining('My name')]);
+    } finally { ext.dispose(); }
+  });
+
+  it('takes a tab moved straight from one group into another into the second one', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      await ext.open('https://example.test/b', 'Second', 'sess-b');
+      const [first, second] = [...ext.mock.tabs.values()];
+      first!.groupId = second!.groupId;
+      ext.mock.emitTabUpdated(first!.id, { groupId: second!.groupId });
+      await vi.waitFor(async () => expect(await ext.daemonGroups()).toMatchObject([{ sessionId: 'sess-b', tabCount: 2 }]));
+    } finally { ext.dispose(); }
+  });
+
+  it('keeps two pages a Session opens at the same moment in one group, both within reach', async () => {
+    const ext = await connectExtension();
+    try {
+      const { group } = ext.mock.chrome.tabs;
+      const groupTab = group.getMockImplementation()!;
+      let finishFirst!: () => void;
+      const first = new Promise<void>(resolve => { finishFirst = resolve; });
+      group.mockImplementationOnce(async input => { const groupId = await groupTab(input); await first; return groupId; });
+      const opening = [ext.open(), ext.open('https://example.test/other')];
+      await vi.waitFor(() => expect(group.mock.calls.length).toBeGreaterThan(1));
+      finishFirst();
+      await Promise.all(opening);
+      expect(new Set([...ext.mock.tabs.values()].map(tab => tab.groupId)).size).toBe(1);
+      expect(ext.controller.getAttachedTabs().size).toBe(2);
+      expect(await ext.daemonGroups()).toMatchObject([{ tabCount: 2 }]);
+    } finally { ext.dispose(); }
+  });
+
+  it('is done with a group once its last tab is let go', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      const groupId = [...ext.mock.tabs.values()][0]!.groupId;
+      await ext.detachAll({});
+      ext.mock.tabs.set(80, { id: 80, url: 'https://example.test/new', title: 'New', groupId, windowId: 1 });
+      ext.mock.chrome.tabGroups.get.mockClear();
+      ext.mock.emitTabUpdated(80, { groupId });
+      ext.mock.openPopup(() => {});
+      await vi.waitFor(() => expect(ext.mock.chrome.tabs.query).toHaveBeenCalled());
+      expect(ext.mock.chrome.tabGroups.get).not.toHaveBeenCalled();
+      expect(ext.mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'drag_in_authorize' }));
+
+      // The next page of that Session still joins it under its name.
+      await ext.open('https://example.test/again', '');
+      expect(await ext.daemonGroups()).toMatchObject([{ title: expect.stringContaining('Auth refactor'), tabCount: 1 }]);
+    } finally { ext.dispose(); }
+  });
+
+  it('takes back a skipped tab that is the only one of its group once it shows an ordinary page', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      const [tab] = [...ext.mock.tabs.values()];
+      tab!.url = 'chrome://settings/';
+      ext.mock.emitDebuggerDetach(tab!.id, 'target_closed');
+      await vi.waitFor(async () => expect((await ext.popup()).groups[0]).toMatchObject({ skippedCount: 1 }));
+      tab!.url = 'https://example.test/back';
+      ext.mock.emitTabUpdated(tab!.id, { url: tab!.url });
+      await vi.waitFor(() => expect(ext.controller.getAttachedTabs().has(tab!.id)).toBe(true));
+    } finally { ext.dispose(); }
+  });
+
+  it('says whether it is connecting, and leaves the next try to the person after a first one failed', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const { derivePopupViewModel } = await import('../../../../../browser-extension/popup.js');
+    await createExtensionController(mock.chrome).init();
+    const shown: Array<ReturnType<typeof derivePopupViewModel>> = [];
+    mock.openPopup(message => shown.push(derivePopupViewModel((message as { status: unknown }).status)));
+    await vi.waitFor(() => expect(shown.at(-1)).toMatchObject({ connected: false, connecting: true }));
+    for (const attempt of [2, 3]) {
+      mock.emitNativeDisconnect();
+      expect(shown.at(-1)).toMatchObject({ connected: false, connecting: false });
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(attempt);
+      expect(derivePopupViewModel(await mock.sendPopupMessage({ kind: 'popup_status' }))).toMatchObject({ connecting: true });
+    }
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    expect(shown.at(-1)).toMatchObject({ connected: true, connecting: false });
+  });
+
   it('hears Cancel while a new tab is still being checked, and offers Hand back for it', async () => {
     const ext = await connectExtension();
     try {

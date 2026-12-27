@@ -472,6 +472,52 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
+  it.each([[77, 78], [78, 77]])('gives two tabs of the same name back their own addresses at Hand back, Cancel heard for %i first', async (...cancelled) => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    for (const id of [77, 78]) mock.tabs.set(id, { id, url: 'https://example.test/', title: 'Page', groupId: -1, windowId: 1 });
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId,
+      readSessionBrowserPolicy: async sessionId => ({ sessionId, userBrowserExtension: 'allow' }) });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const browserSessionId = 'browser-session';
+    const viewId = 'shared-view';
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    const context = { authenticatedLocalRootCustody: {
+      accountId, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+    } };
+    const send = mock.nativePort.postMessage.getMockImplementation()!;
+    mock.nativePort.postMessage.mockImplementation(frame => { bridge.handleIncomingBridgeMessage(frame); send(frame); });
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      for (const tabId of [77, 78]) {
+        await expect(actions.execute('browser.bridge.attachTab', { browserSessionId, tabId, viewId }, context))
+          .resolves.toMatchObject({ status: 'attached' });
+      }
+      const views = broker.listViews(browserSessionId, { requester }).map(view => view.viewId);
+      expect(views).toHaveLength(2);
+      for (const tabId of cancelled) mock.emitDebuggerDetach(tabId, 'canceled_by_user');
+      await vi.waitFor(() => expect(views.some(id => broker.ownsView({ browserSessionId, viewId: id }))).toBe(false));
+      await expect(mock.sendPopupMessage({ kind: 'popup_handback', groupKey: browserSessionId })).resolves.toMatchObject({ ok: true });
+      const navigated = () => (mock.chrome.debugger.sendCommand.mock.calls as readonly (readonly unknown[])[])
+        .filter(([, method]) => method === 'Page.navigate').at(-1);
+      for (const [index, id] of [viewId, views.find(id => id !== viewId)!].entries()) {
+        const url = `https://example.test/${index}`;
+        await expect(broker.dispatchCommand({ kind: 'navigate', commandId: id, browserSessionId, viewId: id, url }, { requester }))
+          .resolves.toMatchObject({ status: 'dispatched' });
+        expect(navigated()).toEqual([{ tabId: 77 + index }, 'Page.navigate', expect.objectContaining({ url })]);
+      }
+    } finally {
+      controller.disconnect(); disconnect(); actions.dispose(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
   it('keeps the identity of unnamed attached tabs through new Native Messaging connections', async () => {
     const accountId = 'browser-owner';
     const browserSessionId = 'browser-session';

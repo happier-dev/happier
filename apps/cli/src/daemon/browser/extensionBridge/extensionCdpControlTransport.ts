@@ -551,6 +551,14 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
   }
 
+  /** The Session a page belongs to and the name its group takes, the same for a page opened and one attached. */
+  function readGroupSession(input: Readonly<Pick<Parameters<ExtensionCdpControlTransport['attachTab']>[0],
+    'sessionBrowserPolicy' | 'sessionBrowserAccess' | 'callerSessionId' | 'sessionLabel'>>) {
+    const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId ?? input.callerSessionId;
+    const sessionLabel = input.sessionLabel || (captureSessionId && options?.readSessionLabel?.(captureSessionId));
+    return { ...(captureSessionId ? { captureSessionId } : {}), ...(sessionLabel ? { sessionLabel } : {}) };
+  }
+
   return {
     closed,
     isConnected: () => !disposed && activeConnection !== null,
@@ -563,8 +571,6 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       assertCustody(input);
       assertAllowedExtensionNavigationUrl(input.url);
       const inventory = activeConnection?.attachedTabs;
-      const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId ?? input.callerSessionId;
-      const sessionLabel = input.sessionLabel || (captureSessionId && options?.readSessionLabel?.(captureSessionId));
       const result = await sendBridgeRequest(
         {
           kind: 'open_tab',
@@ -572,8 +578,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           focus: input.focus,
           ...(input.browserSessionId ? { browserSessionId: input.browserSessionId } : {}),
           ...(input.viewId ? { viewId: input.viewId } : {}),
-          ...(captureSessionId ? { captureSessionId } : {}),
-          ...(sessionLabel ? { sessionLabel } : {}),
+          ...readGroupSession(input),
         },
         input,
       );
@@ -590,15 +595,13 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     async attachTab(input) {
       assertCustody(input);
       const inventory = activeConnection?.attachedTabs;
-      const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId ?? input.callerSessionId;
       const result = await sendBridgeRequest(
         {
           kind: 'attach_tab',
           tabId: input.tabId,
           ...(input.browserSessionId ? { browserSessionId: input.browserSessionId } : {}),
           ...(input.viewId ? { viewId: input.viewId } : {}),
-          ...(captureSessionId ? { captureSessionId } : {}),
-          ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
+          ...readGroupSession(input),
         },
         input,
       );

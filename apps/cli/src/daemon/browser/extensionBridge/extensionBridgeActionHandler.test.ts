@@ -26,7 +26,7 @@ import {
   type BrowserBridgeActionHandler,
 } from './extensionBridgeActionHandler';
 import { extensionIdFromPublicKey } from '../extensions/crx';
-import { resolveNativeHostManifestTargets, SUPPORTED_NATIVE_HOST_BROWSERS } from './installNativeHost';
+import { installNativeHostManifests, resolveNativeHostManifestTargets, SUPPORTED_NATIVE_HOST_BROWSERS } from './installNativeHost';
 import {
   createExtensionCdpControlTransport,
   type ExtensionBridgeCapturePayload,
@@ -176,6 +176,34 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         externalActionMachineRequestPrivateKey,
         verifyExecutionAuthorization: async () => true,
       })).resolves.toMatchObject(accountId === custodianAccountId ? ready : refused);
+    }
+  });
+
+  it('asks for setup again on Windows when the browser was never registered, though the manifest was written', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-bridge-windows-'));
+    tempDirs.push(homeDir);
+    const custodianAccountId = 'acct-custodian-windows';
+    const registry = new Map<string, string>();
+    let registryRefuses = true;
+    const handler = createExtensionBridgeActionHandler({ bridge: createExtensionCdpControlTransport({ custodianAccountId }),
+      custodianAccountId, hostExecutablePath: 'C:\\Happier\\happier.exe', homeDir, platform: 'win32',
+      readWindowsRegistryKey: async key => registry.get(key) ?? null,
+      installHost: input => installNativeHostManifests({ ...input, writeWindowsRegistryKey: (key, manifestPath) => {
+        if (registryRefuses) throw new Error('Access is denied.');
+        registry.set(key, manifestPath);
+      } }) });
+    const context = createBrowserRuntimeActionContext({ actorAccountId: custodianAccountId, custodianAccountId, sessionId: 'sess-windows' });
+    const install = () => handler.execute('browser.bridge.installHost', { browsers: ['chrome'] }, context);
+    const [target] = resolveNativeHostManifestTargets({ platform: 'win32', homeDir, browsers: ['chrome'] });
+    try {
+      expect(await install()).toMatchObject({ status: 'unavailable', code: 'install_failed' });
+      await expect(readFile(target!.manifestPath, 'utf8')).resolves.toContain('happier');
+      expect(await handler.execute('browser.bridge.status', {}, context)).toMatchObject({ status: 'not_installed' });
+      registryRefuses = false;
+      expect(await install()).toMatchObject({ status: 'installed' });
+      expect(await handler.execute('browser.bridge.status', {}, context)).toMatchObject({ status: 'disconnected' });
+    } finally {
+      handler.dispose();
     }
   });
 

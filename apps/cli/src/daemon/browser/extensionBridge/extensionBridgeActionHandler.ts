@@ -30,7 +30,7 @@ import {
   type ExtensionCdpControlTransport,
 } from './extensionCdpControlTransport';
 import {
-  hasNativeHostManifest,
+  hasNativeHostRegistration,
   installNativeHostManifests,
   resolveDefaultNativeHostExecutablePath,
   resolveDefaultNativeHostExtensionIds,
@@ -64,6 +64,7 @@ export type CreateExtensionBridgeActionHandlerInput = Readonly<{
   installHost?: typeof installNativeHostManifests;
   homeDir?: string;
   platform?: NativeHostPlatform;
+  readWindowsRegistryKey?: (registryKey: string) => Promise<string | null>;
   processEnv?: NodeJS.ProcessEnv;
   featureGate?: Pick<BrowserDaemonFeatureGate, 'isEnabled'>;
   readSessionBrowserPolicy?: (sessionId: string, signal?: AbortSignal) => Promise<AdmittedSessionBrowserPolicyV1 | null>;
@@ -145,10 +146,10 @@ export function createExtensionBridgeActionHandler(
     }
   }
 
-  function readStatus(policy: AdmittedSessionBrowserPolicyV1['userBrowserExtension']): BrowserBridgeStatusResultV1 {
-    const connected = options.bridge.isConnected();
-    const status = policy === 'deny' ? 'policy_disabled' : connected ? 'connected'
-      : hasNativeHostManifest({ platform: options.platform, homeDir: options.homeDir }) ? 'disconnected' : 'not_installed';
+  async function readStatus(policy: AdmittedSessionBrowserPolicyV1['userBrowserExtension']): Promise<BrowserBridgeStatusResultV1> {
+    const registered = policy === 'deny' || options.bridge.isConnected() || await hasNativeHostRegistration(options);
+    const status = policy === 'deny' ? 'policy_disabled' : options.bridge.isConnected() ? 'connected'
+      : registered ? 'disconnected' : 'not_installed';
     const browserName = status === 'connected' ? options.bridge.readBrowserName() : undefined;
     const groups = status === 'connected' ? options.bridge.readTabGroups() : [];
     return BrowserBridgeStatusResultV1Schema.parse({
@@ -177,9 +178,9 @@ export function createExtensionBridgeActionHandler(
           signal.removeEventListener('abort', onAbort);
         }
         function onAbort() { stop(); reject(signal.reason); }
-        function checkForChange() {
+        async function checkForChange() {
           try {
-            const status = readStatus(policy);
+            const status = await readStatus(policy);
             if (isDeepStrictEqual(known, status)) return;
             stop();
             resolve(status);
@@ -189,7 +190,7 @@ export function createExtensionBridgeActionHandler(
           }
         }
         signal.addEventListener('abort', onAbort, { once: true });
-        checkForChange();
+        void checkForChange();
       });
     },
     async execute(actionId, rawInput, context) {
