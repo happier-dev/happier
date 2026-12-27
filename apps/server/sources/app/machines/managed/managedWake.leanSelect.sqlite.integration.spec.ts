@@ -19,6 +19,7 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { ManagedMachineError, storeOpaquePresetLaunch } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
+    publishManagedReplyHandoffWakeInTx,
 } from './managedWake';
 
 type ObservedQuery = Readonly<{
@@ -369,6 +370,27 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         const replayManagedSqls = selectPrimaryManagedMachineByIdSqls(replay.sqlStatements);
         expect(replayManagedSqls).toHaveLength(1);
         assertSqlOmitsColumns(replayManagedSqls[0]!, UNUSED_MANAGED_MACHINE_RUN_BIND_JSON_COLUMNS, 'ManagedMachine replay');
+    });
+
+    it('publishes the accepted reply wake before an in-flight stop finishes', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await createMachineFixture({ accountId: account.id, host: 'reply-guest' });
+        const managed = await createManagedSandboxFixture({ custodianAccountId: account.id,
+            enrolledMachineId: machine.id, presetId: randomUUID(), requestId: randomUUID(), desired: 'stop' });
+        await db.machine.update({ where: { id: machine.id }, data: { active: false } });
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            observation: { observedAt: 1, availability: 'present', power: 'unknown', storage: 'retained' },
+            admittedInput: { submittedEffect: { homeId, managedId: managed.id, requestId: randomUUID(),
+                expectedIntentRevision: managed.intentRevision, intent: 'stop' } },
+        } });
+
+        await inTx(tx => publishManagedReplyHandoffWakeInTx(tx, {
+            accountId: account.id, machineId: machine.id, runId: randomUUID(), handoffId: randomUUID(), revision: 1,
+        }));
+
+        expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId: account.id, kind: 'account', entityId: managed.id,
+        } } })).not.toBeNull();
     });
 
     it('preserves hosted preset wake bind, non-queued refusal, desired/installation guards, and requester isolation with lean selects', async () => {

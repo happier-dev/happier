@@ -764,6 +764,7 @@ export async function publishManagedReplyHandoffWakeInTx(tx: Tx, input: Readonly
         actorAccountId: input.accountId,
         machineId: input.machineId,
         requireAcceptedInputWake: true,
+        acceptWhilePoweringOff: true,
         origin: { kind: 'reply-handoff', runId: input.runId, handoffId: input.handoffId, revision: input.revision },
     }]);
     if (!resolved) return;
