@@ -343,7 +343,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             { revokeCurrentHomeSignIn },
             { unregisterPushTokenForHomeBestEffort },
             { switchConnectionToActiveServer },
-            { forgetStoredAccounts, storedHomeIds },
+            { forgetStoredAccounts, forgetStoredLists, storedHomeIds },
             { removeRunnerCreatorCustodyForAccount },
         ] = await Promise.all([
             import('@/sync/domains/state/storageStore'),
@@ -498,6 +498,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         if (shouldClearFocusedAuth) {
             await switchConnectionToActiveServer();
         }
+        // Names, summaries and folders come back from the Home; drafts and unsent messages wait here for the next sign-in.
+        const leftScope = forgottenScope ?? (activeCredentials ? homeAccountCredentialScope(activeServerId, activeCredentials.token) : null);
+        if (leftScope) forgetStoredLists({ homeIds: storedHomeIds(leftScope.serverId), accountId: leftScope.accountId });
         if (!shouldRevoke || !activeCredentials) {
             fireAndForget(unregisterPushTokens(), { tag: 'AuthContext.logout.unregisterPushToken' });
             return { kind: 'completed' };

@@ -16,20 +16,30 @@ export function storedHomeIds(serverId: string): string[] {
     return [serverId, ...getServerProfileLegacyServerIds(serverId)];
 }
 
-/**
- * Removes what this device keeps for an erased Account or a forgotten Home: settings and changes that wait to be sent,
- * drafts, unsent messages, attachments and saved lists. Every store files these under the Home and Account they belong
- * to, so one pass over the keys covers them all. An ordinary sign-out keeps them for the next sign-in.
- * Call it once the Account's runtime has stopped; leaving an Account writes its waiting changes down.
- * It fails when something could not be removed. The sign-out before it stands: the caller says so and offers it again.
- */
-export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<void> {
+function storedKeysOf(accounts: StoredAccounts): (key: string) => boolean {
     // The place reached in a Home's changes is filed under its id in lower case.
     const homeIds = [...new Set(accounts.homeIds.flatMap(id => [id, id.toLowerCase()]))];
     const excepted = (accounts.except ?? []).flatMap(({ serverId, accountId }) => storedHomeIds(serverId)
         .flatMap(id => [{ serverId: id, accountId }, { serverId: id.toLowerCase(), accountId }]));
-    const matches = (key: string) => homeIds.some(serverId => storedKeyNamesAccount(key, serverId, accounts.accountId))
+    return key => homeIds.some(serverId => storedKeyNamesAccount(key, serverId, accounts.accountId))
         && !excepted.some(({ serverId, accountId }) => storedKeyNamesAccount(key, serverId, accountId));
+}
+
+/** Removes only the saved lists (Sessions, computers, usage): copies the Home gives again after the next sign-in. */
+export function forgetStoredLists(accounts: StoredAccounts): void {
+    forgetWarmCacheWhere(storedKeysOf(accounts));
+}
+
+/**
+ * Removes what this device keeps for an erased Account or a forgotten Home: settings and changes that wait to be sent,
+ * drafts, unsent messages, attachments and saved lists. Every store files these under the Home and Account they belong
+ * to, so one pass over the keys covers them all. An ordinary sign-out keeps them for the next sign-in, except the lists
+ * (`forgetStoredLists`).
+ * Call it once the Account's runtime has stopped; leaving an Account writes its waiting changes down.
+ * It fails when something could not be removed. The sign-out before it stands: the caller says so and offers it again.
+ */
+export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<void> {
+    const matches = storedKeysOf(accounts);
     const { forgetSessionDrafts } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     await forgetSessionDrafts(matches);
     const storage = getPersistenceStorage();

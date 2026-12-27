@@ -17608,7 +17608,7 @@ settingsSession: {
         logoutSubtitle: 'Von diesem Home auf diesem Gerät abmelden',
         currentHome: 'Aktuelles Home',
         logoutHome: ({ home }: { home: string }) => `Von ${home} abmelden`,
-        logoutHomeSubtitle: ({ home }: { home: string }) => `Meldet dich nur auf diesem Gerät von ${home} ab. Andere gespeicherte Homes und dein Anmeldedienst bleiben angemeldet.`,
+        logoutHomeSubtitle: ({ home }: { home: string }) => `Meldet dich nur auf diesem Gerät von ${home} ab. Andere gespeicherte Homes und dein Anmeldedienst bleiben angemeldet. Entwürfe und nicht gesendete Nachrichten warten hier auf dich.`,
         forgetAllCredentials: 'Überall auf diesem Gerät abmelden',
         forgetAllCredentialsSubtitle: 'Von allen Homes und Anmeldediensten abmelden und löschen, was dieses Gerät dafür gespeichert hat, auch Entwürfe und nicht gesendete Nachrichten',
         deleteAccount: "Konto löschen",

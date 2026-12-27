@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import * as SecureStore from 'expo-secure-store';
-import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 
 // Install genuine HTTP/Socket boundaries before collecting the immutable real owners.
@@ -124,16 +124,25 @@ describe('AuthContext archive operation retirement', () => {
         const { loadAccountSettings, loadPendingAccountSettings, saveAccountSettings, savePendingAccountSettings } =
             await import('@/sync/domains/state/accountSettingsPersistence');
         const { lastSignInMethodState } = await import('@/sync/domains/state/onboardingUiState');
+        const { loadSessionListWarmCacheEntries, saveSessionListWarmCacheEntries } = await import('@/sync/domains/state/warmCachePersistence');
+        const { buildSessionListCacheEntryFromRenderable } = await import('@/sync/domains/state/warmCacheAdapters');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const savedSession = buildSessionListCacheEntryFromRenderable(buildSessionListRenderableFromSession(createSessionFixture({ id: `session-${scope}` })));
+        const savedSessions = (account: { serverId: string; accountId: string }) => Object.keys(loadSessionListWarmCacheEntries(account.serverId, account.accountId));
         const scopes = [createAccountSettingsScope(homeA.serverId, 'account-a')!, createAccountSettingsScope(homeB.serverId, 'account-b')!];
         const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
         try {
             for (const account of scopes) {
+                saveSessionListWarmCacheEntries(account.serverId, account.accountId, { [`session-${scope}`]: savedSession });
+                expect(savedSessions(account)).toEqual([`session-${scope}`]);
                 saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
                 savePendingAccountSettings(account, { useProfiles: true });
             }
             lastSignInMethodState.set('method', 'email_password');
             await act(async () => { await getCurrentAuth()!.logout({ scope }); });
             expect(lastSignInMethodState.read('method') ?? null).toBe(kept ? 'email_password' : null);
+            // The list of Sessions goes with the sign-in; the other Home keeps its own while that one stays signed in.
+            expect(scopes.map(savedSessions)).toEqual([[], kept ? [`session-${scope}`] : []]);
             for (const account of scopes) {
                 expect(loadAccountSettings(account).version).toBe(kept ? 3 : null);
                 expect(loadPendingAccountSettings(account)).toEqual(kept ? { useProfiles: true } : {});

@@ -16614,7 +16614,7 @@ settingsSession: {
         logoutSubtitle: 'Tanca la sessió d’aquest Home en aquest dispositiu',
         currentHome: 'Home actual',
         logoutHome: ({ home }: { home: string }) => `Tanca la sessió de ${home}`,
-        logoutHomeSubtitle: ({ home }: { home: string }) => `Tanca la sessió de ${home} en aquest dispositiu. Els altres Homes desats i el servei d’inici de sessió continuaran connectats.`,
+        logoutHomeSubtitle: ({ home }: { home: string }) => `Tanca la sessió de ${home} en aquest dispositiu. Els altres Homes desats i el servei d’inici de sessió continuaran connectats. Els esborranys i els missatges no enviats t’esperen aquí.`,
         forgetAllCredentials: 'Tanca la sessió a tot arreu en aquest dispositiu',
         forgetAllCredentialsSubtitle: 'Tanca la sessió de tots els Homes i serveis d’inici de sessió i elimina el que aquest dispositiu en conserva, inclosos els esborranys i els missatges no enviats',
         deleteAccount: "Suprimeix el compte",

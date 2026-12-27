@@ -17387,7 +17387,7 @@ settingsSession: {
     logoutSubtitle: "Se déconnecter de ce Home sur cet appareil",
     currentHome: "Home actuel",
     logoutHome: ({ home }: { home: string }) => `Se déconnecter de ${home}`,
-    logoutHomeSubtitle: ({ home }: { home: string }) => `Se déconnecter de ${home} sur cet appareil. Les autres Homes enregistrés et le service de connexion resteront connectés.`,
+    logoutHomeSubtitle: ({ home }: { home: string }) => `Se déconnecter de ${home} sur cet appareil. Les autres Homes enregistrés et le service de connexion resteront connectés. Les brouillons et les messages non envoyés vous attendent ici.`,
     forgetAllCredentials: "Se déconnecter partout sur cet appareil",
     forgetAllCredentialsSubtitle: "Se déconnecter de tous les Homes et services de connexion, et supprimer ce que cet appareil conserve pour eux, y compris les brouillons et les messages non envoyés",
     deleteAccount: "Supprimer le compte",

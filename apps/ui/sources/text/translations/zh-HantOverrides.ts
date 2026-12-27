@@ -14578,7 +14578,7 @@ settingsSession: {
         logoutSubtitle: '在此裝置上登出此 Home',
         currentHome: '目前 Home',
         logoutHome: ({ home }: { home: string }) => `登出 ${home}`,
-        logoutHomeSubtitle: ({ home }: { home: string }) => `在此裝置上登出 ${home}。其他已儲存的 Home 與登入服務將保持登入。`,
+        logoutHomeSubtitle: ({ home }: { home: string }) => `在此裝置上登出 ${home}。其他已儲存的 Home 與登入服務將保持登入。草稿和未傳送的訊息會保留在這裡。`,
         forgetAllCredentials: '在此裝置上登出所有登入',
         forgetAllCredentialsSubtitle: '登出所有 Home 和登入服務，並刪除此裝置為它們儲存的內容，包括草稿和未傳送的訊息',
         deleteAccount: "刪除帳戶",

@@ -17374,7 +17374,7 @@ settingsSession: {
     logoutSubtitle: "Выйти из этого Home на этом устройстве",
     currentHome: "Текущий Home",
     logoutHome: ({ home }: { home: string }) => `Выйти из ${home}`,
-    logoutHomeSubtitle: ({ home }: { home: string }) => `Выйти из ${home} на этом устройстве. Другие сохранённые Home и служба входа останутся авторизованы.`,
+    logoutHomeSubtitle: ({ home }: { home: string }) => `Выйти из ${home} на этом устройстве. Другие сохранённые Home и служба входа останутся авторизованы. Черновики и неотправленные сообщения останутся здесь.`,
     forgetAllCredentials: "Выйти из всех аккаунтов на этом устройстве",
     forgetAllCredentialsSubtitle: "Выйти из всех Home и служб входа и удалить всё, что это устройство хранит для них, включая черновики и неотправленные сообщения",
     deleteAccount: "Удалить аккаунт",
