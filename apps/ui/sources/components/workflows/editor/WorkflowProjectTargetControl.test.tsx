@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { ScmWorkingSnapshotSchema, createScmCapabilities } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -506,7 +506,7 @@ describe('workflow project target control', () => {
             repo: { ...snapshot.repo, worktrees: [...(snapshot.repo.worktrees ?? []),
                 { path: newPath, branch: 'billing', isCurrent: false }] },
         });
-        const nextRead = Promise.withResolvers<unknown>();
+        const nextRead = createDeferred<unknown>();
         reply = nextRead.promise;
         const readsBeforeReopen = readFacts.mock.calls.length;
         await open();
