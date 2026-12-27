@@ -68,7 +68,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
     const values = useHomeCertificateDraft(store, selectValues);
     const errors = useHomeCertificateDraft(store, selectErrors);
     const failure = useHomeCertificateDraft(store, selectFailure);
-    const { reload, settings } = home;
+    const { failure: settingsReadFailure, loading, reload, settings } = home;
     const entries = React.useMemo(() => (settings ? selectHomeCertificateEntries(settings) : null), [settings]);
     const projection = context.projection;
     const method = React.useMemo(() => readHomeCertificateMethod(projection), [projection]);
@@ -95,10 +95,14 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         if (saving.current || !settings) return false;
         const { values: draft, baseline: original, rejectedRevision } = store.getState();
         if (!original) return true;
-        // A deliberate retry uses the refreshed baseline. An in-flight review keeps its original revision.
-        if (rejectedRevision !== null && settings.revision <= rejectedRevision) {
-            void reload();
-            return false;
+        // Linked identities can invalidate a review without changing the settings revision.
+        // An in-flight review still keeps its original revision.
+        if (rejectedRevision !== null) {
+            if (loading) return false;
+            if (settingsReadFailure || settings.revision < rejectedRevision) {
+                void reload();
+                return false;
+            }
         }
         const baseline = rejectedRevision === null ? original : settings;
         const built = buildHomeSettingWrite(baseline.entries, draft);
@@ -165,7 +169,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         } finally {
             saving.current = false;
         }
-    }, [context.projection, context.scope.serverId, entries, reload, settings, store, write]);
+    }, [context.projection, context.scope.serverId, entries, loading, reload, settings, settingsReadFailure, store, write]);
 
     const editable = context.projection.capabilities.manageHomeSettings && context.mutationsAvailable;
     return React.useMemo(
