@@ -112,7 +112,7 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
             try {
               if (latencyMs > 0) await delay(latencyMs);
               if (opts?.failSources) throw new Error("sources_failed");
-              return { status: "ready", roles: [] } as never;
+              return { status: "ready", entries: [], diagnostics: [] };
             } finally {
               inFlight -= 1;
             }

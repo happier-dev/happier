@@ -2334,6 +2334,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       }),
       runActionOperation: expect.any(Function),
       resolveActionRequesterContext: expect.any(Function),
+      invokeProjectFilesSource: expect.any(Function),
     });
     expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
     expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledOnce();

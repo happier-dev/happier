@@ -593,7 +593,11 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   });
   expect(typeof row.metadata).toBe('string');
   if (typeof row.metadata !== 'string') throw new Error('Expected encrypted shared metadata');
-  expect(openShared(row.metadata)).toEqual(openShared(fields.sharedMetadata.ciphertext));
+  expect(openShared(row.metadata)).toEqual({
+    v: 1,
+    agentPresentation: { agentId: 'codex' },
+    modelChoiceByOwner: true,
+  });
   expect(row.agentState).toBe(fields.agentState);
   expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })).toMatchObject({
     ownerMetadata: { runtime: {
