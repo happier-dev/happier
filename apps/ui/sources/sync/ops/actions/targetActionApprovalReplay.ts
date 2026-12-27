@@ -6,7 +6,7 @@ import { projectTargetActionApprovalInvocationV1, readSavedDataAskSessionId, sav
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import { projectCarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
-import { readRunningElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
+import { readScopedRunningSessionInstallation } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
@@ -56,10 +56,8 @@ async function readSettingsRefusal(account: LazyActionAccountContext, request: T
     const work = runs && readRequestPluginWorkV1({ actionId: runs.actionId, input: runs.actionArgs });
     const sessionId = readSavedDataAskSessionId(request);
     const { scope } = account.accountOnlyLifetime;
-    const running = sessionId ? readRunningElsewhere(scope, sessionId) : null;
-    const installation = running?.scopedInstallation;
-    if (!work || !origin || origin.accountId !== account.accountId
-        || running?.machineId !== machineId || installation?.machineId !== machineId) return refused('present_user_required');
+    const installation = sessionId ? readScopedRunningSessionInstallation(scope, sessionId, machineId) : null;
+    if (!work || !origin || origin.accountId !== account.accountId || !installation) return refused('present_user_required');
     try {
         const [{ readChoiceForCaller }, { resolveExecutorActionsSettingsV1 }, { settingsParse }, { raw }, sessionApprovalConsents] = await Promise.all([
             import('@/sync/api/plugins/data/requestPluginData'), import('@/sync/domains/settings/actionsSettings'),

@@ -43,6 +43,12 @@ export function readRunningElsewhere(scope: ServerAccountScope, sessionId: strin
     return session?.active ? session : null;
 }
 
+export function readScopedRunningSessionInstallation(scope: ServerAccountScope, sessionId: string, machineId: string) {
+    const running = readRunningElsewhere(scope, sessionId);
+    return running?.machineId === machineId && running.scopedInstallation?.machineId === machineId
+        ? running.scopedInstallation : null;
+}
+
 /** As the Home saved them: a change that isn't saved yet doesn't count. */
 async function readSavedChoices({ scope }: ServerAccountScopeLifetime) {
     const account = await captureLazyActionAccountContext(scope.serverId);

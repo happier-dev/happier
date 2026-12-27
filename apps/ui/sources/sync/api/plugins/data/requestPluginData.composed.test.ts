@@ -426,7 +426,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 { pluginId: 'acme.tasks', kv: [], result: { titles: ['Saved'] } }]);
         });
 
-        it.each(['allowed', 'Ask first', 'Off', 'without the mark', 'without a Session', 'moved Session', 'without a start record', 'previous computer', 'different computer key', 'updated Ask'] as const)("answers an Agent's Ask for saved data by itself when eligible (%s)", async saved => {
+        it.each(['allowed', 'Session arrives last', 'Machine arrives last', 'Ask first', 'Off', 'without the mark', 'without a Session', 'moved Session', 'without a start record', 'previous computer', 'different computer key', 'updated Ask'] as const)("answers an Agent's Ask for saved data by itself when eligible (%s)", async saved => {
             const rule = saved === 'Ask first' ? { approvalRequiredSurfaces: ['agent'] } : saved === 'Off' ? { disabledSurfaces: ['agent'] } : null;
             const ask = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
                 createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: 'acme.tasks/actions/list', input: null, secretInputPaths: [],
@@ -452,8 +452,11 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 id: 'their-session', serverId, active: true, encryptionMode: 'e2ee', metadataLayoutVersion: 1, ownerMetadataView,
                 [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataEnvelope, ownerMetadataView },
             }) };
-            storage.setState({ sessions, machineListByServerId: { [serverId]: [...new Set([machineId, sessionMachine])]
-                .map(id => createMachineFixture({ id, isShared: true, access })) }, machineListStatusByServerId: { [serverId]: 'idle' } });
+            const machines = [...new Set([machineId, sessionMachine])].map(id => createMachineFixture({ id, isShared: true, access }));
+            const waitingForSession = saved === 'Session arrives last';
+            const waitingForMachine = saved === 'Machine arrives last';
+            storage.setState({ sessions: waitingForSession ? {} : sessions, machineListByServerId: { [serverId]: waitingForMachine ? [] : machines },
+                machineListStatusByServerId: { [serverId]: 'idle' } });
             receivingInstallation = saved === 'different computer key' ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)) : installation;
             homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
                 installationId, installationPublicKey: encodeBase64(receivingInstallation.publicKey), access } } });
@@ -495,12 +498,22 @@ describe("an encrypted person's saved Capture choice on another person's compute
             const settingsReads = homes.requestsFor('/v2/account/settings').length;
             storage.getState().applyArtifacts([{ id: artifactId, ownerAccountId: accountId, isDecrypted: true, title: 'List', seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1,
                 header: buildTargetActionApprovalArtifactHeaderV1(ask) }]);
-            if (saved === 'allowed') await vi.waitFor(() => expect(seen).toEqual([{ pluginId: 'acme.tasks', kv: [],
+            if (waitingForSession || waitingForMachine) {
+                await new Promise(resolve => setTimeout(resolve, 300));
+                expect(seen).toEqual([]);
+                if (waitingForSession) storage.getState().applySessions(Object.values(sessions));
+                else {
+                    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+                    await publishMachineInventoryForTest(account.accountOnlyLifetime.scope, machines);
+                }
+            }
+            const answers = saved === 'allowed' || waitingForSession || waitingForMachine;
+            if (answers) await vi.waitFor(() => expect(seen).toEqual([{ pluginId: 'acme.tasks', kv: [],
                 rows: [{ collectionId: 'tasks', rowId: 'kept', entry: { revision: 3, value: task('kept', 'Saved') } }] }]), { timeout: 20_000 });
             else if (rule) await vi.waitFor(() => expect(homes.requestsFor('/v2/account/settings').length).toBeGreaterThan(settingsReads), { timeout: 20_000 });
             await new Promise(resolve => setTimeout(resolve, 300));
-            expect(seen).toHaveLength(saved === 'allowed' ? 1 : 0);
-            expect(names.mock.calls).toHaveLength(saved === 'allowed' ? 1 : 0);
+            expect(seen).toHaveLength(answers ? 1 : 0);
+            expect(names.mock.calls).toHaveLength(answers ? 1 : 0);
         }, 60_000);
 
         it.each([{ surface: 'agent', agentCaller: true }, { surface: 'ui', agentCaller: false }] as const)(
