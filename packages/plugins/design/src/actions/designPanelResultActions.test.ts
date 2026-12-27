@@ -1,8 +1,9 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 
+import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
@@ -38,4 +39,24 @@ it('opens each distinct same-Home judge candidate in one read wave and preserves
     expect(await pending).toMatchObject({ judgeCandidates: [candidate('first'), candidate('second'), candidate('first')] });
     expect(reads).toEqual(['first', 'second', 'missing']);
     expect(startedWhileFirstWasHeld).toEqual(reads);
+});
+
+it.each([
+    { base: false, draft: false, basis: 'structure' },
+    { base: true, draft: false, basis: 'structure' },
+    { base: false, draft: true, basis: 'rendered' },
+    { base: true, draft: true, basis: 'rendered' },
+])('labels the improvement review $basis with base=$base and draft=$draft captures', async ({ base, draft, basis }) => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const { ref, revision } = pinned('destination');
+    await expect(home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+        source: { ref, revision, frameId, rounds: 1 },
+        bestRef: ref, bestRevision: revision, draft: work('Proposed copy'),
+        title: 'Pricing',
+        ...(base ? { bestImage: { ...ref, artifactId: 'base-capture', revision } } : {}),
+        ...(draft ? { draftImage: { ...ref, artifactId: 'draft-capture', revision } } : {}),
+        decision: { consumedImageCount: Number(base) + Number(draft),
+            value: { decision: 'done', better: false, reason: 'Keep the earlier copy.', notes: [] } },
+    })).resolves.toMatchObject({ basis });
 });
