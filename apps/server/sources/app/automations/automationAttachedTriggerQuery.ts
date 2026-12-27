@@ -23,6 +23,7 @@ import { readAutomationActorConsentReferencesInTx, readWorkflowSummaryArtifactAc
     redactSharedWorkflowTriggerSubject, type WorkflowSummaryArtifactAccess } from './automationSharedWorkflowSummaries';
 import { loadAutomationEventStatusProjections } from './automationEventStatusProjection';
 import { loadAutomationSessionLifecycleStatusProjections } from './automationSessionLifecycleStatusProjection';
+import { automationPullRequestWatchDeadlineWhere } from './automationPullRequestWatch';
 import { readAutomationScheduleKind } from './automationSchedulingService';
 import type { AutomationTriggerSummarySource } from './automationTypes';
 import { canProjectSharedAutomationTriggerSummary } from './automationActionIndex';
@@ -208,7 +209,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 }
             }
             if (lifetimeAutomationIds.length > 0) {
-                for (const idChunk of portableQueryChunks({ values: lifetimeAutomationIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                for (const idChunk of portableQueryChunks({ values: lifetimeAutomationIds, bindingsPerValue: 1, fixedBindings: 5 })) {
                     accountNullSubjectArms.push(createCandidateArm((cursor, take) => tx.automationTrigger.findMany({
                         where: {
                             automationId: idChunk.length === 1 ? idChunk[0]! : { in: [...idChunk] },
@@ -216,6 +217,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                             ...(cursor === null ? {} : { id: { gt: cursor } }),
                             NOT: {
                                 OR: [
+                                    automationPullRequestWatchDeadlineWhere,
                                     { consentForAutomationId: { not: null } },
                                     { subjectKind: { not: null } },
                                     { subjectKey: { not: null } },

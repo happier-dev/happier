@@ -6,6 +6,7 @@ import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import type { AutomationListItem, AutomationTriggerItem } from "./automationTypes";
 
 const deadlinePrefix = "pr-watch-deadline:";
+export const automationPullRequestWatchDeadlineWhere = { id: { startsWith: deadlinePrefix } };
 
 export function isPullRequestWatchDeadlineId(id: string): boolean {
     return id.startsWith(deadlinePrefix);

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { automationPullRequestWatchDeadlineId } from './automationPullRequestWatch';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -87,6 +88,35 @@ describe('Team workflow schedule summaries', () => {
         } finally {
             await app.close();
         }
+    });
+
+    it('omits a private PR deadline from the public Session attachment page', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted' } });
+        const serverId = await getOrCreateServerIdentityId();
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse('watch-' + randomUUID());
+        const scheduledAt = new Date(Date.now() + 60_000);
+        await db.automation.create({ data: { id: automationId, accountId: owner.id, scopeSessionId: session.id,
+            name: 'Watch a pull request', enabled: true, templateVersion: 1, templateCiphertext: '{}',
+            triggers: { create: [
+                { id: triggerId, kind: 'ciFailed', enabled: true, sourceSessionId: session.id,
+                    definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                        binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'ciFailed' },
+                        definition: { kind: 'ciFailed', pullRequest: { repository: 'acme/widgets', number: 42 } } })) },
+                { id: automationPullRequestWatchDeadlineId(triggerId), kind: 'schedule', enabled: true, scheduleKind: 'once',
+                    scheduledAt, nextRunAt: scheduledAt, remainingOccurrences: 1 },
+            ] } } });
+        const app = createAuthenticatedTestApp();
+        try {
+            registerAutomationV3Routes(app);
+            const response = await app.inject({ method: 'POST', url: '/v3/automations/query',
+                headers: { 'x-test-user-id': owner.id },
+                payload: { subject: { kind: 'session', serverId, sessionId: session.id }, limit: 1 } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ attached: [{ automationId, triggerId }], nextCursor: null });
+        } finally { await app.close(); }
     });
 
     it('lists the configured Backup stream directly on its Environment and as context on the Machine', async () => {
