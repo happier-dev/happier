@@ -684,9 +684,13 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     // Admission precedes prerequisite hooks: dependency setup cannot substitute
     // for the Agent executable or start a download for a missing Agent. A
     // member's admission runs as that member, and the hooks reuse it.
+    // As at a Session's birth, the program is looked up on this computer: the start's own sign-in
+    // may bring a home of its own, and nothing is installed there.
     const agentCliValidation = await validateAgentCliLaunch(resolvedAgentId, {
       ...params.processEnv,
       ...extraEnv,
+      ...(params.memberAgentCliLaunch ? {}
+        : Object.fromEntries(Object.keys(literalAuthEnv).map((name) => [name, params.processEnv[name]]))),
       ...(params.happyHomeDir ? { HAPPIER_HOME_DIR: params.happyHomeDir } : {}),
     });
     if (!agentCliValidation.ok) {
