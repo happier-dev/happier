@@ -97,7 +97,6 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "localModels.title": "Local models",
   "machineDetailPage.security.accessClassTitle": "Account access",
   "machineSummary.settingTitle": "Machine summary",
-  "machineSummary.usedHere": "Used here and in All machines. Saved on this device.",
   "managedMachines.creation.sectionTitle": "Creating machines",
   "managedRetention.deletionRemindersTitle": "Deletion reminders",
   "managedRetention.noWorkTitle": "When a machine has no work",
