@@ -17,7 +17,6 @@ import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalId
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import { readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
-import { decodeTranscriptBody } from '@/session/services/transcript/transcriptBodyDecoder';
 import {
   createSessionTranscriptStoredContentUnavailableError,
   resolveSessionTranscriptStoredContentUnavailableError,
@@ -78,9 +77,8 @@ export async function fetchEarliestCommittedUserMessage(
     });
     for (const row of page.messages) {
       if (row.sidechainId) continue;
-      const body = decodeTranscriptBody(openTranscriptMessage(row, params));
-      if (!body) return null;
-      if (body.semanticRole === 'user') {
+      const payload = openTranscriptMessage(row, params);
+      if (payload && typeof payload === 'object' && 'role' in payload && payload.role === 'user') {
         return { id: row.id, seq: row.seq, localId: row.localId || null };
       }
     }
