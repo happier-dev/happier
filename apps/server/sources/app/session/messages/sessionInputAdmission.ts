@@ -350,6 +350,12 @@ export function readStoredSessionInputAdmissionReceipt(value: unknown): SessionI
     return parsed.success ? parsed.data : undefined;
 }
 
+/** A Machine receipt identifies a person only after Home verified the sender. */
+export function readVerifiedSessionInputActorAccountId(receipt: SessionInputAdmissionReceiptV1 | null | undefined): string | null {
+    if (receipt?.issuer === 'authenticatedAccount' || receipt?.verifiedPresentUser) return receipt.actorAccountId ?? null;
+    return null;
+}
+
 /** Provider effects use the receipt's selected tuple, not another usable Session publisher. */
 export async function isSessionInputTargetCurrentForPublisherInTx(tx: Tx, value: unknown, publisher:
     | HomeSessionRuntimePlacement

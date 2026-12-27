@@ -8,6 +8,7 @@ import type { AutonomousExchangeRootV1 } from '@happier-dev/protocol/sessions/me
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { readVerifiedSessionInputActorAccountId } from './sessionInputAdmission';
 
 let resolvedStoredReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
 function getStoredReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
@@ -110,11 +111,11 @@ export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Read
     if (input.selection === 'latest_person') {
         // Run wakes belong to the receiving person's exchange, not the root
         // inherited by a later agent input. Follow notices are not person input.
-        const receiptSchema = getStoredReceiptSchema();
         let beforeSeq: number | undefined;
         while (true) {
             const candidates = await tx.sessionMessage.findMany({
-                where: { sessionId: input.sessionId, targetExecutionRunId: null, sidechainId: null, authorAccountId: input.accountId,
+                where: { sessionId: input.sessionId, targetExecutionRunId: null, sidechainId: null,
+                    OR: [{ authorAccountId: input.accountId }, { authorAccountId: null }],
                     messageRole: 'user', localId: { not: null }, autonomousExchangeCause: null,
                     ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }) },
                 orderBy: { seq: 'desc' },
@@ -123,9 +124,9 @@ export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Read
             });
             if (candidates.length === 0) return null;
             for (const candidate of candidates) {
-                const receipt = receiptSchema.safeParse(candidate.inputAdmissionReceipt);
-                if (candidate.localId && receipt.success && receipt.data.issuer === 'authenticatedAccount'
-                    && receipt.data.actorAccountId === input.accountId && isDirectAutonomousExchangeRootReceipt(receipt.data, candidate.localId)) {
+                const receipt = readAutonomousExchangeRootReceiptForAccount(candidate.inputAdmissionReceipt, input.accountId, input.sessionId);
+                if (candidate.localId && readVerifiedSessionInputActorAccountId(receipt) === input.accountId
+                    && isDirectAutonomousExchangeRootReceipt(receipt, candidate.localId)) {
                     return { sessionId: input.sessionId, localId: candidate.localId };
                 }
             }

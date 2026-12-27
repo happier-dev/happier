@@ -3541,7 +3541,8 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await readRoutes()).toMatchObject({ ok: true, routes: [] });
     });
 
-    it.each([true, false])('accounts Run wakes on the receiver person root, not the latest agent lineage (person root: %s)', async hasPerson => {
+    it.each(['account', 'none', 'machine'])('accounts Run wakes on the receiver person root (%s)', async personSource => {
+        const hasPerson = personSource !== 'none';
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' });
         const owner = await createAccount('run-wake-owner');
         await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
@@ -3551,21 +3552,35 @@ describe("pendingMessageService (shared sessions)", () => {
         await db.machine.update({ where: { id: publisher.machineId }, data: { installationId: `install-${publisher.machineId}`,
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
-        await db.session.update({ where: { id: receiver.id }, data: { runtimeMachineTarget: {
+        const admittedTarget = {
             homeId: await getOrCreateServerIdentityId(), accountId: owner.id, sessionId: receiver.id,
-            machineId: publisher.machineId, installationId: `install-${publisher.machineId}` } } });
+            machineId: publisher.machineId, installationId: `install-${publisher.machineId}` };
+        await db.session.update({ where: { id: receiver.id }, data: { runtimeMachineTarget: admittedTarget } });
         const personId = 'receiver-person-original';
         if (hasPerson) {
-            await db.sessionMessage.create({ data: { sessionId: receiver.id, localId: personId, seq: 1,
+            await db.sessionMessage.create({ data: { sessionId: receiver.id, localId: personSource === 'machine' ? 'older-account-input' : personId, seq: 1,
                 messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Please investigate' } } },
                 authorAccountId: owner.id, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' } } });
         }
+        if (personSource === 'machine') {
+            const receipt = { v: 1, issuer: 'authenticatedMachine', actorAccountId: owner.id,
+                sessionRelationship: 'owner', verifiedPresentUser: true, admittedTarget };
+            await db.sessionMessage.createMany({ data: [
+                { localId: personId, seq: 2, inputAdmissionReceipt: receipt },
+                { localId: 'unverified-machine-input', seq: 3, inputAdmissionReceipt: { ...receipt, verifiedPresentUser: undefined } },
+                { localId: 'other-target-input', seq: 4, inputAdmissionReceipt: {
+                    ...receipt, admittedTarget: { ...admittedTarget, sessionId: 'other-session' },
+                } },
+            ].map(row => ({ ...row, sessionId: receiver.id, messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Investigate this exchange' } } } })) });
+        }
+        const continuationSeq = personSource === 'machine' ? 5 : 2;
         const foreignRootSession = await createSession(owner.id);
-        await db.sessionMessage.create({ data: { sessionId: receiver.id, localId: 'later-agent-input', seq: 2, messageRole: 'user',
+        await db.sessionMessage.create({ data: { sessionId: receiver.id, localId: 'later-agent-input', seq: continuationSeq, messageRole: 'user',
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Agent continuation' } } },
             inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
             autonomousExchangeRootSessionId: foreignRootSession.id, autonomousExchangeRootLocalId: 'other-exchange', autonomousExchangeCause: 'agent_session' } });
-        await db.session.update({ where: { id: receiver.id }, data: { seq: 2 } });
+        await db.session.update({ where: { id: receiver.id }, data: { seq: continuationSeq } });
         const writePerson = async (localId: string) => {
             const seq = (await db.session.findUniqueOrThrow({ where: { id: receiver.id } })).seq + 1;
             await db.sessionMessage.create({ data: { sessionId: receiver.id, seq, localId, messageRole: 'user', authorAccountId: owner.id,

@@ -10,7 +10,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portab
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionMessageAccountActorV1Schema, type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { parseSessionMessageRole } from '@/app/session/messageRole/resolveSessionMessageRole';
-import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionInputAdmissionReceipt, readVerifiedSessionInputActorAccountId } from '@/app/session/messages/sessionInputAdmission';
 
 let resolvedAccountActorSchema: typeof SessionMessageAccountActorV1Schema | null = null;
 function getResolvedAccountActorSchema(): typeof SessionMessageAccountActorV1Schema {
@@ -170,9 +170,7 @@ export async function projectAuthenticatedAccountActorsById(
 function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceRow): string | null {
     if (parseSessionMessageRole(row.messageRole) !== 'user') return null;
     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-    // A computer's receipt names a person only when Home verified who sent the message through it.
-    const accountId = receipt?.issuer === 'authenticatedAccount' ? receipt.actorAccountId
-        : receipt?.verifiedPresentUser ? receipt.actorAccountId ?? null : null;
+    const accountId = readVerifiedSessionInputActorAccountId(receipt);
     if (accountId === null) return null;
     if (row.authorAccountId != null && row.authorAccountId !== accountId) {
         warn({
