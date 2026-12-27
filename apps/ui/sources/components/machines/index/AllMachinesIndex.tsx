@@ -50,8 +50,6 @@ import { useOfflineMachineDaemonStateDemand } from '@/hooks/machine/useOfflineMa
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useMachineAttentionRow, useMachineAttentionRowReader, type MachineAttentionRowReader } from '@/components/machines/attention/useMachineAttentionRow';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
@@ -304,9 +302,8 @@ function AllMachinesIndexBody() {
     const needsYouKeys = view === 'grid' ? lookMembership : NO_ATTENTION_MEMBERS;
     const lookCount = lookKeys.length;
     const openAttention = React.useCallback((entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => {
-        const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target: { machineId: entry.machineId, serverId: entry.serverId },
-            ...(tab ? { tab } : {}) }) as never));
-        if (result !== true) fireAndForget(result, { tag: 'AllMachinesIndex.needsYou' });
+        router.push(machinePageHref({ door, target: { machineId: entry.machineId, serverId: entry.serverId },
+            ...(tab ? { tab } : {}) }) as never);
     }, [door, router]);
     const answeredItems = useReconciledStableRows(React.useMemo((): MachineIndexItem[] => sections.flatMap(section => section.rows.map(row => ({
         ...row,
@@ -353,8 +350,7 @@ function AllMachinesIndexBody() {
         const item = key ? items.find(candidate => candidate.key === key) : null;
         if (!item) return;
         recordMachineCollectionVisit({ ...item, query: queryRef.current });
-        const result = runGuardedNavigation(() => router.push(machineCollectionHref(item, door) as never));
-        if (result !== true) fireAndForget(result, { tag: 'AllMachinesIndex.open' });
+        router.push(machineCollectionHref(item, door) as never);
     }, [door, items, router]);
     // The Grid leads with the machines that need you as their own cards (lab `FC`); the List says them above the table.
     const needsYouGrouped = view === 'grid' && needsYouKeys.size > 0;
