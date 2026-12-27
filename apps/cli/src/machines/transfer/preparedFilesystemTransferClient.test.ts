@@ -1,8 +1,8 @@
-import { copyFile, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,10 @@ import { prepareWorkspaceEntryExport } from './prepareWorkspaceFileExport';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logger } from '@/ui/logger';
+import { createFilesystemEffectChannel, createFilesystemEffectTransferAdapter, initializeFilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
+import { runFilesystemEffectInternal } from '@/rpc/handlers/fileSystem/filesystemEffectInternal';
+import { buildDirectPeerTransferEndpointPath } from './directPeerTransport';
+import { resolveInMemoryTransferMaxBytes } from './inMemoryTransferSizeLimit';
 
 
 const sourceReadBoundary = vi.hoisted(() => ({ stream: vi.fn() }));
@@ -26,6 +30,18 @@ vi.mock('node:fs', async importOriginal => {
   return { ...actual, createReadStream: (...args: Parameters<typeof actual.createReadStream>) => {
     sourceReadBoundary.stream(args[0]);
     return actual.createReadStream(...args);
+  } };
+});
+
+const captureBoundary = vi.hoisted(() => ({ written: vi.fn<(path: string) => void>() }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+    await actual.writeFile(...args);
+    const [path] = args;
+    if (typeof path === 'string' && basename(dirname(path)).startsWith('filesystem-copy-source-')) {
+      captureBoundary.written(path);
+    }
   } };
 });
 
@@ -354,11 +370,16 @@ describe('headless prepared filesystem client', () => {
       .resolves.toMatchObject({ success: false, status: 'failed', errorCode: 'filesystem_transfer_custody_required' });
     expect(executeAction).not.toHaveBeenCalled(); expect(openMachineTunnel).not.toHaveBeenCalled();
   });
-  it.each(['file', 'entry_tree'] as const)('copies actual %s custody between qualified Machines using finite manifests', async kind => {
+  it.each(['file', 'entry_tree', 'native_entry_tree', 'cancel_entry_tree'] as const)(
+    'copies actual %s custody between qualified Machines using finite manifests', async kind => {
+    const isTree = kind !== 'file';
+    const isLarge = kind === 'entry_tree' || kind === 'native_entry_tree';
+    const cancellation = new AbortController();
+    const defaultBudget = resolveInMemoryTransferMaxBytes({});
+    captureBoundary.written.mockClear();
     const directory = await mkdtemp(join(tmpdir(), 'happier-cross-copy-'));
     const sourceRoot = join(directory, 'source');
     const destinationRoot = join(directory, 'destination');
-    const { mkdir } = await import('node:fs/promises');
     await Promise.all([mkdir(sourceRoot), mkdir(destinationRoot)]);
     const reservation = createServer();
     await new Promise<void>(resolve => reservation.listen(0, '127.0.0.1', resolve));
@@ -369,6 +390,8 @@ describe('headless prepared filesystem client', () => {
     const owner = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: directory,
       accessPolicy: { kind: 'restrictedRoots', roots: [sourceRoot, destinationRoot] } });
     const store = createActionOperationStore();
+    let nativeChannel: ReturnType<typeof createFilesystemEffectChannel> | undefined;
+    let nativeFilesystem: ReturnType<typeof createFilesystemEffectTransferAdapter> | undefined;
     let sequence = 0;
     const runner = createActionOperationRunner({ store, generateOperationId: () => `copy-operation-${++sequence}`,
       resolveAction: actionId => ({ actionId, title: 'File transfer', operation: { version: 1, visibility: 'activity',
@@ -385,16 +408,41 @@ describe('headless prepared filesystem client', () => {
         return await runner.observe({ actionId,
         scope: { accountId: 'account-one', machineId: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : '' },
         execute: async ({ operationAcceptance, signal }) => projectPreparedFilesystemActionResult(await owner({ actionId, input,
-          context: { ...context, runtimeAccountId: 'account-one', operationAcceptance, signal } })) }); },
+          context: { ...context, runtimeAccountId: 'account-one', operationAcceptance, signal },
+          ...(actionId === 'daemon.filesystem.download' && nativeFilesystem ? { nativeFilesystem } : {}) })) }); },
     });
     const nativeFetch = globalThis.fetch;
     const downloadManifests: unknown[] = [];
+    let manifestSize: number | undefined;
+    const entryManifestOpen = `${buildDirectPeerTransferEndpointPath('copy-operation-1')}/open`;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
       const response = await nativeFetch(...args);
-      if (response.ok && String(args[0]).endsWith('/open')) downloadManifests.push(await response.clone().json());
+      if (response.ok && String(args[0]).endsWith('/open')) {
+        downloadManifests.push(await response.clone().json());
+        if (isTree && new URL(String(args[0])).pathname === entryManifestOpen) {
+          const manifestPath = captureBoundary.written.mock.lastCall?.[0];
+          if (manifestPath) manifestSize = (await stat(manifestPath)).size;
+          if (kind === 'cancel_entry_tree') cancellation.abort();
+        }
+      }
       return response;
     });
     try {
+      if (kind === 'native_entry_tree') {
+        // Only the OS process pipes are substituted. The native entry exporter,
+        // protocol, file reads and disposal all run through their real owners.
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const running = runFilesystemEffectInternal(stdin, stdout).catch(error => {
+          stdout.destroy(error instanceof Error ? error : new Error(String(error)));
+          throw error;
+        });
+        void running.catch(() => undefined);
+        nativeChannel = createFilesystemEffectChannel({ input: stdin, output: stdout, dispose: () => running });
+        await initializeFilesystemEffectChannel(nativeChannel, { workingDirectory: sourceRoot,
+          accessPolicy: { kind: 'restrictedRoots', roots: [sourceRoot] } });
+        nativeFilesystem = createFilesystemEffectTransferAdapter(nativeChannel);
+      }
       const bytes = Buffer.from([0, 255, 128, 42]);
       await writeFile(join(sourceRoot, 'source.dat'), bytes);
       await mkdir(join(sourceRoot, 'tree'));
@@ -402,26 +450,58 @@ describe('headless prepared filesystem client', () => {
         await mkdir(join(sourceRoot, 'tree', name)); await writeFile(join(sourceRoot, 'tree', name, 'literal.bin'), bytes);
       }
       await symlink('~/literal.bin', join(sourceRoot, 'tree', 'literal-link'));
+      const deepPath = join(...['a', 'b', 'c', 'd'].map(segment => segment.repeat(185)));
+      const names = isLarge ? Array.from({ length: 3_000 }, (_, index) => `file-${String(index).padStart(4, '0')}.bin`) : [];
+      if (isLarge) {
+        const deepSource = join(sourceRoot, 'tree', deepPath);
+        await mkdir(deepSource, { recursive: true });
+        for (const name of names) await writeFile(join(deepSource, name), bytes);
+      }
       const source: FilesystemPreparedCopyInput['source'] | FilesystemTargetCopyInput['source'] = kind === 'file' ? { kind: 'file', serverId: 'home-one', machineId: 'machine-source', rootPath: sourceRoot,
         path: 'source.dat', sourceId: 'copy-source', sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
         : { serverId: 'home-one', machineId: 'machine-source', rootPath: sourceRoot, path: 'tree' };
       const copied = await client.copy({ source,
-        destination: { serverId: 'home-one', machineId: 'machine-destination', rootPath: destinationRoot, path: kind === 'file' ? 'copied.dat' : 'tree' }, overwrite: false, recursive: kind === 'entry_tree' });
-      expect(copied, JSON.stringify(copied)).toMatchObject(kind === 'file' ? { success: true, status: 'completed', sourceId: 'copy-source', sizeBytes: bytes.length }
-        : { success: true, status: 'completed', expectation: { kind: 'directory' } });
+        destination: { serverId: 'home-one', machineId: 'machine-destination', rootPath: destinationRoot, path: kind === 'file' ? 'copied.dat' : 'tree' }, overwrite: false, recursive: isTree,
+        signal: cancellation.signal });
+      if (kind === 'cancel_entry_tree') {
+        expect(copied).toMatchObject({ success: false, status: 'cancelled' });
+        await expect(stat(join(destinationRoot, 'tree'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(copied, JSON.stringify(copied)).toMatchObject(kind === 'file'
+          ? { success: true, status: 'completed', sourceId: 'copy-source', sizeBytes: bytes.length }
+          : { success: true, status: 'completed', expectation: { kind: 'directory' } });
+      }
       expect(downloadManifests.length).toBeGreaterThan(0);
       for (const manifest of downloadManifests) {
         expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
       }
       if (kind === 'file') expect(await readFile(join(destinationRoot, 'copied.dat'))).toEqual(bytes);
-      else {
+      else if (kind !== 'cancel_entry_tree') {
         for (const name of ['.git', 'node_modules', '.hidden', '~']) expect(await readFile(join(destinationRoot, 'tree', name, 'literal.bin'))).toEqual(bytes);
         expect(await readlink(join(destinationRoot, 'tree', 'literal-link'))).toBe('~/literal.bin');
+        expect((await readdir(join(destinationRoot, 'tree', deepPath))).sort()).toEqual(names);
       }
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(store.get({ accountId: 'account-one', machineId: 'machine-destination' }, 'copy-operation-2')).toMatchObject({
-        state: 'succeeded', actionId: 'daemon.filesystem.copy' });
-    } finally { fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(directory, { recursive: true, force: true }); }
+      if (isTree) {
+        expect(captureBoundary.written).toHaveBeenCalledOnce();
+        if (isLarge) expect(manifestSize).toBeGreaterThan(defaultBudget);
+        const manifestPath = captureBoundary.written.mock.lastCall![0];
+        await vi.waitFor(async () => {
+          await expect(stat(manifestPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        });
+      }
+      if (kind !== 'cancel_entry_tree') {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(store.get({ accountId: 'account-one', machineId: 'machine-destination' }, 'copy-operation-2')).toMatchObject({
+          state: 'succeeded', actionId: 'daemon.filesystem.copy' });
+      }
+    } finally {
+      fetchBoundary.mockRestore();
+      try { await lifecycle.stop(); }
+      finally {
+        try { await nativeChannel?.dispose(); }
+        finally { await rm(directory, { recursive: true, force: true }); }
+      }
+    }
   });
   it('preserves deferred approval after carrier admission without requesting bytes', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-file-approval-'));

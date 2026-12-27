@@ -212,7 +212,7 @@ async function captureLocalWorkspaceEntryExport(params: WorkspaceEntryExportPara
       })();
     const expectation = captured.expectation;
     const exported = await createWorkspaceSyncEntryExport({ operationId: params.operationId,
-      expectation, materialPath: captured.materialPath,
+      expectation, materialPath: captured.materialPath, manifestPath: join(captureDirectory, 'manifest.json'),
       assertEntryAllowed: entry => {
         if (entry.kind !== 'symlink') return;
         const originalPath = resolve(params.path, ...entry.relativePath.split('/').slice(1));
