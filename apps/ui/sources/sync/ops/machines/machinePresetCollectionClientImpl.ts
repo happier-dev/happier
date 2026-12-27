@@ -1,5 +1,6 @@
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { core } from 'zod/mini';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import {
     MachinePresetActionInputSchemasV1, MachinePresetActionOutputSchemasV1,
     type MachinePresetCaptureInputV1, type MachinePresetHttpActionIdV1, type MachinePresetActionInputV1, type MachinePresetActionOutputV1,
@@ -159,7 +160,7 @@ export type MachinePresetDraftSaveInput = Readonly<{ draft: MachinePresetEditDra
 )>;
 
 type WriterMode = 'plain' | 'e2ee';
-type PresetInputFailure = Readonly<{ kind: 'failed'; code: string; diagnosticDetail?: string }>;
+type PresetInputFailure = Extract<MachinePresetCollectionResult<never>, { kind: 'failed' }>;
 type SealResult = Readonly<{ kind: 'sealed'; contentEncryptionMode: WriterMode; content: ManagedMachinePresetV1['content'];
     recipients: ManagedMachinePresetV1['recipients']; admittedRecipientCensus: AdmittedManagedMachinePresetAuthorCensusV1 }>
     | PresetInputFailure;
@@ -397,7 +398,7 @@ export async function requestManagedMachinePresetRecipientCensusInContext(
     }, { retry: 'none' });
     assertManagedMachinePresetSavedSecretCaptureCurrent(context);
     const result = ManagedMachinePresetRecipientCensusResultV1Schema.safeParse(await response.json().catch(() => null));
-    return response.ok && result.success ? result.data : null;
+    return result.success && (response.ok || result.data.kind === 'refused') ? result.data : null;
 }
 
 async function withManagedMachinePresetSavedSecretPromotionReader<T>(context: ManagedMachinePresetSavedSecretCaptureContext,
@@ -527,17 +528,10 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         serverId: scope.serverId, expectedAccountId: scope.accountId, ...(signal ? { signal } : {}) });
 
     async function requestRecipientCensus(input: unknown, signal?: AbortSignal) {
-        const parsed = ManagedMachinePresetRecipientCensusInputV1Schema.safeParse(input);
-        if (!parsed.success || parsed.data.homeId !== homeId) return null;
         const account = await captureLazyActionAccountContext(scope.serverId, signal);
         try {
             if (account.accountId !== scope.accountId) return null;
-            const response = await account.request(MACHINE_PRESET_RECIPIENT_CENSUS_PATH_V1, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(parsed.data), signal,
-            }, { retry: 'none' });
-            account.assertCurrent();
-            const result = ManagedMachinePresetRecipientCensusResultV1Schema.safeParse(await response.json().catch(() => null));
-            return response.ok && result.success ? result.data : null;
+            return await requestManagedMachinePresetRecipientCensusInContext({ homeId, account, signal }, input);
         } catch {
             return null;
         } finally { account.dispose(); }
@@ -599,6 +593,11 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                     : { kind: 'failed', code: 'content_unavailable' };
             } finally { reader.dispose(); }
         } catch (error) {
+            if (error instanceof AccountRecipientKeyUnavailableError) {
+                return { kind: 'failed', code: error.code, failure: {
+                    kind: 'unknown', code: error.code, retryable: false, details: { reason: error.reason },
+                } };
+            }
             if (error instanceof core.$ZodError) return { kind: 'failed', code: 'invalid_parameters',
                 diagnosticDetail: JSON.stringify(actionInputValidationFailure(error), null, 2) };
             return { kind: 'failed', code: 'content_unavailable' };

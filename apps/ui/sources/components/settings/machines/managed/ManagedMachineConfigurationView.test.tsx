@@ -1787,7 +1787,7 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('saves and reads back exact Lima #131 fields from the Machines new-preset editor without a mounts edit', async () => {
+  it('shows Home census refusals and saves the original Lima draft after retry', async () => {
     const { LIMA_PLUGIN } = await import('../../../../../../../packages/plugins/machine-lima/src/manifest');
     const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
     const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
@@ -1838,6 +1838,16 @@ describe('mounted managed configurator', () => {
       expect(form.props.input.mounts).toEqual([]);
       expect(screen.findByTestId('managed-config.field:mounts')).toBeNull();
       expect(screen.findByTestId('managed-config.prepare.switch')?.props.value).toBe(true);
+      for (const [status, code, message] of [
+        [400, 'invalid_request', t('pluginRuntime.invalidParameters')],
+        [403, 'permission_denied', t('errors.permissionDenied')],
+      ] as const) {
+        harness.answer(serverId, '/v1/machines/presets/recipient-census', { status,
+          body: ManagedMachinePresetRecipientCensusResultV1Schema.parse({ kind: 'refused', code }) });
+        await screen.pressByTestIdAsync('managed-config.create');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(message));
+        expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(0);
+      }
       harness.answer(serverId, '/v1/machines/presets/recipient-census', { select: value => {
         ManagedMachinePresetRecipientCensusInputV1Schema.parse(value);
         return { body: ManagedMachinePresetRecipientCensusResultV1Schema.parse({

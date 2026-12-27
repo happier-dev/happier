@@ -544,6 +544,55 @@ describe('machine preset content envelopes', () => {
         expect(patch).not.toHaveProperty('controllerDisplayName');
     });
 
+    it.each([[400, 'invalid_request'], [403, 'permission_denied']] as const)(
+        'preserves a typed HTTP %i refusal of the preset recipient census', async (status, code) => {
+            const homeId = 'srv_preset_census_refusal';
+            const serverId = await harness.addHome({ name: 'Preset Census', serverUrl: 'https://preset-census.example',
+                serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: 'plain' });
+            harness.answer(serverId, '/v1/machines/presets/recipient-census', { status, body: { kind: 'refused', code } });
+            const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
+
+            const result = await client.execute('machines.presets.create', {
+                homeId, id: 'presets-census-refused', owner: { kind: 'team', teamId: 'team' },
+                privateContent: { v: 1, name: 'Team preset', setup: { scripts: [{ body: 'true' }] } },
+            });
+
+            expect(result).toMatchObject({ kind: 'failed', code });
+            expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(0);
+        },
+    );
+
+    it('preserves the sealing refusal when a Team recipient record belongs to another Home', async () => {
+        const homeId = 'srv_preset_seal_refusal';
+        const credentials = {
+            token: createAccountTokenForTests('owner', { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(23), 'base64url'),
+        };
+        const memberCredentials = {
+            token: createAccountTokenForTests('member', { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(29), 'base64url'),
+        };
+        const serverId = await harness.addHome({ name: 'Preset Sealing', serverUrl: 'https://preset-sealing.example',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor(homeId, 'owner', credentials) });
+        harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
+                await recipientFor(homeId, 'owner', credentials),
+                await recipientFor('srv_other_home', 'member', memberCredentials),
+            ],
+        } });
+        const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
+
+        const result = await client.execute('machines.presets.create', {
+            homeId, id: 'presets-sealing-refused', owner: { kind: 'team', teamId: 'team' },
+            privateContent: { v: 1, name: 'Team preset', setup: { scripts: [{ body: 'true' }] } },
+        });
+
+        expect(result).toMatchObject({ kind: 'failed', code: 'recipient_key_unavailable',
+            failure: { details: { reason: 'encryption_inconsistent' } } });
+        expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(0);
+    });
+
     it('seals E2EE create content for the server-selected census and keeps plaintext out of the Action input', async () => {
         const credentials = {
             token: createAccountTokenForTests('owner', { currentAccount: true }),

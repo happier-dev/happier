@@ -223,6 +223,15 @@ function sameProvisionerRepairTarget(left: ProvisionerRepairTarget | undefined, 
         && left?.controller?.installationId === right?.controller?.installationId;
 }
 
+function describePresetSaveFailure(code: string, details?: unknown): string | undefined {
+    if (code === 'invalid_request') return t('pluginRuntime.invalidParameters');
+    if (code === 'recipient_key_unavailable' && details && typeof details === 'object'
+        && 'reason' in details && details.reason === 'encryption_inconsistent') {
+        return t('secrets.catalog.recipientEncryptionRepairRequired');
+    }
+    return resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details }, '') || undefined;
+}
+
 function findProvisionerRepairAccount(remediation: ManagedProvisionerFailure['remediation'],
     credentials: readonly ManagedCredentialSelectionV1[] | undefined): QualifiedConnectedAccountRef | undefined {
     if (remediation?.kind !== 'selectAccount' || !credentials) return undefined;
@@ -1035,12 +1044,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (value.kind === 'saved' && continuation) { setError(null); continuation.onReturn(); }
         else if (value.kind === 'saved') { setSaved({ id: value.preset.id, name: value.preset.name, serverId: activeBinding.serverId }); setError(null); if (props.presetOnly && props.onPresetSaved) props.onPresetSaved({ serverId: activeBinding.serverId, id: value.preset.id, name: value.preset.name }); else if (props.presetOnly) router.replace(`/settings/machines/presets/${encodeURIComponent(value.preset.id)}?serverId=${encodeURIComponent(activeBinding.serverId)}${wantsImage ? '&buildImage=1' : ''}` as never); }
         else if (value.kind === 'refused' && props.presetId && isMachinePresetAccessLost(value.code)) presetQuery.withdraw(value.code);
-        else setError(value.kind === 'conflict' ? 'conflict' : value.code, 'save');
+        else failed(value.kind === 'conflict' ? 'conflict' : value.code, 'save');
     };
-    const failed = (code: string, during: 'read' | 'create' | 'save', diagnosticDetail?: string, failure?: ManagedProvisionerFailure,
+    const failed = (code: string, during: 'read' | 'create' | 'save', diagnosticDetail?: string,
+        failure?: Pick<ManagedProvisionerFailure, 'remediation' | 'optionsRefusal'> & { details?: unknown },
         credentials?: readonly ManagedCredentialSelectionV1[], repairTarget?: ProvisionerRepairTarget) => { if (activeBinding?.isCurrent()) {
         if (props.presetId && isMachinePresetAccessLost(code)) presetQuery.withdraw(code);
-        else { setBusy(false); setError(code, during, failure
+        else { setBusy(false); setError(code, during, during === 'save' ? describePresetSaveFailure(code, failure?.details) : failure
             ? resolveActionExecutionFailureMessage({ ...failure, ok: false, errorCode: code }, '',
                 during === 'create' && (draft?.controller ?? creationPreset?.controller)
                     ? { targetUnavailableMessage: t('managedMachines.controller.requiredUnnamed') } : undefined) || undefined
@@ -1102,7 +1112,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             completedSave(value);
             if (value.kind === 'saved' && then && activeBinding.isCurrent()) then(value.preset);
         };
-        const callbacks = { signal: abort.signal, onApprovalPending, onApprovalSucceeded: completed, onApprovalFailed: (code: string) => failed(code, 'save') };
+        const callbacks: MachinePresetCollectionOptions<PresetMutationResultV1> = {
+            signal: abort.signal, onApprovalPending, onApprovalSucceeded: completed,
+            onApprovalFailed: (code, failure) => failed(code, 'save', undefined, failure),
+        };
         try {
         const result = await presetClient.saveDraft({ draft: saveDraft, ...(props.presetOnly && preset ? {
             preset: { ...preset, id: preset.id,
@@ -1111,7 +1124,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         } : then && flowSavedPreset.current ? { preset: flowSavedPreset.current }
             : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
             : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
-        if (!abort.signal.aborted) { if (result.kind === 'succeeded') completed(result.value); else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail); }
+        if (!abort.signal.aborted) { if (result.kind === 'succeeded') completed(result.value); else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail, result.failure); }
         } catch { if (!abort.signal.aborted) failed('unavailable', 'save'); }
     };
     const maySaveSetupOnly = !!setupOnlyDraft?.name.trim() && (createsSetupOnly || !!preset && preset.archivedAt === undefined) && !!presetClient
@@ -1478,9 +1491,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     };
                     const result = await presetClient.saveDraft({ preset: creationPreset,
                         draft: { ...machinePresetCopyDraft(creationPreset, creationPreset.name), hostedProviderSecretRef: cloudRunsPin } },
-                        { signal: abort.signal, onApprovalPending, onApprovalSucceeded: saved, onApprovalFailed: code => failed(code, 'save') });
+                        { signal: abort.signal, onApprovalPending, onApprovalSucceeded: saved, onApprovalFailed: (code, failure) => failed(code, 'save', undefined, failure) });
                     if (result.kind === 'succeeded') await saved(result.value);
-                    else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail);
+                    else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail, result.failure);
                 } else await createFromPreset(creationPreset, name, abort);
             } catch { if (!abort.signal.aborted) failed('unavailable', 'create'); }
             finally { if (!abort.signal.aborted && activeBinding.isCurrent()) setBusy(false); }
