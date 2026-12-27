@@ -20,6 +20,7 @@ const {
 } = require("@sentry/react-native/metro");
 const { getDefaultConfig } = require("expo/metro-config");
 const { keyWebDebugIdsByScriptUrl, runWebModulesFromMicrotask } = require('./scripts/metroWebScriptStart.cjs');
+const { keepUnchangedWebModules } = require('./scripts/metroWebDevelopmentBundle.cjs');
 
 const generatedWorkletModulePrefixes = [
   "react-native-worklets/__generatedWorklets/",
@@ -199,7 +200,7 @@ const existingGetModulesRunBeforeMainModule = existingSerializer.getModulesRunBe
 const existingCreateModuleIdFactory = existingSerializer.createModuleIdFactory;
 config.serializer = {
   ...existingSerializer,
-  customSerializer: runWebModulesFromMicrotask(existingSerializer.customSerializer),
+  customSerializer: keepUnchangedWebModules(runWebModulesFromMicrotask(existingSerializer.customSerializer)),
   getModulesRunBeforeMainModule(dirname) {
     const existingModules = typeof existingGetModulesRunBeforeMainModule === "function"
       ? existingGetModulesRunBeforeMainModule(dirname)
