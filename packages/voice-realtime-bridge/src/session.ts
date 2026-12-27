@@ -139,11 +139,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   const requireUsage = budget.maxTokens !== undefined || budget.maxDollars !== undefined;
   let uncommittedAudioBytes = 0;
   let pendingContextBytes = 0;
-  const turnMedia = new Map<MediaMessage, { bytes: number; imageTokens: number; audioTokens: number; queued: boolean }>();
+  const turnMedia = new Map<MediaMessage, { bytes: number; attachedTextBytes: number; imageTokens: number; audioTokens: number; queued: boolean }>();
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
-  function admitContextMessage(message: Message): boolean {
+  function admitContextMessage(message: Message, attachedTextBytes = 0): boolean {
     const attached = message.role === 'user' ? message.parts : message.role === 'tool' ? message.image : undefined;
     const mediaBytes = attached === undefined ? 0 : Buffer.byteLength(JSON.stringify(attached)) + (
       message.role === 'user' ? ',"parts":'.length : ',"image":'.length
@@ -162,7 +162,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           audioTokens += Math.ceil(pcmByteLength(part.pcm) * geminiAudioTokensPerSecond / conversationPcmBytesPerSecond);
         }
       }
-      turnMedia.set(message, { bytes: mediaBytes, imageTokens, audioTokens, queued: true });
+      turnMedia.set(message, { bytes: mediaBytes, attachedTextBytes, imageTokens, audioTokens, queued: true });
     }
     return true;
   }
@@ -222,6 +222,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     let contextCount = 0;
     let contextBytesSum = 0;
     let mediaBytes = 0;
+    let attachedTextBytes = 0;
     let imageTokens = 0;
     let audioTokens = 0;
     let firstMediaIndex = Infinity;
@@ -231,6 +232,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         const media = turnMedia.get(item);
         if (media) {
           mediaBytes += media.bytes;
+          attachedTextBytes += media.attachedTextBytes;
           imageTokens += media.imageTokens;
           audioTokens += media.audioTokens;
           firstMediaIndex = Math.min(firstMediaIndex, i);
@@ -253,7 +255,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       const totalCount = contextCount + (hasSystem ? 1 : 0);
       const totalSum = contextBytesSum + systemBytes;
       const messagesBytes = totalCount === 0 ? 2 : 2 + totalSum + (totalCount - 1);
-      inputTokens = (totalCount === 0 ? 0 : Math.ceil(messagesBytes / 4)) + toolTokens + imageTokens + audioTokens;
+      inputTokens = (totalCount === 0 ? 0 : Math.ceil((messagesBytes + attachedTextBytes) / 4)) + toolTokens + imageTokens + audioTokens;
       const fitsContext = CONTEXT_ENVELOPE_OVERHEAD_BYTES + messagesBytes + mediaBytes + serializedToolsBytes <= limits.maxContextBytes;
       if (exactSpeech || fitsContext && inputTokens < remainingTokens) break;
       let nextTurn = -1;
@@ -277,10 +279,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       for (const [itemId, output] of outputs) if (dropped.has(output.message)) outputs.delete(itemId);
     }
     const hasMedia = imageTokens > 0 || audioTokens > 0;
-    if (hasMedia) {
-      const refusal = providerBudgetRefusal({ ...usage, inputTokens: usage.inputTokens + inputTokens }, budget);
-      if (refusal) return stop(refusal);
-    }
+    const projectedMediaRefusal = () => hasMedia
+      ? providerBudgetRefusal({ ...usage, inputTokens: usage.inputTokens + inputTokens }, budget)
+      : undefined;
+    const mediaRefusal = projectedMediaRefusal();
+    if (mediaRefusal) return stop(mediaRefusal);
     const messages: Message[] = history.filter(hasContext);
     if (hasSystem) messages.unshift({ role: 'system', content: session.instructions });
     responseReady = false;
@@ -413,6 +416,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         }
         if (answered || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage || providerBudgetRefusal(usage, budget)
           || (budget.maxTokens !== undefined && usedProviderTokens(usage) + inputTokens + outputTokens > budget.maxTokens)) break;
+        const mediaRefusal = projectedMediaRefusal();
+        if (mediaRefusal) {
+          streaming = false;
+          return stop(mediaRefusal);
+        }
         turnUsage = { input: 0, output: 0, cached: 0 };
         turn.awaitingUsage = true;
       }
@@ -700,15 +708,18 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             if (!content && !hasImage && !hasAudio) throw new Error();
             const message: Message = item.role === 'system' ? { role: gemini ? 'context' : 'system', content }
               : item.role === 'assistant' ? { role: 'assistant', content } : { role: 'user', content };
+            let attachedTextBytes = 0;
             if (message.role === 'user' && (hasImage || hasAudio)) {
-              message.parts = parts.flatMap<VoiceInputPart>(part => {
+              message.parts = parts.flatMap<VoiceInputPart>((part, index) => {
                 if (part.type === 'input_image') return [readInputImage(part)];
                 if (part.type === 'input_audio') return [readInputAudio(part)];
                 const text = string(part.text);
+                // Earlier text is already represented by the retained message content.
+                if (text && firstImage >= 0 && index > firstImage) attachedTextBytes += Buffer.byteLength(JSON.stringify(text)) - 2;
                 return text ? [{ type: 'text', text }] : [];
               });
             }
-            if (!admitContextMessage(message)) return;
+            if (!admitContextMessage(message, attachedTextBytes)) return;
             history.push(message);
             if (item.role === 'user') responseReady = true;
           } else if (item.type === 'force_message' && providers.tts && !dictation) {

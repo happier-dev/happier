@@ -259,7 +259,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
     textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
-    streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string> } = {}) {
+    streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string>;
+    mediaModel?: bridgeModule.Llm } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -456,6 +457,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       const providerUsage = previous?.providerUsage ?? initialUsage;
       return {
         ok: true, reservedSeconds: Math.ceil(expiresInMs / 1000),
+        ...(options.mediaModel ? { supportsImageInput: true } : {}),
         ...(previous ? { attestedDurationSeconds: previous.durationSeconds } : {}),
         ...(providerUsage ? { providerUsage } : {}),
       };
@@ -470,7 +472,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     stt: (alternateSpeech ? bridgeModule.createAssemblyAiStt : bridgeModule.createDeepgramStt)({
       apiKey: 'fake', url: url.replace('http', 'ws'),
     }),
-    llm: bridgeModule.createOpenAiCompatibleLlm({ url: url + '/chat', model: 'fake' }),
+    ...(options.mediaModel ? { nativeGemini: { pricedMedia: true } } : {}),
+    llm: options.mediaModel ?? bridgeModule.createOpenAiCompatibleLlm({ url: url + '/chat', model: 'fake' }),
     ttsForPersona: () => alternateSpeech
       ? bridgeModule.createCartesiaTts({ url: url.replace('http', 'ws') + '/cartesia', apiKey: 'fake', voiceId: 'fake-voice' })
       : { synthesize: bridgeModule.createOpenAiTts({ url: url + '/speech', apiKey: 'fake', voice: 'alloy' }) },
@@ -1378,6 +1381,78 @@ it.each([[1, 1], [1.5, 2]])('accounts empty and retried text replies toward the 
   await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
     inputTokens: 10 * attempts, outputTokens: 5 * attempts, llmUsageIncomplete: false,
   }));
+});
+
+const picture = { type: 'input_image', image_url: 'data:image/png;base64,AA==' };
+const mediaPrices = { inputPerMillionTokens: 1_000, cachedInputPerMillionTokens: 1_000,
+  outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0 };
+const createText = { type: 'response.create', response: { output_modalities: ['text'] } };
+
+it('checks the remaining budget before repeating a media request', async () => {
+  const requests: bridgeModule.Message[][] = [];
+  const f = await fixture(10_000, false, {}, false, { maxDollars: 2, prices: mediaPrices }, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      yield { usage: { input: 1_200, output: 0, cached: 0, imageInputTokens: 1_120 } };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'Context '.repeat(35) }, picture] } });
+  client.send(createText);
+  expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+  expect(await client.closed).toBe(1008);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toEqual([expect.objectContaining({ parts: expect.arrayContaining([expect.objectContaining({ type: 'image' })]) })]);
+  await vi.waitFor(() => expect(f.closedLeases).toEqual([expect.objectContaining({
+    leaseId: 'lease-token',
+    providerUsage: expect.objectContaining({ inputTokens: 1_200, imageInputTokens: 1_120, outputTokens: 0, llmUsageIncomplete: false }),
+  })]));
+  expect(f.closedLeases[0]?.providerUsage?.interruptedInputTokens ?? 0).toBe(0);
+  expect(f.closedLeases[0]?.providerUsage?.interruptedOutputTokens ?? 0).toBe(0);
+});
+
+it.each([1.18, 1.26])('estimates the complete media request within the $%s budget', async maxDollars => {
+  const requests: bridgeModule.Message[][] = [];
+  const detail = 'é'.repeat(200);
+  const f = await fixture(10_000, false, {}, false, { maxDollars, prices: mediaPrices }, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      yield { text: 'Ready.' };
+      yield { usage: requests.length === 1
+        ? { input: 1_230, output: 2, cached: 0, imageInputTokens: 1_120 }
+        : { input: 24, output: 2, cached: 0 } };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ ...user, item: { ...user.item, content: [...user.item.content, picture, { type: 'input_text', text: detail }] } });
+  client.send(createText);
+  if (maxDollars === 1.18) {
+    expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+    expect(await client.closed).toBe(1008);
+    expect(requests).toHaveLength(0);
+    await vi.waitFor(() => expect(f.closedLeases).toEqual([expect.objectContaining({
+      leaseId: 'lease-token',
+      providerUsage: expect.objectContaining({ inputTokens: 0, outputTokens: 0, llmUsageIncomplete: false }),
+    })]));
+  } else {
+    const first = await client.event('response.done');
+    expect(first.response.status).toBe('completed');
+    expect(requests[0]?.[0]).toMatchObject({ parts: [
+      { type: 'text', text: user.item.content[0]!.text }, { type: 'image' }, { type: 'text', text: detail },
+    ] });
+    client.send(user);
+    client.send(createText);
+    expect((await client.event('response.done', event => event.response.id !== first.response.id)).response.status).toBe('completed');
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.[0]).toEqual({ role: 'user', content: user.item.content[0]!.text });
+    client.ws.close();
+    await vi.waitFor(() => expect(f.closedLeases).toEqual([expect.objectContaining({
+      leaseId: 'lease-token',
+      providerUsage: expect.objectContaining({ inputTokens: 1_254, imageInputTokens: 1_120, outputTokens: 4, llmUsageIncomplete: false }),
+    })]));
+  }
 });
 
 it.each([
