@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import * as tar from 'tar';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createPluginStateStore } from '@/plugins/store/state.testkit';
@@ -18,6 +19,7 @@ import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService'
 import { createDaemonPathPluginChangePreparer } from '@/plugins/daemon/pathChangePreparer';
 import { startPluginDevelopmentSourceObserver } from '@/plugins/authoring/sourceObserver';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { materializeSamplePluginFixture, SAMPLE_PLUGIN_ID } from '@/plugins/testkit/samplePackage';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 
 import { executePluginDevLoopAction } from './actions';
@@ -498,6 +500,34 @@ describe('executePluginDevLoopAction', () => {
     } finally {
       await removeTempDir(pluginRoot);
       await removeTempDir(workspaceRoot);
+      await removeTempDir(home);
+    }
+  });
+
+  it.each(['valid', 'missing', 'remote'] as const)('previews what an archive adds without installing it (%s)', async source => {
+    const home = await createTempDir('happier-plugin-archive-preview-home-');
+    const root = await createTempDir('happier-plugin-archive-preview-');
+    try {
+      await materializeSamplePluginFixture(join(root, 'package'));
+      await writeFile(join(root, 'package', 'package.json'), JSON.stringify({ name: '@acme/sample-plugin', version: '1.0.0',
+        keywords: ['happier-plugin'], files: ['.happier-plugin', 'daemon.mjs', 'agentRuntime.mjs'],
+        happier: { manifest: '.happier-plugin/plugin.json' } }), 'utf8');
+      const archivePath = join(root, 'sample.tgz');
+      if (source === 'valid') await tar.c({ gzip: true, file: archivePath, cwd: root, portable: true }, ['package']);
+      const path = source === 'remote' ? 'https://plugins.invalid/sample.tgz' : archivePath;
+      const preview = await executePluginDevLoopAction({ actionId: 'plugins.install',
+        input: { path, kind: 'archive', dryRun: true }, happyHomeDir: home });
+      if (source === 'valid') {
+        expect(preview).toMatchObject({ ok: true, dryRun: true, plugin: { pluginId: SAMPLE_PLUGIN_ID },
+          summary: { contributions: expect.anything() } });
+        expect(preview).not.toHaveProperty('request');
+      } else if (source === 'missing') expect(preview).toMatchObject({ ok: false, outcome: 'failed' });
+      // A remote archive is fetched only when it is installed.
+      else expect(preview).toMatchObject({ ok: true, dryRun: true, request: { kind: 'installArchive', locator: path } });
+      expect(daemonControl.request).not.toHaveBeenCalled();
+      expect((await createPluginStateStore({ happyHomeDir: home }).read()).plugins).toEqual({});
+    } finally {
+      await removeTempDir(root);
       await removeTempDir(home);
     }
   });

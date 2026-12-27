@@ -76,7 +76,7 @@ export const PLUGIN_DEV_LOOP_CLI_PRESENTATION: ActionCliPresentation = {
     const result = readRecord(payload);
     if (json) return false;
     if (result.dryRun === true) {
-      // An npm or archive package is only fetched when it is installed.
+      // An npm package or a remote archive is only fetched when it is installed.
       const request = readRecord(result.request);
       if (request.kind) {
         console.log(terminalText(`Preview only: nothing was installed. This would download ${String(request.packageName ?? request.locator)}`

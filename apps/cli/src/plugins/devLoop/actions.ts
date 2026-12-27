@@ -604,11 +604,14 @@ export async function executePluginDevLoopAction(
         code: 'plugin_source_kind_unsupported', message: 'Selectors require npm installs; integrity requires archive installs.',
       }],
     };
-    if (sourceKind === 'archive' || sourceKind === 'npm') {
-      if (readBoolean(input, 'dev')) return {
-        ok: false, kind: 'plugins_install', outcome: 'failed',
-        diagnostics: [{ code: 'plugin_source_kind_unsupported', message: 'Development installs require a local path.' }],
-      };
+    const isPackage = sourceKind === 'archive' || sourceKind === 'npm';
+    if (isPackage && readBoolean(input, 'dev')) return {
+      ok: false, kind: 'plugins_install', outcome: 'failed',
+      diagnostics: [{ code: 'plugin_source_kind_unsupported', message: 'Development installs require a local path.' }],
+    };
+    // An archive on this computer can be read for its preview, like a folder; anything else is fetched only to install it.
+    const previewsLocalArchive = sourceKind === 'archive' && readBoolean(input, 'dryRun') && !isRemotePluginInstallLocator(locator);
+    if (isPackage && !previewsLocalArchive) {
       const request: PluginChangeRequest = sourceKind === 'npm'
         ? { kind: 'installNpm', packageName: locator,
           ...(readString(input, 'selector') ? { selector: readString(input, 'selector') } : {}) }
