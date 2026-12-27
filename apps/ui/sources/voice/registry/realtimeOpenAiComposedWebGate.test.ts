@@ -518,9 +518,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       import('@happier-dev/protocol/providers/ids'),
     ]);
     let holdUpgrade: ((release: () => void) => void) | undefined;
+    const upgradeRequests: (string | undefined)[] = [];
     const server = new WebSocketServer({
       host: '127.0.0.1', port: 0,
-      verifyClient: (_info, done) => {
+      verifyClient: ({ req }, done) => {
+        upgradeRequests.push(req.url);
         if (holdUpgrade) holdUpgrade(() => done(false));
         else done(true);
       },
@@ -719,6 +721,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }
       const dock = await renderScreen(React.createElement(Dock));
       try {
+        const upgradesBeforeRefusal = upgradeRequests.length;
         await act(async () => { await lifecycle.toggle(null); });
         expect(getVoiceSessionSnapshot()).toMatchObject({
           errorMessage: 'provider_account_grant_stale',
@@ -727,6 +730,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         expect(dock.getTextContent()).toContain(t('settingsProviders.accountAccessStale'));
         await dock.pressByTestIdAsync('voice-glance-transport-recover');
         await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(`/(app)/settings/providers/${connectionId}`));
+        expect(upgradeRequests).toHaveLength(upgradesBeforeRefusal);
         expect(handshakes).toHaveLength(3);
         expect(voiceRequest).not.toHaveBeenCalledWith('/v1/account/saved-secrets/resources/materials');
         expect(composed.requestAccountOperation).not.toHaveBeenCalled();
@@ -739,6 +743,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true });
         await act(async () => { await lifecycle.toggle(null); });
         expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
+        expect(upgradeRequests.slice(upgradesBeforeRefusal)).toEqual(['/retargeted?model=gpt-realtime']);
+        expect(handshakes).toHaveLength(4);
         expect(handshakes.at(-1)?.url).toBe('/retargeted?model=gpt-realtime');
       } finally {
         await dock.unmount();

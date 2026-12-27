@@ -3163,6 +3163,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
     it.each([
         { name: 'settles Development Voice Start when the installed loader registers', outcome: 'registered' },
         { name: 'settles Development Voice Start when the installed loader fails', outcome: 'failed' },
+        { name: 'explains a Voice Start when the projected runtime is missing', outcome: 'missing' },
         { name: 'retains exact Development Voice demand across runtime and Machine authority changes', outcome: 'authority' },
     ] as const)('$name', async ({ outcome }) => {
         const { acceptHostedVoiceProcessing } = await import('@happier-dev/protocol/voice/settings/providerSelection');
@@ -3304,7 +3305,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 },
                 pluginUi: {
                     family: 'pluginUi',
-                    entriesById: {
+                    entriesById: outcome === 'missing' ? {} : {
                         [`reactNativeBundle:${pluginId}:${declaration.id}`]: {
                             id: `reactNativeBundle:${pluginId}:${declaration.id}`,
                             pluginId,
@@ -3472,6 +3473,32 @@ describe('AppShellPluginUiProjectionProvider', () => {
             await vi.waitFor(() => expect(getVoiceSessionLifecycleController()).not.toBeNull());
         }
         await act(async () => initialDescription.resolve({ supported: true, projection: rawProjection }));
+        if (outcome === 'missing') {
+            await expect(acquisition).rejects.toMatchObject({ code: 'provider_unavailable' });
+            await starting;
+            const snapshot = getVoiceSessionSnapshot();
+            expect(snapshot).toMatchObject({
+                adapterId: providerId, status: 'error', canStop: false,
+                errorCode: 'service_temporarily_unavailable', errorMessage: 'provider_unavailable',
+            });
+            const { projectVoiceAttemptControlSnapshot } = await import('@/components/voice/attempt/projectVoiceAttemptControlSnapshot');
+            const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+            const { t } = await import('@/text');
+            const control = projectVoiceAttemptControlSnapshot({
+                snapshot, startAdmitted: false, hasRecovery: true, capturing: false, setupOffered: false,
+            });
+            expect(projectVoiceAttemptPresentation({
+                control, attemptId: null, ended: false,
+                errorCode: snapshot.errorCode, errorMessage: snapshot.errorMessage, errorFailureCause: snapshot.errorFailureCause,
+                recoveryAction: snapshot.errorRecoveryAction ?? null,
+                recoveryContext: { connectRecoveryTarget: { kind: 'unavailable' }, runtimeRecoveryTarget: null,
+                    attemptSessionId: snapshot.sessionId, startSessionId: null, globalStartAuthorized: false },
+                serviceTitle: 'Synthetic', agentTitle: null, agentMachineLabel: null,
+            })).toMatchObject({ failureKind: 'service_temporarily_unavailable', failureMessage: t('errors.voiceServiceUnavailable') });
+            expect(connectProvider).not.toHaveBeenCalled();
+            await screen.unmount();
+            return;
+        }
         await activationEntered.promise;
         // A newer AppShell request must join the exact same pending Voice target.
         await act(async () => screen.findByType('ProjectionProbe' as never).props.value.reloadClientExecutables());

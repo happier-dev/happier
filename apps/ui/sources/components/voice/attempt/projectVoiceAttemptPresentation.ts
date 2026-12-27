@@ -80,7 +80,9 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
     const statusPresentation = resolveVoiceSurfaceStatusPresentation(control.surfaceState, presentationReason);
     const sessionCause = input.errorFailureCause && 'failureReason' in input.errorFailureCause ? input.errorFailureCause : undefined;
     const actionCause = input.errorFailureCause && 'errorCode' in input.errorFailureCause ? input.errorFailureCause : undefined;
-    const startupCode = sessionCause?.code ?? input.errorMessage;
+    // Voice runtime activation can reuse the same code as Machine provisioning.
+    const startupCode = sessionCause?.code ?? (failureKind === 'service_temporarily_unavailable'
+        && input.errorMessage === 'provider_unavailable' ? null : input.errorMessage);
     const startupMessage = startupCode ? presentSessionStartupFailureCause(startupCode, undefined, sessionCause, input.errorProviderMessage) : null;
     const turnMessage = presentExecutionRunTurnFailure(sessionCause);
     const providerMessage = turnMessage ? redactVoicePathLikeString(turnMessage) : input.errorProviderMessage;
