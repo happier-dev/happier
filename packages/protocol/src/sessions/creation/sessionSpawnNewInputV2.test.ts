@@ -35,7 +35,10 @@ describe('SessionSpawnNewInputV2Schema', () => {
     });
     expect(admit('Example\nTITLE: Leave this alone').initialInput?.text).toBe('Example\nTITLE: Leave this alone');
     expect(admit('\nTITLE: Leave this alone').title).toBeUndefined();
-    expect(admit('TITLE: Outer\nTITLE: Body').initialInput?.text).toBe('TITLE: Body');
+    const outer = admit('TITLE: Outer\nTITLE: Body');
+    expect(outer.initialInput?.text.trim()).toBe('TITLE: Body');
+    // The App, the computer and a replayed approval each admit the same start.
+    expect(admit(outer.initialInput!.text, outer.title)).toMatchObject({ title: 'Outer', initialInput: outer.initialInput });
   });
 
   const cloudController = {
