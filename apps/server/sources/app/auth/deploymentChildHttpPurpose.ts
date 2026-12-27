@@ -18,7 +18,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentWorkspaceListHttpPurpose } from '@/app/deployments/deploymentPreparationAuthorization';
-import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 
@@ -61,9 +61,10 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     };
     if (routing.kind === 'snapshot') {
         const input = { homeId: routing.input.serverId, managedId: routing.managedId };
+        const machine = admittedChild?.snapshotManagedMachine;
         return method === 'POST' && !proof.nativeIncumbentSource
             && proof.path === managedMachineActionEndpointPathV1(managedIds.MANAGED_GET_ACTION_ID_V1)
-            && admittedChild?.snapshotManagedMachine?.id === routing.managedId
+            && machine !== undefined && unwrapManagedMachineReadV1(machine).id === routing.managedId
             && sameStrictJsonValue(proof.body, input)
             && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, input));
     }

@@ -276,6 +276,9 @@ import { isDeploymentChildHttpPurposeInTx, readDeploymentChildHttpPurposeInTx } 
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { managedQb56Input } from '@/app/api/routes/actions/managedQb56Input.testkit';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
+import { replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { createExternalActionAuthorizedRequestHeaders, projectExternalActionRequesterHttpAuthorization,
     resolveExternalActionRequesterServerRequestHeaders } from '../../../../cli/src/api/externalActionExecutionAuthorization';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
@@ -5761,18 +5764,41 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await copyRead()).toEqual({ ok: false, error: 'secret_missing' });
     });
 
-    it.each(['plain', 'e2ee'] as const)('admits standalone restore of a failed capture in %s without changing the code receipt', async contentMode => {
+    it.each(['plain', 'e2ee', 'opaque preset'] as const)('admits standalone restore of a failed capture in %s without changing the code receipt', async variant => {
+        const contentMode = variant === 'e2ee' ? 'e2ee' : 'plain';
         const f = await fixture('team', 'account', { contentMode, separateControllerCustodian: true });
-        const credentials = [{ purpose: { consumer: managedQb56Input.selection.launch.provider, purpose: 'provider' },
+        const launch = managedQb56Input.selection.launch;
+        const snapshotFacts = { coverage: { rootDisk: true, attachedVolumes: false }, cost: { kind: 'billed' as const, source: 'provider' } };
+        const resource = { contributionRef: launch.provider, schemaVersion: 1, value: { instance: 'restore-snapshot-target' } };
+        const controller = { machineId: f.controller.id, installationId: f.controller.installationId };
+        const retention = { kind: 'until-delete' as const };
+        const credentials = [{ purpose: { consumer: launch.provider, purpose: 'provider' },
             account: { service: { pluginId: 'test.machine.provider', localId: 'provider' }, accountId: 'custodian-provider-account' } }];
+        const preset = variant === 'opaque preset' ? (() => {
+            const id = crypto.randomUUID();
+            const provisioner = MachineProvisionerContributionV1Schema.parse({
+                id: launch.provider.localId, title: 'Snapshot provider', icon: 'machine', resourceKind: 'vm', schemaVersion: 1,
+                launchSchema: { type: 'object', additionalProperties: false }, resourceSchema: { type: 'object', additionalProperties: false },
+                platforms: ['linux'], prerequisites: [], billing: { location: 'local', stoppedBilling: 'not-billed' },
+                retention: { supportedIntents: ['start', 'stop', 'delete'] },
+                actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', snapshot: 'snapshot' },
+                snapshot: snapshotFacts,
+            });
+            const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'plain', content: { v: 1, name: launch.name, launch } });
+            const content = replaceManagedMachinePresetLaunchNameV1({ presetId: id, mode: 'plain', content: sealed.content,
+                launchName: launch.name, nativeResult: { kind: 'bound', resource },
+                reviewedFacts: { ...managedQb56Input.reviewedFacts, launch, controller, provisioner, retention,
+                    preset: { id, revision: 1, name: launch.name } } });
+            if (!content) throw new Error('Expected stored preset snapshot');
+            return { presetId: id, presetRevision: 1, launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content, recipients: [] }) };
+        })() : undefined;
         const managed = await db.managedMachine.create({ data: { homeId: serverId,
             custodianAccountId: f.controller.accountId, controllerMachineId: f.controller.id,
             controllerInstallationId: f.controller.installationId, enrolledMachineId: f.member.id,
-            admittedActionRequestId: crypto.randomUUID(), admittedInput: {}, launch: { ...managedQb56Input.selection.launch, credentials },
-            allocation: 'bound', creationState: 'active', resource: { contributionRef: managedQb56Input.selection.launch.provider,
-                schemaVersion: 1, value: { instance: 'restore-snapshot-target' } },
+            admittedActionRequestId: crypto.randomUUID(), admittedInput: {},
+            ...(preset ?? { launch: { ...launch, credentials }, resource }), allocation: 'bound', creationState: 'active',
             desired: 'start', desiredWhen: 'now', intentRevision: 1,
-            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            retention, wakeOnAcceptedMessage: false,
             observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 10 } } });
         await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: f.receipt.id } });
@@ -5858,28 +5884,31 @@ describe('deployment children retain their controller Action authority', () => {
             const managedInput = { homeId: serverId, enrolledMachineId: f.member.id };
             const managedRead = await app.inject({ method: 'POST', url: managedPath, payload: managedInput,
                 headers: headers('POST', managedPath, managedInput, 'machines.managed.list') });
-            expect(managedRead.statusCode, managedRead.body).toBe(200);
-            expect(managedRead.json().machines.map((row: { id: string }) => row.id)).toEqual([managed.id]);
-            expect(managedRead.json().machines[0].launch).not.toHaveProperty('credentials');
+            expect.soft(managedRead.statusCode, managedRead.body).toBe(200);
+            if (preset) {
+                expect.soft(managedRead.json()).toMatchObject({ machines: [{ machine: { id: managed.id }, presetContent: { content: { t: 'plain' } } }] });
+            } else {
+                expect(managedRead.json().machines.map((row: { id: string }) => row.id)).toEqual([managed.id]);
+                expect(managedRead.json().machines[0].launch).not.toHaveProperty('credentials');
+            }
             const otherManagedInput = { ...managedInput, enrolledMachineId: f.outsider.id };
             expect((await app.inject({ method: 'POST', url: managedPath, payload: otherManagedInput,
                 headers: headers('POST', managedPath, otherManagedInput, 'machines.managed.list') })).statusCode).toBe(401);
             // The installed prepare reader signs its offer read itself; Home must admit exactly what it sends.
             const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
             const managedHydrator = createManagedPresetHydrator({ serverUrl: serverHttpBaseUrl,
-                credentials: { token: authorization.token, encryption: null } });
+                credentials: { token: await auth.createToken(f.account.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' }), encryption: null } });
             const offerReader = createDaemonDeploymentNativeSnapshot({ serverHttpBaseUrl }, {
                 headers: async (_context, effectActionId, request) => headers(request.method, request.path, request.body, effectActionId),
                 openManagedRead: (read, context) => managedHydrator.openRead(read, context.signal),
                 sendChild: async () => { throw new Error('Restore prepare dispatches no child'); } });
-            await expect(offerReader.read(input, {})).resolves.toBeNull();
-            const offer = { managedId: managed.id, intentRevision: managed.intentRevision,
-                controller: { machineId: f.controller.id, installationId: f.controller.installationId },
-                resource: { contributionRef: managedQb56Input.selection.launch.provider,
-                    schemaVersion: 1, value: { instance: 'restore-snapshot-target' } },
-                contribution: managedQb56Input.selection.launch.provider,
-                coverage: { rootDisk: true, attachedVolumes: false },
-                cost: { kind: 'billed' as const, source: 'provider' }, consistency: 'running' as const };
+            const expectedOffer = { managedId: managed.id, intentRevision: managed.intentRevision, controller, resource,
+                contribution: launch.provider, ...snapshotFacts, consistency: 'running' as const };
+            const reviewed = await offerReader.read(input, {}).catch(() => undefined);
+            expect.soft(reviewed).toEqual(preset ? expectedOffer : null);
+            // A failing List must still allow the test to exercise the admitted Get.
+            const offer = reviewed ?? expectedOffer;
             const confirm = { ...input, mode: 'confirm' as const, prepareOperationId: crypto.randomUUID(), snapshotReview: offer };
             const issued = await mintRequest(confirm);
             const snapshot = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'snapshot', actionId,
@@ -5911,13 +5940,25 @@ describe('deployment children retain their controller Action authority', () => {
             const getBody = { homeId: serverId, managedId: managed.id };
             const read = await app.inject({ method: 'POST', url: getPath, payload: getBody,
                 headers: snapshotHeaders('POST', getPath, getBody) });
-            expect(read.statusCode, read.body).toBe(200);
-            expect(read.json()).toMatchObject({ id: managed.id, intentRevision: managed.intentRevision,
-                resource: offer.resource, launch: { credentials } });
+            expect.soft(read.statusCode, read.body).toBe(200);
+            if (snapshot.kind !== 'snapshot') throw new Error('Expected snapshot child');
+            if (preset) {
+                const childReader = createDaemonDeploymentNativeSnapshot({ serverHttpBaseUrl,
+                    executeManagedSnapshot: async ({ machine }) => {
+                        expect(machine).toMatchObject({ id: managed.id, intentRevision: managed.intentRevision, resource, controller });
+                        return { kind: 'confirmed', snapshotId: 'retained-snapshot', ...snapshotFacts, consistency: 'running' };
+                    } }, {
+                    headers: async (_context, _actionId, request) => snapshotHeaders(request.method, request.path, request.body),
+                    openManagedRead: (managedRead, context) => managedHydrator.openRead(managedRead, context.signal),
+                    sendChild: async () => { throw new Error('The receiving child dispatches no child'); },
+                });
+                await expect.soft(childReader.executeChild(snapshot, {})).resolves.toMatchObject({ kind: 'confirmed', snapshotId: 'retained-snapshot' });
+            } else {
+                expect(read.json()).toMatchObject({ id: managed.id, intentRevision: managed.intentRevision, resource, launch: { credentials } });
+            }
             const wrongGetBody = { ...getBody, managedId: crypto.randomUUID() };
             expect((await app.inject({ method: 'POST', url: getPath, payload: wrongGetBody,
                 headers: snapshotHeaders('POST', getPath, wrongGetBody) })).statusCode).toBe(401);
-            if (snapshot.kind !== 'snapshot') throw new Error('Expected snapshot child');
             for (const substituted of [
                 { ...snapshot.input, machineId: f.outsider.id },
                 { ...snapshot.input, installationId: f.outsider.installationId },

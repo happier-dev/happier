@@ -82,7 +82,9 @@ import { deploymentTargetLinkInventoryWhere } from './deploymentTargetLinkReadSe
 import { hasCurrentManagedDataTargetLinkInTx, readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveMachineAdmissionsInTx } from '@/app/machines/machineAccess';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
-import { redactManagedMachineCredentialReferences, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { projectManagedMachineReadForActor } from '@/app/machines/managed/managedRead';
+import type { ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { redactManagedMachineCredentialReferences } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import type { z as Zod } from '@happier-dev/protocol/zodRuntimePolicy';
@@ -1195,7 +1197,7 @@ export interface DeploymentCreateHttpPurpose {
 
 export type DeploymentTargetRetentionHttpPurpose = Readonly<{ kind: 'preparation-read' }>
     | Readonly<{ kind: 'reviewed-child'; requestId: string }>
-    | Readonly<{ kind: 'restore-read'; machines: ManagedMachineV1[] }>;
+    | Readonly<{ kind: 'restore-read'; machines: ManagedMachineReadV1[] }>;
 
 /** Capture Link's readable operands once at issuance, from the canonical Environment admission. */
 export async function readDeploymentLinkAdmissionInTx(tx: Tx,
@@ -1827,7 +1829,8 @@ export async function readDeploymentTargetRetentionHttpPurpose(tx: Tx, binding: 
             || !sameStrictJsonValue(proof.body, { homeId: binding.serverIdentityId, enrolledMachineId: native.machineId })
             || proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, proof.body)) return null;
         const row = await tx.managedMachine.findFirst({ where: { homeId: binding.serverIdentityId, enrolledMachineId: native.machineId } });
-        return { kind: 'restore-read', machines: row ? [redactManagedMachineCredentialReferences(projectManagedMachine(row))] : [] };
+        return { kind: 'restore-read', machines: row ? [projectManagedMachineReadForActor(row,
+            redactManagedMachineCredentialReferences(projectManagedMachine(row)), binding.accountId)] : [] };
     }
     if (!readDeclaredPreparationScope(binding)?.targetRetention
         || proof.method.toUpperCase() !== 'POST'

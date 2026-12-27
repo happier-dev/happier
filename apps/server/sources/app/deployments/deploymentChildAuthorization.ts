@@ -38,7 +38,8 @@ import { readDeploymentMembershipAdmissionInTx } from './deploymentMembershipSer
 import { readDeploymentTargetAuthorizationInTx, readAdmittedDeploymentReadScopeInTx } from './deploymentReadAuthorization';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { projectManagedMachineReadForActor } from '@/app/machines/managed/managedRead';
+import type { ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 export type DeploymentChildAdmission = Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1; routing: DeploymentChildRoutingV1;
@@ -52,7 +53,7 @@ export type DeploymentChildAdmission = Readonly<{
     /** Exact read scope captured by the reviewed role bootstrap admission. */
     dataRoleArtifactContents?: readonly DeploymentContentReference[];
     /** Exact enrolled allocation admitted for this signed pre-restore snapshot child. */
-    snapshotManagedMachine?: ManagedMachineV1;
+    snapshotManagedMachine?: ManagedMachineReadV1;
     /** Exact failed-rollout recovery scope admitted once for this child packet. */
     rolloutRecovery?: DeploymentRolloutRecoveryAdmission;
 }>;
@@ -119,7 +120,8 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
             homeId: binding.serverIdentityId, enrolledMachineId: native.machineId,
             controllerMachineId: routing.machineId, controllerInstallationId: routing.installationId,
             intentRevision: routing.intentRevision } });
-        return row ? { binding, routing, snapshotManagedMachine: projectManagedMachine(row) } : null;
+        return row ? { binding, routing, snapshotManagedMachine: projectManagedMachineReadForActor(row,
+            projectManagedMachine(row), binding.accountId) } : null;
     }
     if (routing.kind === 'domainReview' && !matchesDeploymentDomainReviewRoutingV1(routing, binding)) return null;
     if (routing.kind === 'domainDns' && admittedReadContinuation) return { binding, routing };
