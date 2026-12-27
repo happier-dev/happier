@@ -105,6 +105,21 @@ describe('targeted Host API contribution projection', () => {
       .toEqual(['acme.provider.qa', 'acme.provider']);
   });
 
+  it('projects protocols of one point into the strict wire order whatever order the reader used', () => {
+    const custody = admittedSnapshot.points[0].protocols[0].contributions[0].contributor.sourceCustody;
+    const protocols = [{ id: 'a-a-a', version: 1 }, { id: 'a-a0a', version: 2 }, { id: 'a-a0a', version: 1 }];
+    const snapshot = projectPluginUiTargetedContributionsV1({
+      target: admittedSnapshot.target,
+      snapshots: protocols.toReversed().map(protocol => ({
+        point: { pointId: 'connection', protocol },
+        snapshot: { target: { ...admittedSnapshot.target, pointId: 'connection' }, contributions: [] },
+      })),
+      readSourceCustody: () => custody,
+    });
+    expect(snapshot.points[0]?.protocols.map(entry => entry.protocol))
+      .toEqual([{ id: 'a-a-a', version: 1 }, { id: 'a-a0a', version: 1 }, { id: 'a-a0a', version: 2 }]);
+  });
+
   it('projects each admitted role with its own physical occurrence and custody', () => {
     const source = admittedSnapshot.points[0].protocols[0].contributions[0];
     const accountCustody = {

@@ -181,7 +181,7 @@ export async function dispatchProjectsDispatch2(inv: Pick<CoreInvocation, 'actio
 
         if (actionId === 'projects.visibility.set') {
           if (!deps.projectsVisibilitySet) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:projects.visibility.set' };
-          return completeActionResult(await deps.projectsVisibilitySet(data as AdmittedActionInputById['projects.visibility.set'], ctx));
+          return { ok: true, result: await deps.projectsVisibilitySet(data as AdmittedActionInputById['projects.visibility.set'], ctx) };
         }
 
         if (actionId === 'projects.organization.update') {

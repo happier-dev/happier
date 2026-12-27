@@ -52,7 +52,7 @@ function createSessionOrganizationMoveActionSpecs() {
   return [{
   id: 'session.organization.move', approval: {result: 'required'}, title: 'Move Session organization item',
   cli: { commands: [{ path: ['session', 'organization', 'move'], visibility: 'canonical' }] },
-  description: 'Move a Session, folder or workspace through the mounted Session list organization owner. Current membership, Home, Account and ordering policy are revalidated before writing. Session reporting relationships use session.manager.set.',
+  description: 'Move a Session within its folder, or a workspace, in the mounted Session list. File a Session in a folder with session.folder.set; reorder folders with session.folders.reorder. Current membership, Home, Account and ordering policy are revalidated before writing. Session reporting relationships use session.manager.set.',
   safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'client',
   placements: [], bindings: { mcpToolName: 'session_organization_move' },
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
@@ -64,7 +64,7 @@ function createSessionOrganizationMoveActionSpecs() {
       description: 'Omit for the Session list; select rail for the mounted Bot rail.' },
     { path: 'sourceRowId', title: 'Source row', widget: 'text', required: true },
     { path: 'sourceKind', title: 'Source kind', widget: 'select', required: true,
-      options: [{ value: 'leaf', label: 'Session' }, { value: 'container', label: 'Folder or workspace' }] },
+      options: [{ value: 'leaf', label: 'Session' }, { value: 'container', label: 'Workspace' }] },
     { path: 'instructionKind', title: 'Move instruction', widget: 'select', required: true, options: [
       { value: 'reorder-before', label: 'Before anchor' }, { value: 'reorder-after', label: 'After anchor' },
       { value: 'nest-into', label: 'Into container' }, { value: 'move-to-root', label: 'To root' },

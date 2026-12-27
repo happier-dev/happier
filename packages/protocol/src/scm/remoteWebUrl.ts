@@ -2,7 +2,8 @@
  * A remote's browsable page, read from the URL git reports for it (`fetchUrl`/`pushUrl`).
  *
  * Only network remotes have one: `https://host/path`, `ssh://[user@]host[:port]/path` and the scp-like
- * `user@host:path`. Credentials, a port and a trailing `.git` never reach the page URL. Local paths,
+ * `user@host:path`. A web remote keeps its own port; credentials, an SSH port and a trailing `.git` never
+ * reach the page URL. Local paths,
  * `file://` URLs and anything else return `null`, so a caller never offers a link that leads nowhere.
  */
 export type ScmRemoteWebLink = Readonly<{ url: string; path: string }>;
@@ -13,11 +14,11 @@ export function resolveScmRemoteWebLink(
   remoteUrl: string,
 ): ScmRemoteWebLink | null {
   const value = remoteUrl.trim();
-  let host: string;
+  let origin: string;
   let rawPath: string;
   const scp = SCP_LIKE.exec(value);
   if (scp) {
-    host = scp[1]!;
+    origin = `https://${scp[1]!}`;
     rawPath = scp[2]!;
   } else {
     let parsed: URL;
@@ -33,10 +34,12 @@ export function resolveScmRemoteWebLink(
       parsed.protocol !== 'git:'
     )
       return null;
-    host = parsed.hostname;
+    if (!parsed.hostname) return null;
+    origin = parsed.port && parsed.protocol.startsWith('http')
+      ? `${parsed.protocol}//${parsed.host}` : `https://${parsed.hostname}`;
     rawPath = parsed.pathname;
   }
   const path = rawPath.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
-  if (!host || !path || !path.includes('/')) return null;
-  return { url: `https://${host}/${path}`, path };
+  if (!path || !path.includes('/')) return null;
+  return { url: `${origin}/${path}`, path };
 }

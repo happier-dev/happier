@@ -204,6 +204,7 @@ function createProjectContextActionSpecs() {
     cli: { commands: [{ path: ['projects', 'visibility', 'set'], visibility: 'canonical' }] },
     inputSchema: lazyZodSchema(() => ProjectVisibilitySetInputV1Schema),
     outputSchema: lazyZodSchema(() => ProjectVisibilitySetOutputV1Schema),
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'errorCode' }],
     inputHints: { description: 'Hide or show the selected Project in your own view.', fields: [
       { path: 'target', title: 'Project', prompt: 'Which project?', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },

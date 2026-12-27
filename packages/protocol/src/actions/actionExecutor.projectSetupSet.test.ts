@@ -14,6 +14,17 @@ import { PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 as CHILD } from './projectActionI
 import { bindPresentUserActionConfirmationV1 } from './executor/approvalReview.js';
 import type { z } from 'zod/mini';
 
+it('returns the revision a Project visibility change ran into', async () => {
+  const executor = createActionExecutor({
+    projectsVisibilitySet: async () => ({ ok: false, errorCode: 'project_visibility_conflict', currentRevision: 7 }),
+  } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+  expect(await executor.execute('projects.visibility.set', {
+    target: { serverId: 'home', projectKey: 'project' }, expectedRevision: 3, hidden: true,
+  }, { surface: 'ui', authority: 'present_user', serverId: 'home' })).toMatchObject({
+    ok: false, errorCode: 'project_visibility_conflict', details: { currentRevision: 7 },
+  });
+});
+
 describe('setup decision protected Artifact children', () => {
   const root: ProjectSetupSetInputV1 = { projectRef: { serverId: 'home', projectKey: 'project' },
     workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' },

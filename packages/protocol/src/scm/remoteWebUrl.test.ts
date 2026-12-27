@@ -25,6 +25,16 @@ describe('resolveScmRemoteWebLink', () => {
     });
   });
 
+  it('keeps the web port of a self-hosted remote and leaves an SSH port behind', () => {
+    expect(resolveScmRemoteWebLink('https://user@git.example.test:8443/team/app.git')).toEqual({
+      url: 'https://git.example.test:8443/team/app', path: 'team/app',
+    });
+    expect(resolveScmRemoteWebLink('http://git.example.test:3000/team/app.git')?.url)
+      .toBe('http://git.example.test:3000/team/app');
+    expect(resolveScmRemoteWebLink('ssh://git@git.example.test:2222/team/app.git')?.url)
+      .toBe('https://git.example.test/team/app');
+  });
+
   it('never offers a link it cannot browse: local paths, file URLs and bare names have none', () => {
     for (const remote of [
       '/srv/git/happier.git',

@@ -59,6 +59,21 @@ describe('registerWorkspaceFaviconHandlers', () => {
     }
   });
 
+  it('uses the next icon when the first one is an empty file', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-workspace-favicon-'));
+    tempDirs.push(root);
+    mkdirSync(join(root, 'public'), { recursive: true });
+    writeFileSync(join(root, 'favicon.ico'), '');
+    writeFileSync(join(root, 'public', 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" />');
+    const { handlers, registrar } = createRegistrar();
+    registerWorkspaceFaviconHandlers(registrar, {
+      defaultDirectory: root,
+      accessPolicy: { kind: 'restrictedRoots', roots: [root] },
+    });
+    expect(await handlers.get(RPC_METHODS.WORKSPACE_FAVICON_RESOLVE)?.({ workspacePath: root }))
+      .toMatchObject({ success: true, found: true, relativePath: 'public/favicon.svg' });
+  });
+
   it('uses relative icon links discovered in an index file without escaping the workspace', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-workspace-favicon-'));
     tempDirs.push(root);

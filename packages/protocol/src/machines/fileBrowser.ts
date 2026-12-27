@@ -15,7 +15,8 @@ export const MachineFileBrowserDirectoryEntrySchema = lazyZodSchema(() => z.loos
   path: z.string().check(z.minLength(1)),
   type: z.enum(['file', 'directory', 'other']),
   size: z.optional(z.number().check(z.int(), z.nonnegative())),
-  modified: z.optional(z.number().check(z.int(), z.nonnegative())),
+  /** Milliseconds since 1970; negative for an older date. */
+  modified: z.optional(z.number().check(z.int())),
   gitIgnored: z.optional(z.boolean()),
 }));
 export type MachineFileBrowserDirectoryEntry = z.infer<typeof MachineFileBrowserDirectoryEntrySchema>;

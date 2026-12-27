@@ -331,6 +331,7 @@ async function readWorkspaceFaviconCandidate(params: Readonly<{
     const stats = await currentWorkspaceSource().stat(validation.path);
     if (!stats.isFile() || stats.size > MAX_FAVICON_BYTES) return null;
     const buffer = await currentWorkspaceSource().readFile(validation.path);
+    if (buffer.length === 0) return null;
     return {
       success: true,
       found: true,

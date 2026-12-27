@@ -686,8 +686,7 @@ function readMountedTargetedContributionSnapshots(input: Readonly<{
         });
     }
     const points = [...(input.runtimeRegistry.contributes.pluginContributionPoints ?? [])]
-        .filter((candidate) => candidate.pluginId === input.mountedTarget.pluginId)
-        .sort((left, right) => left.definition.id.localeCompare(right.definition.id));
+        .filter((candidate) => candidate.pluginId === input.mountedTarget.pluginId);
     // A current contributor with no declared target points has one truthful,
     // empty target snapshot. It needs no runtime reader and must not be treated
     // as unavailable merely because there is nothing to admit.
@@ -701,8 +700,7 @@ function readMountedTargetedContributionSnapshots(input: Readonly<{
     }
     const snapshots: MountedTargetedContributionSnapshot[] = [];
     for (const point of points) {
-        for (const protocol of [...point.definition.protocols]
-            .sort((left, right) => left.id.localeCompare(right.id) || left.version - right.version)) {
+        for (const protocol of point.definition.protocols) {
             const snapshot = readAdmitted({
                 targetPluginId: input.mountedTarget.pluginId,
                 pointId: point.definition.id,

@@ -66,6 +66,15 @@ describe('machineFileBrowser', () => {
 });
 
 describe('workspace file-list protocol', () => {
+  it('keeps a directory readable when a file is dated before 1970', () => {
+    expect(DaemonFilesystemListDirectoryResponseSchema.safeParse({
+      ok: true, path: '/repo', truncated: false, entries: [
+        { name: 'old.txt', path: '/repo/old.txt', type: 'file', size: 1, modified: -86_400_000 },
+        { name: 'new.txt', path: '/repo/new.txt', type: 'file', size: 1, modified: 86_400_000 },
+      ],
+    }).success).toBe(true);
+  });
+
   it('accepts only the typed workspace root, query, visibility, and result limit', () => {
     expect(DaemonWorkspaceFileListRequestSchema.parse({
       rootPath: '/repo',
