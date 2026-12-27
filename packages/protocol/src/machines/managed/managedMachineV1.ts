@@ -206,7 +206,7 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
     resource: z.optional(z.strictObject({ ...ManagedResourceV1Schema.shape, value: native })),
     devcontainerChild: z.optional(DevcontainerChildProjectionV1Schema),
     enrolledMachineId: z.optional(id()), desired: SupportedNativeIntentSchema,
-    desiredWhen: z.enum(['now', 'after-idle']), desiredAfterMs: z.optional(z.number().check(z.gt(0))),
+    desiredWhen: z.enum(['now', 'after-idle']), desiredAfterMs: z.optional(RetentionV1Schema.def.options[1].def.shape.afterMs),
     archivedAt: z.optional(z.number().check(z.gte(0))),
     hostedLifecycle: z.optional(ManagedHostedLifecycleV1Schema),
     submittedNativeEffect: z.optional(SubmittedNativeEffectV1Schema),
@@ -248,7 +248,7 @@ export function createManagedMachineV1Schema<Launch extends z.core.$ZodType, Nat
     }
     if (value.enrolledMachineId && value.creationState !== 'active') context.addIssue({ code: 'custom', path: ['enrolledMachineId'], message: 'Retired enrollment cannot bind a Machine.' });
     // Omission retains the category-default selection accepted by plan 52.
-    // An explicitly resolved duration remains a positive persisted snapshot.
+    // An explicitly resolved duration remains a persisted snapshot.
     if (value.desiredWhen !== 'after-idle' && value.desiredAfterMs !== undefined) context.addIssue({ code: 'custom', path: ['desiredAfterMs'], message: 'An idle duration cannot accompany an immediate intent.' });
     if (value.allocation === 'confirmed-absent' && value.observation?.availability === 'unavailable') context.addIssue({ code: 'custom', path: ['allocation'], message: 'Unavailability is not confirmed absence.' });
   }));

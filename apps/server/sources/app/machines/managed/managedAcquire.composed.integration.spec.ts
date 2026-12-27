@@ -2534,7 +2534,8 @@ describe("managed acquisition durable authority", () => {
         });
     });
 
-    it("creates one durable reviewed allocation through the real current provisioner declaration", async () => {
+    it("creates one durable reviewed allocation and projects a zero idle delay", async () => {
+        const idleDelay = 0;
         const { homeId, account, controller, controllerKeys, manifest, declaration, input, request, launch, native } = await createManagedComputeFixture('first', { location: 'cloud', stoppedBilling: 'billed' });
         const created = await admitManagedAcquire(request);
         expect(created).toMatchObject({ replayed: false, machine: { allocation: "unsubmitted", custodianAccountId: account.id } });
@@ -2570,12 +2571,12 @@ describe("managed acquisition durable authority", () => {
             retention: { kind: 'unused' as const, afterMs: 17, effect: 'delete' as const }, wakeOnAcceptedMessage: true,
         } };
         await expect(admitManagedControl({ ...control, input: policyEdit })).rejects.toMatchObject({ code: 'provider_unavailable' });
-        const stopped = await admitManagedControl({ ...control, input: { action: 'machines.managed.power.set', requestId: 'stop-request', input: { homeId, managedId: created.machine.id, when: 'after-idle', intent: 'stop', afterMs: 17.5 } } });
-        expect(stopped.machine).toMatchObject({ id: created.machine.id, intentRevision: 1, desired: 'stop', desiredWhen: 'after-idle', desiredAfterMs: 17.5, resource });
+        const stopped = await admitManagedControl({ ...control, input: { action: 'machines.managed.power.set', requestId: 'stop-request', input: { homeId, managedId: created.machine.id, when: 'after-idle', intent: 'stop', afterMs: idleDelay } } });
+        expect(stopped.machine).toMatchObject({ id: created.machine.id, intentRevision: 1, desired: 'stop', desiredWhen: 'after-idle', desiredAfterMs: idleDelay, resource });
         expect(stopped.machine.observation?.power).not.toBe('stopped');
         const stoppedCorrelation = { ...correlation, expectedIntentRevision: 1, requestId: 'stop-request' };
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } })).toMatchObject({
-            desiredAfterMs: 17.5,
+            desiredAfterMs: idleDelay,
             admittedActionRequestId: request.input.requestId,
             admittedInput: { computeInput: input, continuation: { requestEnvelopeDigest: request.requestEnvelopeDigest },
                 currentAdmission: { kind: 'control', request: { action: 'machines.managed.power.set', requestId: 'stop-request' } } },
