@@ -591,7 +591,9 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
         if (current.revision !== params.expectedRevision) {
             return { status: "revision_conflict", registration: projectRegistration(current, currentSecrets) };
         }
-        const securityEffective = params.patch.githubClientId !== undefined || params.patch.secrets !== undefined;
+        const githubClientId = params.patch.githubClientId === undefined
+            ? current.githubClientId : normalizeRequiredText(params.patch.githubClientId, "githubClientId");
+        const securityEffective = githubClientId !== current.githubClientId || params.patch.secrets !== undefined;
         const nextSecrets = params.patch.secrets === undefined
             ? currentSecrets
             : applyGitHubAppSecretReplacementV1(currentSecrets, params.patch.secrets);
@@ -608,8 +610,7 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
                     state: "draft",
                     verificationHealth: getActivePrismaRuntime().DbNull,
                 } : {}),
-                ...(params.patch.githubClientId === undefined
-                    ? {} : { githubClientId: normalizeRequiredText(params.patch.githubClientId, "githubClientId") }),
+                githubClientId,
                 ...(params.patch.githubAppSlug === undefined
                     ? {} : { githubAppSlug: normalizeOptionalText(params.patch.githubAppSlug) }),
                 ...(params.patch.githubOwnerLogin === undefined

@@ -1703,6 +1703,7 @@ describe("managed GitHub App registration lifecycle", () => {
                 githubHost: "https://github.com",
                 githubAppId: 44n,
                 githubClientId: "Iv1.installation",
+                githubAppSlug: "acme",
                 secrets: { v: 1, clientSecret: "client-secret", privateKey: "private-key" },
             },
         });
@@ -1830,6 +1831,40 @@ describe("managed GitHub App registration lifecycle", () => {
             githubOrganizationId: 401n,
         })).resolves.toEqual({ status: "github_organization_mismatch" });
         await expect(db.gitHubAppInstallation.count()).resolves.toBe(1);
+
+        serveGitHubRepositories({ repositories: [PUBLIC_REPOSITORY], readers: {} });
+        const installation = await db.gitHubAppInstallation.findFirstOrThrow({ select: { id: true } });
+        const readUse = async () => {
+            const providers = await listHomeManagedIdentityProviders({ actorAccountId });
+            const provider = providers.status === "ready" ? providers.instances[0] : undefined;
+            if (provider?.status !== "ready") throw new Error("Missing GitHub sign-in");
+            const listed = await listGitHubAppCloneSources({ requesterAccountId: actorAccountId, authentication: PRESENT_USER,
+                input: { kind: "repositories", installationId: installation.id }, signal: new AbortController().signal });
+            return {
+                signIn: await inTx(async tx => await isManagedGitHubIdentityProviderAvailableForConnectionInTx(tx, {
+                    env: process.env, context: { kind: "home" }, provider: provider.instance,
+                })),
+                repositories: "repositories" in listed && listed.repositories ? listed.repositories.map(row => row.nameWithOwner) : null,
+            };
+        };
+        await expect(readUse()).resolves.toEqual({ signIn: true, repositories: ["Acme/open"] });
+        // The editor saves every field, so an unchanged client ID comes along with a new name.
+        await expect(updateHomeGitHubAppRegistration({
+            actorAccountId, registrationId: created.registration.id, expectedRevision: 2,
+            patch: { githubClientId: " Iv1.installation ", githubAppSlug: "acme-app", githubOwnerLogin: "Acme" },
+        })).resolves.toMatchObject({
+            status: "updated",
+            registration: { state: "verified", revision: 3, securityRevision: 1, githubClientId: "Iv1.installation", githubAppSlug: "acme-app" },
+        });
+        await expect(readUse()).resolves.toEqual({ signIn: true, repositories: ["Acme/open"] });
+        await expect(updateHomeGitHubAppRegistration({
+            actorAccountId, registrationId: created.registration.id, expectedRevision: 3,
+            patch: { githubClientId: "Iv1.replaced", githubAppSlug: "acme-app", githubOwnerLogin: "Acme" },
+        })).resolves.toMatchObject({
+            status: "updated",
+            registration: { state: "draft", revision: 4, securityRevision: 2, githubClientId: "Iv1.replaced" },
+        });
+        await expect(readUse()).resolves.toEqual({ signIn: false, repositories: null });
     });
 
     it("rejects installation binding when the initiating Account is not the observed GitHub organization administrator", async () => {
