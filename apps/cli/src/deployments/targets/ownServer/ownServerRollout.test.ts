@@ -81,6 +81,8 @@ it.each([
     { autoRestore: true, members: 2, baseline: true, editBindings: true, failure: 'machine_unavailable', restores: 2, state: 'failed' },
     { autoRestore: true, members: 1, baseline: true, retryAfterEnvironmentEdit: true, failure: 'machine_unavailable', restores: 1, state: 'failed' },
     { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'rollbackCodeOnly', failure: 'machine_unavailable', restores: 0, state: 'failed' },
+    { autoRestore: true, members: 1, baseline: true, migrationPolicy: 'rollbackCodeOnly', migrationFailed: true, failure: 'deployment_migration_failed', restores: 0, state: 'failed' },
+    { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'restoreBackupAndRollbackCode', migrationFailed: true, failure: 'deployment_migration_failed', restores: 0, state: 'failed' },
     { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'restoreBackupAndRollbackCode', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, migrationPolicy: 'ask', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, restoreBackupId: 'recorded-backup', failure: 'backup_required', restores: 0, state: 'failed' },
@@ -225,7 +227,8 @@ it.each([
                     MachineServicesListResultV1Schema.parse({ kind: 'private-native-error-sentinel' });
                 }
                 if (migrationPolicy) {
-                    receipt.content.steps.push({ id: 'own-server-migration', label: 'Run candidate migration', state: 'succeeded' });
+                    receipt.content.steps.push({ id: 'own-server-migration', label: 'Run candidate migration',
+                        state: 'migrationFailed' in scenario ? 'failed' : 'succeeded' });
                     receipt.deployment.revision++;
                 }
                 if (failure === 'cancelled') controller.abort();
@@ -350,7 +353,8 @@ it.each([
             expect(receipt.deployment.revision).toBe(6);
         }
     }
-    expect(recoveryRequests).toEqual(recoverData || migrationPolicy === 'rollbackCodeOnly' ? [{ actionId: 'deployments.rollback', input: {
+    // A migration that failed left the serving version running: only restored data still needs a rollback.
+    expect(recoveryRequests).toEqual(recoverData || migrationPolicy === 'rollbackCodeOnly' && !('migrationFailed' in scenario) ? [{ actionId: 'deployments.rollback', input: {
         serverId: request.input.serverId, environmentId, deploymentId: uniform.deployment.id,
         requestKey: `rollout.recovery:${receipt.deployment.id}`, ...(recoverData ? { restoreBackupId: snapshotId } : {}),
     } }] : []);

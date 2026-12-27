@@ -22539,6 +22539,8 @@ settingsSession: {
         failureSource: "ソースを取得できませんでした",
         failureBuild: "ビルドに失敗しました",
         failureActivate: "新しいバージョンが起動しませんでした",
+        failureMigration: "マイグレーションに失敗しました",
+        failureKeptServing: ({ sha }: { sha: string }) => `${sha} は動き続けています。`,
         failureObserve: "新しいバージョンがヘルスチェックに合格しませんでした",
         failureInterrupted: "有効化を確認する前にデプロイが中断されました。",
         failureRestore: "前のバージョンへの復元に失敗しました",

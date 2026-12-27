@@ -447,6 +447,10 @@ app and a version that already runs. When there is none, for example on the firs
 deploy, the review says **No pre-migration backup is possible** and the migration
 runs without one.
 
+When the migration itself fails, the deploy stops there and says so. The version
+that was running keeps running. Its log stays readable after a rollback or a new
+deploy: open the failed deploy and look at **Run migration**.
+
 Use the migration tool's documented result to produce these exit codes. For
 example, a Flyway check can read `Pending` from a successful JSON `info` result.
 Prisma `migrate status` exit `1` also signals connection, history, and migration

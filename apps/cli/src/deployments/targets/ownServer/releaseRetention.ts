@@ -80,14 +80,19 @@ export function projectOwnServerDeploymentRetention(input: Readonly<{
     const previous = selectDeploymentRetainedPreviousV1(input.receipts.map(receipt => receipt.deployment),
         input.link.activeDeploymentId, openedEnvironment.content.retainPreviousDeployments);
     for (const receipt of previous) protectedIds.add(receipt.id);
-    // The newest operation remains the investigation even when its release is
-    // retired. A later attempt lets its diagnostic log follow release retention.
-    let latest: DeploymentReceiptDetailV1 | undefined;
-    for (const receipt of input.receipts) {
-        if (!latest || receipt.deployment.requestedAtMs > latest.deployment.requestedAtMs
-            || receipt.deployment.requestedAtMs === latest.deployment.requestedAtMs
-                && receipt.deployment.id.localeCompare(latest.deployment.id) > 0) latest = receipt;
-    }
+    // The newest operation and the newest failed one remain the investigation even when their
+    // releases are retired: a rollback or retry right after a failure must not take its log away.
+    const newest = (receipts: readonly DeploymentReceiptDetailV1[]) => {
+        let latest: DeploymentReceiptDetailV1 | undefined;
+        for (const receipt of receipts) {
+            if (!latest || receipt.deployment.requestedAtMs > latest.deployment.requestedAtMs
+                || receipt.deployment.requestedAtMs === latest.deployment.requestedAtMs
+                    && receipt.deployment.id.localeCompare(latest.deployment.id) > 0) latest = receipt;
+        }
+        return latest?.deployment.id;
+    };
+    const investigatedIds = new Set([newest(input.receipts), newest(input.receipts.filter(receipt => receipt.deployment.state === 'failed'))]
+        .filter(id => id !== undefined));
     const receiptsById = new Map(input.receipts.map(receipt => [receipt.deployment.id, receipt]));
     const missingImageCustody = [...protectedIds].filter(id => {
         const receipt = receiptsById.get(id);
@@ -132,11 +137,11 @@ export function projectOwnServerDeploymentRetention(input: Readonly<{
             })
         : [];
     return { imageProtection, expiredImages, expiredArchives, expiredDeploymentIds: expired.map(receipt => receipt.deployment.id),
-        protectedIds, latestOperationId: latest?.deployment.id,
+        protectedIds, investigatedIds,
         retainedPreviousDeploymentIds: previous.map(receipt => receipt.id),
         expiredSources: input.receipts.flatMap(receipt => receipt.content.ownServer?.sources ?? [])
         .filter(source => source.role === 'build' ? !unsettledIds.has(source.deploymentId) : !protectedIds.has(source.deploymentId)),
-        expiredLogs: input.receipts.filter(receipt => !protectedIds.has(receipt.deployment.id) && receipt.deployment.id !== latest?.deployment.id)
+        expiredLogs: input.receipts.filter(receipt => !protectedIds.has(receipt.deployment.id) && !investigatedIds.has(receipt.deployment.id))
             .flatMap(receipt => (receipt.content.ownServer?.stageLogs ?? []).map(log => ({ deploymentId: receipt.deployment.id, log }))) };
 }
 
@@ -568,7 +573,7 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                     if (uniform && !warnings.size && !networkWarning && liveReferences.complete) {
                         const retiredArchives = new Set(archives);
                         const pending = history.filter(({ deployment, content }) =>
-                            expired.protectedIds.has(deployment.id) || expired.latestOperationId === deployment.id
+                            expired.protectedIds.has(deployment.id) || expired.investigatedIds.has(deployment.id)
                             || keptDeploymentIds.has(deployment.id)
                             || (expired.imageProtection.status !== 'complete' && content.images.length > 0)
                             || content.ownServer?.imageArchives?.some(archive => localArchive(archive) && !retiredArchives.has(archive))

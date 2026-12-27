@@ -518,7 +518,8 @@ export const DeploymentReceiptDetail = React.memo(
     const missingRollbackContent = facts.retainedRollbackContentMissing;
     const backupTarget = needsBackupChoice && backupId && deployment.state === 'failed' && !laterReleaseServes && rollback !== null
       && target?.deploymentId !== missingRollbackContent ? target : null;
-    const codeTarget = (!migrationRan || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
+    // A failed migration never touched the running version, so there is no code to put back.
+    const codeTarget = facts.failure?.code !== 'deployment_migration_failed' && (!migrationRan || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
       && deployment.state === 'failed' && !laterReleaseServes && rollback !== null && !restored ? facts.retainedRollbackTarget : null;
     const rollbackTarget = backupTarget ?? codeTarget;
     const retryRollbackTo = deployment.state === 'failed' && !laterReleaseServes && deployment.operation === 'rollback' && rollback !== null
@@ -1254,6 +1255,7 @@ function failureConsequence(
   }
   // The Home admitted it with nothing serving: whichever phase it failed in, there was nothing to keep (R9 D2).
   if (!deployment.predecessorDeploymentId) return t('projects.deployments.failureFirstDeploy');
+  if (sha && facts.failure?.code === 'deployment_migration_failed') return t('projects.deployments.failureKeptServing', { sha });
   const phase = facts.failure?.phase;
   if (phase === 'source' || phase === 'build' || phase === 'admission') {
     return place ? t('projects.deployments.failureNothingChanged', { machine: place }) : null;

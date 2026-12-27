@@ -19,6 +19,13 @@ it('presents the recorded interruption reason on the receipt and its history row
     });
 });
 
+it('says that the migration failed, not that the new version did', () => {
+    const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
+    const failure = { code: 'deployment_migration_failed', phase: 'activate' as const };
+    expect(deploymentFailureTitle(failure)).toBe(t('projects.deployments.failureMigration'));
+    expect(deploymentHistoryLead(receipt, failure)).toEqual({ tone: 'danger', text: expect.stringMatching(/migration failed.*log/i) });
+});
+
 it('leads a failed history row with the recorded container cause and recovery', () => {
     const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
     const failure = { code: 'native_failed', phase: 'activate' as const,

@@ -22626,6 +22626,8 @@ settingsSession: {
         failureSource: "Impossibile ottenere il sorgente",
         failureBuild: "La build non è riuscita",
         failureActivate: "La nuova versione non si è avviata",
+        failureMigration: "La migrazione non è riuscita",
+        failureKeptServing: ({ sha }: { sha: string }) => `${sha} è rimasta in servizio.`,
         failureObserve: "La nuova versione non ha superato il controllo di stato",
         failureInterrupted: "La distribuzione è stata interrotta prima di poter confermare l’attivazione.",
         failureRestore: "Il ripristino della versione precedente non è riuscito",

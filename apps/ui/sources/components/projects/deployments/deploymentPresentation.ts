@@ -178,6 +178,7 @@ type ReceiptOperation = DeploymentReceiptHeaderV1['operation'];
  */
 export function deploymentFailureTitle(failure: DeploymentReceiptFailureV1 | null, operation: ReceiptOperation = 'deploy'): string {
   if (failure?.code === 'deployment_activation_not_observed') return t('projects.deployments.failureInterrupted');
+  if (failure?.code === 'deployment_migration_failed') return t('projects.deployments.failureMigration');
   // A platform records every failed deploy here, a broken build included, so only a health check's own code names one.
   if (failure?.phase === 'observe' && operation !== 'teardown' && !failure.code.includes('health')) {
     return deploymentFailureTitle(null, operation);

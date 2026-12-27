@@ -261,6 +261,24 @@ it('keeps the newest attempt log for investigation without retaining its expired
     expect(result.expiredImages.map(value => value.deploymentId)).toEqual(['earlier-failure', 'latest-failure']);
 });
 
+it('keeps the log of the last failed deploy when a rollback follows it', () => {
+    const { environment, link, receipt, approvedInputBasis } = retentionRecords();
+    environment.content.retainPreviousDeployments = 0;
+    const [failed, rollback] = (['failed', 'succeeded'] as const).map((state, index) => {
+        const value = structuredClone(receipt);
+        value.deployment = { ...value.deployment, id: state, state, operation: index ? 'rollback' : 'deploy',
+            requestedAtMs: receipt.deployment.requestedAtMs + index + 1 };
+        value.content.machineResults = [];
+        value.content.ownServer = { approvedInputBasis, stageLogs: [{ machineId: 'machine-a', installationId: 'installation-a',
+            relativePath: '.happier/deploy.log' }] };
+        return value;
+    });
+    link.activeDeploymentId = rollback!.deployment.id;
+    const result = projectOwnServerDeploymentRetention({ serverId: 'home', environment, link, receipts: [receipt, failed!, rollback!] });
+    expect(result.expiredLogs.map(value => value.deploymentId)).not.toContain(failed!.deployment.id);
+    expect(result.expiredDeploymentIds).toContain(failed!.deployment.id);
+});
+
 it('protects exact uniform, mixed, retained and unsettled image custody and refuses an incomplete protection basis', () => {
     const { environment, link, receipt } = retentionRecords();
     environment.content.retainPreviousDeployments = 1;

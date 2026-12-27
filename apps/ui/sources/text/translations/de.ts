@@ -22732,6 +22732,8 @@ settingsSession: {
             failureSource: "Quelle konnte nicht geladen werden",
             failureBuild: "Der Build ist fehlgeschlagen",
             failureActivate: "Die neue Version ist nicht gestartet",
+            failureMigration: "Die Migration ist fehlgeschlagen",
+            failureKeptServing: ({ sha }: { sha: string }) => `${sha} lief weiter.`,
             failureObserve: "Die neue Version hat ihren Health-Check nicht bestanden",
             failureInterrupted: "Die Bereitstellung wurde unterbrochen, bevor die Aktivierung bestätigt werden konnte.",
             failureRestore: "Die vorherige Version konnte nicht wiederhergestellt werden",

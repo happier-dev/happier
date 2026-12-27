@@ -3700,9 +3700,13 @@ settlement can include optional Machine-scoped warning codes, which the Receipt
 shows beside the result. The warning is absent on settlements without a refusal
 and remains readable on a failed Receipt through the existing private failure
 facts.
-The latest attempt's operation log remains available for investigation even when
-its failed release's source and images expire. Once another attempt becomes latest,
-the older log follows the existing active and retained-release policy.
+The latest attempt's operation log and the last failed attempt's log remain available
+for investigation even when their releases' source and images expire, so a rollback or
+retry right after a failure keeps the log that explains it. Older logs follow the
+existing active and retained-release policy.
+A failed migration (`deployment_migration_failed`) stops the deploy before the serving
+version is touched: no code rollback follows. A chosen "restore backup and roll back
+code" still restores the pre-migration backup.
 In 0.3 development, failed activation captures the candidate's masked runtime output
 with the native log reader's byte budget before cleanup or predecessor restoration.
 The failed receipt's runtime-log read uses its retained activation range, including

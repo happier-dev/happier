@@ -2344,7 +2344,7 @@ describe('own-server target at the Action host boundary', () => {
                 }
                 expect(result, JSON.stringify({ result, failure: receipt.content.failure, steps: receipt.content.steps }))
                     .toMatchObject(scenario === 'candidate_backup_configured_failure'
-                        ? { ok: false, errorCode: 'deployment_failed' } : { ok: true, state: 'running' });
+                        ? { ok: false, errorCode: 'deployment_migration_failed' } : { ok: true, state: 'running' });
                 expect(receipt.content.ownServer?.preMigrationBackup).toMatchObject({ target: { database },
                     repository: { repository: `s3:https://fixture.invalid/backup/${configuredBackupPrefix(environment.content.backup)}` } });
                 expect(receipt.content.steps).toContainEqual(expect.objectContaining({ id: 'own-server-migration',
@@ -5262,7 +5262,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 if (scenario === 'candidate_check_nonzero') {
                     // The check found pending work and the review said that no backup is possible, so the migration ran.
                     // Its own exit code stops the deployment before anything starts.
-                    expect(result).toMatchObject({ ok: false, errorCode: 'deployment_failed' });
+                    expect(result).toMatchObject({ ok: false, errorCode: 'deployment_migration_failed' });
                     const native = (await docker.readInvocations()).slice(nativeBefore);
                     expect(native.some(call => call.args.includes('up') || call.args.includes('restic'))).toBe(false);
                     expect(native.filter(call => call.args.includes('run'))).toHaveLength(2);

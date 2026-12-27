@@ -22250,6 +22250,8 @@ settingsSession: {
         failureSource: "无法获取源代码",
         failureBuild: "构建失败",
         failureActivate: "新版本未能启动",
+        failureMigration: "迁移失败",
+        failureKeptServing: ({ sha }: { sha: string }) => `${sha} 一直在提供服务。`,
         failureObserve: "新版本未通过健康检查",
         failureInterrupted: "部署在确认激活前中断。",
         failureRestore: "恢复上一个版本失败",

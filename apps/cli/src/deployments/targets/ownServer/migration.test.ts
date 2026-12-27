@@ -138,7 +138,7 @@ describe('own-server migration native backup consumer', () => {
                                             if (disposeFailed) throw new Error('backup_disposal_failed');
                                         } };
                             } }) });
-                        if (checkFailed) await expect(execute).rejects.toMatchObject({ code: 'deployment_failed' });
+                        if (checkFailed) await expect(execute).rejects.toMatchObject({ code: 'deployment_migration_failed' });
                         else if (mode === 'unknown') await expect(execute).rejects.toMatchObject({ code: 'outcome_unknown' });
                         else if (dumpFailed) await expect(execute).rejects.toMatchObject({ code: 'backup_failed' });
                         else if (mode === 'cancel') await expect(execute).rejects.toBeDefined();

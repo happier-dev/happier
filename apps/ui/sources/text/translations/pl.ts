@@ -22439,6 +22439,8 @@ settingsSession: {
         failureSource: "Nie udało się pobrać źródła",
         failureBuild: "Kompilacja nie powiodła się",
         failureActivate: "Nowa wersja nie uruchomiła się",
+        failureMigration: "Migracja nie powiodła się",
+        failureKeptServing: ({ sha }: { sha: string }) => `${sha} działała dalej.`,
         failureObserve: "Nowa wersja nie przeszła kontroli stanu",
         failureInterrupted: "Wdrożenie zostało przerwane, zanim można było potwierdzić aktywację.",
         failureRestore: "Przywrócenie poprzedniej wersji nie powiodło się",

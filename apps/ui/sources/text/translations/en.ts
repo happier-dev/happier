@@ -25045,6 +25045,8 @@ const enProjects = {
       failureSource: "Couldn’t get the source",
       failureBuild: "The build failed",
       failureActivate: "The new version didn’t start",
+      failureMigration: "The migration failed",
+      failureKeptServing: ({ sha }: { sha: string }) => `${sha} kept serving.`,
       failureObserve: "The new version didn’t pass its health check",
       failureRestore: "Putting the previous version back failed",
       failureCleanup: "Cleaning up after the deploy failed",

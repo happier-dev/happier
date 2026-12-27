@@ -22569,6 +22569,8 @@ settingsSession: {
         failureSource: "Не удалось получить исходный код",
         failureBuild: "Сборка не удалась",
         failureActivate: "Новая версия не запустилась",
+        failureMigration: "Миграция не удалась",
+        failureKeptServing: ({ sha }: { sha: string }) => `${sha} продолжала работать.`,
         failureObserve: "Новая версия не прошла проверку состояния",
         failureInterrupted: "Развёртывание было прервано до подтверждения активации.",
         failureRestore: "Не удалось вернуть предыдущую версию",

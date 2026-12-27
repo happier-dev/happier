@@ -24,7 +24,7 @@ export function admitOwnServerMigration(steps: readonly Step[]): boolean {
         return refuse('outcome_unknown');
     }
     const check = steps.find(step => step.id === MIGRATION_PENDING_CHECK_STEP);
-    if (check) return refuse(check.state === 'failed' ? 'deployment_failed' : 'outcome_unknown');
+    if (check) return refuse(check.state === 'failed' ? 'deployment_migration_failed' : 'outcome_unknown');
     return true;
 }
 
@@ -77,7 +77,7 @@ export async function executeOwnServerMigration(input: Readonly<{
         }
         if (result.exitCode !== 0 && result.exitCode !== MIGRATION_PENDING_EXIT_CODE) {
             await record(MIGRATION_PENDING_CHECK_STEP, 'failed');
-            return refuse('deployment_failed');
+            return refuse('deployment_migration_failed');
         }
         await record(MIGRATION_PENDING_CHECK_STEP, 'succeeded');
         if (result.exitCode === 0) {
@@ -105,5 +105,5 @@ export async function executeOwnServerMigration(input: Readonly<{
     await record(MIGRATION_STEP, result.kind === 'outcome_unknown' ? 'outcome_unknown'
         : result.exitCode === 0 ? 'succeeded' : 'failed');
     if (result.kind === 'outcome_unknown') return refuse('outcome_unknown');
-    if (result.exitCode !== 0) return refuse('deployment_failed');
+    if (result.exitCode !== 0) return refuse('deployment_migration_failed');
 }

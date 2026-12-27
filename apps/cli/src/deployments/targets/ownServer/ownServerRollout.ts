@@ -474,13 +474,14 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                     ...(nativeCleanup.failureCause ? { failureCause: nativeCleanup.failureCause } : {}),
                 } : undefined;
                 const migrationRan = receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state !== 'skipped');
-                const migrationSettled = receipt.content.steps.some(step => step.id === MIGRATION_STEP
-                    && (step.state === 'succeeded' || step.state === 'failed'));
+                // The migration runs before the serving version is touched: when it failed, there is no code to put back.
+                const migrated = receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state === 'succeeded');
+                const migrationSettled = migrated || receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state === 'failed');
                 const migrationPolicy = receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
                 const restoreBackupId = migrationPolicy === 'restoreBackupAndRollbackCode'
                     ? receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId : undefined;
-                if (request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && migrationSettled
-                    && (migrationPolicy === 'rollbackCodeOnly' || restoreBackupId)) {
+                if (request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+                    && (migrated && migrationPolicy === 'rollbackCodeOnly' || migrationSettled && restoreBackupId)) {
                     const recovery = await readRecovery();
                     const settled = await write('failed');
                     if (!settled.ok || settled.state !== 'failed' || !recovery.selected) return settled;
