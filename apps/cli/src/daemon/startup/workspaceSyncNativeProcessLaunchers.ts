@@ -305,6 +305,7 @@ export function createWorkspaceSyncNativeProcessLaunchers(
       if (!child.stdin || !child.stdout || !child.stderr) {
         throw new Error('Workspace sync local agent stdio pipes are unavailable');
       }
+      if (input.signal?.aborted) throw createAbortError();
       drainStderr(child, 'workspace-sync-agent', logStderr);
       // Node supports a { readable, writable } pair here at runtime; the
       // retained compiler API declaration does not yet include that overload.
@@ -320,12 +321,13 @@ export function createWorkspaceSyncNativeProcessLaunchers(
       };
       const termination = managed.waitForTermination();
       void termination.then(cleanup, cleanup);
+      // The duplex can fail before the caller acquires it. Close retires the process.
+      stream.on('error', cleanup);
       stream.once('close', () => {
         cleanup();
         void stop().catch(() => undefined);
       });
       input.signal?.addEventListener('abort', onAbort, { once: true });
-      if (input.signal?.aborted) onAbort();
       retainedNativeProcessStops.delete(stop);
       return Object.freeze({
         stream,

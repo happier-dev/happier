@@ -101,6 +101,8 @@ export async function openWorkspaceSyncMachineIngress(
       await stopOpenedAgent(agent);
     };
     closeIngress = closeLateAgent;
+    agent.stream.once('error', scheduleClose);
+    agent.stream.once('close', scheduleClose);
     if (agentAbort.signal.aborted) {
       await activeCloser();
       throw ingressError('peer_unavailable', 'Workspace sync machine ingress ended before the rooted agent was ready', 'agent_aborted');
@@ -178,8 +180,6 @@ export async function openWorkspaceSyncMachineIngress(
         agent.stream.once('end', () => { if (!socket.destroyed) socket.end(); });
         socket.once('error', scheduleClose);
         socket.once('close', scheduleClose);
-        agent.stream.once('error', scheduleClose);
-        agent.stream.once('close', scheduleClose);
         socket.resume();
       })();
     });

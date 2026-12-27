@@ -1,6 +1,7 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
+import { setImmediate as nextImmediate } from 'node:timers/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 import { parseProcessOwnerTag } from '@/processes/ownerTag';
@@ -10,6 +11,7 @@ import { CUSTODY_TERMINATE_TIMEOUT_MS } from '@/subprocess/supervision/processCu
 
 import type { ManagedChildProcess } from '@/subprocess/supervision/managedChildProcess';
 import type { TerminationEvent } from '@/subprocess/supervision/types';
+import { openWorkspaceSyncMachineIngress } from '@/workspaces/sync/workspaceSyncMachineIngress';
 
 import {
   createWorkspaceSyncNativeProcessLaunchers,
@@ -84,6 +86,55 @@ function createWindowsStopBoundary(jobName: string, options: Readonly<{ censusUn
 }
 
 describe('workspaceSyncNativeProcessLaunchers', () => {
+  it.each(['cancel', 'expire'] as const)('settles an unattached ingress once on %s', async (ending) => {
+    const fake = createFakeChild(150);
+    const terminateProcessTree = vi.fn(async () => undefined);
+    const launchers = createWorkspaceSyncNativeProcessLaunchers({
+      platform: 'linux', spawn: () => fake.child, terminateProcessTree, logStderr: vi.fn(),
+    });
+    const caller = new AbortController();
+    const reason = new Error('transfer cancelled');
+    let activeSignal: AbortSignal | undefined;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const releaseRetention = vi.fn(release);
+    const ingress = await openWorkspaceSyncMachineIngress({
+      signal: caller.signal,
+      ...(ending === 'expire' ? { expiresAtMs: Date.now() } : {}),
+    }, {
+      retain: () => releaseRetention,
+      openAgent: async (signal) => {
+        activeSignal = signal;
+        return await launchers.launchLocalAgent({
+          executablePath: '/verified/bin/happier-mutagen-agent', args: [], dataDirectory: '/sync', signal,
+        });
+      },
+    });
+    try {
+      if (ending === 'cancel') caller.abort(reason);
+      await released;
+      await nextImmediate();
+      expect(activeSignal?.reason).toEqual(ending === 'cancel' ? reason : expect.objectContaining({ name: 'AbortError' }));
+    } finally {
+      await ingress.close();
+    }
+    expect(terminateProcessTree).toHaveBeenCalledTimes(1);
+    expect(releaseRetention).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles a launch cancelled by the time the process is acquired', async () => {
+    const fake = createFakeChild(153);
+    const caller = new AbortController();
+    const terminateProcessTree = vi.fn(async () => undefined);
+    const launchers = createWorkspaceSyncNativeProcessLaunchers({
+      platform: 'linux', spawn: () => { caller.abort(); return fake.child; }, terminateProcessTree, logStderr: vi.fn(),
+    });
+    await expect(launchers.launchLocalAgent({
+      executablePath: '/verified/bin/happier-mutagen-agent', args: [], dataDirectory: '/sync', signal: caller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(terminateProcessTree).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a Windows Job stop when fresh census cannot verify even an absent Job', async () => {
     const fake = createFakeChild(151);
     fake.stdin.resume();
