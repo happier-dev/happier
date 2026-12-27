@@ -112,6 +112,10 @@ const ValidatedAgentSessionRunnerFactoryFactV1Schema = z.strictObject({
   loadMode: z.enum(['immutable-js', 'source-ts']),
 });
 
+function compareRunnerFactoryIds(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 export const ValidatedAgentSessionRunnerFactoriesRecordV1Schema = z.strictObject({
   t: z.literal('happier_agent_session_runner_factories_v1'),
   schemaVersion: z.literal(1),
@@ -121,10 +125,7 @@ export const ValidatedAgentSessionRunnerFactoriesRecordV1Schema = z.strictObject
   factories: z.array(ValidatedAgentSessionRunnerFactoryFactV1Schema).check(z.maxLength(256)),
 }).check(z.superRefine((record, context) => {
   const ids = record.factories.map((factory) => factory.localAgentId);
-  if (
-    new Set(ids).size !== ids.length
-    || ids.some((id, index) => index > 0 && ids[index - 1]! >= id)
-  ) {
+  if (ids.some((id, index) => index > 0 && compareRunnerFactoryIds(ids[index - 1]!, id) >= 0)) {
     context.addIssue({
       code: 'custom',
       path: ['factories'],
@@ -1149,7 +1150,7 @@ export async function persistValidatedAgentSessionRunnerFactories(input: Readonl
   const generation = ImmutablePluginGenerationRecordSchema.parse(input.record);
   await assertGenerationNotRetired(input.paths, generation.immutableGenerationId);
   const sortedFactories = [...input.factories].sort((left, right) =>
-    left.localAgentId.localeCompare(right.localAgentId));
+    compareRunnerFactoryIds(left.localAgentId, right.localAgentId));
   const validated = ValidatedAgentSessionRunnerFactoriesRecordV1Schema.parse({
     t: 'happier_agent_session_runner_factories_v1',
     schemaVersion: 1,

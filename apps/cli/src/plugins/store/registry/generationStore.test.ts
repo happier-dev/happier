@@ -901,47 +901,25 @@ describe('immutable plugin generation store', () => {
         record,
       });
       const before = (await readdir(prepared.rootPath)).sort();
-      const persisted =
-        await persistValidatedAgentSessionRunnerFactories({
-          paths,
-          record,
-          manifestAuthority: 'external',
-          factories: [{
-            localAgentId: 'agent',
-            locator: {
-              module: './agent/runtime/factory',
-              export: 'createAgentRuntime',
-              runtimeApiVersion: 1,
-            },
-            normalizedModulePath: 'agent/runtime/factory.mjs',
-            loadMode: 'immutable-js',
-          }],
-        });
+      const factory = {
+        locator: {
+          module: './agent/runtime/factory',
+          export: 'createAgentRuntime',
+          runtimeApiVersion: 1 as const,
+        },
+        normalizedModulePath: 'agent/runtime/factory.mjs',
+        loadMode: 'immutable-js' as const,
+      };
+      const persisted = await persistValidatedAgentSessionRunnerFactories({
+        paths,
+        record,
+        manifestAuthority: 'external',
+        factories: ['zebra', 'aardvark'].map(localAgentId => ({ ...factory, localAgentId })),
+      });
 
       expect((await readdir(prepared.rootPath)).sort()).toEqual(before);
-      expect(persisted).toEqual({
-        t: 'happier_agent_session_runner_factories_v1',
-        schemaVersion: 1,
-        pluginId: 'acme.runner-factory',
-        immutableGenerationId: 'generation-runner-factory',
-        manifestAuthority: 'external',
-        factories: [{
-          localAgentId: 'agent',
-          locator: {
-            module: './agent/runtime/factory',
-            export: 'createAgentRuntime',
-            runtimeApiVersion: 1,
-          },
-          normalizedModulePath: 'agent/runtime/factory.mjs',
-          loadMode: 'immutable-js',
-        }],
-      });
-      expect(
-        await readValidatedAgentSessionRunnerFactories({
-          paths,
-          record,
-        }),
-      ).toEqual(persisted);
+      expect(persisted.factories).toEqual(['aardvark', 'zebra'].map(localAgentId => ({ ...factory, localAgentId })));
+      await expect(readValidatedAgentSessionRunnerFactories({ paths, record })).resolves.toEqual(persisted);
       await expect(access(join(
         paths.stateDir,
         'validated-agent-session-runner-factories',
