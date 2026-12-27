@@ -111,18 +111,34 @@ const FAST_CSS_DISALLOWED_SYNTAX = /[\u0000\\{}@"'<>]/u;
 const FAST_CSS_PROP_PATTERN = /^[a-zA-Z_-][a-zA-Z0-9_-]*$/u;
 const FAST_CSS_IMPORTANT_PATTERN = /^(.*?)\s*!\s*important$/iu;
 
+/** The later declaration wins, unless only the earlier one is important. Returns whether a value a browser might use was dropped. */
+function setDesignDeclaration(styles: DesignStylesV1, name: string, value: string): boolean {
+    const earlier = Object.hasOwn(styles, name) ? styles[name] : undefined;
+    if (earlier === undefined) {
+        styles[name] = value;
+        return false;
+    }
+    const important = [earlier, value].map(candidate => FAST_CSS_IMPORTANT_PATTERN.test(candidate));
+    if (important[0] && !important[1]) return false;
+    // A repeat takes its later place, so a shorthand between the two doesn't override it.
+    delete styles[name];
+    styles[name] = value;
+    return earlier !== value && important[0] === important[1];
+}
+
 type FastDeclarationsOutcome =
-    | Readonly<{ kind: 'parsed'; styles: DesignStylesV1; hasImportant: boolean; hasUppercaseProp: boolean }>
+    | Readonly<{ kind: 'parsed'; styles: DesignStylesV1; dropped: boolean; hasImportant: boolean; hasUppercaseProp: boolean }>
     | Readonly<{ kind: 'invalid' }>
     | Readonly<{ kind: 'fallback' }>;
 
 function tryParseDesignCssDeclarationsFast(source: string): FastDeclarationsOutcome {
     const length = source.length;
-    if (length === 0) return { kind: 'parsed', styles: {}, hasImportant: false, hasUppercaseProp: false };
+    if (length === 0) return { kind: 'parsed', styles: {}, dropped: false, hasImportant: false, hasUppercaseProp: false };
     if (source.includes('/*') || FAST_CSS_DISALLOWED_SYNTAX.test(source)) {
         return { kind: 'fallback' };
     }
     const styles: DesignStylesV1 = {};
+    let dropped = false;
     let hasImportant = false;
     let hasUppercaseProp = false;
     let cursor = 0;
@@ -152,28 +168,38 @@ function tryParseDesignCssDeclarationsFast(source: string): FastDeclarationsOutc
             hasImportant = true;
         }
         if (!isDesignCssValue(rawValue)) return { kind: 'invalid' };
-        styles[name] = rawValue;
+        if (setDesignDeclaration(styles, name, rawValue)) dropped = true;
     }
-    return { kind: 'parsed', styles, hasImportant, hasUppercaseProp };
+    return { kind: 'parsed', styles, dropped, hasImportant, hasUppercaseProp };
 }
 
 export function parseDesignCssDeclarations(source: string): DesignStylesV1 | undefined {
-    return readDesignCssDeclarations(source, false);
+    return readDesignCssDeclarations(source);
 }
 
-function readDesignCssDeclarations(source: string, retainSupported: boolean): DesignStylesV1 | undefined {
+/** With `reportDropped`, keeps what is supported and says once when something written there can't be kept. */
+function readDesignCssDeclarations(source: string, reportDropped?: () => void): DesignStylesV1 | undefined {
     const fast = tryParseDesignCssDeclarationsFast(source);
-    if (fast.kind === 'parsed') return fast.styles;
-    if (fast.kind === 'invalid' && !retainSupported) return undefined;
+    if (fast.kind === 'parsed') {
+        if (fast.dropped) reportDropped?.();
+        return fast.styles;
+    }
+    if (fast.kind === 'invalid' && !reportDropped) return undefined;
     const stylesheet = parseDesignStylesheet(source);
-    if (!stylesheet || stylesheet.nodes.some(node => node.type !== 'decl' && node.type !== 'comment')) return undefined;
-    const entries: [string, string][] = [];
+    if (!stylesheet || stylesheet.nodes.some(node => node.type !== 'decl' && node.type !== 'comment')) {
+        reportDropped?.();
+        return undefined;
+    }
+    const styles: DesignStylesV1 = {};
+    let dropped = stylesheet.nodes.some(node => node.type === 'comment');
     stylesheet.walkDecls(declaration => {
         const name = declaration.prop.startsWith('--') ? declaration.prop : declaration.prop.toLowerCase();
-        const entry: [string, string] = [name, declaration.value + (declaration.important ? ' !important' : '')];
-        if (!retainSupported || isDesignCssDeclaration(entry)) entries.push(entry);
+        const value = declaration.value + (declaration.important ? ' !important' : '');
+        if (reportDropped && !isDesignCssDeclaration([name, value])) dropped = true;
+        else if (setDesignDeclaration(styles, name, value)) dropped = true;
     });
-    const parsed = DesignStylesV1Schema.safeParse(Object.fromEntries(entries));
+    if (dropped) reportDropped?.();
+    const parsed = DesignStylesV1Schema.safeParse(styles);
     return parsed.success ? parsed.data : undefined;
 }
 
@@ -389,9 +415,7 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             for (const name of Object.keys(wrapper.attribs)) {
                 if (name !== repoFrameAttribute && name !== 'style') report(wrapper, `Unsupported frame attribute ${name}.`);
             }
-            const styles = parseDesignCssDeclarations(wrapper.attribs.style ?? '');
-            if (!styles) report(wrapper, 'Unsupported frame styles.');
-            repo.frameStyles(styles ?? readDesignCssDeclarations(wrapper.attribs.style ?? '', true) ?? {});
+            repo.frameStyles(readDesignCssDeclarations(wrapper.attribs.style ?? '', () => report(wrapper, 'Unsupported frame styles.')) ?? {});
             roots = wrapper.children;
         }
     }
@@ -448,34 +472,19 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 const id = reserveId(node, repo ? node.attribs[layerIdAttribute] : undefined);
                 const attributes: Record<string, string> = { ...metadata?.attributes };
                 const styles: DesignStylesV1 = {};
-                if (node.attribs.style) {
+                if (node.attribs.style && repo) {
+                    Object.assign(styles, readDesignCssDeclarations(node.attribs.style, () => report(node, 'Unsupported inline styles.')));
+                } else if (node.attribs.style) {
                     const fast = tryParseDesignCssDeclarationsFast(node.attribs.style);
-                    if (fast.kind === 'parsed' && (repo || (!fast.hasImportant && !fast.hasUppercaseProp))) {
+                    if (fast.kind === 'parsed' && !fast.hasImportant && !fast.hasUppercaseProp) {
                         Object.assign(styles, fast.styles);
                     } else {
-                        let parsedForReject: DesignStylesV1 | undefined;
-                        if (options?.rejectUnsafe) {
-                            parsedForReject = fast.kind === 'parsed'
-                                ? fast.styles
-                                : fast.kind === 'invalid'
-                                    ? undefined
-                                    : parseDesignCssDeclarations(node.attribs.style);
-                            if (!parsedForReject) refuse();
-                        }
-                        if (repo) {
-                            const declarations = parsedForReject
-                                ?? (fast.kind === 'invalid' ? undefined : parseDesignCssDeclarations(node.attribs.style));
-                            if (declarations) Object.assign(styles, declarations);
-                            else {
-                                report(node, 'Unsupported inline styles.');
-                                Object.assign(styles, readDesignCssDeclarations(node.attribs.style, true));
-                            }
-                        } else {
-                            const rules = sanitizeDesignCss(`x {${node.attribs.style}}`, svgIssue ? (_line, message) => report(node, message) : undefined);
-                            rules?.walkDecls(declaration => {
-                                if (declaration.parent === rules.first) styles[declaration.prop] = declaration.value;
-                            });
-                        }
+                        if (options?.rejectUnsafe && (fast.kind === 'invalid'
+                            || fast.kind === 'fallback' && !parseDesignCssDeclarations(node.attribs.style))) refuse();
+                        const rules = sanitizeDesignCss(`x {${node.attribs.style}}`, svgIssue ? (_line, message) => report(node, message) : undefined);
+                        rules?.walkDecls(declaration => {
+                            if (declaration.parent === rules.first) styles[declaration.prop] = declaration.value;
+                        });
                     }
                 }
                 let assetId: string | undefined;

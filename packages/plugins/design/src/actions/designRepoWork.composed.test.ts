@@ -778,6 +778,33 @@ it('preserves unconfirmed repo operands while saving clean edits and the explici
     expect(await readFile(otherPath)).toEqual(otherDirty);
 });
 
+it.each(['<div style="$">hello</div>', '<div data-design-repo-frame="" style="$">hello</div>'])(
+    'keeps an inline style that wins, and asks before it drops one: %s', async markup => {
+    const { port } = await checkout();
+    const framePath = join(root, folder, (await seed(port)).frames.Frame!.file);
+    const save = async (style: string, confirmUnsupportedMarkup?: true) => {
+        await writeFile(framePath, markup.replace('$', style));
+        const opened = await openDesignRepoWork(port, ref);
+        const { frameRevision, layerTree } = opened.work.frames.Frame!;
+        const nodeId = Object.keys(layerTree.nodes).find(id => layerTree.nodes[id]!.kind === 'text')!;
+        await saveDesignRepoWork(port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+            work: editDesignWorkLayers(opened.work, 'Frame', [{ op: 'set_text', nodeId, text: 'bye' }], frameRevision).work,
+            ...(confirmUnsupportedMarkup ? { confirmUnsupportedMarkup } : {}) });
+        const saved = decode.decode(await readFile(framePath));
+        expect(saved).toContain('bye');
+        return saved;
+    };
+    expect(await save('color: red !important; color: blue')).toContain('style="color:red !important"');
+    expect(await save('color: blue; color: red !important; font-family: \'Inter\'')).toContain('color:red !important');
+    expect(await save('color: red; color: red')).toContain('style="color:red"');
+    for (const style of ['display: block; display: flex', 'color: red; /* brand note */',
+        'margin-top: 4px; margin: 0; margin-top: 8px', 'font-family: serif; font-family: \'Inter\'']) {
+        await expect(save(style)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+        expect(decode.decode(await readFile(framePath))).toBe(markup.replace('$', style));
+    }
+    expect(await save('margin-top: 4px; margin: 0; margin-top: 8px', true)).toContain('style="margin:0;margin-top:8px"');
+});
+
 it('opens the exact admitted checkout through the daemon Action and preserves typed write refusal', async () => {
     const chosen = await checkout();
     const alternateRoot = join(root, 'alternate');
