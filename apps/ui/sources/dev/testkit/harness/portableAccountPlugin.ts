@@ -347,7 +347,8 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
         cache, identity: entry.cacheIdentity, moduleReference: entry.moduleReference,
         backend: { backendId: 'commonJs', available: true,
             async loadInstalledBundle() { return async (api: PluginAccountApi) => {
-                const activate = entry.contributes.connectedAccountDescriptors?.length
+                const descriptors = entry.contributes.connectedAccountDescriptors;
+                const activate = Array.isArray(descriptors) && descriptors.length > 0
                     ? input.activateAuthentication ?? input.activate
                     : input.activate;
                 try { return await activate(api); } catch (error) { activationFailure = error; throw error; }

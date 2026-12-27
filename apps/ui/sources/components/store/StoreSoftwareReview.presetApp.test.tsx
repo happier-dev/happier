@@ -145,7 +145,7 @@ describe('StoreSoftwareReview bundled Preset optional pinned App composition (P2
                   sourceId: 'builtin.templates',
                   itemId: 'uptime-kuma',
                   version: '1.23.16',
-                  ref: 'sha256:pinned-uptime-kuma',
+                  ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` },
                 },
               },
             },

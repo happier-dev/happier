@@ -5,7 +5,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { setActionApprovalOverride, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { captureStdout } from '@/testkit/logger/captureOutput';
@@ -111,7 +111,7 @@ it.each(['mcp.servers.update', 'mcp.servers.delete'] as const)('reports a stale 
     },
     isApprovalExecutionOriginCurrent: async () => true,
     mcpServerAction: createMcpServerActionExecuteV1({
-      readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => ({
+      readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => McpServerCatalogRowReadResponseV1Schema.parse({
         status: 'present', revision, content: { t: 'plain', v: catalog },
       }) }),
       mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({

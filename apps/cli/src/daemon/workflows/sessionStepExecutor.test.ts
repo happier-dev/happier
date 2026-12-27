@@ -1557,7 +1557,7 @@ describe('workflow Session step executor', () => {
         definition, effects: { resolveTargetAvailability: async () => true }, admission: { kind: 'user' },
         context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
           workspaceTarget: { project: workspace },
-          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+          authorization: { principal: { kind: 'host' } },
           origin: { kind: 'direct', originSessionId: 'origin-session', startApprovedBy: { accountId },
             actionPolicy: { authority: 'account_automation', approvalProfileId: 'builtin:read_only' },
             actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'server-1', accountId },

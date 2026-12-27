@@ -264,8 +264,8 @@ describe('workflow detached Execution Run step executor', () => {
         submittedDefinition = prepareWorkflowRunStartV1({ definition: acceptedContext.authoredDefinition, acceptedContext }).definition;
         expect(submittedDefinition).not.toEqual(acceptedContext.authoredDefinition);
       } else if (differentReplay) {
-        submittedDefinition = { ...definition, blocks: definition.blocks.map(block => block.id === first.id
-          ? { ...first, document: { ...first.document, text: 'Read the new report' } } : block) };
+        submittedDefinition = { ...definition, blocks: definition.blocks.map(block => block.kind === 'step' && block.id === first.id
+          ? { ...block, document: { ...block.document, text: 'Read the new report' } } : block) };
       }
     }
     const proposed = WorkflowRunStartRequestV1Schema.parse({

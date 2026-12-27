@@ -37,9 +37,16 @@ function makePlainCredentials(token = 'test-plain-token'): StoredCredentials {
 }
 
 // Only the prompt contribution request crosses the daemon boundary in these cases.
-const daemonBridge = {
+const daemonBridge: DaemonAgentRuntimeTurnContributionsBridge = {
   resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
-} satisfies Pick<DaemonAgentRuntimeTurnContributionsBridge, 'resolvePrompt'>;
+  resolveAgentComposition: async () => { throw new Error('Unexpected composition request'); },
+  resolveComposerReference: async () => { throw new Error('Unexpected reference request'); },
+  resolveComposerAttachment: async () => { throw new Error('Unexpected attachment request'); },
+  afterComposerAttachmentMessageAccepted: async () => { throw new Error('Unexpected attachment acceptance'); },
+  transformAgentContext: async () => { throw new Error('Unexpected context transform'); },
+  transformSessionInput: async () => { throw new Error('Unexpected input transform'); },
+  transformAgentRequest: async () => { throw new Error('Unexpected request transform'); },
+};
 
 afterEach(() => {
   withdrawActiveProjectAccountRowsSnapshot();
@@ -345,7 +352,7 @@ describe('project compute guidance coding prompt injection', () => {
         serverId: 'home-1',
         memoryRecallGuidanceEnabled: false,
         readNativeSessionId: () => null,
-        daemonBridge: daemonBridge as DaemonAgentRuntimeTurnContributionsBridge,
+        daemonBridge,
       });
 
       const enabledPrompt = await makeResolver(true)();
@@ -414,14 +421,14 @@ describe('project compute guidance coding prompt injection', () => {
         const directory = location === 'subfolder' ? subfolder : rootPath;
         const prompt = await runWithServerHttpBaseUrl(baseUrl, () => createSessionPromptPlanResolver({
           opts: { credentials: makePlainCredentials(`compute-${suffix}-token`) },
-          session: {
-            ...createApiSessionClientFixture(), sessionId: `project-session-${suffix}`,
+          session: Object.assign(createApiSessionClientFixture(), {
+            sessionId: `project-session-${suffix}`,
             getMetadataSnapshot: () => createTestMetadata({ path: directory, workspaceId: ref.id, projectId: ref.projectKey }),
             getProjectKey: () => ref.projectKey,
-          },
+          }),
           agentId: 'claude', machineId: ref.machineId, directory, serverId: profile.id,
           memoryRecallGuidanceEnabled: false, readNativeSessionId: () => null,
-          daemonBridge: daemonBridge as DaemonAgentRuntimeTurnContributionsBridge,
+          daemonBridge,
         })());
         expect(prompt).toContain('"root-check"');
         expect(prompt).not.toContain('"subfolder-check"');

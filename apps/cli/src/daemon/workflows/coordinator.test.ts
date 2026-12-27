@@ -2096,7 +2096,7 @@ describe('workflow coordinator', () => {
       const reader = { ...freshStep('reader'), input: [selected, { ...selected, path: [...selected.path, 'check'] }] };
       const group = { kind: 'group', id: 'checks', body: [indexed, reader] } as const;
       const workflow = definition([{ ...group, body: [...group.body] }]);
-      const copy = duplicateWorkflowBlock(workflow, group.id);
+      const copy = duplicateWorkflowBlock({ ...workflow, name: 'Checks' }, group.id);
       if (copy.blockId === null) throw new Error('Expected a duplicated Group');
       const copiedGroup = copy.draft.blocks.find(block => block.id === copy.blockId);
       if (copiedGroup?.kind !== 'group') throw new Error('Expected a copied Group body');
@@ -2119,7 +2119,8 @@ describe('workflow coordinator', () => {
       const definitionId = '11111111-1111-4111-8111-111111111111';
       await definitions.create({
         definitionId, metadata: { title: 'Checks' },
-        definition: { ...copy.draft, finalOutput: {
+        definition: { version: workflow.version, defaults: workflow.defaults, inputs: [...workflow.inputs],
+          blocks: [...copy.draft.blocks], finalOutput: {
           kind: 'result', producer: { blockId: copy.blockId, scope: { kind: 'current' } }, path: [copiedReader.id],
         } },
       }, undefined, { surface: 'ui' });

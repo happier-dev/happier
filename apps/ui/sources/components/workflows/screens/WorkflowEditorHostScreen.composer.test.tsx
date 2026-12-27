@@ -956,6 +956,7 @@ describe('editor workflow composer', () => {
                 await act(async () => expect(await runtime.perform(source, target!.targetId)).toEqual({ status: 'applied' }));
                 expect(ids(screen)).toEqual(['second', 'first']);
                 const compareAction = screen.root.findByType(WorkflowEditorBody).props.menuActions.find((action: { id: string }) => action.id === 'compareFile');
+                if (!compareAction) throw new Error('Expected the compare action');
                 expect(compareAction.disabled).toBe(false);
                 await act(async () => compareAction.onSelect());
                 await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-comparison-sheet`)).not.toBeNull());
@@ -2313,7 +2314,8 @@ describe('editor workflow composer', () => {
         viewport.width = 390;
         const definitionId = '8fab3a81-5e64-4000-8000-000000000004';
         const definition = savedAgentDefinition();
-        const step = definition.blocks[0]!;
+        const step = definition.blocks[0];
+        if (step?.kind !== 'step') throw new Error('Expected an Agent step');
         await seedSavedDefinition(definitionId, { ...definition, blocks: [{ ...step, onFailure: {
             then: 'continue', steps: [{ ...step, id: 'first-handler', name: 'Report the failure' },
                 { ...step, id: 'second-handler', name: 'Record the failure' }],

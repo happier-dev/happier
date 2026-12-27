@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, readSessionRolesV1, snapshotSessionRolesAtSpawnV1,
     type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions';
 import { buildCrewArtifactHeaderV1, CrewRowV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ActionApprovalFieldsCard } from '@/components/approvals/ActionApprovalFieldsCard';
@@ -199,7 +200,7 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
 
         const source = roles.crew?.source;
         if (source?.kind !== 'session_edit' || !source.crew) throw new Error('Expected Session edits to a Crew');
-        const request = { actionId: 'crews.update', actionArgs: { crewId: 'release', expectedRevision: { headerVersion: 2, bodyVersion: 2 },
+        const request = { actionId: CREW_UPDATE_ACTION_ID_V1, actionArgs: { crewId: 'release', expectedRevision: { headerVersion: 2, bodyVersion: 2 },
             crew: { ...crew, members: [builder, partner, { ...authoredScout, job: 'Read overnight CI failures' }] } }, preview: undefined };
         const reviewed = surface === 'update summary'
             ? await renderScreen(<SessionCrewUpdateSheet sessionId="lead-session" scope={{ serverId, accountId: 'account' }}
@@ -302,8 +303,11 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(JSON.parse(store.readPlainBody('release')!).members).toEqual(latest.members);
 
         const onCreated = vi.fn();
+        const execute = scopedHomeActionExecutor(scope);
+        const api = createCrewEditorActions((id, input, operation) =>
+            operation?.confirmed ? execute.confirmed(id, input) : execute(id, input));
         const editor = await renderScreen(<CrewEditor initial={{ crew: draft!, saved: null }}
-            api={createCrewEditorActions(scopedHomeActionExecutor(scope))} scope={scope}
+            api={api} scope={scope}
             depthLimit={4} roleEntries={[]} rolesStatus="ready" onClose={() => {}} onCreated={onCreated} />);
         const fix = editor.findByTestId('crew.roster.parent-conflict:builder');
         expect(fix).not.toBeNull();

@@ -312,12 +312,12 @@ describe('workflow input materialization', () => {
     expect(result.text).toContain('"author":{"kind":"person","displayName":"Public link guest"}');
     expect(result.text).not.toContain('"kind":"agent_session"');
   });
-  it.each([
+  it.each<WorkflowJsonValue>([
     { discussion: { serverId: 'home', discussionId: 'ordinary' }, messages: [], retained: 'keep empty messages' },
     { discussion: { serverId: 'home', discussionId: 'ordinary' }, messages: [{ id: 'ordinary' }], retained: 'keep enclosing fields' },
     { outcomeReferences: [{ participant: { kind: 'custom' }, result: 'value' }],
       nextParticipants: ['ordinary'], context: { detail: 'keep context' }, retained: 'keep all fields' },
-  ] satisfies JsonValue[])('keeps an ordinary result intact in the Agent prompt ($retained)', async value => {
+  ])('keeps an ordinary result intact in the Agent prompt ($retained)', async value => {
     const result = await materializeWorkflowStepInput({
       document: { text: 'Read this result', references: [], attachments: [] },
       references: [{ kind: 'result', producer: { blockId: 'analyze', scope: { kind: 'current' } }, path: [] }],

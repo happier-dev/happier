@@ -3347,7 +3347,7 @@ describe('WorkflowRunScreen', () => {
     });
 
     it.each(['Run again', 'Another round'] as const)('reopens the dismissed Start approval for %s', async mode => {
-        const scope = requireDefined(getStorage().getState().profileScope, 'Expected Account scope');
+        const scope = requireDefined(getStorage().getState().profileScope ?? undefined, 'Expected Account scope');
         const artifactId = 'repository-start-approval';
         function openRequest(input: unknown) {
             return ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -3372,7 +3372,8 @@ describe('WorkflowRunScreen', () => {
             modals = useModal().state.modals;
             return null;
         }
-        const review = () => modals.find(modal => modal.visible && modal.chrome?.testID === 'approvals.in-place.modal');
+        const review = () => modals.filter(modal => modal.type === 'custom').find(modal =>
+            'visible' in modal && modal.visible === true && modal.chrome?.testID === 'approvals.in-place.modal');
         const definition = { ...DEFINITION, inputs: [{ name: 'previousRoundContext', valueType: 'json' as const, required: false, default: null }] };
         const screen = await renderRunScreen({ definition, acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { previousRoundContext: null } },
             wrap: () => <AppPaneProvider><ModalProvider><ReadModals /><WorkflowRunScreen /></ModalProvider></AppPaneProvider> });

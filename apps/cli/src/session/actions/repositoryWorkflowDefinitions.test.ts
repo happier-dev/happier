@@ -271,7 +271,7 @@ describe('repository Workflow save', () => {
     const { action, rootPath } = await fixture();
     const execute = action('author', person);
     const definition = {
-      version: 1,
+      version: 1 as const,
       inputs: [
         { name: 'scope', valueType: 'string', required: true, enum: ['local', 'project'] },
         { name: 'count', valueType: 'number', required: false, default: 1 },

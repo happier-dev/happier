@@ -51,7 +51,9 @@ it.each([
             }
             return { code: null, errorCode: 'ENOENT', stdout: '', stderr: '' };
         } });
-        const programs = await Promise.all(preset.setup.items.map(async item => {
+        const items = preset.setup.items;
+        if (!items) throw new Error('Expected the Browser bot software recipes');
+        const programs = await Promise.all(items.map(async item => {
             if (item.kind !== 'softwareRecipe') throw new Error('Expected Browser bot software recipes');
             const { selection } = item;
             const recipe = machineRecipes?.find(candidate => candidate.id === selection.ref.recipeId && candidate.revision === selection.ref.revision);
