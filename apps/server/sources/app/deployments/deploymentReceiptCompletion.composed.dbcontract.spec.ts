@@ -184,7 +184,7 @@ describe('After Deploy Receipt recovery (real database)', () => {
             expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(runsBeforeControls + 1);
 
             expect(await settleInterruptedDeploymentReceiptForHost({ ...controller, accountId, environmentId,
-                context: {}, requestKey: randomUUID(), operation: 'deploy' }, {
+                context: {}, nextAction: { requestKey: randomUUID(), operation: 'deploy' } }, {
                 readInProgress: async () => [running], readOperation: async () => null, readReceipt: async () => ({ content }),
                 writeTransition: async request => {
                     expect(request).toMatchObject({ expectedRevision: 2, state: 'outcome_unknown' });

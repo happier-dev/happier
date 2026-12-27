@@ -500,9 +500,12 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 await armed(renewAgainAt);
                 await advance(renewAgainAt);
                 await vi.waitFor(async () => {
-                    expect(calls).toEqual([restartRenewedAt, renewAgainAt]);
-                    expect((await readGrant(grant.endpointId))?.expiresAt).toBe(new Date(renewAgainAt + 300_000).toISOString());
+                    expect(calls).toHaveLength(2);
+                    expect((await readGrant(grant.endpointId))?.expiresAt).toBe(new Date(calls[1]! + 300_000).toISOString());
                 });
+                // The clock can move on while the worker reads the database before it calls the provider.
+                expect(calls[1]).toBeGreaterThanOrEqual(renewAgainAt);
+                expect(calls[1]).toBeLessThan(restartRenewedAt + 300_000);
             } finally {
                 if (endpointId) await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { enabled: false } });
                 fetch.mockRestore();

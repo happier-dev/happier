@@ -681,7 +681,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             await db.pluginWebhookDelivery.createMany({ data: [...rows, ...remaining] });
             try {
                 statements.length = 0;
-                await expect(purgeExpiredPluginWebhookDeliveriesV1({ now: NOW, batchSize: pluginIds.length })).resolves.toEqual({
+                // Payloads and metadata share one allowance: the one payload, then one row of every plugin.
+                await expect(purgeExpiredPluginWebhookDeliveriesV1({ now: NOW, batchSize: pluginIds.length + 1 })).resolves.toEqual({
                     payloadsPurged: 1, metadataDeleted: pluginIds.length, tombstonesDeleted: 0,
                 });
                 const deletes = statements.filter(sql => /^\s*DELETE\s+FROM\s+.*"PluginWebhookDelivery"/i.test(sql)).length;

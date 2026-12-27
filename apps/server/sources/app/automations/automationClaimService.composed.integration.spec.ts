@@ -1552,7 +1552,12 @@ describe("automationClaimService (integration)", () => {
             const account = await db.account.findUniqueOrThrow({
                 where: { id: accountId }, select: automationAccountCurrentnessSelect,
             });
-            expect(response.accountCurrentness).toEqual(deriveAutomationAccountCurrentnessWitness(account));
+            const current = deriveAutomationAccountCurrentnessWitness(account);
+            if (!response.accountCurrentness || !current) throw new Error("Expected admitted Account content identities");
+            // Either of the two concurrent requests can be the one that claims. It answers with the Account
+            // version it was admitted at; publishing the claim then moves that version.
+            expect(sameAutomationAccountContentIdentityV1(response.accountCurrentness, current)).toBe(true);
+            return current;
         };
         await expectClaimReplay(concurrentResponse);
         const claimedRunId = firstResponse.run!.id;
@@ -1592,7 +1597,8 @@ describe("automationClaimService (integration)", () => {
             leaseDurationMs: 30_000,
             claimRequest,
         });
-        await expectClaimReplay(toAutomationV3WorkerClaimResponse(advancedStateReplay));
+        const advancedStateResponse = toAutomationV3WorkerClaimResponse(advancedStateReplay);
+        expect(advancedStateResponse.accountCurrentness).toEqual(await expectClaimReplay(advancedStateResponse));
         await expect(db.automationRun.findUnique({
             where: { id: claimedRunId },
             select: { attempt: true, revision: true, leaseExpiresAt: true },

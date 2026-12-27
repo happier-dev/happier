@@ -1173,6 +1173,10 @@ it.each([
     let bridge: ReturnType<typeof createVoiceRealtimeBridgeFromEnv> | undefined;
     let socket: WebSocket | undefined;
     try {
+        // A provider run keeps one database for the file: the Home's daily limit and the day's costs count only this case.
+        await db.voiceSessionLease.deleteMany();
+        await db.voiceConversation.deleteMany();
+        await db.accountDailyCostRollup.deleteMany();
         const internalUrl = await internalApp.listen({ host: "127.0.0.1", port: 0 });
         internalOrigin = new URL(internalUrl).origin;
         bridge = createVoiceRealtimeBridgeFromEnv({
