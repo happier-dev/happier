@@ -57,6 +57,9 @@ export const TEAM_COMPUTE_ACTION_IDS_V1 = {
   connect: 'teams.compute.providers.connect',
   replaceKey: 'teams.compute.providers.key.replace',
   remove: 'teams.compute.providers.remove',
+  listMachines: 'teams.compute.machines.list',
+  stopMachine: 'teams.compute.machines.stop',
+  deleteMachine: 'teams.compute.machines.delete',
 } as const;
 export const TEAM_LIST_ACTION_ID_V1 = 'teams.list';
 export const TEAM_HOME_ACTION_IDS_V1 = [

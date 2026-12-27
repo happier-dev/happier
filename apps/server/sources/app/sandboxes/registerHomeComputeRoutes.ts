@@ -2,7 +2,9 @@ import { HomeComputeAccessSetInputV1Schema, HomeComputeGetInputV1Schema, HomeCom
     HomeComputeMachineStopInputV1Schema, HomeComputeMachineStopResultV1Schema, HomeComputeProviderConnectInputV1Schema, HomeComputeProviderKeyReplaceInputV1Schema,
     HomeComputeProviderRemoveInputV1Schema, HomeComputeProvidersSetInputV1Schema, HomeComputeReadV1Schema, HomeGovernanceErrorV1Schema,
     homeGovernanceErrorHttpStatusV1, HomeGovernanceErrorCodeV1Schema, TeamComputeGetInputV1Schema, TeamComputeProvidersSetInputV1Schema,
-    TeamComputeProviderConnectInputV1Schema, TeamComputeProviderKeyReplaceInputV1Schema, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema, TeamComputeErrorV1Schema } from '@happier-dev/protocol/home/governance';
+    TeamComputeProviderConnectInputV1Schema, TeamComputeProviderKeyReplaceInputV1Schema, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema, TeamComputeErrorV1Schema,
+    TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema, TeamComputeMachineStopInputV1Schema,
+    TeamComputeMachineDeleteInputV1Schema } from '@happier-dev/protocol/home/governance';
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TeamErrorCodeV1Schema, teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import type { HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -14,8 +16,8 @@ import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCata
 import { readTeamOperationAuthenticationFromRequest, type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { readRequestHomeEnvAndSettingsRevision } from '@/app/home/settings/requestHomeEnv';
 
-import { connectHomeComputeProvider, listHomeComputeMachines, readHomeCompute, removeHomeComputeProvider, replaceHomeComputeProviderKey,
-    setHomeComputeAccess, setHomeComputeProviders, stopHomeComputeMachine, type ComputeAdministrationRefusal, type HomeComputeSettingsRead } from './homeComputeAdministration';
+import { connectHomeComputeProvider, controlComputeMachine, listHomeComputeMachines, readHomeCompute, removeHomeComputeProvider, replaceHomeComputeProviderKey,
+    setHomeComputeAccess, setHomeComputeProviders, type ComputeAdministrationRefusal, type HomeComputeSettingsRead } from './homeComputeAdministration';
 
 const errors = { 400: HomeGovernanceErrorV1Schema, 403: HomeGovernanceErrorV1Schema, 404: HomeGovernanceErrorV1Schema,
     409: HomeGovernanceErrorV1Schema, 503: HomeGovernanceErrorV1Schema };
@@ -60,6 +62,12 @@ export function registerTeamComputeRoutes(app: Fastify): void {
         async (input, caller) => replaceHomeComputeProviderKey(await withTeam(input, caller)));
     route(TEAM_COMPUTE_ACTION_IDS_V1.remove, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema,
         async (input, caller) => removeHomeComputeProvider(await withTeam(input, caller)));
+    route(TEAM_COMPUTE_ACTION_IDS_V1.listMachines, TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema,
+        async (input, caller) => listHomeComputeMachines(await withTeam(input, caller)));
+    route(TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, TeamComputeMachineStopInputV1Schema, HomeComputeMachineStopResultV1Schema,
+        async (input, caller) => controlComputeMachine({ ...await withTeam(input, caller), intent: 'stop' }));
+    route(TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, TeamComputeMachineDeleteInputV1Schema, HomeComputeMachineStopResultV1Schema,
+        async (input, caller) => controlComputeMachine({ ...await withTeam(input, caller), intent: 'delete' }));
 }
 
 export function registerHomeComputeRoutes(app: Fastify): void {
@@ -79,5 +87,5 @@ export function registerHomeComputeRoutes(app: Fastify): void {
     route('home.compute.machines.list', HomeComputeMachinesListInputV1Schema, HomeComputeMachinesListResultV1Schema,
         async (input, { actorAccountId }) => listHomeComputeMachines({ ...input, actorAccountId }));
     route('home.compute.machines.stop', HomeComputeMachineStopInputV1Schema, HomeComputeMachineStopResultV1Schema,
-        async (input, { actorAccountId }) => stopHomeComputeMachine({ ...input, actorAccountId }));
+        async (input, { actorAccountId }) => controlComputeMachine({ ...input, actorAccountId, intent: 'stop' }));
 }

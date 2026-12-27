@@ -77,7 +77,7 @@ export async function openComputeLeaseKeyInTx(tx: Tx, lease: ProviderLease, read
 
 type SqlExpression = string | ReturnType<ReturnType<typeof storageSql>['sql']['sql']>;
 
-function teamProviderExistsSql(teamId: SqlExpression, provider: SqlExpression) {
+export function teamProviderExistsSql(teamId: SqlExpression, provider: SqlExpression) {
     const { sql, identifier } = storageSql();
     return sql.sql`EXISTS (SELECT 1 FROM ${identifier('TeamComputeProvider')} AS provider
         WHERE provider.${identifier('id')} = ${provider} AND provider.${identifier('teamId')} = ${teamId})`;

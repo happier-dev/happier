@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { teamOwnsStandingComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import type { PrivateProvisionBrokerOccurrenceV1, PrivateProvisionBrokerOperationReceiptV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeMachinePluginDeclarationsInTx } from '@/app/plugins/availability/machineDeclarationRemoval';
@@ -293,6 +294,8 @@ export async function admitManagedControl(params: Readonly<{
     admittedWake?: true;
     /** The operator stops a computer the Home pays for; whoever it belongs to starts it again. */
     admittedHomeOperator?: true;
+    /** A verified Team operator may stop or delete computers on that Team's providers. */
+    admittedTeamComputeOperator?: string;
     /** The computer that manages this one signed the request, so the answer goes there and not to the person who asked. */
     signedController?: true;
     /** The App's present-user request carries out the provider effect through Account control. */
@@ -314,9 +317,19 @@ export async function admitManagedControl(params: Readonly<{
                 || (request.input.intent !== 'start' && request.input.intent !== 'resume')) {
                 throw new ManagedMachineError('permission_denied');
             }
-        } else if (params.admittedHomeOperator) {
-            if (!isFundedHostedMachine(row) || request.action !== MANAGED_POWER_SET_ACTION_ID_V1
-                || request.input.when !== 'now' || request.input.intent !== 'stop') throw new ManagedMachineError('permission_denied');
+        } else if (params.admittedHomeOperator || params.admittedTeamComputeOperator) {
+            const stop = request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now' && request.input.intent === 'stop';
+            const deleteNow = request.action === 'machines.managed.delete' && request.input.when === 'now';
+            if (!isFundedHostedMachine(row) || (!stop && !(params.admittedTeamComputeOperator && deleteNow))) {
+                throw new ManagedMachineError('permission_denied');
+            }
+            if (params.admittedTeamComputeOperator) {
+                const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id },
+                    select: { teamId: true, provider: true, status: true } });
+                if (!lease || lease.teamId !== params.admittedTeamComputeOperator || !await teamOwnsStandingComputeProviderInTx(tx, lease)) {
+                    throw new ManagedMachineError('permission_denied');
+                }
+            }
         } else if (request.action === 'machines.managed.delete') {
             if (!params.admittedCreationRecovery) await requireManagedCreationAccessInTx(tx, row, params.actorAccountId);
         } else {
@@ -403,7 +416,7 @@ export async function admitManagedControl(params: Readonly<{
         // and no older press undoes a Delete.
         const latestWish = request.action === MANAGED_RESIZE_ACTION_ID_V1
             || (request.action === MANAGED_POWER_SET_ACTION_ID_V1 || request.action === 'machines.managed.retention.update')
-                && !params.admittedWake && !params.admittedHomeOperator && row.desired !== 'delete';
+                && !params.admittedWake && !params.admittedHomeOperator && !params.admittedTeamComputeOperator && row.desired !== 'delete';
         const expected = latestWish ? row.intentRevision
             : 'when' in input ? input.when === 'now' ? input.expectedRevision : row.intentRevision
             : 'expectedRevision' in input ? input.expectedRevision

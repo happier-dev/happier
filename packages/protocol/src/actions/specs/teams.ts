@@ -1,6 +1,8 @@
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '../../teams/actionIdsV1.js';
 import { TeamComputeGetInputV1Schema, TeamComputeProvidersSetInputV1Schema, TeamComputeProviderConnectInputV1Schema,
-  TeamComputeProviderKeyReplaceInputV1Schema, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema } from '../../home/governance/compute.js';
+  TeamComputeProviderKeyReplaceInputV1Schema, TeamComputeProviderRemoveInputV1Schema, TeamComputeReadV1Schema,
+  TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema, TeamComputeMachineStopInputV1Schema,
+  TeamComputeMachineDeleteInputV1Schema, HomeComputeMachineStopResultV1Schema } from '../../home/governance/compute.js';
 import { countTeamManagedDefaultsEditsV1 } from '../../teams/team.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
@@ -506,6 +508,9 @@ export type TeamActionSpecs = readonly [
   ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.connect, typeof TeamComputeProviderConnectInputV1Schema, typeof TeamComputeReadV1Schema>,
   ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.replaceKey, typeof TeamComputeProviderKeyReplaceInputV1Schema, typeof TeamComputeReadV1Schema>,
   ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.remove, typeof TeamComputeProviderRemoveInputV1Schema, typeof TeamComputeReadV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.listMachines, typeof TeamComputeMachinesListInputV1Schema, typeof TeamComputeMachinesListResultV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, typeof TeamComputeMachineStopInputV1Schema, typeof HomeComputeMachineStopResultV1Schema>,
+  ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, typeof TeamComputeMachineDeleteInputV1Schema, typeof HomeComputeMachineStopResultV1Schema>,
   ActionSpec<'teams.list', typeof TeamsListInputV1Schema, typeof TeamsPageV1Schema>,
   ActionSpec<'teams.get', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<typeof TEAM_SEATS_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamSeatsV1Schema>,
@@ -871,7 +876,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { fields: [
       TEAM_ID_FIELD,
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
-      approvalField('providers', 'Providers', { widget: 'json', required: true }),
+      approvalField('providers', 'Providers', { widget: 'json' }),
+      approvalField('memberLimit', 'Standard hours per member and month', { widget: 'json' }),
     ] },
   }),
   homeDomainActionRow({
@@ -916,6 +922,33 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('providerId', 'Provider ID', { required: true }),
     ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.listMachines, approval: { result: 'required' },
+    title: 'List Team provider computers', description: 'See the computers on the Team’s own providers.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['teams', 'compute', 'machines', 'list'], path: '/v1/teams/compute/machines/list',
+    inputSchema: TeamComputeMachinesListInputV1Schema, outputSchema: TeamComputeMachinesListResultV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD, approvalField('cursor', 'Next page cursor'),
+      approvalField('limit', 'Page size', { widget: 'integer' })] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, approval: { result: 'required' },
+    title: 'Stop a Team provider computer', description: 'Stop the computer and keep its files.',
+    safety: 'danger', changesAccount: true, sideEffectClass: 'write',
+    cliPath: ['teams', 'compute', 'machines', 'stop'], path: '/v1/teams/compute/machines/stop',
+    inputSchema: TeamComputeMachineStopInputV1Schema, outputSchema: HomeComputeMachineStopResultV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD, approvalField('managedId', 'Managed machine ID', { required: true })] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, approval: { result: 'required' },
+    title: 'Delete a Team provider computer', description: 'Delete the computer from the provider, including its local files.',
+    safety: 'danger', changesAccount: true, sideEffectClass: 'danger', irreversible: true,
+    confirmVerb: { key: 'common.delete', fallback: 'Delete' },
+    cliPath: ['teams', 'compute', 'machines', 'delete'], path: '/v1/teams/compute/machines/delete',
+    inputSchema: TeamComputeMachineDeleteInputV1Schema, outputSchema: HomeComputeMachineStopResultV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD, approvalField('managedId', 'Managed machine ID', { required: true }),
+      approvalField('reviewedDependencies', 'Dependencies reviewed', { widget: 'boolean', required: true })] },
   }),
   homeDomainActionRow({
     id: 'teams.list', approval: {result: 'required'},

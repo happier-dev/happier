@@ -85,16 +85,29 @@ export type HomeComputeProviderRemoveInputV1 = z.infer<typeof HomeComputeProvide
 const teamScope = () => ({ teamId: TeamRefInputV1Schema.shape.teamId });
 export const TeamComputeErrorV1Schema = lazyZodSchema(() => z.union([TeamErrorV1Schema, HomeGovernanceErrorV1Schema]));
 export const TeamComputeGetInputV1Schema = lazyZodSchema(() => z.strictObject(teamScope()));
+const standardHoursPerMemberPerMonth = () => z.nullable(z.number().check(z.minimum(0)));
+export const TeamComputeMemberLimitV1Schema = lazyZodSchema(() => z.strictObject({
+  revision: revision(),
+  standardHoursPerMemberPerMonth: standardHoursPerMemberPerMonth(),
+}));
+export type TeamComputeMemberLimitV1 = z.infer<typeof TeamComputeMemberLimitV1Schema>;
+
 export const TeamComputeProvidersSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...teamScope(),
   expectedRevision: revision(),
-  providers: computeProviders(),
-}));
+  providers: z.optional(computeProviders()),
+  memberLimit: z.optional(z.strictObject({
+    expectedRevision: revision(),
+    standardHoursPerMemberPerMonth: standardHoursPerMemberPerMonth(),
+  })),
+}).check(z.refine(input => input.providers !== undefined || input.memberLimit !== undefined)));
+export type TeamComputeProvidersSetInputV1 = z.infer<typeof TeamComputeProvidersSetInputV1Schema>;
 export const TeamComputeProviderConnectInputV1Schema = lazyZodSchema(() => z.extend(HomeComputeProviderConnectInputV1Schema, teamScope()));
 export const TeamComputeProviderKeyReplaceInputV1Schema = lazyZodSchema(() => z.extend(HomeComputeProviderKeyReplaceInputV1Schema, teamScope()));
 export const TeamComputeProviderRemoveInputV1Schema = lazyZodSchema(() => z.extend(HomeComputeProviderRemoveInputV1Schema, teamScope()));
 export const INVALID_COMPUTE_PROVIDER_ENTRY = 'invalid_compute_provider_entry';
 export const TeamComputeReadV1Schema = lazyZodSchema(() => z.extend(z.omit(HomeComputeReadV1Schema, { access: true, plansDecide: true }), {
+  memberLimit: TeamComputeMemberLimitV1Schema,
   invalidProviders: z.optional(z.array(z.strictObject({ id: text(), code: z.literal(INVALID_COMPUTE_PROVIDER_ENTRY) }))),
 }));
 export type TeamComputeReadV1 = z.infer<typeof TeamComputeReadV1Schema>;
@@ -111,18 +124,19 @@ export const HomeComputeMachinesListInputV1Schema = lazyZodSchema(() => z.strict
   limit: z.optional(z.int().check(z.minimum(1), z.maximum(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
 }));
 export type HomeComputeMachinesListInputV1 = z.infer<typeof HomeComputeMachinesListInputV1Schema>;
+const HomeComputeMachineV1Schema = lazyZodSchema(() => z.strictObject({
+  managedId: text(),
+  accountId: text(),
+  profile: AccountDisplayProfileV1Schema,
+  teamName: z.optional(text()),
+  providerId: text(),
+  size: HomeComputeSizeV1Schema,
+  status: z.enum(['starting', 'running', 'stopping', 'deleting']),
+  canStop: z.boolean(),
+  since: count(),
+}));
 export const HomeComputeMachinesListResultV1Schema = lazyZodSchema(() => z.strictObject({
-  items: z.array(z.strictObject({
-    managedId: text(),
-    accountId: text(),
-    profile: AccountDisplayProfileV1Schema,
-    teamName: z.optional(text()),
-    providerId: text(),
-    size: HomeComputeSizeV1Schema,
-    status: z.enum(['starting', 'running', 'stopping', 'deleting']),
-    canStop: z.boolean(),
-    since: count(),
-  })),
+  items: z.array(HomeComputeMachineV1Schema),
   nextCursor: z.nullable(cursor()),
 }));
 export type HomeComputeMachinesListResultV1 = z.infer<typeof HomeComputeMachinesListResultV1Schema>;
@@ -130,3 +144,17 @@ export type HomeComputeMachineV1 = HomeComputeMachinesListResultV1['items'][numb
 
 export const HomeComputeMachineStopInputV1Schema = lazyZodSchema(() => z.strictObject({ managedId: text() }));
 export const HomeComputeMachineStopResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+
+export const TeamComputeMachinesListInputV1Schema = lazyZodSchema(() => z.extend(HomeComputeMachinesListInputV1Schema, teamScope()));
+export const TeamComputeMachinesListResultV1Schema = lazyZodSchema(() => z.extend(HomeComputeMachinesListResultV1Schema, {
+  items: z.array(z.extend(z.omit(HomeComputeMachineV1Schema, { teamName: true }), {
+    status: z.enum([...HomeComputeMachineV1Schema.shape.status.options, 'stopped']),
+    standardHoursThisMonth: z.number().check(z.minimum(0)),
+    estimatedCostUsd: z.optional(z.number().check(z.minimum(0))),
+  })),
+}));
+export type TeamComputeMachinesListResultV1 = z.infer<typeof TeamComputeMachinesListResultV1Schema>;
+export const TeamComputeMachineStopInputV1Schema = lazyZodSchema(() => z.extend(HomeComputeMachineStopInputV1Schema, teamScope()));
+export const TeamComputeMachineDeleteInputV1Schema = lazyZodSchema(() => z.extend(TeamComputeMachineStopInputV1Schema, {
+  reviewedDependencies: z.literal(true),
+}));

@@ -351,6 +351,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
             {
                 userBrowserExtension: input.userBrowserExtension ?? storedPolicy.userBrowserExtension,
                 usageBudgets: changeTeamUsageBudgetsV1(storedPolicy.usageBudgets, input.usageBudgets ?? []),
+                computeMemberLimit: storedPolicy.computeMemberLimit,
             },
         ),
         sessionCreationPolicy: input.sessionCreationPolicy,

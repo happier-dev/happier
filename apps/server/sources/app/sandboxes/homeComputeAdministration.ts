@@ -1,7 +1,8 @@
 import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/governance';
 import { randomUUID } from 'node:crypto';
 
-import type { HomeComputeMachinesListResultV1, HomeComputeProvidersSetInputV1, HomeComputeReadV1, HomeGovernanceErrorCodeV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeMachinesListResultV1, HomeComputeProvidersSetInputV1, HomeComputeReadV1, HomeGovernanceErrorCodeV1, TeamComputeReadV1, TeamComputeProvidersSetInputV1, TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance';
 import { isJsonObject, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { HomeComputeAccessV1, HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
@@ -25,15 +26,16 @@ import { createHostedMachineAccountContext, createHostedMachineMaterializer, hos
 import { acquireTeamMutationLockInTx, qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx,
     type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { resolveTeamCredentialCapabilities } from '@/app/teams/capabilities';
+import { readStoredTeamComputeMemberLimit, writeStoredTeamComputeMemberLimit } from '@/app/teams/storedPolicyDocument';
 import { acquireTeamMutationAccountAdmissionInTx } from '@/app/teams/memberships/sessionAccessEffects';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 
 import { endHomeProviderKeyRefusalInTx, readHomeProviderRefusalInTx } from './homeComputeProviders';
 import { readHomeComputeAccess, readHomeComputeDailySpendUsd, readHomeComputeProviderKeys, resolveHomeComputerPlans } from './homeComputeSettings';
-import { hostedComputeSizeForTier, readHomeProviderUsageInTx, sandboxReserveTx } from './sandboxLedger';
+import { hostedComputeSizeForTier, readHomeProviderUsageInTx, readTeamProviderMachineUsageInTx, sandboxReserveTx } from './sandboxLedger';
 
-import { readComputeProviderSlotsInTx, sealTeamComputeProviderKey, teamOwnsStandingComputeProviderInTx,
+import { readComputeProviderSlotsInTx, sealTeamComputeProviderKey, teamOwnsStandingComputeProviderInTx, teamProviderExistsSql,
     STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 
 const ENTRIES = [SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS, SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS,
@@ -62,7 +64,10 @@ type ComputeAdministrationInput<Scope extends ComputeScope = ComputeScope> = Hom
 }>;
 type ComputeRead<Scope extends ComputeScope> = Scope extends string ? TeamComputeReadV1 : HomeComputeReadV1;
 
-async function authorizeComputeAdministrationInTx(tx: Tx, input: ComputeAdministrationInput): Promise<ComputeAdministrationRefusal | null> {
+type ComputeAdministrationActor<Scope extends ComputeScope = ComputeScope> = Pick<ComputeAdministrationInput<Scope>,
+    'actorAccountId' | 'teamId' | 'authentication'>;
+
+async function authorizeComputeAdministrationInTx(tx: Tx, input: ComputeAdministrationActor): Promise<ComputeAdministrationRefusal | null> {
     if (!input.teamId) return await mayManageInTx(tx, input.actorAccountId) ? null : 'home_governance_forbidden';
     const context = await resolveTeamActorContextInTx(tx, { teamId: input.teamId, actorAccountId: input.actorAccountId });
     if (!context || !resolveTeamCredentialCapabilities({ ...context, teamArchivedAt: context.team.archivedAt }).manageCredentials) return 'team_forbidden';
@@ -139,7 +144,10 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
         const common = { revision: input.teamId ? readTeamRevision(slots) : input.revision,
             isDeploymentLocked: !input.teamId && ENTRIES.some(entry => readServerConfigRaw(process.env, entry)),
             providers, choices };
-        const result = input.teamId ? { ...common, ...(invalidProviders.length ? { invalidProviders } : {}) } satisfies TeamComputeReadV1
+        const result = input.teamId ? { ...common, ...(invalidProviders.length ? { invalidProviders } : {}),
+            memberLimit: readStoredTeamComputeMemberLimit((await tx.team.findUniqueOrThrow({
+                where: { id: input.teamId }, select: { managedDefaults: true },
+            })).managedDefaults) } satisfies TeamComputeReadV1
             : { ...common, ...(dailySpendUsd === undefined ? {} : { dailySpendUsd }),
                 access: readHomeComputeAccess(input.env), plansDecide: resolveHomeComputerPlans(input.env, input.now).plansDecide } satisfies HomeComputeReadV1;
         return { ok: true, result: result as ComputeRead<Scope> };
@@ -148,6 +156,7 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
 
 type SettingsChange = Readonly<{
     providers?: readonly HomeComputeProviderV1[]; key?: Readonly<{ id: string; secret: string }>;
+    memberLimit?: TeamComputeProvidersSetInputV1['memberLimit'];
     remove?: string; access?: HomeComputeAccessV1; dailySpendUsd?: number | null;
 }>;
 type SaveComputeInput<Scope extends ComputeScope = ComputeScope> = ComputeAdministrationInput<Scope> & Readonly<{
@@ -163,9 +172,19 @@ async function saveTeamComputeInTx(tx: Tx, input: SaveComputeInput, teamId: stri
     if (denied) return denied;
     const slots = await readSlotsInTx(tx, input);
     const revision = readTeamRevision(slots);
-    if (revision !== input.expectedRevision) return 'home_settings_revision_conflict';
     const change = await input.prepareInTx(tx, slots);
+    if (revision !== input.expectedRevision && (typeof change === 'string' || !change.memberLimit || change.providers)) {
+        return 'home_settings_revision_conflict';
+    }
     if (typeof change === 'string') return change;
+    if (change.memberLimit) {
+        const { expectedRevision, standardHoursPerMemberPerMonth } = change.memberLimit;
+        const { managedDefaults } = await tx.team.findUniqueOrThrow({ where: { id: teamId }, select: { managedDefaults: true } });
+        if (readStoredTeamComputeMemberLimit(managedDefaults).revision !== expectedRevision) return 'home_settings_revision_conflict';
+        await tx.team.update({ where: { id: teamId }, data: {
+            managedDefaults: writeStoredTeamComputeMemberLimit(managedDefaults, { revision: expectedRevision + 1, standardHoursPerMemberPerMonth }),
+        } });
+    }
     if (change.remove) await tx.teamComputeProvider.delete({ where: { id: change.remove, teamId } });
     const retained = new Set(slots.map(slot => slot.id));
     if (change.providers) {
@@ -242,14 +261,16 @@ async function saveCompute<Scope extends ComputeScope>(input: SaveComputeInput<S
 type Write<T, Scope extends ComputeScope = undefined> = ComputeAdministrationInput<Scope> & T;
 
 /** A new order, state or limits. Which providers are connected changes only by connecting and removing. */
-export async function setHomeComputeProviders<Scope extends ComputeScope = undefined>(input: Write<HomeComputeProvidersSetInputV1, Scope>) {
-    const { providers, dailySpendUsd } = input;
+export async function setHomeComputeProviders<Scope extends ComputeScope = undefined>(
+    input: Write<HomeComputeProvidersSetInputV1 & Pick<TeamComputeProvidersSetInputV1, 'memberLimit'>, Scope>,
+) {
+    const { providers, dailySpendUsd, memberLimit } = input;
     return await saveCompute({ ...input, prepareInTx: async (_tx, slots) => {
-        if (providers === undefined) return { dailySpendUsd };
+        if (providers === undefined) return { dailySpendUsd, memberLimit };
         const current = new Map(slots.flatMap(slot => slot.entry ? [[slot.id, slot.entry.provider] as const] : []));
         const isSameSet = providers.length === current.size && new Set(providers.map(entry => entry.id)).size === current.size
             && providers.every(({ id, provider }) => current.get(id)?.pluginId === provider.pluginId && current.get(id)?.localId === provider.localId);
-        return isSameSet ? { providers, dailySpendUsd } : 'invalid_home_input';
+        return isSameSet ? { providers, dailySpendUsd, memberLimit } : 'invalid_home_input';
     } });
 }
 
@@ -342,37 +363,42 @@ export async function removeHomeComputeProvider<Scope extends ComputeScope = und
     } });
 }
 
-/** The computers this Home pays for that are on or starting, or that it still has to get deleted. */
-export async function listHomeComputeMachines(input: Readonly<{ actorAccountId: string; cursor?: string | null; limit?: number }>):
-    Promise<Outcome<HomeComputeMachinesListResultV1>> {
+type ComputeMachinesList<Scope extends ComputeScope> = Scope extends string ? TeamComputeMachinesListResultV1 : HomeComputeMachinesListResultV1;
+
+/** A page of computers with a standing provider lease, scoped to the provider's operator. */
+export async function listHomeComputeMachines<Scope extends ComputeScope = undefined>(
+    input: ComputeAdministrationActor<Scope> & Readonly<{ now?: Date; cursor?: string | null; limit?: number }>,
+): Promise<Outcome<ComputeMachinesList<Scope>>> {
+    const { teamId } = input;
+    const queryKey = teamId ? `team-compute-machines:v1:${teamId}` : MACHINES_QUERY;
     const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
-    const decoded = input.cursor ? decodeKeysetCursorV1(input.cursor, MACHINES_QUERY) : null;
+    const decoded = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
     const before = decoded?.status === 'ok' ? readKeysetCursorIdV1(decoded.parts[0]) : null;
     if (input.cursor && !before) return refuse('invalid_home_cursor');
-    return await inReadSnapshot(async (tx): Promise<Outcome<HomeComputeMachinesListResultV1>> => {
-        if (!await mayManageInTx(tx, input.actorAccountId)) return refuse('home_governance_forbidden');
+    return await inReadSnapshot(async (tx): Promise<Outcome<ComputeMachinesList<Scope>>> => {
+        const denied = await authorizeComputeAdministrationInTx(tx, input);
+        if (denied) return refuse(denied);
         const { sql, identifier } = storageSql();
+        const teamProvider = teamProviderExistsSql(sql.sql`lease.${identifier('teamId')}`, sql.sql`lease.provider`);
+        const scope = teamId ? sql.sql`lease.${identifier('teamId')} = ${teamId} AND ${teamProvider}` : sql.sql`NOT ${teamProvider}`;
+        const includeStopped = teamId ? sql.empty : sql.sql`AND EXISTS (
+            SELECT 1 FROM ${identifier('ManagedMachine')} machine
+            WHERE machine.id = lease.${identifier('managedMachineId')}
+                AND machine.desired = 'delete' AND machine.${identifier('desiredWhen')} = 'now'
+                AND machine.allocation = 'bound' AND machine.${identifier('archivedAt')} IS NULL
+        )`;
         const positions = await tx.$queryRaw<{ id: string }[]>(sql.sql`
             SELECT lease.id FROM ${identifier('HostedSandboxLease')} lease
-            WHERE (lease.status IN ('reserved', 'running') OR (
-                lease.status = 'hibernated' AND EXISTS (
-                    SELECT 1 FROM ${identifier('ManagedMachine')} machine
-                    WHERE machine.id = lease.${identifier('managedMachineId')}
-                        AND machine.desired = 'delete' AND machine.${identifier('desiredWhen')} = 'now'
-                        AND machine.allocation = 'bound' AND machine.${identifier('archivedAt')} IS NULL
-                )
-            )) ${before ? sql.sql`AND lease.id < ${before}` : sql.empty}
-            AND NOT EXISTS (
-                SELECT 1 FROM ${identifier('TeamComputeProvider')} provider
-                WHERE provider.id = lease.provider AND provider.${identifier('teamId')} = lease.${identifier('teamId')}
-            )
+            WHERE (lease.status IN ('reserved', 'running') OR (lease.status = 'hibernated' ${includeStopped}))
+                ${before ? sql.sql`AND lease.id < ${before}` : sql.empty}
+                AND ${scope}
             ORDER BY lease.id DESC LIMIT ${limit + 1}
         `);
         const rows = await tx.hostedSandboxLease.findMany({ where: { id: { in: positions.map(row => row.id) } },
             orderBy: { id: 'desc' }, select: { id: true, managedMachineId: true, accountId: true, teamId: true, provider: true, resourceTier: true,
                 status: true, startedAt: true, createdAt: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
         const page = rows.slice(0, limit);
-        const teamIds = [...new Set(page.flatMap(row => row.teamId === null ? [] : [row.teamId]))];
+        const teamIds = teamId ? [] : [...new Set(page.flatMap(row => row.teamId === null ? [] : [row.teamId]))];
         const teams = teamIds.length > 0 ? await tx.team.findMany({
             where: { id: { in: teamIds } }, select: { id: true, name: true },
         }) : [];
@@ -381,36 +407,61 @@ export async function listHomeComputeMachines(input: Readonly<{ actorAccountId: 
             select: { id: true, desired: true, creationState: true, allocation: true, presetId: true, launch: true, resource: true } }))
             .map(row => [row.id, row]));
         const showsSupporters = page.some(row => row.account.supporterRing === true) && await isServerFeatureEnabledForHome('supporter', { tx });
-        return { ok: true, result: { items: page.map(row => {
-            const teamName = row.teamId === null ? undefined : teamNames.get(row.teamId);
+        const teamUsage = teamId && page.length > 0 ? {
+            byLease: await readTeamProviderMachineUsageInTx(tx, teamId, page, input.now ?? new Date()),
+            rates: new Map((await readComputeProviderSlotsInTx(tx, { kind: 'team', teamId }))
+                .map(slot => [slot.id, slot.entry?.standardHourUsd])),
+        } : null;
+        const items = page.map(row => {
             const machine = machines.get(row.managedMachineId);
-            const status = machine?.desired === 'delete' ? 'deleting' : machine?.desired === 'stop' ? 'stopping'
-                : row.status === 'reserved' ? 'starting' : 'running';
-            return { managedId: row.managedMachineId, accountId: row.accountId,
-                profile: projectAccountDisplayProfileV1(row.account, showsSupporters), ...(teamName === undefined ? {} : { teamName }),
-                providerId: row.provider, size: hostedComputeSizeForTier(row.resourceTier), status,
+            const status = machine?.desired === 'delete' ? 'deleting'
+                : teamId && row.status === 'hibernated' ? 'stopped'
+                : machine?.desired === 'stop' ? 'stopping' : row.status === 'reserved' ? 'starting' : 'running';
+            const common = { managedId: row.managedMachineId, accountId: row.accountId,
+                profile: projectAccountDisplayProfileV1(row.account, showsSupporters), providerId: row.provider,
+                size: hostedComputeSizeForTier(row.resourceTier), status,
                 canStop: (status === 'starting' || status === 'running') && machine !== undefined && hasActiveBoundManagedLifecycle(machine),
                 since: (row.startedAt ?? row.createdAt).getTime() };
-        }), nextCursor: rows.length > limit ? encodeKeysetCursorV1({ queryKey: MACHINES_QUERY, parts: [page.at(-1)!.id] }) : null } };
+            if (teamUsage) {
+                const standardHoursThisMonth = (teamUsage.byLease.get(row.id) ?? 0) / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
+                const rate = teamUsage.rates.get(row.provider);
+                return { ...common, standardHoursThisMonth, ...(rate === undefined ? {} : { estimatedCostUsd: standardHoursThisMonth * rate }) };
+            }
+            const teamName = row.teamId === null ? undefined : teamNames.get(row.teamId);
+            return { ...common, ...(teamName === undefined ? {} : { teamName }) };
+        });
+        return { ok: true, result: { items, nextCursor: rows.length > limit
+            ? encodeKeysetCursorV1({ queryKey, parts: [page.at(-1)!.id] }) : null } as ComputeMachinesList<Scope> };
     });
 }
 
-/** Stops one computer as its person would: the files stay, and they can start it again. */
-export async function stopHomeComputeMachine(input: Readonly<{ actorAccountId: string; managedId: string }>): Promise<Outcome<Readonly<{ ok: true }>>> {
+/** Use the ordinary computer control path, with the verified operator's provider scope. */
+export async function controlComputeMachine(
+    input: ComputeAdministrationActor & Readonly<{ managedId: string; intent: 'stop' | 'delete' }>,
+): Promise<Outcome<Readonly<{ ok: true }>>> {
+    const { actorAccountId, teamId, managedId, intent } = input;
     const found = await inReadSnapshot(async tx => {
-        if (!await mayManageInTx(tx, input.actorAccountId)) return 'forbidden' as const;
-        const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedId },
-            select: { provider: true, teamId: true, status: true } });
-        if (lease && await teamOwnsStandingComputeProviderInTx(tx, lease)) return null;
-        return await tx.managedMachine.findUnique({ where: { id: input.managedId },
-            select: { homeId: true, custodianAccountId: true, intentRevision: true } });
+        const denied = await authorizeComputeAdministrationInTx(tx, input);
+        if (denied) return { denied } as const;
+        if (!teamId) {
+            const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId },
+                select: { provider: true, teamId: true, status: true } });
+            if (lease && await teamOwnsStandingComputeProviderInTx(tx, lease)) return null;
+        }
+        return await tx.managedMachine.findUnique({ where: { id: managedId },
+            select: { homeId: true, custodianAccountId: true, intentRevision: true, desired: true } });
     });
-    if (found === 'forbidden') return refuse('home_governance_forbidden');
     if (!found) return refuse('home_compute_machine_changed');
+    if ('denied' in found) return refuse(found.denied);
+    if (intent === 'stop' && found.desired === 'delete') return refuse('home_compute_machine_changed');
+    const target = { homeId: found.homeId, managedId, when: 'now' as const, expectedRevision: found.intentRevision };
+    const requestId = randomUUID();
     try {
-        await admitManagedControl({ actorAccountId: input.actorAccountId, custodianAccountId: found.custodianAccountId, admittedHomeOperator: true,
-            input: { action: 'machines.managed.power.set', requestId: randomUUID(), input: { homeId: found.homeId, managedId: input.managedId,
-                intent: 'stop', when: 'now', expectedRevision: found.intentRevision } } });
+        await admitManagedControl({ actorAccountId, custodianAccountId: found.custodianAccountId,
+            ...(teamId ? { admittedTeamComputeOperator: teamId } : { admittedHomeOperator: true }),
+            input: intent === 'delete'
+                ? { action: 'machines.managed.delete', requestId, input: { ...target, intent, reviewedDependencies: true } }
+                : { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId, input: { ...target, intent } } });
     } catch (error) {
         if (error instanceof ManagedMachineError) return refuse('home_compute_machine_changed');
         throw error;

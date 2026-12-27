@@ -159,7 +159,7 @@ export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input
     const resourceTier = resolveSandboxResourceTier(input.size);
     let env = input.env;
     let seatedTeams: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>> | undefined;
-    let teamSelection: Awaited<ReturnType<typeof selectHomeComputeProviderInTx>> | undefined;
+    let teamRefusal: { kind: 'refused' | 'count_reached'; error: SandboxCreditError } | undefined;
     if (teamId !== null && mode !== 'privateBroker') {
         if (mode !== 'placement') await acquireTeamMutationLockInTx(tx, teamId);
         if (retryTeamProvider === undefined) {
@@ -170,22 +170,30 @@ export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input
             }
         }
         const team = await loadTeamComputeInTx(tx, teamId, home);
-        teamSelection = await selectHomeComputeProviderInTx(tx, team, {
+        const teamSelection = await selectHomeComputeProviderInTx(tx, team, {
             size: input.size, now, after: retryTeamProvider, recordInvalid: mode !== 'placement',
         });
+        if (teamSelection.kind === 'ready') {
+            const reservation = await planHostedSandboxStartInTx(tx, {
+                accountId, teamId, resourceTier, now, maxSeconds, suppliedByTeam: true,
+                alreadyReserved: retryTeamProvider !== undefined, env: env ?? await readHomeEffectiveEnv({ tx }),
+            });
+            if (reservation.kind === 'ready') return { kind: 'ready' as const, provider: teamSelection.provider,
+                hold: reservation.hold, accountId, teamId, resourceTier, now, suppliedByTeam: true };
+            teamRefusal = reservation;
+        } else if (teamSelection.error instanceof SandboxCreditError) {
+            teamRefusal = { kind: teamSelection.kind, error: teamSelection.error };
+        }
     }
-    const teamRefusal = teamSelection && teamSelection.kind !== 'ready' && teamSelection.error instanceof SandboxCreditError
-        ? teamSelection : undefined;
-    const suppliedByTeam = teamSelection?.kind === 'ready';
-    const selection = teamSelection?.kind === 'ready' ? teamSelection : await selectHomeComputeProviderInTx(tx, home, input);
+    const selection = await selectHomeComputeProviderInTx(tx, home, input);
     if (selection.kind === 'refused') return teamRefusal ?? selection;
     const reservation = await planHostedSandboxStartInTx(tx, {
-        accountId, teamId, resourceTier, now, maxSeconds, seatedTeams, suppliedByTeam,
+        accountId, teamId, resourceTier, now, maxSeconds, seatedTeams,
         alreadyReserved: retryTeamProvider !== undefined, env: env ?? await readHomeEffectiveEnv({ tx }),
     });
     if (reservation.kind !== 'ready') return teamRefusal ?? reservation;
     if (selection.kind === 'count_reached') return teamRefusal ?? selection;
-    return { kind: 'ready' as const, provider: selection.provider, hold: reservation.hold, accountId, teamId, resourceTier, now, suppliedByTeam };
+    return { kind: 'ready' as const, provider: selection.provider, hold: reservation.hold, accountId, teamId, resourceTier, now, suppliedByTeam: false };
 }
 
 export async function requireHomeComputerStartInTx(...args: Parameters<typeof planHomeComputerStartInTx>) {

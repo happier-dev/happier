@@ -566,6 +566,7 @@ export const TeamUsageResponseV1Schema = lazyZodSchema(() => z.object({
   quota: AccountPlanQuotaV1Schema,
   members: z.array(z.object({
     accountId: z.string(),
+    teamProviderStandardHoursThisMonth: z.optional(z.number().check(z.minimum(0))),
     meters: z.array(z.object({
       metric: z.string(),
       reserved: z.int().check(z.minimum(0)),

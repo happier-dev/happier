@@ -2058,6 +2058,28 @@ Folder and qualified Workspace Open inputs keep their shape. This unreleased
 field requires matching 0.3 development Protocol, Home, daemon and UI readers.
 The 0.2 checkout at `ba3670d22d` has no Project Open request or handler.
 
+## Team provider hours and machine controls (unreleased 0.3)
+
+The Team compute read and write responses include `memberLimit`, with its own
+revision in the Team policy document. Omission in storage means unlimited.
+The limit uses standard hours in the UTC month across the Team's providers.
+Start, wake and renewal count measured and held time, using part of an hour
+when that is all the member has left. A refused start can still use hours from
+the same Team's plan at the Home.
+
+The Team compute machine Actions use the Home list's page size and order.
+Stop keeps files. Delete uses the managed-machine worker and requires dependency
+review. The Home admits the request and the worker finishes it. Team admins
+can control a computer after its member leaves while the Team's provider owns it.
+
+The existing member `sandbox_credits` meter in `/v1/teams/usage` records plan
+hours. The optional `teamProviderStandardHoursThisMonth` field uses standard hours
+and older usage readers can ignore it. The ledger records the Team provider
+source at settlement using provider ownership. Settled intervals retain their
+source after provider removal.
+The Team compute Actions and their closed reply schemas require matching
+development Protocol and server versions.
+
 ## Member SCM analysis ownership (unreleased 0.3)
 
 Machine Run and saved SCM result invalidations optionally carry the existing

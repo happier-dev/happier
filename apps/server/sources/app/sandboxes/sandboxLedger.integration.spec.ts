@@ -12,6 +12,8 @@ import {
     recordSandboxCreditEntryInTx,
     recordHostedSandboxResourceInTx,
     readSandboxWalletInTx,
+    planHostedSandboxStartInTx,
+    readTeamComputerUsageInTx,
     readSettledSandboxPurchasedBalanceInTx,
     releaseHostedSandboxHold,
     reserveHostedSandboxLease,
@@ -456,6 +458,66 @@ it('takes an hour held after a purchase expired from the next purchase', async (
     await computer.stop(at(1));
     expect(await availablePurchased(computer.accountId, at(1))).toBe(500);
     expect(await settledPurchased(computer.accountId, at(1))).toBe(500);
+});
+
+it('keeps a released Team plan hold and another member’s spend on the Home provider in the plan meter', async () => {
+    const team = await db.team.create({ data: { name: 'Team plan usage' } });
+    const first = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const second = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const provider = randomUUID();
+    const createdAt = new Date('2029-03-05T10:00:00Z');
+    const now = new Date('2029-03-05T10:30:00Z');
+    const lease = await db.hostedSandboxLease.create({ data: {
+        teamId: team.id, accountId: first.id, managedMachineId: randomUUID(), provider, resourceTier: 'large_4vcpu_8gb',
+        status: 'reserved', providerResourceId: randomUUID(), reservedCredits: 1_000, includedReservedCredits: 1_000,
+        fenceToken: randomUUID(), createdAt, expiresAt: new Date('2029-03-05T11:00:00Z'),
+    } });
+    await db.sandboxCreditEntry.create({ data: { key: randomUUID(), teamId: team.id, accountId: second.id,
+        kind: 'provider_spend', bucket: provider, credits: 600, createdAt } });
+    await releaseHostedSandboxHold(lease.managedMachineId);
+    expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } })).reservedCredits).toBe(0);
+    const read = () => inTx(tx => readTeamComputerUsageInTx(tx, team.id, now));
+    expect.soft((await read()).get(second.id)).toMatchObject({ plan: 600, teamProvider: 0 });
+    const admissionUsage = await inTx(tx => readTeamComputerUsageInTx(tx, team.id, now, { accountId: first.id }));
+    expect.soft(admissionUsage.get(first.id)).toBeUndefined();
+    await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: now, status: 'failed' }));
+    expect.soft((await read()).get(first.id)).toMatchObject({ plan: 500, teamProvider: 0 });
+    expect.soft((await read()).get(second.id)).toMatchObject({ plan: 600, teamProvider: 0 });
+    expect((await db.sandboxCreditEntry.findMany({ where: { teamId: team.id, accountId: first.id } })).map(row => row.kind))
+        .toEqual(['provider_spend']);
+});
+
+it('reads settled Team usage by the recorded source even when the entries share a bucket', async () => {
+    const team = await db.team.create({ data: { name: 'Recorded Team compute sources' } });
+    const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const bucket = randomUUID();
+    await db.teamComputeProvider.create({ data: { id: bucket, teamId: team.id, position: 0, revision: 1,
+        entry: { id: bucket, state: 'active', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' } },
+        encryptedSecrets: new Uint8Array() } });
+    const now = new Date('2029-03-05T10:00:00Z');
+    await db.sandboxCreditEntry.createMany({ data: [
+        { key: randomUUID(), teamId: team.id, accountId: member.id, kind: 'provider_spend', bucket, credits: 600, createdAt: now },
+        { key: randomUUID(), teamId: team.id, accountId: member.id, kind: 'team_provider_spend', bucket, credits: 400, createdAt: now },
+    ] });
+    expect((await inTx(tx => readTeamComputerUsageInTx(tx, team.id, now))).get(member.id))
+        .toMatchObject({ plan: 600, teamProvider: 400 });
+});
+
+it('holds a Team member to the limit for a start in the last minute of a month', async () => {
+    const team = await db.team.create({ data: { name: 'Month end',
+        managedDefaults: { computeMemberLimit: { revision: 1, standardHoursPerMemberPerMonth: 1 } } } });
+    const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const provider = randomUUID();
+    await db.teamComputeProvider.create({ data: { id: provider, teamId: team.id, position: 0, revision: 1,
+        entry: { id: provider, state: 'active', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' } },
+        encryptedSecrets: new Uint8Array() } });
+    const now = new Date('2029-12-31T23:59:00Z');
+    const input = { accountId: member.id, teamId: team.id, resourceTier: 'large_4vcpu_8gb', now, env: process.env, suppliedByTeam: true } as const;
+    expect(await inTx(tx => planHostedSandboxStartInTx(tx, input))).toMatchObject({ kind: 'ready', hold: { seconds: 3_600 } });
+    await db.hostedSandboxLease.create({ data: { teamId: team.id, accountId: member.id, managedMachineId: randomUUID(), provider,
+        resourceTier: 'large_4vcpu_8gb', status: 'reserved', reservedCredits: 0, includedReservedCredits: 0,
+        fenceToken: randomUUID(), createdAt: now, expiresAt: new Date('2030-01-01T00:59:00Z') } });
+    expect(await inTx(tx => planHostedSandboxStartInTx(tx, input))).toMatchObject({ kind: 'refused', error: { code: 'insufficient_credits' } });
 });
 
 it('lists only the purchased part of a hold, and nothing of one that was given back', async () => {

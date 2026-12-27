@@ -431,6 +431,7 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "tasks.internal.list",
     "tasks.internal.read",
     "teams.compute.get",
+    "teams.compute.machines.list",
     "teams.credentials.activity.list",
     "teams.credentials.entitled.list",
     "teams.credentials.externalKeys.list",
