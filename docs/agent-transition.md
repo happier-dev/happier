@@ -152,11 +152,11 @@ bounded activation brief. It never transfers an opaque vendor conversation ID
 from another configured target. Built-in native-return behavior is unchanged.
 
 For a configured target's first launch, the daemon checks that the current
-metadata and transition divider name the exact backend. The divider must still
-be at the transcript head and the input with the matching local ID must still
-be queued. The same check applies when a Pending wake restarts an interrupted
-launch. A transition before the first message can launch with no activation
-brief.
+metadata and most recent transition divider name the exact backend. The
+input with the matching local ID must still be queued. The same check applies
+when a Pending wake restarts an interrupted launch. Ordinary transcript rows
+may arrive after the divider during recovery. A transition before the first
+message can launch with no activation brief.
 
 The replay seed carries the brief to the first prompt. If the backend
 negotiates `session/load`, it persists its provider session ID before dispatch

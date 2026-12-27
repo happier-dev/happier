@@ -21,6 +21,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandler
 import { fetchSessionByIdCompat, fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import {
   HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
@@ -949,6 +950,11 @@ vi.mock('./sessionRunnerLock', async (importOriginal) => {
   };
 });
 
+vi.mock('@/session/replay/fetchEncryptedTranscriptMessages', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/replay/fetchEncryptedTranscriptMessages')>(),
+  fetchEncryptedTranscriptMessagesPage: vi.fn(),
+}));
+
 vi.mock('@/api/session/transcriptMessageLookup', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api/session/transcriptMessageLookup')>(),
   findTranscriptEncryptedMessageByLocalIdV2: vi.fn(),
@@ -1203,6 +1209,13 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       version: (params.rawSession.metadataVersion ?? 0) + 1,
       metadata: params.updater({}),
     }));
+    vi.mocked(fetchEncryptedTranscriptMessagesPage).mockReset();
+    vi.mocked(fetchEncryptedTranscriptMessagesPage).mockResolvedValue({
+      messages: [],
+      hasMore: false,
+      nextAfterSeq: null,
+      nextBeforeSeq: null,
+    });
     vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockReset();
     vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockResolvedValue({ type: 'not_found' });
     vi.mocked(materializeNextPendingQueueV2MessageViaHttp).mockClear();
@@ -7795,7 +7808,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     { name: 'starts with a brief when load is declared', hasSeed: true, started: true },
     { name: 'starts on a pending wake after an interrupted launch', pendingWake: true, started: true },
     { name: 'refuses a replay seed on its own', hasSeed: true, hasDivider: false, started: false },
-    { name: 'refuses an older divider for the same backend', transcriptHead: 7, started: false },
+    { name: 'recovers after an unrelated Pending row reaches the transcript', transcriptHead: 7, started: true },
+    { name: 'refuses a newer divider committed after the attach snapshot', newerDividerAfterAttach: true, started: false },
+    { name: 'refuses after a newer divider beyond the first page', transcriptHead: 7 + MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE, superseded: true, started: false },
     { name: 'refuses a divider for another backend', dividerBackendId: 'other', started: false },
     { name: 'refuses when current metadata names another backend', currentBackendId: 'other', started: false },
     { name: 'refuses when the input may already have reached the provider', eligibility: 'ineligible' as const, started: false },
@@ -7806,6 +7821,8 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     hasDivider = true,
     transcriptHead = 6,
     pendingWake = false,
+    newerDividerAfterAttach = false,
+    superseded = false,
     dividerBackendId = 'custom-kiro',
     currentBackendId = 'custom-kiro',
     eligibility = 'eligible' as const,
@@ -7816,6 +7833,30 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
     const localId = 'first-transition-input';
     const dividerLocalId = buildSessionAgentTransitionDividerLocalId(localId);
+    if (newerDividerAfterAttach) {
+      vi.mocked(fetchEncryptedTranscriptMessagesPage).mockResolvedValueOnce({
+        messages: [{ localId: buildSessionAgentTransitionDividerLocalId('later-transition'), seq: transcriptHead + 1 }],
+        hasMore: false,
+        nextAfterSeq: null,
+        nextBeforeSeq: null,
+      });
+    }
+    if (superseded) {
+      vi.mocked(fetchEncryptedTranscriptMessagesPage).mockResolvedValueOnce({
+        messages: Array.from({ length: MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE }, (_, index) => ({
+          localId: `informational-event-${index}`,
+          seq: 7 + index,
+        })),
+        hasMore: true,
+        nextAfterSeq: transcriptHead - 1,
+        nextBeforeSeq: null,
+      }).mockResolvedValueOnce({
+        messages: [{ localId: buildSessionAgentTransitionDividerLocalId('later-transition'), seq: transcriptHead }],
+        hasMore: false,
+        nextAfterSeq: null,
+        nextBeforeSeq: null,
+      });
+    }
     if (hasDivider) {
       vi.mocked(findTranscriptEncryptedMessageByLocalIdV2).mockResolvedValueOnce({
         type: 'found',
