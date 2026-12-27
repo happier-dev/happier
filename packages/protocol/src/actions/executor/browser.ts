@@ -75,7 +75,18 @@ export async function prepareBrowserReviewedClick(
   const requestId = `${request.automationRequestId}:review`;
   const result = await executeBrowserRuntimeAction({
     actionId: 'browser.automation.queryElements',
-    input: { ...request, automationRequestId: requestId, actionKind: 'queryElements', payload: { locator, form: true } },
+    input: {
+      v: request.v,
+      automationRequestId: requestId,
+      browserSessionId: request.browserSessionId,
+      viewId: request.viewId,
+      navigationGeneration: request.navigationGeneration,
+      requestedBy: request.requestedBy,
+      requesterRef: request.requesterRef,
+      actionKind: 'queryElements',
+      payload: { locator, form: true },
+      timeoutMs: request.timeoutMs,
+    },
     context: { ...args.context, actionRequestId: requestId },
     runtimeActionExecute: args.runtimeActionExecute,
   });

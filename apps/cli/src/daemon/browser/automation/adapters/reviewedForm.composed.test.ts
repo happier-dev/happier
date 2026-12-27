@@ -302,7 +302,7 @@ describe('reviewed submit on a managed page', () => {
     } finally { await connection.close(); }
   });
 
-  it.each(['edited', 'held', 'unchanged'] as const)('uses the ordinary Agent approval when the draft is %s', async mode => {
+  it.each(['edited', 'held', 'unchanged', 'confirmed'] as const)('uses the ordinary Agent approval when the draft is %s', async mode => {
     const sent: string[] = [];
     const { page, execute } = await draftPage(() => {
       sent.push(document.querySelector<HTMLInputElement>('#subject')!.value);
@@ -328,10 +328,13 @@ describe('reviewed submit on a managed page', () => {
       approvalsGet: async ({ artifactId }) => records.get(artifactId) ?? null,
       approvalsUpdate: async ({ artifactId, request }) => { records.set(artifactId, request); return { ok: true }; },
     }));
+    const dialogResponse = { kind: 'confirm', message: 'Send this message?', accept: true } as const;
+    const sends = mode === 'unchanged' || mode === 'confirmed';
     const ask = (index: number) => executor.execute('browser.automation.click', {
       v: 1, ...view, automationRequestId: `send-${index}`, navigationGeneration: page.readGeneration(),
       requestedBy: 'agent', requesterRef: { kind: 'account', id: 'requester' }, actionKind: 'click',
       payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } },
+      ...(mode === 'confirmed' ? { dialogResponse } : {}),
       timeoutMs: 2000,
     }, { surface: 'agent', authority: 'account_automation', serverId: 'home', defaultSessionId: view.browserSessionId,
       defaultSessionMachineId: 'machine', actionRequestId: `send-${index}`, actionCaller: { kind: 'host' } });
@@ -343,14 +346,19 @@ describe('reviewed submit on a managed page', () => {
       expect(records.get('approval-1')?.preview).toMatchObject({ actionArgs: { payload: { reviewedClick: {
         form: { fields: expect.arrayContaining([{ label: 'Subject', value: 'Original subject' }]) },
       } } } });
+      if (mode === 'confirmed') {
+        expect(records.get('approval-1')?.actionArgs).toMatchObject({ dialogResponse });
+        expect(sent).toEqual([]);
+      }
       await service.recordHumanInput({ ...view, ...person });
       if (mode === 'edited') document.querySelector<HTMLInputElement>('#subject')!.value = 'Edited subject';
       if (mode !== 'held') expect(await service.handBack({ ...view, ...person })).toEqual({ ok: true });
       await approve(1);
-      expect(sent).toEqual(mode === 'unchanged' ? ['Original subject'] : []);
-      expect(records.get('approval-1')).toMatchObject(mode === 'unchanged'
+      expect(sent).toEqual(sends ? ['Original subject'] : []);
+      expect(records.get('approval-1')).toMatchObject(sends
         ? { status: 'executed', execution: { ok: true } }
         : { status: 'failed', execution: { ok: false, errorCode: mode === 'held' ? 'human_interrupted' : 'reviewed_form_changed' } });
+      expect(records.size).toBe(1);
       if (mode === 'edited') {
         expect(await ask(2)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         await approve(2);
