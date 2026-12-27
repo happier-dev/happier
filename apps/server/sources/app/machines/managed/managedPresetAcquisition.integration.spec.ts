@@ -15,7 +15,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
-import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { observePrismaRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { createAutomation } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
@@ -279,14 +279,54 @@ describe('managed preset acquisition for unattended automation runs (real storag
             accountId: requester.id, triggerId, state: 'queued',
             causeKind: 'trigger', causeTriggerKind: 'schedule', causeScheduledFor: dueAt, assignments: [],
         }]);
-        const [run] = runs;
         await expect(readManagedWakeTargets({
             actorAccountId: custodian.id,
             request: { homeId, controller: { machineId: controller.id, installationId: controller.installationId! } },
-        })).resolves.toMatchObject({
-            presetAcquisitions: [{ runId: run!.id, revision: run!.revision, runAccountId: requester.id, presetId }],
-        });
+        })).resolves.toEqual({ targets: [] });
         expect(controllerGrantReads).toBe(1);
+    });
+
+    it('loads bodies only for the controller Account and placement, retaining the legacy preset lookup', async () => {
+        const { custodian, controller, requester } = await createCronRequester();
+        const controllerTarget = { machineId: controller.id, installationId: controller.installationId! };
+        const presetId = `preset_${randomUUID()}`;
+        const now = new Date();
+        const stored = { kind: 'controller', homeId, presetId, controllerMachineId: controller.id,
+            controllerInstallationId: controller.installationId! };
+        async function createRun(accountId: string, placement?: typeof stored) {
+            const template = createPresetWorkflowTemplate({ homeId, presetId, controllerMachineId: controller.id });
+            const automation = await db.automation.create({ data: {
+                accountId, name: 'Preset census', enabled: true, templateVersion: 2, templateCiphertext: template,
+            } });
+            return db.automationRun.create({ data: {
+                accountId, automationId: automation.id, originKind: 'automation', scheduledAt: now, dueAt: now,
+                ...encodeAutomationRunCause({ kind: 'manual', invokedAt: now.getTime() }), occurrenceKey: randomUUID(),
+                executionInputEnvelope: template, ...(placement ? { admittedPresetPlacement: placement } : {}),
+            } });
+        }
+        const matching = await createRun(custodian.id, stored);
+        const legacy = await createRun(custodian.id);
+        await createRun(requester.id, stored);
+        for (const otherPlacement of [
+            { ...stored, homeId: `srv_${'d'.repeat(32)}` },
+            { ...stored, controllerMachineId: randomUUID() },
+            { ...stored, controllerInstallationId: randomUUID() },
+            { ...stored, kind: 'hosted' },
+        ]) await createRun(custodian.id, otherPlacement);
+
+        const loaded = { envelopes: 0, templates: 0 };
+        const stopObserving = observePrismaRequests(db, { after: (request, result) => {
+            if (request.model !== 'AutomationRun' || request.action !== 'findMany' || !Array.isArray(result)) return;
+            if (selectsField(request, 'executionInputEnvelope')) loaded.envelopes += result.length;
+            if (selectsField(request, 'automation')) loaded.templates += result.length;
+        } });
+        try {
+            const census = await readManagedWakeTargets({ actorAccountId: custodian.id, request: { homeId, controller: controllerTarget } });
+            expect(loaded).toEqual({ envelopes: 2, templates: 1 });
+            expect(census.presetAcquisitions?.map(wake => wake.runId).sort()).toEqual([matching.id, legacy.id].sort());
+        } finally {
+            stopObserving();
+        }
     });
 
     it('fires cron once for an offline assignment and publishes the stopped managed Machine wake', async () => {
@@ -564,7 +604,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
         }));
         expect(useOnlyResult).toEqual({ kind: 'ineligible', reason: 'permission_denied' });
 
-        // 4. Upgrading grant to `admin` (manage role) admits the run, surfaces runAccountId = requester.id, and allows binding.
+        // 4. Upgrading the grant to `admin` admits the run and allows binding to the requester's sandbox.
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
             machineId: controller.id,
             actorAccountId: custodian.id,
@@ -589,13 +629,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
                 controller: { machineId: controller.id, installationId: controller.installationId! },
             },
         });
-        expect(wakeTargets.presetAcquisitions).toEqual([
-            expect.objectContaining({
-                runId: managedResult.run.id,
-                runAccountId: requester.id,
-                presetId,
-            }),
-        ]);
+        expect(wakeTargets.presetAcquisitions).toBeUndefined();
 
         // 5. Binding a custodian-owned sandbox (no grant to requester) is refused fail-closed (no custodian fallback).
         const custodianOnly = await createEnrolledSandbox({

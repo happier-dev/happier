@@ -25,7 +25,7 @@ import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx,
-    resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from '@/app/machines/machineAccess';
+    resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { auth } from '@/app/auth/auth';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
@@ -40,6 +40,7 @@ import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
+import { getActivePrismaRuntime } from '@/storage/prisma';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { readWorkflowRunOriginWakeCandidatesInTx } from '@/app/workflows/workflowRunAttention';
 import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
@@ -1313,18 +1314,24 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const enrolledAccountIds = managedRows.flatMap(row => candidateIds.has(row.id) ? [readManagedEnrollmentAccountId(row)] : []);
     const targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: request.homeId, controller: request.controller,
         managedIdByGuest, originAccountIds: [...new Set([...originAccountIds, ...enrolledAccountIds])], settledWakeRevisions });
-    const presetAcquisitionCandidates: ManagedPresetAcquisitionWakeV1[] = [];
+    const presetAcquisitions: ManagedPresetAcquisitionWakeV1[] = [];
     if (!input.managedIds) {
-        const now = new Date();
-        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        const { machineId, installationId } = request.controller;
+        for (const legacy of [false, true]) {
             const queuedPresetRuns = await tx.automationRun.findMany({
                 where: {
-                    accountId: { in: [...accountIds] },
+                    accountId: input.actorAccountId,
                     state: 'queued',
                     claimedByMachineId: null,
                     assignments: { none: {} },
                     automationId: { not: null },
                     automation: { is: { enabled: true, deletedAt: null } },
+                    ...(legacy ? { admittedPresetPlacement: { equals: getActivePrismaRuntime().DbNull } } : { AND: [
+                        { admittedPresetPlacement: jsonPathEquals(['kind'], 'controller') },
+                        { admittedPresetPlacement: jsonPathEquals(['homeId'], request.homeId) },
+                        { admittedPresetPlacement: jsonPathEquals(['controllerMachineId'], machineId) },
+                        { admittedPresetPlacement: jsonPathEquals(['controllerInstallationId'], installationId) },
+                    ] }),
                 },
                 select: {
                     id: true,
@@ -1332,16 +1339,16 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     revision: true,
                     admittedPresetPlacement: true,
                     executionInputEnvelope: true,
-                    automation: { select: { templateCiphertext: true } },
+                    automation: legacy ? { select: { templateCiphertext: true } } : false,
                 },
             });
             for (const run of queuedPresetRuns) {
                 const placement = readAutomationRunPresetPlacement(run);
                 if (!placement || placement.homeId !== request.homeId
-                    || placement.controllerMachineId !== request.controller.machineId
+                    || placement.controllerMachineId !== machineId
                     || (placement.controllerInstallationId !== undefined
-                        && placement.controllerInstallationId !== request.controller.installationId)) continue;
-                presetAcquisitionCandidates.push({
+                        && placement.controllerInstallationId !== installationId)) continue;
+                presetAcquisitions.push(ManagedPresetAcquisitionWakeV1Schema.parse({
                     homeId: request.homeId,
                     presetId: placement.presetId,
                     ...(placement.poolId ? { poolId: placement.poolId } : {}),
@@ -1351,20 +1358,10 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     controller: request.controller,
                     reason: 'admitted-work',
                     ...(run.executionInputEnvelope === null ? {} : { definitionEnvelope: run.executionInputEnvelope }),
-                });
+                }));
             }
         }
     }
-    const candidateAccountIds = [...new Set(presetAcquisitionCandidates.map(candidate => candidate.runAccountId))];
-    const admissions = candidateAccountIds.length > 0
-        ? await resolveMachineTargetAdmissionsInTx(tx, candidateAccountIds.map(actorAccountId => ({
-            actorAccountId, machineId: request.controller.machineId, requiredRole: 'manage', requireOnline: false,
-        })))
-        : [];
-    const allowed = new Set(admissions.flatMap(admission =>
-        admission.kind === 'admitted' && admission.installationId === request.controller.installationId ? [admission.actorAccountId] : []));
-    const presetAcquisitions = presetAcquisitionCandidates.filter(candidate => allowed.has(candidate.runAccountId))
-        .map(candidate => ManagedPresetAcquisitionWakeV1Schema.parse(candidate));
     return {
         targets,
         ...(presetAcquisitions.length > 0 ? { presetAcquisitions } : {}),
