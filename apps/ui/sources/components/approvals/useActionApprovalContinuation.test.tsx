@@ -86,6 +86,7 @@ async function addApprovalHome(): Promise<string> {
         serverUrl: 'https://approval-continuation.example',
         accountId: ACCOUNT_ID,
         teamsEnabled: true,
+        credentialResourcesEnabled: true,
     });
     const home = harness.findByServerUrl('https://approval-continuation.example');
     if (!home?.token) throw new Error('Expected the saved Home credential');
@@ -762,6 +763,62 @@ describe('useActionApprovalContinuation', () => {
         expect(router.push).not.toHaveBeenCalled();
         show.mockRestore();
         hide.mockRestore();
+    });
+
+    it('delivers the Saved Secret pin to the mounted plugin only after its approval executes', async () => {
+        const serverId = await addApprovalHome();
+        const { usePluginSurfaceActionApproval } = await import('@/components/plugins/surfaces/usePluginSurfaceActionApproval');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        const actionId = 'secrets.shared.create';
+        const path = SHARED_SAVED_SECRET_ACTION_PATHS_V1[actionId];
+        const pin = { resourceId: 'approved-saved-secret', revision: 1 };
+        harness.answer(serverId, path, { body: pin });
+        await harness.requireActionApproval(serverId, actionId, 'plugin');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the mounted Account');
+        const hook = await renderHook(() => usePluginSurfaceActionApproval({
+            accountLifetime, scopeKey: serverId, hasCustomExecutor: false,
+        }));
+        const controller = new AbortController();
+        const settled = vi.fn();
+        try {
+            const execute = hook.getCurrent().execute;
+            if (!execute) throw new Error('Expected the mounted Action executor');
+            let pending!: ReturnType<typeof execute>;
+            act(() => {
+                pending = execute(actionId, {
+                    resourceId: pin.resourceId, displayName: 'Fixture credential', kind: 'token',
+                    encryptionMode: 'plain', storedContent: { t: 'plain', v: {
+                        v: 3, name: 'Fixture credential', kind: 'token',
+                        source: { kind: 'qualified-connected-account', ref: {
+                            service: { pluginId: 'happier.seo', localId: 'google-search-console' }, accountId: 'fixture-gsc',
+                        } },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }],
+                    } },
+                }, {
+                    actionRequestId: 'mounted-credential-approval', surface: 'plugin', authority: 'account_automation',
+                    actionCaller: { kind: 'plugin', pluginId: 'happier.seo', contributionLocalId: 'growth', sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugin-seo' } } },
+                    signal: controller.signal,
+                });
+                void pending.then(settled);
+            });
+            const artifactId = await waitForHomeGovernance(() => {
+                const artifactId = hook.getCurrent().pendingApproval?.artifactId;
+                expect(artifactId, JSON.stringify(settled.mock.calls[0]?.[0])).toBeTruthy();
+                return artifactId!;
+            });
+            expect(harness.requestsFor(path)).toHaveLength(0);
+            expect(settled).not.toHaveBeenCalled();
+            await expect(decideApprovalAsInbox(serverId, artifactId, 'approve')).resolves.toMatchObject({
+                ok: true, result: { status: 'executed' },
+            });
+            await expect(pending).resolves.toMatchObject({ ok: true, result: pin });
+            expect(harness.requestsFor(path)).toHaveLength(1);
+        } finally {
+            controller.abort();
+            await hook.unmount();
+        }
     });
 
     it('leaves projection refresh with a caller that owns completion beyond Action admission', async () => {

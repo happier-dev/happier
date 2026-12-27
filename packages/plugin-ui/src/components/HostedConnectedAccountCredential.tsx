@@ -97,7 +97,7 @@ function CredentialForAccount({ account: { service, accountId }, purpose, value,
       : <ActionFailure execution={read.execution} onRetry={() => load(lifetime.current?.signal)} />;
   }
   if (choices.length) {
-    return <Select presentation="menu" label={label} testID={testID}
+    return <Select presentation="field" label={label} testID={testID}
       options={choices.map(choice => ({ value: choice.resourceId, label: choice.displayName }))}
       value={resourceId ?? ''}
       onChange={id => {
