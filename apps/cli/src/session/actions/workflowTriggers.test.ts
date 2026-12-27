@@ -33,7 +33,7 @@ import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/cata
 import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
-import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionDataKeyCipher, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -554,7 +554,7 @@ describe('CLI workflow trigger Account codec', () => {
     }
     // A schedule of their own Session there names that Session and which key it has. The key itself stays with the Session.
     const sessionKey = new Uint8Array(32).fill(21);
-    const served = async (id: string, machineId: string, key: Uint8Array) => {
+    const served = async (id: string, machineId: string, key: Uint8Array, ownKey = key) => {
       const owner = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'fixture', machineId } });
       if (!owner.ok) throw new Error('Expected owner metadata');
       return createSessionRecordFixture({ id, encryptionMode: 'e2ee', metadataLayoutVersion: 1, share: null, agentState: null,
@@ -562,7 +562,7 @@ describe('CLI workflow trigger Account codec', () => {
         dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret),
           dataKey: key, randomBytes: length => new Uint8Array(randomBytes(length)) })).toString('base64'),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
-          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { ...owner.ownerMetadata, sessionId: id },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { ...owner.ownerMetadata, ...nameSessionInOwnerMetadataV1(id, ownKey) },
           randomBytes: length => new Uint8Array(randomBytes(length)) }) });
     };
     await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: 'own-session', startedBy: 'daemon',
@@ -586,10 +586,10 @@ describe('CLI workflow trigger Account codec', () => {
         machineId: row.id, installationId: 'installation' } });
     expect(keptForSession?.session).toEqual({ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) });
     expect(JSON.stringify([sent, keptForSession])).not.toContain(Buffer.from(sessionKey).toString('base64'));
-    // A schedule whose step writes into that Session names it too; one on their own laptop is only noted.
-    for (const place of [row.id, 'own-laptop']) {
+    // A schedule whose step writes into that Session names it too; one on their own laptop, or one served with another Session's key, is only noted.
+    for (const [place, ownKey] of [[row.id, sessionKey], ['own-laptop', sessionKey], [row.id, new Uint8Array(32).fill(23)]] as const) {
       network.machineRpc.mockClear();
-      network.session.mockResolvedValue(await served('own-session', place, sessionKey));
+      network.session.mockResolvedValue(await served('own-session', place, sessionKey, ownKey));
       const write = await actions.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
         blocks: [{ kind: 'action', id: 'write', actionId: 'session.message.send',
           input: { sessionId: { kind: 'literal', value: 'own-session' }, message: { kind: 'literal', value: 'Hi' } } }] }) },
@@ -600,7 +600,7 @@ describe('CLI workflow trigger Account codec', () => {
       const keptForStep = await openRetainedArmedWorkflowV1({ sealedStart: bootstrap.armedWorkflow, installationXWingSeed: computerSeed,
         holder: { homeId: 'srv_home', accountId: 'requester', automationId: write.set.automationId, triggerId: write.triggerId,
           machineId: row.id, installationId: 'installation' } });
-      expect(keptForStep?.namedSessions).toEqual(place === row.id ? [{ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) }] : undefined);
+      expect(keptForStep?.namedSessions).toEqual(place === row.id && ownKey === sessionKey ? [{ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) }] : undefined);
     }
     // Refused before anything is saved: a Session on their own laptop, somebody else's Session, and one whose key isn't the one that computer has.
     for (const other of [await served('own-session', 'own-laptop', sessionKey),

@@ -29,7 +29,7 @@ import { signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/acco
 import { computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionDisplayProjectionV1Schema, openSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions';
 import type { RunnerActivationBindingV1, RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { RunnerRuntimeBootstrapV1Schema } from '@happier-dev/protocol/ephemeralRunner/bootstrap';
@@ -584,7 +584,8 @@ describe('creator Runner review and materialization', () => {
             ]);
         }
         expect(await new AES256Encryption(sessionKey).decrypt([decodeBase64(request.session.metadata, 'base64')])).toEqual([{ v: 1 }]);
-        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material })).toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/work/project' } } });
+        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material })).toMatchObject({ ok: true, ownerMetadata: { sessionId: fixture.binding.sessionId,
+            sessionKeyDigest: computeSessionKeyDigestV1(fixture.binding.sessionId, sessionKey), workspace: { path: '/work/project' } } });
         expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material: { type: 'legacy', secret: sessionKey, contentRoot: sessionKey } })).toMatchObject({ ok: false });
         const display = SessionDisplayProjectionV1Schema.parse(request.session.displayProjectionV1);
         expect(display).toMatchObject({ sourceMetadataVersion: 0, metadataLayoutVersion: 1,

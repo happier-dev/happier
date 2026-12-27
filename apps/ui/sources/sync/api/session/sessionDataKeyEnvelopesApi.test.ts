@@ -28,13 +28,13 @@ async function sealSharedMetadata(key: Uint8Array, plaintext: unknown): Promise<
 }
 
 /** The canonical layout-1 owner tuple sealed to the manager, as the Home serves it beside shared metadata. */
-async function sealedOwnerMetadata() {
+async function sealedOwnerMetadata(sessionDataKey?: Uint8Array) {
     const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-    const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    const { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
     const current = createPlainSessionCurrentProjectionRecordFixture({ metadata: null });
     if (current.ownerMetadata?.t !== 'plain') throw new Error('Expected the canonical owner fixture');
     return sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: MANAGER_CONTENT_KEYS.secretKey },
-        ownerMetadata: current.ownerMetadata.v, randomBytes: tweetnacl.randomBytes });
+        ownerMetadata: { ...current.ownerMetadata.v, ...(sessionDataKey ? nameSessionInOwnerMetadataV1('same', sessionDataKey) : {}) }, randomBytes: tweetnacl.randomBytes });
 }
 
 const TARGET_HOME_ID = 'srv_envelope_target';
@@ -300,7 +300,7 @@ describe('Session envelope exact Account transport', () => {
                     id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
                     encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
                     metadataLayoutVersion: 1, metadataVersion: 4, metadata: await sealSharedMetadata(sessionDataKey, { v: 1, teamShareStatementV1: { v: 1, teamIds: [], accountIds: ['recipient-1'] } }),
-                    ownerMetadata: await sealedOwnerMetadata(),
+                    ownerMetadata: await sealedOwnerMetadata(sessionDataKey),
                     agentStateVersion: 5, agentState: null, share: null,
                 } }));
             }
@@ -518,8 +518,10 @@ describe('Session envelope exact Account transport', () => {
         expect(recipient.open(uploaded!)).toEqual(sessionDataKey);
     }, 180_000);
 
-    it.each(['missing', 'legacy'] as const)('keeps %s standalone-key custody unavailable without turns or recipient discovery', async custody => {
+    it.each(['missing', 'legacy', 'another Session’s'] as const)('keeps %s standalone-key custody unavailable without turns or recipient discovery', async custody => {
         const env = await setup({ accountEncryption: 'e2ee' });
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
         if (custody === 'legacy') {
             vi.mocked(env.TokenStorage.getCredentialsForServerUrl).mockImplementation(async url => ({
                 token: env.token(url === 'https://target.example' ? 'target-account' : 'active-account'),
@@ -531,6 +533,15 @@ describe('Session envelope exact Account transport', () => {
             if (path.includes('/account/encryption')) return Response.json({ mode: 'e2ee', version: 1,
                 signingKeyFingerprint: 'signing-current', contentKeyFingerprint: 'content-current', updatedAt: 1,
                 recipientEnvelopeReadiness: { status: 'available' } });
+            if (path === '/v2/sessions/same' && custody === 'another Session’s') {
+                const servedKey = new Uint8Array(32).fill(12);
+                return Response.json({ session: {
+                    id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2, encryptionMode: 'e2ee',
+                    dataEncryptionKey: encryptDataKeyForRecipientV0(servedKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64')),
+                    metadataLayoutVersion: 1, metadataVersion: 4, metadata: await sealSharedMetadata(servedKey, { v: 1 }),
+                    ownerMetadata: await sealedOwnerMetadata(new Uint8Array(32).fill(11)), agentStateVersion: 5, agentState: null, share: null,
+                } });
+            }
             if (path === '/v2/sessions/same') return Response.json({ session: {
                 id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
                 encryptionMode: 'e2ee', dataEncryptionKey: null, metadataLayoutVersion: 0,

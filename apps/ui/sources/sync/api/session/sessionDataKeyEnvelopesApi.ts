@@ -3,7 +3,6 @@ import { runSessionDataKeyPreparationDetached } from '@happier-dev/protocol/sess
 import { sealCurrentSessionAccountRecipientV1, sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { mapAsyncCryptoBatchWithYield } from '@/sync/encryption/cryptoBatchYield';
@@ -21,12 +20,11 @@ import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePl
 import { migrateSessionForSharing } from '@/sync/ops/sessions/migrateSessionForSharing';
 import { updateSessionShareStatement } from '@/sync/ops/sessions/updateSessionShareStatement';
 import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, type AccountApiTokensUpdateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { verifyEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { isEmbedStatementV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { readOwnApiTokenComputers } from '@/sync/ops/account/readOwnApiTokenComputers';
-import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { addRecipientsToShareStatementV1, shareStatementAdmitsAudienceAccountV1, shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import {
@@ -39,7 +37,7 @@ import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 
 import type { SessionAccessRequestOptions } from './sessionAccessApi';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
-import { readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
+import { openOwnSessionOwnerMetadata, readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
 import { createEnvelopeTransport, readSessionDataKeyEnvelopeDuePage, runWithSessionEnvelopeAuthority, type SessionEnvelopeAuthorityOptions, type BoundEnvelopeAuthority, type BoundEnvelopeCollection, type SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
 import { readServedSessionKeyRow } from './servedSessionKeyRow';
 import { readSessionDetailAccessProjectionVersion } from './sessionDetailAccessProjection';
@@ -81,17 +79,8 @@ function readOwnSessionMachineId(
     credentials: AuthCredentials | null | undefined,
     contentRoot: Uint8Array | undefined,
 ): string | null {
-    if (envelope?.t !== 'encrypted' || !credentials) return null;
-    try {
-        const material = !envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
-            ? resolveAccountScopedCryptoMaterialFromCredentials(credentials)
-            : contentRoot ? { type: 'contentRoot' as const, contentRoot } : null;
-        const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope, material });
-        return opened.ok && opened.ownerMetadata.sessionId === sessionId
-            ? opened.ownerMetadata.workspace?.machineId ?? null : null;
-    } catch {
-        return null;
-    }
+    const ownerMetadata = openOwnSessionOwnerMetadata(envelope, credentials, contentRoot);
+    return ownerMetadata?.sessionId === sessionId ? ownerMetadata.workspace?.machineId ?? null : null;
 }
 
 /** The keys of those Sessions this Account owns and that run on this Machine, read from what this device itself opens. */
@@ -109,9 +98,10 @@ export async function readOwnSessionKeysOnMachine({ authority, sessionIds, machi
         for (const [sessionId, { detail }] of rows) {
             if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') continue;
             const { session } = detail.body;
-            if (readOwnSessionMachineId(sessionId, session.ownerMetadata, credentials, contentRoot) !== machineId) continue;
+            const ownerMetadata = openOwnSessionOwnerMetadata(session.ownerMetadata, credentials, contentRoot);
+            if (ownerMetadata?.sessionId !== sessionId || ownerMetadata.workspace?.machineId !== machineId) continue;
             const opened = await readTransferableSessionKey({ session, encryption });
-            if (opened) keys.push({ sessionId, dataKey: opened.dataKey });
+            if (opened && sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, opened.dataKey)) keys.push({ sessionId, dataKey: opened.dataKey });
         }
     } finally {
         contentRoot?.fill(0);

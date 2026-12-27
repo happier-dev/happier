@@ -2,7 +2,7 @@ import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
     createSessionOwnerMetadataV1,
@@ -129,8 +129,11 @@ describe('createHostedSystemSessionEnsurer', () => {
             request: async (path, init) => {
                 routes.push(path);
                 const body = JSON.parse(String(init.body));
+                const dataKey = await encryption.decryptEncryptionKey(body.dataEncryptionKey, { dataKeyPurpose: 'session' });
+                if (!dataKey) throw new Error('Expected the Session data key');
                 expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material, envelope: body.ownerMetadata }))
-                    .toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/private/birth' } } });
+                    .toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/private/birth' },
+                        sessionId: body.preparedFinalSessionId, sessionKeyDigest: computeSessionKeyDigestV1(body.preparedFinalSessionId, dataKey) } });
                 expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', material, envelope: body.displayProjectionV1.owner }))
                     .toMatchObject({ ok: true });
                 return sessionResponse({

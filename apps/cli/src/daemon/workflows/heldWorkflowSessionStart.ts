@@ -210,7 +210,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     }) });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
     // The step's Session acts at the Home with the sign-in this Run already holds, never with this computer's own.
-    const birth = { ...sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: { ...owner.ownerMetadata, sessionId },
+    const birth = { ...sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: owner.ownerMetadata,
       recipient, kem: await loadXWingDraft11(), randomBytes }),
       ...(binding.sealsRequesterSignIn ? { credentials: await encodeRequesterCredentials(credentials) } : {}) };
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: signed, serverId: input.serverId,

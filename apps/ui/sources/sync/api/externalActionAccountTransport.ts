@@ -27,7 +27,7 @@ import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessi
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
     loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -1632,7 +1632,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     restrictedSessionBirth = {
                         sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
                         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: ownerMaterial, writePolicy,
-                            ownerMetadata: { ...projection.ownerMetadata, sessionId, ...(sentSecrets ? { sentSecrets } : {}),
+                            ownerMetadata: { ...projection.ownerMetadata, ...nameSessionInOwnerMetadataV1(sessionId, key.dataKey), ...(sentSecrets ? { sentSecrets } : {}),
                                 ...(scopedInstallation ? { scopedInstallation } : {}) }, randomBytes: getRandomBytes }),
                         // With Full access the Session acts at the Home as this person, so the sign-in made for that Machine lies in the same box as its key.
                         ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterAccountCredentials(account,

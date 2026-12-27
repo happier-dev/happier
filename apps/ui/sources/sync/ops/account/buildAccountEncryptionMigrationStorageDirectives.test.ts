@@ -32,7 +32,7 @@ import {
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import {
     openSessionOwnerMetadataEnvelopeV1,
-    sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+    computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     projectSessionDisplayV1,
     sealSessionSharedDisplayEnvelopeV1Sync,
@@ -1436,15 +1436,21 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 sourceEncryption: null, targetEncryption: null, machines: [], todos: [], artifacts: [], sessions,
                 sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
                 openStepSessionOwnerMetadata: async row => row.id === 'genuine'
-                    ? { v: 1, sessionId: 'genuine', workspace: { machineId: 'friend-computer', path: '/work/site' } }
+                    ? { v: 1, sessionId: 'genuine', sessionKeyDigest: computeSessionKeyDigestV1('genuine', new Uint8Array(32).fill(7)), workspace: { machineId: 'friend-computer', path: '/work/site' } }
                     : row.id === 'run-gone' ? 'retain' : null });
-        expect((await convert([step('genuine'), step('run-gone'), { ...step('opened-before'), ownerMetadata: taken }])).sessions).toMatchObject({ action: 'migrate', items: [
+        const converted = (await convert([step('genuine'), step('run-gone'), { ...step('opened-before'), ownerMetadata: taken }])).sessions;
+        expect(converted).toMatchObject({ action: 'migrate', items: [
             { sessionId: 'genuine', expectedOwnerMetadata: foreign,
                 ownerMetadata: { t: 'plain', v: { v: 1, workspace: { machineId: 'friend-computer', path: '/work/site' } } } },
             { sessionId: 'run-gone', expectedOwnerMetadata: foreign, ownerMetadata: foreign },
             { sessionId: 'opened-before', expectedOwnerMetadata: taken,
                 ownerMetadata: { t: 'plain', v: { v: 1, workspace: { machineId: 'friend-computer', path: '/work/site' } } } },
         ] });
+        // The name goes. Which key the Session has stays true, because the change keeps its key.
+        expect(converted.action === 'migrate' && converted.items[0]?.ownerMetadata).toEqual({ t: 'plain', v: {
+            v: 1, sessionKeyDigest: computeSessionKeyDigestV1('genuine', new Uint8Array(32).fill(7)),
+            workspace: { machineId: 'friend-computer', path: '/work/site' },
+        } });
         const reenabled = await buildAccountEncryptionMigrationStorageDirectives({
             ...emptyTransitionInventories, fromMode: 'plain', toMode: 'e2ee',
             sourceEncryption: null, targetEncryption: null, machines: [], todos: [], artifacts: [],

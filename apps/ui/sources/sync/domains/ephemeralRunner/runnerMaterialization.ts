@@ -47,7 +47,7 @@ import { verifyRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/r
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
@@ -492,7 +492,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
             material: input.accountOwnerContent.material,
             writePolicy: input.accountOwnerContent.writePolicy,
-            ownerMetadata: { ...owner.ownerMetadata, sessionId: binding.sessionId },
+            ownerMetadata: { ...owner.ownerMetadata, ...nameSessionInOwnerMetadataV1(binding.sessionId, sessionKey) },
             randomBytes: getRandomBytes,
         });
         await input.encryption.initializeMachines(new Map([[binding.machineId, input.custody.machineContentKey]]));

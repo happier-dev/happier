@@ -1,3 +1,4 @@
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 
 import axios from '@/api/client/credentialAxios';
@@ -7,13 +8,16 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getRandomBytes } from '@/api/encryption';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
+import { tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 
 /** A Session's key from this computer's own copy, only when the Account's secret made that copy. */
 export async function readAccountMadeSessionDataKey(credentials: StoredCredentials, sessionId: string, signal?: AbortSignal): Promise<Uint8Array | null> {
   const session = await fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, ...(signal ? { signal } : {}) });
   const opened = session && await openServedSessionDataEncryptionKey({ credential: credentials, session });
-  return opened?.authoredBy === 'account' ? opened.key : null;
+  if (!session || opened?.authoredBy !== 'account') return null;
+  const ownerMetadata = tryDecryptSessionOwnerMetadata({ credentials, rawSession: session, accountEncryptionMode: 'e2ee' });
+  return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, opened.key) ? opened.key : null;
 }
 
 /** Gives a limited API token its copy of the key of a Session this computer just started for it. */

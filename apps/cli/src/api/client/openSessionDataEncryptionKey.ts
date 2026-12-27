@@ -5,6 +5,7 @@ import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/cr
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveChildSessionDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64, decrypt } from '../encryption';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -42,6 +43,8 @@ export type ServedSessionKeyRow = Readonly<{
   metadataLayoutVersion?: unknown;
   effectiveAccess?: unknown;
   share?: unknown;
+  /** Only the Session's owner is served this. */
+  ownerMetadata?: unknown;
 }>;
 
 export type AdmittedSessionDataKey = Readonly<{ sessionId: string; dataKey: Uint8Array }>;
@@ -132,7 +135,11 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
       ? await refreshOwnSessionDataKey({ credentials: credential, sessionId: session.id, session }) : null;
     if (dataEncryptionKey) opened = await openServedSessionDataEncryptionKey({ credential, session: { ...session, dataEncryptionKey } });
   }
-  return proveServedSessionDataKey(session, opened?.key ?? null);
+  const proven = proveServedSessionDataKey(session, opened?.key ?? null);
+  if (!proven || typeof session.id !== 'string' || !session.ownerMetadata) return proven;
+  const { tryDecryptSessionOwnerMetadata } = await import('@/session/transport/encryption/sessionEncryptionContext');
+  const ownerMetadata = tryDecryptSessionOwnerMetadata({ credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee' });
+  return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, session.id, proven.dataKey) ? proven : null;
 }
 
 function proveServedSessionDataKey(session: ServedSessionKeyRow, dataKey: Uint8Array | null): ProvenSessionDataKey | null {

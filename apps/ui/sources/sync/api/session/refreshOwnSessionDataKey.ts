@@ -1,11 +1,15 @@
 import tweetnacl from 'tweetnacl';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { isOpenedSessionMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { openSessionOwnerMetadataEnvelopeV1, sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { isOpenedSessionMetadataV1, StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { refreshOwnResourceKeyCopyV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -99,14 +103,43 @@ export async function ensureOwnSessionDataKeyCurrent(params: Readonly<{
             check: guard.check, signal: guard.signal }) !== null);
 }
 
+/** The owner metadata only this Account can seal. Null when this device can't open it. */
+export function openOwnSessionOwnerMetadata(
+    envelope: unknown,
+    credentials: AuthCredentials | null | undefined,
+    contentRoot: Uint8Array | undefined,
+) {
+    const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(envelope);
+    if (!parsed.success || parsed.data.t !== 'encrypted' || !credentials) return null;
+    try {
+        const material = !parsed.data.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+            ? resolveAccountScopedCryptoMaterialFromCredentials(credentials)
+            : contentRoot ? { type: 'contentRoot' as const, contentRoot } : null;
+        const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: parsed.data, material });
+        return opened.ok ? opened.ownerMetadata : null;
+    } catch {
+        return null;
+    }
+}
+
 /** The Session key the caller may hand on, refreshing the owner's own copy first when only recovery history opens it. */
 export async function readOwnTransferableSessionKey(params: Omit<OwnSessionKeyParams, 'session'> & Readonly<{
     session: ServedSessionKeyRow | null;
 }>): ReturnType<typeof readTransferableSessionKey> {
     const { session, ...request } = params;
-    const { encryption } = params.authority.context;
-    const key = await readTransferableSessionKey({ session, encryption });
-    if (key || !session) return key;
-    const copy = await resolveOwnCurrentSessionCopy({ ...request, session });
-    return copy ? await readTransferableSessionKey({ session: { ...session, dataEncryptionKey: copy }, encryption }) : null;
+    const { encryption, credentials } = params.authority.context;
+    if (!session) return null;
+    let key = await readTransferableSessionKey({ session, encryption });
+    if (!key) {
+        const copy = await resolveOwnCurrentSessionCopy({ ...request, session });
+        key = copy ? await readTransferableSessionKey({ session: { ...session, dataEncryptionKey: copy }, encryption }) : null;
+    }
+    if (!key || !session.ownerMetadata) return key;
+    const contentRoot = await encryption?.copyCurrentAccountContentRoot();
+    try {
+        const ownerMetadata = openOwnSessionOwnerMetadata(session.ownerMetadata, credentials, contentRoot);
+        return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, params.sessionId, key.dataKey) ? key : null;
+    } finally {
+        contentRoot?.fill(0);
+    }
 }

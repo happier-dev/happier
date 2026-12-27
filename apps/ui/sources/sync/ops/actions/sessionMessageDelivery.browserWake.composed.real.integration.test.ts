@@ -18,9 +18,11 @@ import { machinesRoutes } from '../../../../../server/sources/app/api/routes/mac
 import { registerAccountEncryptionRoutes } from '../../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { db } from '../../../../../server/sources/storage/db';
+import { encodeSessionStoredContent } from '../../../../../server/sources/storage/sessionMachineStoredContent';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { encrypt } from '../../../../../cli/src/api/encryption';
+import { sealOwnResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
 import { pluginReloadController } from '../../../../../cli/src/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '../../../../../cli/src/plugins/testkit/admittedRuntime';
 import { updateSessionMetadataWithRetry } from '../../../../../cli/src/session/metadata/updateSessionMetadataWithRetry';
@@ -31,6 +33,7 @@ import { requestInactiveSessionResume } from '../../../../../cli/src/session/ser
 import { fetchSessionByIdCompat } from '../../../../../cli/src/session/transport/http/sessionsHttp';
 import { openSessionForRead } from '../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
+import * as installationStore from '../../../../../cli/src/daemon/identity/store';
 import { activatePendingInactiveSession } from '../../../../../cli/src/daemon/sessions/activatePendingInactiveSession';
 import { recoverPendingSessionActivations } from '../../../../../cli/src/daemon/sessions/pendingSessionActivationRecovery';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -134,6 +137,97 @@ it.each([
         restoreTransport();
     }
 });
+
+it('starts a new encrypted Session under its own key only', async () => {
+    const birthAccount = await createEnrolledE2eeFixtureAccount();
+    const birthToken = await createAccountTokenForTests(birthAccount.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const birthDaemonToken = await createAccountTokenForTests(birthAccount.id, { kind: 'terminal', authority: 'account_automation' });
+    const birthCredentials = { token: birthDaemonToken, encryption: birthAccount.cliEncryption };
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    sessionRoutes(app);
+    sessionPendingRoutes(app);
+    registerAccountEncryptionRoutes(app);
+    await app.ready();
+    onTestFinished(() => app.close());
+    const origin = `https://${birthAccount.id}.new-session-wake.test`;
+    onTestFinished(installAxiosFastifyAdapter({ app, origin }));
+    const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(() => plugin.dispose());
+    const dir = await mkdtemp(join(tmpdir(), 'happier-new-session-wake-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const cwd = join(dir, 'workspace');
+    await mkdir(cwd);
+    const post = async (url: string, payload: object) => {
+        const response = await app.inject({ method: 'POST', url, payload, headers: { authorization: `Bearer ${birthToken}`,
+            'x-happier-account-stored-content-protocol': '2' } });
+        expect(response.statusCode, response.body).toBe(200);
+    };
+
+    await runWithServerHttpBaseUrl(origin, async () => {
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: birthAccount.id } });
+        const installation = await installationStore.readOrCreateInstallationIdentity(join(dir, 'installation.json'));
+        const readInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
+        onTestFinished(() => readInstallation.mockRestore());
+        const machineKey = randomBytes(32);
+        const { id: birthMachineId } = await db.machine.create({ data: { id: randomUUID(), accountId: birthAccount.id, active: true,
+            lastActiveAt: new Date(), installationId: installation.installationId, metadata: Buffer.from(encrypt(machineKey, 'dataKey', {
+                host: 'birth-wake', platform: 'linux', happyCliVersion: 'test', homeDir: dir, happyHomeDir: dir,
+            })).toString('base64'), dataEncryptionKey: Buffer.from(sealOwnResourceDataKey(birthCredentials.encryption, 'machine', machineKey), 'base64'),
+            operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } } } });
+        async function createSession() {
+            const sessionId = randomUUID();
+            const key = randomBytes(32);
+            const fields = buildSessionMetadataEnvelopeCreateFields({
+                credentials: birthCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+                preparedFinalSessionId: sessionId, encryptionKey: key, encryptionVariant: 'dataKey',
+                metadata: createTestMetadata({ path: cwd, machineId: birthMachineId, flavor: 'claude', claudeSessionId: randomUUID(),
+                    lifecycleState: 'running', permissionMode: 'default' }),
+                agentState: null,
+            });
+            const dataEncryptionKey = sealOwnResourceDataKey(birthCredentials.encryption, 'session', key);
+            await post('/v1/sessions', {
+                ...fields, preparedFinalSessionId: sessionId, tag: randomUUID(), encryptionMode: 'e2ee',
+                dataEncryptionKey,
+            });
+            await db.accessKey.create({ data: { accountId: birthAccount.id, sessionId, machineId: birthMachineId, data: 'test-key' } });
+            await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { homeId, accountId: birthAccount.id,
+                sessionId, machineId: birthMachineId, installationId: installation.installationId } } });
+            return { sessionId, key, fields, dataEncryptionKey };
+        }
+
+        const original = await createSession();
+        const other = await createSession();
+        const launchesFromBirth: string[] = [];
+        const outcomes: unknown[] = [];
+        for (const [session, content] of [[original, other], [other, other]] as const) {
+            const { sessionId } = session;
+            if (session !== content) {
+                await db.session.update({ where: { id: sessionId }, data: encodeSessionStoredContent({ metadata: content.fields.sharedMetadata.ciphertext }) });
+                await db.sessionDataKeyEnvelope.updateMany({ where: { sessionId, recipientAccountId: birthAccount.id },
+                    data: { encryptedDataKey: new Uint8Array(Buffer.from(content.dataEncryptionKey, 'base64')) } });
+            }
+            const localId = randomUUID();
+            const message = { role: 'user', content: { type: 'text', text: 'Continue the Session' } };
+            await post(`/v2/sessions/${sessionId}/pending`, {
+                localId, messageRole: 'user', content: { t: 'encrypted', c: Buffer.from(encrypt(content.key, 'dataKey', message)).toString('base64') },
+                requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true,
+            });
+            const waiting = await fetchSessionByIdCompat({ token: birthDaemonToken, sessionId, reason: 'manual-recovery' });
+            expect(waiting?.pendingActivationAuthorization?.status).toBe('waiting');
+            outcomes.push(await activatePendingInactiveSession({
+                credentials: birthCredentials, machineId: birthMachineId, sessionId, requestId: localId, pendingVersion: waiting!.pendingVersion!,
+                resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: birthMachineId }),
+                spawnSessionForInternalResume: async () => {
+                    launchesFromBirth.push(sessionId);
+                    return { type: 'success', sessionId };
+                },
+            }));
+        }
+        expect(launchesFromBirth, JSON.stringify(outcomes)).toEqual([other.sessionId]);
+    });
+}, 60_000);
 
 it('starts converted 0.2 Sessions from unattended resume and a waiting message', async () => {
     const { Encryption } = await import('@/sync/encryption/encryption');

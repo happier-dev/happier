@@ -18,7 +18,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
@@ -632,7 +632,8 @@ describe('prepareHeldWorkflowSessionStart', () => {
         dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
       if (!opened) throw new Error('The guest cannot open the step Session');
       expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId, sessionDataKey: opened,
-        ownerMetadata: birth.ownerMetadata })).toMatchObject({ sessionId });
+        ownerMetadata: birth.ownerMetadata })).toMatchObject({ sessionId,
+        sessionKeyDigest: computeSessionKeyDigestV1(sessionId, opened) });
 
       // The step loop reads and writes that Session with the held Run, and no other Session.
       const served = { id: sessionId, metadataLayoutVersion: 1, encryptionMode: 'e2ee' as const, metadata: birth.sharedMetadata.ciphertext,

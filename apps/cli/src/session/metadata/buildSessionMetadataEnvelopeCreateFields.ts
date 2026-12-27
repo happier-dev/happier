@@ -2,7 +2,7 @@ import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { projectUsageSessionTimingV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import { SESSION_METADATA_LAYOUT_VERSION_V1, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
 import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -89,7 +89,9 @@ function buildSessionMetadataEnvelopeFieldsWithMaterial(
     );
   }
   const sealedOwnerMetadata = params.storedContentMode === 'e2ee' && params.preparedFinalSessionId
-    ? { ...ownerMetadata.ownerMetadata, sessionId: params.preparedFinalSessionId, ...(params.sentSecrets ? { sentSecrets: params.sentSecrets } : {}) }
+    ? { ...ownerMetadata.ownerMetadata,
+        ...nameSessionInOwnerMetadataV1(params.preparedFinalSessionId, params.encryptionVariant === 'dataKey' ? params.encryptionKey : null),
+        ...(params.sentSecrets ? { sentSecrets: params.sentSecrets } : {}) }
     : ownerMetadata.ownerMetadata;
   // Both full documents and display leaves describe this exact create tuple.
   let displayProjectionV1: SessionDisplayProjectionV1 | null = null;

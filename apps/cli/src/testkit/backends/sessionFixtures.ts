@@ -7,7 +7,7 @@ import { ed25519 } from '@noble/curves/ed25519';
 import tweetnacl from 'tweetnacl';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -497,7 +497,7 @@ export function createEncryptedSessionContentFixture(input: Readonly<{
             metadata: encodeBase64(encrypt(dataKey, 'dataKey', projectSessionSharedMetadataV1({ metadata: input.metadata }))),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey },
-                ownerMetadata: { ...owner.ownerMetadata, sessionId: input.sessionId }, randomBytes: getRandomBytes }),
+                ownerMetadata: { ...owner.ownerMetadata, ...nameSessionInOwnerMetadataV1(input.sessionId, dataKey) }, randomBytes: getRandomBytes }),
         } : { metadata: encodeBase64(encrypt(dataKey, 'dataKey', input.metadata)) }),
     };
 }

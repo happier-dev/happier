@@ -25,7 +25,7 @@ import { switchConnectionToActiveServer } from '@/sync/runtime/orchestration/con
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 // Substitute native UI boundaries only; the default Action executor and its
 // account-scoped Session HTTP dependency remain real.
@@ -64,11 +64,12 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
         if (!metadata) throw new Error('Canonical Session fixture must include readable metadata');
         const currentSession = createPlainSessionCurrentProjectionRecordFixture({ id: 'same', metadata });
         if (currentSession.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical owner metadata fixture');
-        const ownerMetadata = mode === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({
+        const plainOwner = currentSession.ownerMetadata;
+        const ownerWithKey = (key: Uint8Array) => mode === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: contentKeys.secretKey },
-            ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
-        }) : currentSession.ownerMetadata;
+            ownerMetadata: { ...plainOwner.v, ...nameSessionInOwnerMetadataV1('same', key) }, randomBytes: tweetnacl.randomBytes,
+        }) : plainOwner;
         let wireMetadata = currentSession.metadata;
         if (mode === 'e2ee') {
             const [encryptedShared] = await new AES256Encryption(dataKey).encrypt([JSON.parse(currentSession.metadata)]);
@@ -83,11 +84,11 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
                 contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(contentKeys.publicKey),
                 recipientEnvelopeReadiness: { status: 'available' },
             } satisfies AccountEncryptionCurrentnessResponse;
-        const session = SessionCurrentProjectionRecordV1Schema.parse({
+        let session = SessionCurrentProjectionRecordV1Schema.parse({
             ...currentSession,
             seq: 0, active: true, activeAt: 2, updatedAt: 2,
             encryptionMode: mode, dataEncryptionKey: mode === 'e2ee' ? callerEnvelope : null,
-            metadata: wireMetadata, ownerMetadata,
+            metadata: wireMetadata, ownerMetadata: ownerWithKey(dataKey),
         });
         let body: Record<string, unknown> | null = null;
         let posts = 0;
@@ -170,6 +171,13 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
         expect(privatelyIssued).toHaveLength(1);
         expect(privatelyIssued[0]).toMatchObject({ shareId: 'share', audience: 'anonymous' });
         expect(new URL(privatelyIssued[0]!.url).hash.length > 0).toBe(true);
+        expect(posts).toBe(5);
+        if (mode === 'plain') return;
+        // The key the Home serves beside the Session isn't the one its owner metadata names: no link is made from it.
+        session = { ...session, ownerMetadata: ownerWithKey(new Uint8Array(32).fill(32)) };
+        await expect(executeSessionAccessHttpAction({scope:{serverId:target.id,accountId:'target-account'},
+            availability:'available',actionId:'session.public_link.create',input:{sessionId:'same',isConsentRequired:false},
+        })).rejects.toMatchObject({ code: 'session_data_key_unavailable' });
         expect(posts).toBe(5);
     });
 });

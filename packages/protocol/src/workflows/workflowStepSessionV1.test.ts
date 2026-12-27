@@ -4,6 +4,7 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
+import { computeSessionKeyDigestV1 } from '../sessions/metadata/sessionMetadataEnvelopesV1.js';
 import { openWorkflowStepSessionOwnerFactsV1, sealWorkflowStepSessionBirthV1 } from './workflowStepSessionV1.js';
 
 const bytes = (length: number) => new Uint8Array(randomBytes(length));
@@ -24,7 +25,8 @@ it('gives the guest a step Session they can open and take over', async () => {
   const opened = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'session', recipient: guest, kem: await loadXWingDraft11() });
   expect(opened && encodeBase64(opened)).toBe(birth.sessionDataKey);
   expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey, sessionId: 'step-a', sessionDataKey: decodeBase64(birth.sessionDataKey),
-    ownerMetadata: birth.ownerMetadata })).toEqual(ownerMetadata);
+    ownerMetadata: birth.ownerMetadata })).toEqual({ ...ownerMetadata, sessionId: 'step-a',
+      sessionKeyDigest: computeSessionKeyDigestV1('step-a', opened!) });
 });
 
 it('keeps a Session locked when its key is another step’s, the Home’s own, or another Run’s', async () => {

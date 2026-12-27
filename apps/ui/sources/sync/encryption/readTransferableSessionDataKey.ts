@@ -14,6 +14,8 @@ export type ServedSessionKeyRow = Readonly<{
     dataEncryptionKey?: unknown;
     metadata?: unknown;
     metadataLayoutVersion?: unknown;
+    /** Only the Session's owner is served this. */
+    ownerMetadata?: unknown;
 }>;
 
 /**

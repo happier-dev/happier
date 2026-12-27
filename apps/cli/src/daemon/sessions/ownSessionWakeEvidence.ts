@@ -48,7 +48,9 @@ export async function readOwnSessionWakeEvidence({ credentials, sessionId, rawSe
   const canVerifyLocalNativeResume = crypto.mode === 'e2ee'
     && (metadataLayoutVersion === 0 || (
       accountEncryptionMode === 'e2ee'
-      && (crypto.ctx.encryptionVariant === 'legacy' || owner?.sessionKeyDigest !== undefined)
+      // A Session named together with its own key was born that way. Its files say nothing more about that key.
+      && (crypto.ctx.encryptionVariant === 'legacy' || owner?.sessionKeyDigest !== undefined
+        && (owner.sessionId === undefined || rawSession.dataEncryptionKey == null))
     ));
   return {
     attach,

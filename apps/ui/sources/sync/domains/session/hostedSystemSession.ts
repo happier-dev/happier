@@ -1,7 +1,7 @@
 import { SESSION_METADATA_LAYOUT_VERSION_V1, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionDisplayV1, addSessionInitialAccessShareStatement,
     type SessionDisplayProjectionV1,
     type SessionInitialAccessMaterializedV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions';
@@ -241,7 +241,7 @@ async function buildCreateBody(
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
             material,
             writePolicy,
-            ownerMetadata: { ...ownerMetadata.ownerMetadata, sessionId: preparedFinalSessionId },
+            ownerMetadata: { ...ownerMetadata.ownerMetadata, ...nameSessionInOwnerMetadataV1(preparedFinalSessionId, resourceKey.dataKey) },
             randomBytes: input.randomBytes,
         }),
         displayProjectionV1: await buildDisplayProjection(encryptor),

@@ -3454,7 +3454,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const { ACCOUNT_SCOPED_BLOB_V2_PREFIX } = await import('@happier-dev/protocol/crypto/accountScopedCipherEnvelope');
     const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
     const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
-    const { openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    const { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
     const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
     const nacl = (await import('tweetnacl')).default;
     const requesterSecret = new Uint8Array(32).fill(23);
@@ -3523,7 +3523,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(birth.dataEncryptionKey), contentRoot, purpose: 'session' })).toEqual(dataKey);
           const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: birth.ownerMetadata,
             material: { type: 'legacy', secret: requesterSecret, ...(unfinishedUpgrade ? {} : { contentRoot }) } });
-          expect(opened).toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId,
+          expect(opened).toMatchObject({ ok: true, ownerMetadata: { sessionId: birth.sessionId,
+            sessionKeyDigest: computeSessionKeyDigestV1(birth.sessionId, dataKey), workspace: { machineId,
             ...(triggerSelection.length === 0 ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/tmp' }) },
             runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } } } });
           sealedStart = opened.ok ? { sessionId: birth.sessionId, ownerMetadata: opened.ownerMetadata } : undefined;

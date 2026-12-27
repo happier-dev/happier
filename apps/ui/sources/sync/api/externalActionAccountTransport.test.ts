@@ -1248,7 +1248,7 @@ describe('captured Account Action response decoding', () => {
         const { computeMachineInstallationKeyFingerprintV1 } = await import('@happier-dev/protocol/machines/identity/installationKeySchemas');
         const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
-        const { openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
         const requesterSecret = new Uint8Array(32).fill(71);
         const captured = await captureEncryptedActionHome(requesterSecret, unfinishedUpgrade ? null : 1);
         const custodianSecret = new Uint8Array(32).fill(72);
@@ -1366,7 +1366,9 @@ describe('captured Account Action response decoding', () => {
                 material: { type: 'legacy', secret: requesterSecret,
                     ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } });
             recordedInstallation = owner.ok ? owner.ownerMetadata.scopedInstallation : undefined;
-            expect(owner).toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' },
+            expect(owner).toMatchObject({ ok: true, ownerMetadata: { sessionId: opened.restrictedSessionBirth.sessionId,
+                    sessionKeyDigest: computeSessionKeyDigestV1(opened.restrictedSessionBirth.sessionId, sessionDataKey),
+                    workspace: { machineId, path: '/tmp' },
                     runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } },
                     ...(composer ? { work: { memoryEnabled: fullAccess, ...(crewStart ? { sessionRolesV1: crewStart } : {}) } } : {}),
                     // The accounts this start lends, as single accounts, so the person's own devices can lend them again.
@@ -2722,16 +2724,16 @@ describe('captured Account Action response decoding', () => {
                 ...['mine', 'borrowed', 'gone'].map(definitionId => ({ kind: 'step', id: `own-${definitionId}`, document: { text: 'Go' }, input: [],
                     execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId } } })),
                 ...['pool', 'deleted'].map(groupId => ({ kind: 'step', id: groupId, document: { text: 'Go' }, input: [], execution: { connectedServices: ownCodexPool(groupId) } })),
-                ...['own-here', 'own-elsewhere', 'shared-by-carol'].map(sessionId => ({ kind: 'action', id: sessionId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                ...['own-here', 'own-elsewhere', 'shared-by-carol', 'own-other-key'].map(sessionId => ({ kind: 'action', id: sessionId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
                     input: { sessionId: { kind: 'literal', value: sessionId }, message: { kind: 'literal', value: 'Go' } } }))],
         } } };
         const input = namedModel ? { runId: originalInput.runId, source: { kind: 'saved', definitionId: savedWorkflowId, revision: savedWorkflow.revision } }
             : authored ? { runId: originalInput.runId, source: { kind: 'inline', definition: authored.definition },
             ...(authored.inputs ? { inputs: authored.inputs } : {}) } : originalInput;
         // Four Sessions on the Home. This person owns three of them; Carol owns the fourth and shared it.
-        const sessionKeys = new Map(['own-here', 'own-elsewhere', 'shared-by-carol', 'own-not-named'].map(id => [id, getRandomBytes(32)] as const));
+        const sessionKeys = new Map(['own-here', 'own-elsewhere', 'shared-by-carol', 'own-not-named', 'own-other-key'].map(id => [id, getRandomBytes(32)] as const));
         const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
-        const { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
         const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
         const servedSession = async (id: string) => {
             const dataKey = sessionKeys.get(id)!;
@@ -2747,7 +2749,9 @@ describe('captured Account Action response decoding', () => {
                         capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) } } : { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-                    ownerMetadata: { ...owner.ownerMetadata, sessionId: id }, randomBytes: getRandomBytes }) }) };
+                    ownerMetadata: { ...owner.ownerMetadata, sessionId: id,
+                        ...(id === 'own-other-key' ? { sessionKeyDigest: computeSessionKeyDigestV1(id, sessionKeys.get('own-here')!) } : {}) },
+                    randomBytes: getRandomBytes }) }) };
         };
         const workflowStoragePath = 'POST /v3/automations/runs/workflow-storage';
         let sourceSnapshot: unknown;
@@ -3174,7 +3178,7 @@ describe('captured Account Action response decoding', () => {
         } else {
             // A replay uses the accepted Workflow with the new input if the person supplied one.
             expect(askedSessions).toHaveBeenCalledExactlyOnceWith(replay
-                ? [namedSessionId] : ['own-elsewhere', 'own-here', 'shared-by-carol']);
+                ? [namedSessionId] : ['own-elsewhere', 'own-here', 'own-other-key', 'shared-by-carol']);
             expect(opened.workflowRunBirth).toMatchObject({ namedSessions: [{ sessionId: namedSessionId,
                 dataKey: encodeBase64(sessionKeys.get(namedSessionId)!) }] });
         }

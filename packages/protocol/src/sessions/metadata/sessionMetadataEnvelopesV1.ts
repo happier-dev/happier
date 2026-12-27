@@ -30,6 +30,14 @@ export function computeSessionKeyDigestV1(sessionId: string, sessionDataKey: Uin
   return digestScopedSessionKey(sessionId, sessionDataKey ?? new Uint8Array());
 }
 
+/** What a new Session's owner metadata says about itself. The writer must know both the Session's id and its key. */
+export function nameSessionInOwnerMetadataV1(
+  sessionId: string,
+  sessionDataKey: Uint8Array | null,
+): Required<Pick<SessionOwnerMetadataV1, 'sessionId' | 'sessionKeyDigest'>> {
+  return { sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, sessionDataKey) };
+}
+
 /** False when the Account sealed that this Session has another key. Metadata from before the digest says nothing. */
 export function sessionKeyAgreesWithOwnerMetadataV1(
   ownerMetadata: Pick<SessionOwnerMetadataV1, 'sessionKeyDigest'> | null | undefined,
