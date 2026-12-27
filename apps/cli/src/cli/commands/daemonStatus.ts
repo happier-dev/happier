@@ -196,7 +196,7 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
     }
     process.exit(0);
   }
-  const [{ default: chalk }, { inspectDaemonRunningStateAndCleanupStaleState }] = await Promise.all([
+  const [{ default: chalk }, { inspectDaemonRunningStateAndCleanupStaleState, unregisteredMachineMessage }] = await Promise.all([
     import('chalk'),
     import('@/daemon/controlClientCore'),
   ]);
@@ -253,7 +253,6 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       if (runningState.httpPort) {
         console.log(`  HTTP Port: ${runningState.httpPort}`);
       }
-      const { unregisteredMachineMessage } = await import('@/daemon/homeRouteStatus');
       console.log(`  Machine RPCs: ${inspection.machineControlReady === true
         ? chalk.green('registered')
         : inspection.machineControlReady === false

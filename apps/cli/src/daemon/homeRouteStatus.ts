@@ -62,5 +62,3 @@ export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRout
   if (observation.carrier === 'standard') return 'Standard';
   return observation.certificateReason === 'missing' ? 'Iroh (HTTPS client certificate missing)' : 'Iroh';
 }
-
-export const unregisteredMachineMessage = 'not registered — this daemon cannot serve machine RPCs';

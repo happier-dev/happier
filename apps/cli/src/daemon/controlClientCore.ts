@@ -32,6 +32,8 @@ import {
 
 export type { DaemonControlRequestOptions } from './controlHttp';
 
+export const unregisteredMachineMessage = 'not registered — this daemon cannot serve machine RPCs';
+
 const readDaemonLockFileSnapshot = async (path: string) =>
   await (await import('@/utils/fs/jsonOwnerFileLock')).readJsonOwnerFileLockSnapshot(path);
 

@@ -28,7 +28,8 @@ import {
     formatDoctorSpawnPathLabel,
 } from '@/ui/doctorRuntimeDiagnostics'
 import { renderDoctorHappierRuntimeInventory } from '@/ui/doctorRuntimeInventory'
-import { formatPublishedDaemonHomeRoute, readPublishedDaemonHomeRoute, unregisteredMachineMessage } from '@/daemon/homeRouteStatus'
+import { unregisteredMachineMessage } from '@/daemon/controlClientCore'
+import { formatPublishedDaemonHomeRoute, readPublishedDaemonHomeRoute } from '@/daemon/homeRouteStatus'
 import {
     redactDaemonStateForDisplay,
     redactDoctorDiagnosticText,
