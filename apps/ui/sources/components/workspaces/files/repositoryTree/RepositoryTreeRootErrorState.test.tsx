@@ -8,12 +8,15 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { answerHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { RepositoryTreeRootErrorState } = await import('./RepositoryTreeRootErrorState');
+const { ManagedWorkspaceFilesBoundary } = await import('@/components/workspaces/reachability/ManagedWorkspaceStoppedState');
+const { Text } = await import('@/components/ui/text/Text');
 const { t } = await import('@/text');
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 await import('@/sync/ops/actions/defaultActionExecutor');
@@ -142,5 +145,25 @@ describe('RepositoryTreeRootErrorState for a stopped attached workspace (remote 
         } finally {
             held.resolve();
         }
+    });
+
+    it('says Starting while a computer the Home turned on has not answered yet, then shows its files', async () => {
+        const homeId = 'srv_starting_files';
+        const serverId = await home.addHome({ name: 'Compute', serverUrl: 'https://starting-files.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const startedAt = Date.now() - 20_000;
+        home.answer(serverId, '/v1/machines/managed/actions/get', { body: answerHomeProvidedComputer({ homeId,
+            observation: { availability: 'present', observedAt: startedAt, power: 'running' } }) });
+        const guest = (facts: { active: boolean; activeAt: number }) => ({ ...createMachineFixture({ id: 'guest', ...facts }),
+            managedMachineRef: { homeId, managedId: 'cloud' } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [guest({ active: false, activeAt: startedAt - 600_000 })]);
+        const screen = await renderScreen(<ManagedWorkspaceFilesBoundary scope={{ serverId, machineId: 'guest', rootPath: '/home/user' }} workspaceName="Cloud computer">
+            <Text>its files</Text>
+        </ManagedWorkspaceFilesBoundary>);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('files.pane.managedStartingTitle', { workspace: 'Cloud computer' })));
+        expect(screen.getTextContent()).not.toContain('its files');
+        expect(screen.findAllByTestId('repository-tree-root-error-action')).toHaveLength(0);
+        await act(async () => publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [guest({ active: true, activeAt: Date.now() })]));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('its files'));
     });
 });

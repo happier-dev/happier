@@ -1,12 +1,14 @@
 import { useMemo } from 'react';
 
+import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { isMachineOnline } from '@/utils/sessions/machineUtils';
 
-import { canPresentManagedMachineControl } from './managedCreationPresentation';
+import { canPresentManagedMachineControl, isManagedMachineComingUp } from './managedCreationPresentation';
 import { useManagedMachineInventory } from './useManagedMachineInventory';
-import { useManagedMachineStart, type ManagedMachineStart } from './useManagedMachineStart';
+import { useManagedMachineStart, useManagedStartNowMs, type ManagedMachineStart } from './useManagedMachineStart';
 
 /**
  * The exact managed row behind a workspace address or an enrolled Machine, and the authority to control it.
@@ -52,8 +54,14 @@ export function useManagedWorkspacePowerState(scope: WorkspaceScopeBase) {
     });
     const power = row?.observation?.power;
     const poweredOff = power === 'stopped' || power === 'suspended';
-    const stopped = poweredOff || start?.pending === true;
+    // On, but its Happier has not answered yet: its files can't be read, and nothing is wrong.
+    const guest = useServerScopedMachine(serverId, row?.enrolledMachineId ?? '');
+    const guestActivity = useMachineActivity(guest);
+    const nowMs = useManagedStartNowMs(row);
+    const comingUp = !!row && !!guest && !isMachineOnline(guest, nowMs) && isManagedMachineComingUp(row, guestActivity?.activeAt, nowMs);
+    const starting = start?.pending === true || comingUp;
+    const stopped = poweredOff || starting;
     const denied = poweredOff && !startTarget;
     const startRefusal = row?.startRefusal;
-    return useMemo(() => ({ start, stopped, denied, startRefusal }), [start, stopped, denied, startRefusal]);
+    return useMemo(() => ({ start, starting, stopped, denied, startRefusal }), [start, starting, stopped, denied, startRefusal]);
 }

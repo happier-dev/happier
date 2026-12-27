@@ -845,6 +845,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // One recovery for a Machine that needs attention (retry, update or restart), decided by the recovery owner from the
     // facts this page already holds; the press runs through this page's dispatch for its pending, approval and failure.
     const recovery = useMachineRecovery({ managed: machine, online: creationContext.enrolledMachine?.online ?? null,
+        activeAt: creationContext.enrolledMachine?.activeAt,
         guestPayloadStale, operation, providerAvailable: creationContext.providerAvailable, execute: props.executeAction });
     // Asleep with its disk kept, Start is the next step: it moves to the state row that opens the page, the same action
     // and the same offer, so it is one press from where the person looks on every width.

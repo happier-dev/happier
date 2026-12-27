@@ -286,6 +286,17 @@ describe('managed creation presentation', () => {
     });
   });
 
+  it('offers no Restart while a computer the Home runs is starting, and offers it when Happier stays silent', () => {
+    const at = Date.now();
+    const starting = (startedAt: number) => ({ ...machine, resource: undefined, homePower: true as const, enrolledMachineId: 'guest', desired: 'start' as const,
+      observation: { observedAt: startedAt, availability: 'present' as const, power: 'running' as const, storage: 'retained' as const } });
+    const silent = { providerAvailable: true, guestOnline: false, guestActiveAt: at - 1_000_000 };
+    expect(resolveManagedInstallationRecovery(starting(at - 20_000), null, silent)).toBe(null);
+    expect(resolveManagedInstallationRecovery({ ...starting(at - 900_000), homeCreation: { pending: true } }, null, silent)).toBe(null);
+    expect(resolveManagedInstallationRecovery(starting(at - 900_000), null, silent)).toBe('restartDaemon');
+    expect(resolveManagedInstallationRecovery({ ...starting(at - 20_000), homeCreation: { errorCode: 'guest_enrollment_timeout' } }, null, silent)).toBe('restartDaemon');
+  });
+
   it('does not claim an unsubmitted allocation is waiting for active creation', () => {
     const unsubmitted = { ...machine, allocation: 'unsubmitted' as const, resource: undefined };
     expect(describeManagedCreation(unsubmitted).line).toBe(t('managedMachines.inspect.notCreated'));

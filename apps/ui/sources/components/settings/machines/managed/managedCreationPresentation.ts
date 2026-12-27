@@ -3,6 +3,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { t } from '@/text';
 import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -144,6 +145,8 @@ export type ManagedCreationContext = Readonly<{
     guestPayloadStale?: boolean;
     /** Canonical presence supplied by the enrolled Machine page; null is unanswered. */
     guestOnline?: boolean | null;
+    /** When that Machine last answered. */
+    guestActiveAt?: number;
     /** What starts this machine again once asleep (the wake owner's answer), said on its state row. */
     asleepWake?: ManagedAsleepWake;
     /** A Start is already waiting for the person (`useOpenManagedMachineStartApprovalId`): asleep says so, never asks again. */
@@ -365,6 +368,28 @@ export function isManagedMachineListArchived(machine: ManagedMachineReadSnapshot
     return kind === 'absent' || kind === 'notCreated' || kind === 'creationCanceled';
 }
 
+/**
+ * When a start stops counting as underway without an answer: the time after which any computer that says nothing is
+ * offline. Null when none is underway: the Home doesn't run it, it isn't on, or the start failed and has its reason.
+ * `observedAt` is when it came on; the Home writes it once per start.
+ */
+export function readManagedStartAnswerDueAt(machine: Pick<ManagedMachineReadSnapshotV1, 'homePower' | 'homeStop' | 'homeCreation' | 'startRefusal' | 'desired'
+    | 'creationState' | 'archivedAt' | 'cleanup' | 'observation'>): number | null {
+    const observation = machine.observation;
+    if (!machine.homePower && !machine.homeStop || machine.desired !== 'start' || machine.creationState !== 'active' || machine.archivedAt !== undefined
+        || machine.cleanup || machine.startRefusal !== undefined || machine.homeCreation?.errorCode !== undefined
+        || observation?.availability !== 'present' || observation.power !== 'running') return null;
+    // Its first start also installs Happier; the Home ends that one itself, with a reason when it fails.
+    return machine.homeCreation?.pending ? Number.POSITIVE_INFINITY : observation.observedAt + DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS;
+}
+
+/** A computer the Home runs is on and its Happier has not answered since: it is starting, not broken. Ask only while it is not online. */
+export function isManagedMachineComingUp(machine: Parameters<typeof readManagedStartAnswerDueAt>[0], guestActiveAt: number | null | undefined, nowMs = Date.now()): boolean {
+    const dueAt = readManagedStartAnswerDueAt(machine);
+    if (dueAt === null || nowMs >= dueAt) return false;
+    return machine.homeCreation?.pending === true || typeof guestActiveAt === 'number' && guestActiveAt < machine.observation!.observedAt;
+}
+
 /** Enrollment is historical; the ordinary detail exists only after the canonical Machine projection arrives. */
 export function managedMachineEnrolledDetailId(machine: ManagedMachineReadSnapshotV1, enrolledMachinePresent: boolean): string | undefined {
     return enrolledMachinePresent && machine.archivedAt === undefined && !isManagedMachineResourceAbsent(machine) ? machine.enrolledMachineId : undefined;
@@ -418,7 +443,7 @@ export function managedReceiptPowerIntents(machine: Pick<ManagedMachineReadSnaps
 
 /** Retained resources whose installation is incomplete remain recoverable when controller history is lost. */
 export type ManagedInstallationRecoveryKind = 'retryInstallation' | 'update' | 'restartDaemon';
-type InstallationRecoveryContext = Pick<ManagedCreationContext, 'providerAvailable' | 'enrolledMachine' | 'guestPayloadStale' | 'guestOnline'>;
+type InstallationRecoveryContext = Pick<ManagedCreationContext, 'providerAvailable' | 'enrolledMachine' | 'guestPayloadStale' | 'guestOnline' | 'guestActiveAt'>;
 
 export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSnapshotV1, operation?: ActionOperationProjection | null,
     context: InstallationRecoveryContext = {}): ManagedInstallationRecoveryKind | null {
@@ -432,8 +457,8 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
     const guestOnline = context.guestOnline ?? context.enrolledMachine?.online;
     const recovery: ManagedInstallationRecoveryKind | null = !machine.enrolledMachineId || isManagedMachineBootstrapIncomplete(machine)
         ? 'retryInstallation' : guestOnline === false && machine.observation?.power === 'running' && (lifecycle.kind === 'resourceReady' || lifecycle.kind === 'stopRefused')
-            // The Broker of a computer with included hours only turns it on and off.
-            ? machine.homeStop ? null : 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
+            // The Broker of a computer with included hours only turns it on and off. One that is still starting needs nothing.
+            ? machine.homeStop || isManagedMachineComingUp(machine, context.guestActiveAt ?? context.enrolledMachine?.activeAt) ? null : 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
     // The Home keeps the provider's own record of a computer it runs: it installs there itself, and only starts Happier again when asked.
     // On an encrypted Account's computer it doesn't: its key there is only for turning it on and off.
     if (!machine.resource && !(machine.homePower === true && recovery === 'restartDaemon' && machine.preset?.contentEncryptionMode !== 'e2ee')) return null;

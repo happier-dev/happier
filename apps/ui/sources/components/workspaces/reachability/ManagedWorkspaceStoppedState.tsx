@@ -66,7 +66,7 @@ function StartableWorkspaceStoppedState(
   const power = useWorkspaceStartPresentation();
   const start = power?.start;
   const offeredBeside = React.useContext(StartOfferedBeside);
-  const pending = start?.pending === true;
+  const pending = power?.starting === true;
   const failure = start?.failure ?? null;
   const wasPending = React.useRef(pending);
   const onStarted = React.useRef(props.onStarted);
