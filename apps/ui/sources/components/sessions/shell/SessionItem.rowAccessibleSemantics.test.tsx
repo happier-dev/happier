@@ -415,6 +415,45 @@ describe('SessionItem outer row accessible semantics', () => {
         expect(hidden.hosts).toBe((await renderListed('agents-none', {}, calm)).hosts);
     });
 
+    it('retires the working Agents of a disconnected row without another Session update', async () => {
+        vi.useRealTimers();
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(NOW_MS);
+        const { createSessionListRuntimeClock, useSessionListRuntimeDeadlineNowMs } =
+            await import('@/hooks/session/sessionListRuntimeClock');
+        const { readSessionListRowRefreshAtMs } = await import('./sessionListRowViewModels');
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const base = createRowSession({ active: false, presence: NOW_MS, activeAt: NOW_MS }, 'agents-disconnected');
+        const session = buildSessionListRenderableFromSession({
+            ...base,
+            metadata: {
+                ...base.metadata!,
+                sessionAgentActivityHeadlineV1: {
+                    v: 1, backendId: 'claude', updatedAt: NOW_MS,
+                    activeEntries: ['first', 'second'].map(entryId => ({
+                        entryId, kind: 'workflow_agent', title: entryId, status: 'running', updatedAt: NOW_MS,
+                    })),
+                },
+            },
+        });
+        const calm = resolveSessionRowLayout({ preset: 'calm' });
+        const layout = { ...calm, middle: ['currentWork', 'spacer', 'agents', 'progress'] as typeof calm.middle,
+            hidden: calm.hidden.filter(slot => slot !== 'agents') };
+        const clock = createSessionListRuntimeClock();
+        const readDeadline = (nowMs: number) => readSessionListRowRefreshAtMs({ session, reminderAtMs: null }, nowMs);
+        function DisconnectedRow() {
+            const nowMs = useSessionListRuntimeDeadlineNowMs(readDeadline, true, clock);
+            const rowViewModel = createSessionItemRowViewModel({ session, overrides: { sessionStatus: getSessionStatus(session, nowMs) } });
+            return <SessionItem session={session} rowViewModel={rowViewModel} rowLayout={layout} />;
+        }
+
+        const screen = await renderScreen(<DisconnectedRow />);
+        expect(screen.getTextContent()).toContain('2 agents');
+        await act(async () => { vi.advanceTimersByTime(120_001); });
+        expect(screen.getTextContent()).not.toContain('2 agents');
+        expect(String(readOuterRow(screen, session.id).props.accessibilityLabel)).not.toContain('Working agents');
+    });
+
     it.each(['default', 'minimal'] as const)('shows and announces background work plus unread across every preference in %s density', async (density) => {
         for (const mode of ['keepWorking', 'keepWorkingUnread', 'showUnread'] as const) {
             rowPreferences.backgroundWorkAttentionMode = mode;

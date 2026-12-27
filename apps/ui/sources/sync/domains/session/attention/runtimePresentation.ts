@@ -284,7 +284,8 @@ export function readSessionRuntimePresentationFreshnessSignals(
     };
 
     if (!runtimePresentation.live) {
-        addFreshnessSignal(input.activeAt, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS);
+        // The runtime is lost only after the last observation is older than the freshness window.
+        addFreshnessSignal(runtimePresentation.lastObservedAtMs, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1);
     }
     if (runtimePresentation.freshThinking) {
         addFreshnessSignal(input.thinkingAt, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS);

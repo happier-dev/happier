@@ -292,7 +292,6 @@ function readRuntimeStatusDeadline(
     nowMs: number,
 ): number | null {
     const session = readSessionRuntimeObservation(input.session);
-    if (session.presence !== 'online') return null;
 
     const expirations = readSessionRuntimePresentationFreshnessExpirations({
         id: session.id,

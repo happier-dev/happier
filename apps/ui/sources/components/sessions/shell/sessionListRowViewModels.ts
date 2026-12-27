@@ -1,6 +1,5 @@
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import type { SessionListHomeObservation, SessionListHomeObservationByServerId } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import type {
     SessionListContextualSearchReason,
@@ -13,7 +12,6 @@ import {
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import type { SessionListGuardState } from '@/sync/domains/session/listing/sessionListRenderable';
-import { readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
 import {
     buildSessionContextFacts,
     projectSessionContextPresentation,
@@ -28,7 +26,7 @@ import {
     type SessionReminderPresentation,
 } from '@/sync/domains/session/organization/attentionStanding';
 import type { WorkspaceDisplayEllipsizeMode } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
-import { getSessionName, getSessionStatus, isUntitledSessionName, type SessionStatus } from '@/utils/sessions/sessionUtils';
+import { getSessionName, getSessionStatus, isUntitledSessionName, readSessionStatusNextRefreshAtMs, type SessionStatus } from '@/utils/sessions/sessionUtils';
 import { LruMap } from '@/utils/cache/lruMap';
 import { t } from '@/text';
 import type { SessionListRowDraft } from './useSessionListRowExistingDraft';
@@ -468,7 +466,7 @@ export function readSessionListRowRefreshAtMs(input: Readonly<{
         ? resolveExternalAgentPresentationState(readExternalAgentObservationPresentationInput(session.metadata), nowMs).nextExpiryAtMs
         : null;
     return resolveEarliestFreshnessAtMs(
-        resolveEarliestFreshnessAtMs(session ? resolveNextRuntimeFreshnessAtMs(session, nowMs) : null, externalExpiryAtMs),
+        resolveEarliestFreshnessAtMs(session ? readSessionStatusNextRefreshAtMs(session, nowMs) : null, externalExpiryAtMs),
         resolveEarliestFreshnessAtMs(
             readSessionHomeLastUpdatedRefreshAtMs(input.homeObservation, nowMs),
             input.reminderAtMs !== null && input.reminderAtMs > nowMs ? input.reminderAtMs : null,
@@ -562,7 +560,7 @@ function buildSessionListRowViewModelCore(
         }) : true,
         nextRuntimeFreshnessAtMs: resolveEarliestFreshnessAtMs(
             resolveEarliestFreshnessAtMs(
-                session ? resolveNextRuntimeFreshnessAtMs(session, runtimeNowMs) : null,
+                session ? readSessionStatusNextRefreshAtMs(session, runtimeNowMs) : null,
                 externalSessionRuntime?.externalAgent.nextExpiryAtMs ?? null,
             ),
             reminderWakeAtMs,
@@ -908,34 +906,4 @@ function resolveRowIdentityLoading(input: Readonly<{
     return !metadataUnavailable
         && input.session.metadata == null
         && isUntitledSessionName(input.title);
-}
-
-function resolveNextRuntimeFreshnessAtMs(session: SessionListRenderableSession, nowMs: number): number | null {
-    session = readSessionRuntimeObservation(session);
-    if (session.presence !== 'online') return null;
-
-    const expirations = readSessionRuntimePresentationFreshnessExpirations({
-        id: session.id,
-        serverId: session.serverId,
-        active: session.active,
-        activeAt: session.activeAt,
-        presence: session.presence,
-        thinking: session.thinking,
-        thinkingAt: session.thinkingAt,
-        optimisticThinkingAt: session.optimisticThinkingAt,
-        hasPendingUserMessages: typeof session.pendingCount === 'number' && session.pendingCount > 0,
-        latestTurnStatus: session.latestTurnStatus,
-        latestTurnStatusObservedAt: session.latestTurnStatusObservedAt,
-        runtimeActivityState: session.runtimeActivityState ?? 'unknown',
-        runtimeActivityActiveCount: session.runtimeActivityActiveCount ?? null,
-        runtimeActivityScheduledWake: session.runtimeActivityScheduledWake,
-        runtimeActivityObservedAt: session.runtimeActivityObservedAt ?? null,
-        runtimeActivityRevision: session.runtimeActivityRevision ?? null,
-        hasPendingPermissionRequests: session.hasPendingPermissionRequests === true,
-        hasPendingUserActionRequests: session.hasPendingUserActionRequests === true,
-        pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
-    }, nowMs);
-
-    if (expirations.length === 0) return null;
-    return Math.min(...expirations);
 }
