@@ -431,7 +431,8 @@ it('opens the returned approval without treating it as a Run admission', async (
 it('lets the requester reopen the exact pending Start after closing the review', async () => {
     const h = await harness('approval');
     await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
-    const review = () => h.readModals().find(modal => modal.visible && modal.chrome?.testID === 'approvals.in-place.modal');
+    const review = () => h.readModals().filter(modal => modal.type === 'custom').find(modal =>
+        'visible' in modal && modal.visible === true && modal.chrome?.testID === 'approvals.in-place.modal');
     await vi.waitFor(() => expect(review()).toBeDefined());
     const first = review()!;
     await vi.waitFor(() => expect(h.screen.findByTestId('modal-card-close')).not.toBeNull());
