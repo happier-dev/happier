@@ -210,7 +210,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
     ? [
       t('plugins.database.capture.lost', '{count} observations were missed',
         { count: formatHappierDataValue(coverage.lostObservations, locale) }),
-      coverage.reason === 'store_busy'
+      coverage.reason === 'next_batch_overflow'
         ? t('plugins.database.capture.lastGapStoreBusy', 'The latest gap occurred while Capture was saving another batch.')
         : null,
     ].filter(Boolean).join('. ')

@@ -326,8 +326,10 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         }
                         if (follow.kind === 'finite') return JSON.stringify(await readFiniteCapture(follow.input, readers, invocation.signal));
                         const page = await readRollingCapturePage(follow.input, readers, admission, follow.windowMs, invocation.signal);
-                        return JSON.stringify('window' in page ? { ...page,
-                            coverage: await admission.runtime.ingest.readCoverage(admission.partition, page.window?.since) } : page);
+                        if (!('window' in page)) return JSON.stringify(page);
+                        const { reason } = await admission.runtime.ingest.readCoverage(admission.partition, page.window?.since);
+                        // The stored count is cumulative. Only the gap is attributable to this window.
+                        return JSON.stringify({ ...page, coverage: { lostObservations: 0, reason } });
                     },
                     observe(callback) {
                         invalidate = callback;

@@ -354,6 +354,7 @@ describe('capture demanded Resource through real public Actions', () => {
             const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
             if (!resource?.createProducer) throw new Error('Capture Resource is missing');
             const log = (id: string, at: number, worktree = partition) => ({ id, at, worktree, kind: 'log' as const, source: 'otlp' as const });
+            lease.runtime.ingest.recordLoss(partition, 'invalid_telemetry', 10);
             await lease.runtime.store.write([log('old-window', 925)]);
             const producer = await resource.createProducer(options);
             const snapshots: Promise<unknown>[] = [];
@@ -367,25 +368,25 @@ describe('capture demanded Resource through real public Actions', () => {
                 expect(snapshots).toHaveLength(0);
                 expect(fixture.queryRows).toHaveLength(queryCount);
                 expect(admitTelemetryRead).toHaveBeenCalledTimes(kind === 'environment' ? 1 : 0);
-                vi.setSystemTime(1_050);
+                vi.setSystemTime(1_150);
                 await lease.runtime.store.write([log('other', 1_028, 'environment:unrelated')]);
                 expect(snapshots).toHaveLength(0);
-                await lease.runtime.store.write([log('new', 1_025)]);
-                expect(await Promise.all(snapshots)).toMatchObject([{ view: 'logs', window: { since: 950, until: 1_050 },
-                    result: { source: selected, items: [{ id: 'new' }] } }]);
+                await lease.runtime.store.write([log('new', 1_125)]);
+                expect(await Promise.all(snapshots)).toMatchObject([{ view: 'logs', window: { since: 1_050, until: 1_150 },
+                    result: { source: selected, items: [{ id: 'new' }] }, coverage: { lostObservations: 0, reason: null } }]);
                 expect(fixture.queryRows).toHaveLength(queryCount + 1);
                 lease.runtime.recordCoverage('environment:unrelated', 'invalid_telemetry');
                 expect(snapshots).toHaveLength(1);
                 lease.runtime.recordCoverage(partition, 'invalid_telemetry');
                 expect(await snapshots.at(-1)).toMatchObject({
-                    coverage: { lostObservations: 1, reason: 'invalid_telemetry' },
+                    coverage: { lostObservations: 0, reason: 'invalid_telemetry' },
                     result: { source: selected, items: [{ id: 'new' }] },
                 });
                 expect(fixture.queryRows).toHaveLength(queryCount + 2);
                 expect(admitTelemetryRead).toHaveBeenCalledTimes(kind === 'environment' ? 1 : 0);
                 // Once the window has moved past the gap, its rows are complete again.
-                vi.setSystemTime(1_151);
-                expect(await read()).toMatchObject({ window: { since: 1_051 }, coverage: { lostObservations: 0, reason: null } });
+                vi.setSystemTime(1_251);
+                expect(await read()).toMatchObject({ window: { since: 1_151 }, coverage: { lostObservations: 0, reason: null } });
                 await observation.dispose(); await producer.dispose();
                 await lease.runtime.store.write([log('after-close', 1_040)]);
                 expect(snapshots).toHaveLength(2);
@@ -763,7 +764,7 @@ describe('capture demanded Resource through real public Actions', () => {
                 lease.runtime.recordCoverage(captureSourcePartition(source, 'requester'), 'next_batch_overflow', '/project');
                 expect(notify).toHaveBeenCalledTimes(2);
                 expect(await read()).toMatchObject({
-                    view: 'queries', coverage: { lostObservations: 1, reason: 'next_batch_overflow' },
+                    view: 'queries', coverage: { lostObservations: windowMs === undefined ? 1 : 0, reason: 'next_batch_overflow' },
                     result: { ok: true, items: [{ id: 'next' }] },
                 });
                 expect(admit).toHaveBeenCalledOnce();

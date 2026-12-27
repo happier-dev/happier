@@ -67,8 +67,10 @@ describe("an encrypted person's saved Capture choice on another person's compute
     let askedBy: unknown;
     let receivingInstallation: typeof installation;
 
+    let captureStorageUnavailable = false;
     beforeEach(async () => {
         await homes.reset();
+        captureStorageUnavailable = false;
         receivingInstallation = installation;
         saved = { revision: 1, values: { other: { version: 4, value: 'stays at home' } } };
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
@@ -85,7 +87,8 @@ describe("an encrypted person's saved Capture choice on another person's compute
         const key = { kind: 'workspace-ref' as const, serverId: serverIdentityId, id: folder.id };
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
             rows: [{ key, revision: 0, content: createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing }).seal({ key, value: folder }) }] } });
-        homes.answer(serverId, `GET ${storagePath}`, { select: () => ({ body: { status: 'present', revision: saved.revision,
+        homes.answer(serverId, `GET ${storagePath}`, { select: () => captureStorageUnavailable
+            ? { status: 503, body: { error: 'unavailable' } } : ({ body: { status: 'present', revision: saved.revision,
             content: { t: 'encrypted', c: sealPluginAccountStoragePrivatePayloadV1({ ...sealing, payload: { v: 1, values: saved.values } }) } } }) });
         homes.answer(serverId, `POST ${storagePath}`, { select: body => {
             const { expectedRevision, content } = PluginAccountStorageMutationRequestV1Schema.parse(body);
@@ -151,6 +154,26 @@ describe("an encrypted person's saved Capture choice on another person's compute
         expect(await invoke(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source: { kind: 'worktree', ...project, workspaceId: 'checkout' } })).toMatchObject({ ok: true });
         expect(seen).toEqual([{ pluginId: PLUGIN_MANIFEST.id, kv: [{ key: choice, entry: saved.values[choice] }] }]);
         expect(saved.revision).toBe(2);
+    });
+
+    it('forwards a launch without the Capture preference when its Account read fails', async () => {
+        const { readRequestPluginData } = await import('./requestPluginData');
+        captureStorageUnavailable = true;
+        const person = { accountLifetime: account.accountOnlyLifetime };
+        const work = { kind: 'serviceLaunchEnvironments' } as const;
+        const request = {
+            computer: { machineId, installationId },
+            projectRows: { workspaceRefs: [{ id: 'checkout', serverId: serverIdentityId, machineId,
+                rootPath: '/shop', projectKey: 'shop', createdAtMs: 1 }] },
+            caller: { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } },
+            readSavedSecrets: async () => new Map(),
+        };
+        expect(await readRequestPluginData(person, work, request)).toEqual([]);
+        expect(homes.requestsFor(storagePath)).toHaveLength(1);
+        expect(await readRequestPluginData(person, {
+            kind: 'actions', contribution: parseQualifiedPluginActionId(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1)!,
+            input: { project, enabled: true },
+        }, request)).toMatchObject({ ok: false, effectAttempted: false });
     });
 
     it('keeps what they changed meanwhile and says that the other change was not saved', async () => {

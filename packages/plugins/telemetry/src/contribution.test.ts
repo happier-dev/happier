@@ -32,10 +32,13 @@ describe('local capture SDK launch contribution', () => {
   const original = { ...input({}), readEnvironment: unexpected, requestListenerPorts: unexpected };
   const on = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: unexpected });
   expect(await on.prepare({ ...original, readAccountKv: async () => ({ version: 1, value: false }) })).toEqual({ kind: 'unchanged' });
-  expect(await on.prepare({ ...original, readAccountKv: undefined })).toEqual({ kind: 'unchanged' });
-  // Whether an encrypted person turned it on can't be read here: nothing is recorded, and the service starts.
-  expect(await on.prepare({ ...original, readAccountKv: async () => { throw new PluginError({ code: 'requester_account_material_unavailable' }); } }))
-   .toEqual({ kind: 'unchanged' });
+  const warning = { kind: 'unavailable', code: 'service_launch_environment_unavailable',
+   diagnostic: { code: 'requester_account_material_unavailable' } };
+  await expect(on.prepare({ ...original, readAccountKv: undefined })).resolves.toMatchObject(warning);
+  await expect(on.prepare({ ...original, readAccountKv: async () => { throw new PluginError({ code: 'requester_account_material_unavailable' }); } }))
+   .resolves.toMatchObject(warning);
+  await expect(on.prepare({ ...original, readAccountKv: async () => { throw new Error('read failed'); } }))
+   .resolves.toMatchObject(warning);
   // A launch with no admitted requester has no owner, so nothing is recorded for anyone.
   expect(await on.prepare({ ...original, requester: undefined })).toEqual({ kind: 'unchanged' });
   expect(await on.prepare({ ...original, executionPlacement: { mode: 'spawn', machineId: 'remote' } })).toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'unsupported_execution_placement' });

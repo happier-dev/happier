@@ -24,11 +24,14 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
-import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import {
   TelemetryMenu,
   TelemetryRequestDetail,
+  telemetryWindowTabs,
+  WINDOW_MS as ENVIRONMENT_WINDOW_MS,
+  type TelemetryWindowId,
   useTelemetryCaptureList,
   useTelemetryCaptureStatus,
 } from '@/components/projects/deployments/DeploymentTelemetryPanel';
@@ -75,12 +78,8 @@ export type LocalServiceCaptureWorktree = Readonly<{
   rootPath: string;
 }>;
 
-type WindowId = 'quarter' | 'hour' | 'day';
-const WINDOW_MS: Readonly<Record<WindowId, number>> = {
-  quarter: 900_000,
-  hour: 3_600_000,
-  day: 86_400_000,
-};
+type WindowId = 'quarter' | TelemetryWindowId;
+const WINDOW_MS: Readonly<Record<WindowId, number>> = { ...ENVIRONMENT_WINDOW_MS, quarter: 900_000 };
 
 /** What the view's body shows: the one decision the time window and the status line follow. */
 type CaptureBodyKind = 'reading' | 'unavailable' | 'off' | 'fault' | 'empty' | 'list';
@@ -138,7 +137,7 @@ export function LocalServiceCaptureView(
     [invoke, lifetime, machineId, projectId, workspaceId],
   );
   const [windowId, setWindowId] = React.useState<WindowId>('hour');
-  const { resource: status, failure: statusFailure } = useTelemetryCaptureStatus(lifetime, reads, active);
+  const { resource: status, failure: statusFailure } = useTelemetryCaptureStatus(lifetime, reads, active, { refreshOnReveal: true });
   const ready = statusFailure ? undefined : status?.value;
   const enabled = ready ? ready.enabled !== false : null;
   // The trace the person opened beside Traces; the first one is shown until they pick (`CaptureTraces` detail).
@@ -266,7 +265,6 @@ export function LocalServiceCaptureView(
     if (lifetime?.isCurrent()) retry();
   }, [lifetime, machineName, reads, retry]);
 
-  const coverage = state.coverage ?? ready?.coverage;
   // The status reports a live launch still holding its binding after recording stopped. That only asks for a restart
   // while capture is on: with it off, restarting captures nothing.
   const restartRequired =
@@ -277,12 +275,7 @@ export function LocalServiceCaptureView(
   // The capture's state is said once: an unanswered read says it in the body, gaps and a needed restart in their own
   // line with the next step beside it; the bar says only "Preparing" or "Capture on". The gap's cause is a store
   // code, so the line says what it means for the person (events weren't kept) and offers Retry.
-  const gaps = coverage && coverage.lostObservations > 0
-    ? t('deploymentTelemetry.local.missed', {
-        count: coverage.lostObservations,
-        formattedCount: formatWithCachedNumberFormatter(coverage.lostObservations, locale),
-      })
-    : coverage?.reason ? '' : null;
+  const hasGaps = Boolean(state.coverage?.reason);
   // One decision for what the view shows: the body draws it, and the time window and status follow it.
   const bodyKind: CaptureBodyKind = statusFailure
     ? (status?.value && data?.items.length ? 'list' : 'unavailable')
@@ -302,7 +295,7 @@ export function LocalServiceCaptureView(
   const staleFailure = bodyKind === 'list' ? statusFailure ?? (failed ? state.failure : null) : null;
   // The bar says only "Preparing" or "Capture on", and only when no line already says the capture's state.
   // The empty state takes the place of the capture status line.
-  const statusText = staleFailure || gaps !== null || restartRequired || listenersLost || bodyKind === 'empty' || enabled === false
+  const statusText = staleFailure || hasGaps || restartRequired || listenersLost || bodyKind === 'empty' || enabled === false
     ? null
     : ready?.preparing
       ? t('deploymentTelemetry.local.preparing')
@@ -343,6 +336,7 @@ export function LocalServiceCaptureView(
               label: t('deploymentTelemetry.local.window.hour'),
             },
             { id: 'day', label: t('deploymentTelemetry.local.window.day') },
+            ...telemetryWindowTabs(true).filter(({ id }) => id === 'week' || id === 'month'),
           ]}
           onSelectTab={(id) => {
             setWindowId(id);
@@ -350,10 +344,8 @@ export function LocalServiceCaptureView(
           }}
         />
         {/* Retry lives on the gaps line while it shows; the menu keeps the rare moves. */}
-        {bodyKind === 'off' ? null : (
-          <TelemetryMenu onRestart={enabled && selected && !restartRequired && !listenersLost ? () => { void restart(); } : null}
-            restarting={restarting} onTurnOff={enabled ? turnOff : null} onClear={clear} testID={`${testID}-menu`} />
-        )}
+        <TelemetryMenu onRestart={enabled && selected && !restartRequired && !listenersLost ? () => { void restart(); } : null}
+          restarting={restarting} onTurnOff={enabled ? turnOff : null} onClear={clear} testID={`${testID}-menu`} />
       </View>
     </View>
   );
@@ -550,13 +542,12 @@ export function LocalServiceCaptureView(
             }}
           />
         ) : null}
-        {gaps !== null ? (
+        {hasGaps ? (
           <SurfaceFreshnessLine
             testID={`${testID}-gaps`}
             tone="warning"
             emphasis={t('deploymentTelemetry.local.gaps')}
-            // The line's owner draws `emphasis` inside `reason`: the state leads, then what it cost.
-            reason={[t('deploymentTelemetry.local.gaps'), gaps].filter(Boolean).join(' · ')}
+            reason={t('deploymentTelemetry.local.gaps')}
             action={{ label: t('common.retry'), onPress: retry }}
           />
         ) : null}

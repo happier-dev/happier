@@ -90,6 +90,7 @@ export function createCaptureIngest(
   const active = coverageLoads.get(partition);
   if (active) return active;
   const loading = readRetainedCoverage(partition).then(retained => {
+   if (coverageLoads.get(partition) !== loading) return;
    const checkpoint = quotaCoverage?.entry(partition);
    const checkpointIsNewer = checkpoint !== undefined &&
     checkpoint.coverage.lostObservations > (retained?.coverage.lostObservations ?? 0);
@@ -105,7 +106,7 @@ export function createCaptureIngest(
    } : baseline);
    if (checkpointIsNewer) dirtyPartitions.add(partition);
   }).catch(error => {
-   coverageLoads.delete(partition);
+   if (coverageLoads.get(partition) === loading) coverageLoads.delete(partition);
    throw error;
   });
   coverageLoads.set(partition, loading);
@@ -290,6 +291,13 @@ export function createCaptureIngest(
    return [...keys];
   },
   forgetWorktreeCoverage(partition: string) { coverageLoads.delete(partition); },
+  forgetRetainedCoverage(partitionKeys: readonly string[]) {
+   for (const partition of partitionKeys) {
+    if (dirtyPartitions.has(partition) || partitions.get(partition)?.fullStores?.size) continue;
+    partitions.delete(partition);
+    coverageLoads.delete(partition);
+   }
+  },
   /** Called after the owner's successful scoped clear, with its pre-clear snapshot. */
   async clearCoverage(partition: string, previousLostCount: number) {
    if (quotaCoverage) await quotaCoverage.discard([partition]);

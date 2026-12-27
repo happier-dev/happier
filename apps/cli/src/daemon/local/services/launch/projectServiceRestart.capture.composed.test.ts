@@ -75,6 +75,7 @@ describe('Project Service capture across a daemon restart', () => {
     ['capture on', true, false],
     ['capture turned off before the restart', true, true],
     ['launched without capture', false, false],
+    ['unreadable Capture preference', 'unreadable', false],
   ] as const)(
     'tells the person an adopted service lost its capture listeners, and Restart clears it (%s)',
     async (_name, captureOnAtLaunch, turnedOffBeforeRestart) => {
@@ -111,7 +112,7 @@ describe('Project Service capture across a daemon restart', () => {
         },
       });
       // One launch preparation, as the Service starter does it: the real preparation and the real capture contribution.
-      const prepareLaunch = async (captureOn: boolean) => {
+      const prepareLaunch = async (captureOn: boolean | 'unreadable') => {
         const prepared = await prepareProjectLaunchEnvironment({
           workspace, requirements: [],
           originalEnvironment: { DATABASE_URL: `postgres://user@127.0.0.1:${upstreamPort}/db` },
@@ -125,7 +126,10 @@ describe('Project Service capture across a daemon restart', () => {
                   readEnvironment: () => input.readEnvironment(['DATABASE_URL']),
                   workspace, physicalRootIdentity: directory,
                   requester: { accountId: 'account-one', installationId: 'install-one' },
-                  async readAccountKv() { return { version: 1, value: captureOn }; },
+                  async readAccountKv() {
+                    if (captureOn === 'unreadable') throw new Error('Account storage unavailable');
+                    return { version: 1, value: captureOn };
+                  },
                   async requestListenerPorts(keys) {
                     return { kind: 'ready', assignment: { ports: [], listenerPorts: Object.fromEntries(
                       await Promise.all(keys.map(async (key) => {
@@ -138,7 +142,10 @@ describe('Project Service capture across a daemon restart', () => {
           },
         });
         if (prepared.kind !== 'prepared') throw new Error('Expected prepared launch environment');
-        expect(prepared.launchInput.serviceDiagnostics).toEqual([]);
+        expect(prepared.launchInput.serviceDiagnostics).toEqual(captureOn === 'unreadable' ? [{
+          code: 'requester_account_material_unavailable', severity: 'warning',
+          message: expect.stringContaining('Capture preference could not be read'),
+        }] : []);
         return prepared.launchInput;
       };
       const createOwner = () => createManagedServicesOwner({
@@ -147,7 +154,7 @@ describe('Project Service capture across a daemon restart', () => {
         dependencies() { throw new Error('Project services do not acquire plugin dependencies'); },
         resolveScope() { return null; },
       });
-      const start = async (owner: ReturnType<typeof createOwner>, captureOn: boolean) => {
+      const start = async (owner: ReturnType<typeof createOwner>, captureOn: boolean | 'unreadable') => {
         const launchInput = await prepareLaunch(captureOn);
         const handle = await owner.superviseProject({
           kind: 'workspace', workspace, cwd: directory, serviceId: 'project:web', specIdentity: 'reviewed-web', isCurrent: () => true,
@@ -186,6 +193,11 @@ describe('Project Service capture across a daemon restart', () => {
         const first = await start(before, captureOnAtLaunch);
         launches.push(first.launchInput);
         expect(await settledCalls(3)).toEqual(new Set(['ok']));
+        if (captureOnAtLaunch === 'unreadable') {
+          expect(await rowDiagnostics(before)).toEqual(['requester_account_material_unavailable']);
+          expect(await database.db.query('SELECT id FROM captureSummaries')).toEqual([]);
+          return;
+        }
         if (turnedOffBeforeRestart) {
           // Off stops recording only; the running service keeps routing through the same listener.
           await Promise.all(leases.map((lease) => lease.stopRecording()));

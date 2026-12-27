@@ -223,9 +223,10 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
 });
 
 type WindowId = 'hour' | 'day' | 'week' | 'month';
-const WINDOW_MS: Readonly<Record<WindowId, number>> = { hour: 3_600_000, day: 86_400_000, week: 604_800_000, month: 30 * 86_400_000 };
+export type TelemetryWindowId = WindowId;
+export const WINDOW_MS: Readonly<Record<WindowId, number>> = { hour: 3_600_000, day: 86_400_000, week: 604_800_000, month: 30 * 86_400_000 };
 
-function telemetryWindowTabs(includeMonth: boolean): readonly { id: WindowId; label: string }[] {
+export function telemetryWindowTabs(includeMonth: boolean): readonly { id: WindowId; label: string }[] {
   const tabs: { id: WindowId; label: string }[] = [
     { id: 'hour', label: t('deploymentTelemetry.window.hour') },
     { id: 'day', label: t('deploymentTelemetry.window.day') },
@@ -365,7 +366,7 @@ export function useTelemetryCaptureStatus(
   lifetime: ServerAccountScopeLifetime | null,
   reads: TelemetryCaptureReads | null,
   active: boolean,
-  options?: Readonly<{ follow?: boolean; admissionKey?: string }>,
+  options?: Readonly<{ follow?: boolean; admissionKey?: string; refreshOnReveal?: boolean }>,
 ) {
   const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
   const reference = React.useMemo(() => reads?.statusReference() ?? null, [reads]);
@@ -375,7 +376,7 @@ export function useTelemetryCaptureStatus(
     targetMachineId: reads?.targetMachineId,
     active,
     follow: options?.follow ?? false,
-    retainSettledFinite: !options?.follow,
+    retainSettledFinite: !options?.follow && !options?.refreshOnReveal,
     admissionKey: options?.admissionKey,
     projection: CAPTURE_STATUS_PROJECTION,
     createClient: createResourceClient,

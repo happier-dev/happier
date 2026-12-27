@@ -375,7 +375,12 @@ describe('capture Action producer bindings', () => {
                 } });
                 expect(selected).not.toHaveProperty('nextCursor');
                 await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 0 } })).rejects.toThrow();
-                runtime.recordCoverage('selected', 'unsupported_frame');
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+                try { runtime.recordCoverage('selected', 'unsupported_frame'); }
+                finally { clock.mockRestore(); }
+                await expect(host.invokeAction(endpointAction, selection)).resolves.toMatchObject({
+                    finding: { coverage: { status: 'complete' } },
+                });
                 runtime.recordCoverage('other', 'store_busy');
                 const statusAction = databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1);
                 await expect(host.invokeAction(statusAction, { source })).resolves.toMatchObject({

@@ -75,6 +75,7 @@ export function createCaptureBackgroundOwner() {
   for (const [listener, selectedPartitions] of affected) listener(selectedPartitions);
  };
  const databaseDefinition = { ...captureDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) {
+  shared?.runtime?.ingest.forgetRetainedCoverage(change.keys);
   publish(change.keys);
  } };
  const analyticsRevisions = new Map<string, number>();

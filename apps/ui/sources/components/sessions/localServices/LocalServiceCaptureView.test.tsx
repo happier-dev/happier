@@ -377,23 +377,28 @@ describe('LocalServiceCaptureView', () => {
     }
   });
 
-  it('starts the capture list while status is pending and reuses status on reveal', async () => {
+  it('starts the list while status is pending and reads the new preference on reveal', async () => {
     const status = createDeferred<{ ok: boolean; source: typeof source; coverage: typeof coverage; enabled: boolean }>();
+    let enabled = false;
     const finite = machine(call => call.actionId.endsWith('/capture/status')
-      ? status.promise : { ok: true, source, items: [] });
+      ? enabled ? { ok: true, source, coverage, enabled } : status.promise
+      : { ok: true, source, items: [] });
     const screen = await renderScreen(view(finite.invoke, 'endpoints'));
     try {
       await settle();
       expect(finite.calls.map(call => call.actionId)).toEqual(expect.arrayContaining([
         expect.stringMatching(/\/capture\/status$/u), expect.stringMatching(/\/capture\/endpoints\/list$/u),
       ]));
-      await act(async () => status.resolve({ ok: true, source, coverage, enabled: true }));
+      await act(async () => status.resolve({ ok: true, source, coverage, enabled: false }));
       await settle();
+      expect(screen.findByTestId('capture-off')).not.toBeNull();
       await screen.update(view(finite.invoke, 'endpoints', undefined, false));
       await settle();
+      enabled = true;
       await screen.update(view(finite.invoke, 'endpoints'));
       await settle();
-      expect(finite.calls.filter(call => call.actionId.endsWith('/capture/status'))).toHaveLength(1);
+      expect(screen.findByTestId('capture-off')).toBeNull();
+      expect(finite.calls.filter(call => call.actionId.endsWith('/capture/status'))).toHaveLength(2);
     } finally {
       status.resolve({ ok: true, source, coverage, enabled: true });
       await screen.unmount();
@@ -555,6 +560,7 @@ describe('LocalServiceCaptureView', () => {
         enabled = true;
         return { ok: true, enabled: true };
       }
+      if (call.actionId.endsWith('/capture/clear')) return { ok: true };
       if (call.actionId.endsWith('/capture/status'))
         return { ok: true, source, coverage, enabled };
       return { ok: true, source, items: [] };
@@ -564,7 +570,14 @@ describe('LocalServiceCaptureView', () => {
     await settle();
     try {
       expect(screen.findByTestId('capture-off')).not.toBeNull();
-      expect(screen.findByTestId('capture-menu')).toBeNull();
+      await screen.pressByTestIdAsync('capture-menu');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+      expect(screen.findByTestId('capture-menu.clear')).not.toBeNull();
+      expect(screen.findByTestId('capture-menu.turn-off')).toBeNull();
+      await screen.pressByTestIdAsync('capture-menu.clear');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+      await settle();
+      expect(calls.find(call => call.actionId.endsWith('/capture/clear'))?.input).toEqual({ source });
       const turnOnLabel = screen.getTextContent();
       expect(
         calls.some((call) => call.actionId.endsWith('/capture/logs/list')),
@@ -594,12 +607,13 @@ describe('LocalServiceCaptureView', () => {
     }
   });
 
-  it('reaches requests older than the last hour while capture is off', async () => {
+  it.each([['week', 2], ['month', 10]] as const)(
+    'reaches retained requests in the %s window while capture is off', async (window, ageInDays) => {
     const now = Date.now();
     const { invoke } = machine((call) => {
       if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: false };
       const since = (call.input as { since?: number }).since ?? 0;
-      const at = now - 5 * 60 * 60 * 1000;
+      const at = now - ageInDays * 86_400_000;
       return { ok: true, source, items: at < since ? [] : [{ id: 't1', worktree: 'checkout-main', kind: 'span', source: 'otlp', at,
         traceId: 'trace-t1', spanId: 't1', durationMs: 40, serviceName: 'web', endpointMethod: 'GET', endpointRoute: '/invoices/:id', httpStatusCode: 200 }] };
     });
@@ -607,7 +621,7 @@ describe('LocalServiceCaptureView', () => {
     try {
       await settle();
       expect(screen.findByTestId('capture-off')).not.toBeNull();
-      await screen.pressByTestIdAsync('capture-window:day');
+      await screen.pressByTestIdAsync(`capture-window:${window}`);
       await settle();
       expect(screen.findByTestId('capture-off')).toBeNull();
       expect(screen.findByTestId('telemetry.capture.trace.t1')).not.toBeNull();
@@ -674,9 +688,8 @@ describe('LocalServiceCaptureView', () => {
       expect(calls.filter((call) => call.actionId.endsWith('/capture/configure')).map((call) => call.input)).toEqual([
         { project, enabled: false },
       ]);
-      // Off again: the view says what capture would show and offers its one switch; no menu while off.
       expect(screen.findByTestId('capture-off')).not.toBeNull();
-      expect(screen.findByTestId('capture-menu')).toBeNull();
+      expect(screen.findByTestId('capture-menu')).not.toBeNull();
     } finally {
       screen.unmount();
     }
@@ -1105,12 +1118,13 @@ describe('LocalServiceCaptureView', () => {
         return { ok: true, source, coverage: { lostObservations: 5791, reason: 'store_busy' }, enabled: true };
       return { ok: true, source, items: [] };
     });
-    const screen = await renderScreen(view(invoke, 'logs'));
+    const transport = createTelemetryCaptureFixtureTransport(invoke, () => ({ lostObservations: 11, reason: 'store_busy' }));
+    const screen = await renderScreen(view(invoke, 'logs', transport));
     try {
       await settle();
       const line = screen.findByTestId('capture-gaps');
       expect(line).not.toBeNull();
-      expect(screen.getTextContent()).not.toMatch(/store.busy/);
+      expect(screen.getTextContent()).not.toMatch(/store.busy|\b11\b|5791/);
       expect(screen.findByTestId('capture-status')?.props.children ?? null).toBeNull();
       const requestCount = calls.length;
       await screen.pressByTestIdAsync('capture-gaps-action');

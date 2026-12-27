@@ -333,7 +333,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             const last = items.at(-1);
             const finding = input.endpoint && last && machineId ? projectCaptureEndpointFinding({
                 source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
-                coverage: await runtime.ingest.readCoverage(partition),
+                coverage: await runtime.ingest.readCoverage(partition, input.since),
             }, input, last) : undefined;
             return { ok: true as const, source, items: [...items], ...(finding && { finding }),
                 ...(hasCapturedRequests && { hasCapturedRequests: true as const }),

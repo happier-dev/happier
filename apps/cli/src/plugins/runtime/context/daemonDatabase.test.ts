@@ -291,6 +291,81 @@ describe('plugin daemon database owner', () => {
         }
     }, sequentialWorkerTestTimeoutMs);
 
+    it('stops recording, shortens Machine retention, and reopens the retained Capture store', async () => {
+        const { createCaptureBackgroundOwner } = await import('@happier-dev/plugins-telemetry');
+        const { DATABASE_CAPTURE_PLUGIN } = await import('@happier-dev/plugins-telemetry/manifest');
+        const capture = createCaptureBackgroundOwner();
+        const manifest = ingestPluginManifestV2(DATABASE_CAPTURE_PLUGIN.manifest);
+        if (!manifest.ok) throw new Error('Invalid telemetry retention fixture manifest');
+        const home = await makeHappyHome();
+        const limits = { maximumDatabaseBytes: 1_048_576, maximumInputBytes: 16_384, maximumResultBytes: 16_384,
+            maximumResultRows: 100, maximumAffectedRows: 1_000, maximumElapsedMs: 5_000 } as const;
+        const host = createStablePluginDaemonDatabaseHost({ paths: resolvePluginStorePaths({ happyHomeDir: home }),
+            daemonDatabaseLimits: { protocolMaximumDatabaseBytes: limits.maximumDatabaseBytes, resolvePluginLimits: () => limits } });
+        const lifetime = new AbortController();
+        const binding = { pluginId: DATABASE_CAPTURE_PLUGIN.manifest.id, occurrenceId: 'stop-and-reopen',
+            signal: lifetime.signal, isOccurrenceCurrent: () => !lifetime.signal.aborted };
+        const day = 86_400_000;
+        const now = Date.now();
+        const afterShortening = now + 2 * day;
+        const ready = Promise.withResolvers<void>();
+        const errors: unknown[] = [];
+        let running: Promise<void> | undefined;
+        try {
+            await host.prepare({ ...binding, runtime: { ...DATABASE_CAPTURE_PLUGIN.daemonDatabases, capture: capture.databaseDefinition },
+                declarations: manifest.manifest.contributes.daemonDatabases });
+            const daemon = host.bind(binding);
+            const context = { signal: lifetime.signal, services: { storage: { daemon },
+                events: { host: { subscribe() { ready.resolve(); return { dispose() {} }; } } } } };
+            running = capture.run(context);
+            await Promise.race([ready.promise, running]);
+
+            const selection = { serverId: 'home', machineId: 'computer', projectId: 'shop' };
+            const stopped = await capture.acquireLocalCapture({ enabled: true, projectScope: selection, ownerAccountId: 'owner',
+                physicalRootIdentity: '/checkout', partition: 'selected', urls: [], signal: lifetime.signal, otlpPort: 0 });
+            try {
+                const { ingest } = capture.readRuntime()!;
+                ingest.recordLoss('selected', 'invalid_telemetry');
+                const log = (id: string, worktree: string, at: number, body: string) =>
+                    ({ id, worktree, at, kind: 'log' as const, source: 'otlp' as const, detail: { log: { body } } });
+                expect(await ingest.exclusive(() => ingest.write([
+                    log('old', 'selected', now, 'expired body'),
+                    log('fresh', 'selected', afterShortening, 'fresh body'),
+                    log('old', 'sibling', afterShortening, 'sibling body'),
+                ]))).toMatchObject({ accepted: true });
+                expect(await ingest.readCoverage('selected')).toMatchObject({ lostObservations: 1 });
+            } finally { await stopped.release(); }
+
+            const retention = createLogRetentionOwner({ happyHomeDir: home, currentLogPaths: () => [],
+                daemonDatabases: host, onError: error => errors.push(error) });
+            expect(await retention.run(7, afterShortening)).toMatchObject({ pruned: 0 });
+            await retention.run(1, afterShortening);
+            expect(errors).toEqual([]);
+
+            const reopened = await capture.acquireRuntime(context);
+            try {
+                const { store, ingest } = reopened.runtime;
+                expect(await store.list({ worktree: 'selected', kind: 'log', limit: 10 })).toMatchObject([{ id: 'fresh' }]);
+                expect(await store.detail('selected', 'old', { kind: 'log' })).toBeNull();
+                expect(await store.detail('selected', 'fresh', { kind: 'log' })).toMatchObject({ log: { body: 'fresh body' } });
+                expect(await store.list({ worktree: 'sibling', kind: 'log', limit: 10 })).toMatchObject([{ id: 'old' }]);
+                expect(await store.detail('sibling', 'old', { kind: 'log' })).toMatchObject({ log: { body: 'sibling body' } });
+                expect(await (await reopened.openStorage()).query(
+                    "SELECT worktree, id FROM captureDetails ORDER BY worktree, id")).toEqual([
+                    { worktree: 'selected', id: 'fresh' }, { worktree: 'sibling', id: 'old' },
+                ]);
+                expect(await ingest.readCoverage('selected')).toEqual({ lostObservations: 0, reason: null });
+                ingest.recordLoss('selected', 'invalid_telemetry');
+                expect(await ingest.exclusive(() => ingest.write([]))).toMatchObject({ accepted: true });
+                expect(await store.readCoverage('selected')).toMatchObject({ coverage: { lostObservations: 1 } });
+            } finally { await reopened.release(); }
+        } finally {
+            lifetime.abort();
+            try { await running; }
+            finally { try { await host.close(); } finally { await rm(home, { recursive: true, force: true }); } }
+        }
+    }, sequentialWorkerTestTimeoutMs);
+
     it('expires declared telemetry in bounded chunks only on the existing log-retention pass', async () => {
         const happyHomeDir = await makeHappyHome();
         const limits = {

@@ -189,6 +189,8 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
         }));
     } catch (error) {
         if (request.signal?.aborted || !person.accountLifetime.isCurrent()) throw error;
+        // A service launch can proceed without optional integration data. Its contribution reports the missing choice.
+        if (work.kind === 'serviceLaunchEnvironments') return [];
         const errorCode = readActionErrorCodeV1(error) ?? 'plugin_account_storage_unavailable';
         return { ok: false, errorCode, error: errorCode, effectAttempted: false };
     }

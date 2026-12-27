@@ -4,7 +4,7 @@ import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-s
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { postgresqlCaptureUrl, type PostgresqlCaptureUrl } from '@happier-dev/databases/postgresql';
 import type { bindLocalCapture, CaptureUrlOffer } from './launch.js';
-import { capturePreferenceUnknown, readCapturePreference } from './configuration.js';
+import { readCapturePreference } from './configuration.js';
 import type { LocalCaptureInput } from './background.js';
 import { captureSourcePartition } from './partition.js';
 import { LOCAL_CAPTURE_OTLP_PROTOCOL_ENVIRONMENT_NAMES } from '@happier-dev/database-protocol';
@@ -22,7 +22,8 @@ type ListenerPortsReason = Extract<Awaited<ReturnType<NonNullable<PluginServiceL
  { kind: 'unavailable' }>['reason'];
 /** Open strings with no closed owner export: socket errnos, this contribution's own reasons and thrown plugin-service codes. */
 type CaptureOwnCause = 'EADDRINUSE' | 'EACCES' | 'unsupported_execution_placement' | 'unsupported_otlp_transport'
- | 'project_worktree_ports_unavailable' | 'plugin_service_unavailable' | 'daemon_database_quota_exceeded';
+ | 'project_worktree_ports_unavailable' | 'plugin_service_unavailable' | 'daemon_database_quota_exceeded'
+ | 'requester_account_material_unavailable';
 
 /**
  * The causes Capture names to the person, each with its own public text. The same code becomes the diagnostic code,
@@ -50,6 +51,7 @@ const CAPTURE_UNAVAILABLE_CAUSES = {
  cancelled: "Capture isn't available: setup was cancelled before it finished.",
  plugin_service_unavailable: "Capture isn't available: the capture service isn't running on this Machine.",
  daemon_database_quota_exceeded: "Capture isn't available: this Machine has no room left for capture data.",
+ requester_account_material_unavailable: "Capture isn't available: the Capture preference could not be read.",
 } as const satisfies Record<CaptureUrlReason | ListenerPortsReason | CaptureOwnCause, string>;
 const GENERIC_CAPTURE_UNAVAILABLE = { code: 'telemetry_capture_unavailable', message: "Capture isn't available: capture setup could not be completed." };
 const captureUnavailableDiagnostic = (reason: string) => Object.hasOwn(CAPTURE_UNAVAILABLE_CAUSES, reason)
@@ -63,9 +65,11 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
    diagnostic: captureUnavailableDiagnostic(reason),
   });
   const scope = { serverId: input.project.serverId, machineId: input.workspace.machineId, projectId: input.project.projectId };
-  // Captures belong to the admitted launch requester; an unattributed launch, or one whose choice can't be known here, records nothing.
-  if (!input.requester || !input.readAccountKv
-      || !await readCapturePreference(input.readAccountKv, scope).catch(capturePreferenceUnknown)) return { kind: 'unchanged' };
+  // Captures belong to the admitted launch requester.
+  if (!input.requester) return { kind: 'unchanged' };
+  const enabled = await (input.readAccountKv && readCapturePreference(input.readAccountKv, scope).catch(() => undefined));
+  if (enabled === undefined) return unavailable('requester_account_material_unavailable');
+  if (!enabled) return { kind: 'unchanged' };
   const ownerAccountId = input.requester.accountId;
   const worktreeSource = { kind: 'worktree', ...scope, workspaceId: input.workspace.id } as const satisfies DatabaseCaptureSourceV1;
   // A listener records into one partition, so people sharing this folder each need their own saved ports.

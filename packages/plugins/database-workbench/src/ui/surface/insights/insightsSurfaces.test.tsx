@@ -423,7 +423,7 @@ describe('Database Insights surfaces', () => {
       const input = DatabaseCaptureQueriesListInputV1Schema.parse(watch.reference?.input.input);
       const grouped = 'queryView' in input;
       const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse({
-        view: 'queries', coverage: { lostObservations: 2, reason: 'store_busy' },
+        view: 'queries', coverage: { lostObservations: 2, reason: 'next_batch_overflow' },
         result: refused ? { ok: false, status: 'unavailable', code: 'target_unavailable', reason: 'capture_source_unavailable' }
           : { ok: true, source, items: grouped ? [] : [repeated, selected],
             ...(grouped ? { groups, ...(groups.length ? { nextGroupOffset: groups.length } : {}) } : {}) },

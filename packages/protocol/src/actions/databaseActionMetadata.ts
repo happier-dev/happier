@@ -261,9 +261,8 @@ const databaseActionDeclarations = {
     [database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1]: {
         description: 'Change whether the selected worktree captures telemetry on its Machine.',
         ...write, machineAdmission: 'use', dangerLevel: 'writesLocal', changesAccount: true, title: { key: 'bundledPlugins.shared.changeCapture', fallback: 'Change capture' }, placementBindings: ['secondary'],
-        // The person's own press on "Turn on capture" is the yes; an Agent or a script asks once. Turning it off
-        // takes back what was turned on and asks nothing (DBW services item 8).
-        confirmationWhen: { presentUserUi: false, default: { op: 'eq', path: 'enabled', value: true } },
+        // The person's own press or CLI command is the yes. Agents ask when turning capture on.
+        confirmationWhen: { presentUserUi: false, cli: false, default: { op: 'eq', path: 'enabled', value: true } },
         confirmation: {
             title: { key: 'bundledPlugins.shared.turnOnCaptureQuestion', fallback: 'Turn on capture?' },
             body: { key: 'bundledPlugins.shared.recordsEachRequestsRouteTimeDatabaseQueries', fallback: 'Records each request’s route, time, database queries and logs on this Machine. Restarts this checkout’s dev servers once.' },
