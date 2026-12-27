@@ -1952,7 +1952,11 @@ describe('createActionExecutor (approvals)', () => {
     expect(approvalsCreate).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('binds a shared Bot decision to Bob while replay retains Alice and rejoins the same effect (checks: %s)', async (automaticChecks) => {
+  it.each([
+    { automaticChecks: false, status: 'executed' },
+    { automaticChecks: true, status: 'executed' },
+    { automaticChecks: false, status: 'outcome_unknown' },
+  ])('binds a shared Bot decision to Bob while replay retains Alice and rejoins the same effect ($status, checks: $automaticChecks)', async ({ automaticChecks, status }) => {
     const original = createApprovalRequest();
     if (original.v !== 2) throw new Error('Expected current approval');
     const requesterConfirmation = { requestRef: 'bob-input', requesterAccountId: 'bob',
@@ -1991,6 +1995,7 @@ describe('createActionExecutor (approvals)', () => {
         // CLI owner tests prove these events come from actual credential admission.
         for (const use of credentialUses) context?.recordOperationCredentialUse?.(use);
         effects.push({ message, accountId: context?.runtimeAccountId });
+        if (status === 'outcome_unknown') return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', effectAttempted: true };
         return { status: 'accepted', localId: 'one-effect' };
       },
     });
@@ -2018,12 +2023,18 @@ describe('createActionExecutor (approvals)', () => {
     expect(effects).toEqual([]);
     request = admittedRequest;
     const decided = await executor.execute('approval.request.decide', input, decisionContext('bob'));
-    expect(decided).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(decided).toMatchObject({ ok: true, result: { status } });
     expect(request).toMatchObject({ decision: { authority: 'present_user', decidingAccountId: 'bob' } });
     expect(request.execution).toMatchObject({ operationCredentialUses: credentialUses });
     expect(decided).toMatchObject({ result: { execution: { operationCredentialUses: credentialUses } } });
     expect(request.executionOriginV1.actionRequestAttributionV1).toEqual(executionOriginV1.actionRequestAttributionV1);
     expect(effects).toEqual([{ message: 'hello', accountId: 'alice' }]);
+    if (status === 'outcome_unknown') {
+      expect(request).toMatchObject({ status, actionArgs: {}, execution: { ok: false,
+        errorCode: 'outcome_unknown', effectAttempted: true } });
+      expect(await executor.execute('approval.request.decide', input, decisionContext('carol')))
+        .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    }
     expect(await executor.execute('approval.request.decide', input, decisionContext('bob'))).toEqual(decided);
     expect(effects).toHaveLength(1);
     expect(await executor.replayApprovedApprovalRequest({ artifactId: 'shared-bot-approval', callerAuthority: 'present_user' }))

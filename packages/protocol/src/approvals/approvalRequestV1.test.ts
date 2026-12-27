@@ -734,6 +734,33 @@ it('retains genuine signed Account approval origins without replacing Session au
 
 describe('ApprovalRequestV1Schema', () => {
   it.each([
+    { name: 'successful copy', result: { success: true }, status: 'executed', errorCode: null },
+    { name: 'failed copy', result: { success: false, errorCode: 'source_not_found', error: 'Source not found' },
+      status: 'failed', errorCode: 'source_not_found' },
+    { name: 'redaction returned as live output', result: { redacted: true }, status: 'failed', errorCode: 'invalid_action_output' },
+  ])('reads the settled receipt for $name', ({ result, status, errorCode }) => {
+    const actionId = 'daemon.filesystem.copy';
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'voice' }, requestedSurface: 'voice', actionId,
+      actionArgs: { rootPath: '/repo', from: 'source.txt', to: 'destination.txt', overwrite: false, recursive: false },
+      summary: 'Copy path', decision: { kind: 'approve', decidedAtMs: 2 },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'voice', caller: { kind: 'host' },
+        serverId: 'home', machineId: 'machine', actionId, requestId: 'copy' } });
+    const settled = projectSettledApprovalExecution({ request, actionId, exec: { ok: true, result },
+      dispatchEffectAttempted: true, executedAtMs: 3 });
+    const stored = StoredApprovalRequestSchema.parse(settled.request);
+    expect(stored.status).toBe(status);
+    const history = ApprovalRequestPublicReadSchema.parse(projectApprovalRequestForPublicRead(stored));
+    if (errorCode === null) {
+      expect(settled.exec).toEqual({ ok: true, result });
+      expect(stored.execution).toMatchObject({ ok: true, result: { redacted: true } });
+      expect(readApprovalExecutionFailure(history)).toBeNull();
+    } else {
+      expect(readApprovalExecutionFailure(history)).toMatchObject({ ok: false, errorCode });
+    }
+  });
+
+  it.each([
     ['browser.view.open', { v: 1, commandId: 'pass56-open', status: 'failed', adapterKind: 'chromiumSidecar',
       error: { code: 'sandbox_unavailable', message: 'Managed Chromium sandbox is unavailable.' } }, 'sandbox_unavailable'],
     ['browser.sandbox.install', { status: 'failed', code: 'os_authorization_required' }, 'os_authorization_required'],

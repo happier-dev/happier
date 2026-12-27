@@ -649,7 +649,7 @@ export function describePluginChangeBusyFailure(pluginId: string, awaitingApprov
  * Interpret only exact family outputs; arbitrary Action data can also have a kind or status.
  * This is a read projection, not a rewrite of the durable execution receipt.
  */
-function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 'execution'>): ActionExecuteFailure | null {
+function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 'execution' | 'status'>): ActionExecuteFailure | null {
   if (request.actionId === 'discussion.second_opinion.start') return readSecondOpinionFailure(request.execution?.result);
   if (request.actionId === 'projects.open') {
     const result = createStoredReadSchema(OpenProjectRefusalV1Schema).safeParse(request.execution?.result);
@@ -664,7 +664,10 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
       ...(establishmentFailure === undefined ? {} : { details: { establishmentFailure } }) };
   }
   if (isFilesystemActionId(request.actionId)) {
-    const schema = getActionSpec(request.actionId).outputSchema;
+    const spec = getActionSpec(request.actionId);
+    if (request.status === 'executed' && spec.approvalResultCustody === 'live_only' && spec.projectObservationOutput
+      && sameStrictJsonValue(request.execution?.result, spec.projectObservationOutput(undefined))) return null;
+    const schema = spec.outputSchema;
     if (!schema) return null;
     const parsed = createStoredReadSchema(schema).safeParse(request.execution?.result);
     if (!parsed.success) {

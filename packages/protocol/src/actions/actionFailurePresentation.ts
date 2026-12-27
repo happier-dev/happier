@@ -6,7 +6,7 @@ import { readTeamCreationPolicyRefusalV1 } from '../teams/errors.js';
 import { WorkflowValidationIssueV1Schema } from '../workflows/workflowValidationIssueV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
-const AutomaticCheckStartRefusalV1Schema = z.strictObject({
+export const AutomaticCheckStartRefusalV1Schema = z.strictObject({
   kind: z.literal('automatic_check_start_refusal'),
   automationId: z.string().check(z.minLength(1)),
   triggerId: z.string().check(z.minLength(1)),

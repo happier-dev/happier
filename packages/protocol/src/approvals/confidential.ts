@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ComputerSecretFillRequestV1Schema, SecretFillRefusalCodeV1Schema, SecretFillSettlementV1Schema } from '../computer/v1.js';
 import { BrowserAutomationSecretFillRequestV1Schema } from '../browser/automation/v1.js';
+import { AutomaticCheckStartRefusalV1Schema } from '../actions/actionFailurePresentation.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { ApprovalExecutionV2Schema, ApprovalRequestOriginV1Schema } from './approvalRequestV1.js';
 import { ApprovalStaleFailureDetailsSchema } from './approvalStaleReason.js';
@@ -47,8 +48,9 @@ export function validateConfidentialApprovalRequest(value: Readonly<Record<strin
     const record = execution.data;
     if (record.result !== undefined && !SecretFillSettlementV1Schema.safeParse(record.result).success) issue(['execution', 'result']);
     if (record.ok && record.result === undefined) issue(['execution', 'result']);
-    // Value-free details only: a stale reason, or the check Workflow's refusal message about the value-free request.
+    // Keep only the declared value-free details for each refusal.
     const detailsSchema = record.ok ? null : record.errorCode === 'approval_stale' ? ApprovalStaleFailureDetailsSchema
+      : record.errorCode === 'target_unavailable' ? AutomaticCheckStartRefusalV1Schema
       : record.errorCode === 'action_interception_rejected' ? z.strictObject({ message: z.string() }) : null;
     if (record.details !== undefined && (!detailsSchema || !detailsSchema.safeParse(record.details).success)) issue(['execution', 'details']);
     if (!record.ok && (!ConfidentialApprovalFailureCodeSchema.safeParse(record.errorCode).success || record.error !== record.errorCode)) issue(['execution', 'error']);

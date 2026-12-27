@@ -568,4 +568,21 @@ describe('confidential secret-fill approval continuation', () => {
       expect(ask.read()).toMatchObject({ status: 'executed', automaticChecks: { phase: 'passed', results: [{ outcome: 'failed' }] } });
     }
   });
+
+  it('settles a check that cannot start with a value-free refusal and no fill', async () => {
+    const row = { automationId: 'review', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+      ownerAccountId: 'account', actionIds: ['browser.automation.secret.fill'], phase: 'before', mode: 'wait', onFailure: 'refuse' } as const;
+    const ask = await createArtifactBackedAsk({
+      select: async () => ({ status: 'ready', subjects: [], before: [row], after: [] }),
+      start: async () => ({ runs: [], notices: [{ code: 'action_automation_skipped', reason: 'triggerNotFound',
+        automationId: row.automationId, triggerId: row.triggerId, workflowId: row.workflowId }] }),
+    });
+    const failure = { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+      details: { kind: 'automatic_check_start_refusal', automationId: row.automationId,
+        triggerId: row.triggerId, reason: 'triggerNotFound' } };
+    expect(await ask.submit()).toMatchObject(failure);
+    expect(ask.read()).toMatchObject({ status: 'failed', automaticChecks: { phase: 'refused' }, execution: failure });
+    expect(ask.fills()).toBe(0);
+    expect(JSON.stringify([...ask.rows.values()])).not.toContain(privateInput.choice.value);
+  });
 });

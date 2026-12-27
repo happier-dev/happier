@@ -735,7 +735,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     const accountWorkflowAsk = origin?.caller.kind === 'workflowRun' && authorization?.success
       && isOwnAccountDeploymentWorkflowApprovalV1({ authorization: authorization.data,
         actionId: origin.actionId, requestId: origin.requestId, runId: origin.caller.runId, accountId: origin.accountId });
-    if (!['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
+    if (!isApprovalRequestV2TerminalStatus(request.status)
       && origin?.caller.kind === 'workflowRun' && !origin.actionRequestAttributionV1?.requester && !starter && !accountWorkflowAsk) {
       return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
     }
@@ -760,7 +760,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     // Retained shared/unknown requests cannot infer a replacement approver;
     // attribution-absent history and settled observation retain their custody.
     if (context.requesterApprovalDecision
-      || !['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
+      || !isApprovalRequestV2TerminalStatus(request.status)
         && origin?.actionRequestAttributionV1 && !externalSenderAsk && !providerSecretAsk
         && (!origin.accountId || isSharedRequesterActionV1({
           actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId,
@@ -780,7 +780,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     || !isApprovalRequesterConfirmationBoundToOriginV1(subject, origin)
     || !actionId.success
     || context.runtimeAccountId !== undefined && context.runtimeAccountId !== subject.executionAccountId
-    || !['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
+    || !isApprovalRequestV2TerminalStatus(request.status)
       && computeActionInputApprovalDigestV1(actionId.data, request.actionArgs) !== subject.inputDigest
     || context.signal?.aborted || !await proof.isCurrent().catch(() => false) || context.signal?.aborted) {
     return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
