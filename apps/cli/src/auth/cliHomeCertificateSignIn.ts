@@ -22,6 +22,7 @@ import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificat
 import type { TerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import type { OpenTerminalProvisioningResponseResult } from '@/auth/terminalProvisioningResponse';
 import { promptInput } from '@/terminal/prompts/promptInput';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
@@ -65,7 +66,7 @@ type CertificateResponse = Readonly<{
 }>;
 type CertificateOutcome =
   | Readonly<{ kind: 'authenticated'; response: CertificateResponse }>
-  | Readonly<{ kind: 'restore' | 'cancelled' | 'declined' | 'destination_unavailable' | 'refused' }>;
+  | Readonly<{ kind: 'restore' | 'cancelled' | 'declined' | 'destination_unavailable' | 'connection_unavailable' | 'refused' }>;
 
 type CertificatePayload = Readonly<{ success?: unknown; error?: unknown; token?: unknown; pending?: unknown }>;
 async function readPayload(response: Response): Promise<CertificatePayload> {
@@ -163,9 +164,17 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   const proof = keyed ? createExternalAuthProof() : undefined;
   const credentialKind = 'terminal';
   input.signal?.throwIfAborted();
-  const started = await post(gateway, '/v1/auth/mtls', proof
-    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash, credentialKind }
-    : { credentialKind }, input.signal);
+  let started: Response;
+  try {
+    started = await post(gateway, '/v1/auth/mtls', proof
+      ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash, credentialKind }
+      : { credentialKind }, input.signal);
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+    if (kind === 'network' || kind === 'timeout') return { kind: 'connection_unavailable' };
+    throw error;
+  }
   const pending = await readPayload(started);
   if (!started.ok) return readRefusal(started, pending);
   const existingToken = readToken(pending);

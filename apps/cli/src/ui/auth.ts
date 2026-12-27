@@ -421,7 +421,9 @@ export async function doAuth(options: Readonly<{
                     ? 'This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with `happier auth recovery-key login`.'
                     : result.kind === 'destination_unavailable'
                         ? 'Certificate sign-in needs a verified HTTPS address for this Home.'
-                        : 'This certificate can’t sign you in. Try again or choose another way to continue.');
+                        : result.kind === 'connection_unavailable'
+                            ? 'Can’t reach the Home for certificate sign-in. Try again or choose another way to continue.'
+                            : 'This certificate can’t sign you in. Try again or choose another way to continue.');
             }
             automatic = null;
             authMethod = await selectAuthenticationMethod(offered.methods, options.signal);

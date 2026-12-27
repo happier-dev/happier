@@ -209,7 +209,7 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 it.each([
   'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless', 'certificate retries after refusal',
   'keyed, Home without an address', 'challenge hides the address',
-  'untrusted gateway', 'redirected gateway', 'without a TTY',
+  'untrusted gateway', 'redirected gateway', 'unreachable gateway', 'without a TTY',
   'keyed, answer lost', 'keyed, answer lost and claim sent twice', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
 ] as const)(
   'uses the exact offered certificate action for %s',
@@ -328,6 +328,10 @@ it.each([
           terminal.choice = 'web';
           throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }) });
         }
+        if (scenario === 'unreachable gateway') {
+          terminal.choice = 'web';
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNREFUSED' }) });
+        }
         if (scenario === 'redirected gateway') {
           terminal.choice = 'web';
           expect(init?.redirect).toBe('manual');
@@ -432,7 +436,7 @@ it.each([
           expect(log).toHaveBeenCalledWith(expect.stringMatching(/happier auth recovery-key login/u));
           expect(requests).not.toContain('/v1/auth/challenge');
         }
-        else if (scenario === 'untrusted gateway' || scenario === 'redirected gateway') {
+        else if (scenario === 'untrusted gateway' || scenario === 'redirected gateway' || scenario === 'unreachable gateway') {
           expect(log).toHaveBeenCalledWith(expect.stringMatching(/choose another way/iu));
           expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/request'), expect.anything(), expect.anything());
         }
