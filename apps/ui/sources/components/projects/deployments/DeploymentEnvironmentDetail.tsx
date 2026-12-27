@@ -1268,7 +1268,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         ...(uploadTarget ? { uploadTarget } : {}),
         restore: (input, operation) => restoreAction(input, operation),
         onApproval: review.request,
-        onRestoreInCopy: (service, snapshotId) => {
+        onRestoreInCopy: (service, snapshotId = 'latest') => {
           const copy = props.onCopyLatestBackup;
           return manage && copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail, { service, snapshotId }) : null;
         },
