@@ -4480,12 +4480,16 @@ to its failure details. Operation settlement retains only the projected diagnost
 from the executor's details.
 The older V1 operation RPC returns only the failure code and message. Earlier
 stored failures without diagnostics keep reading without them.
-A linked source remains exclusive. For a Session without a linked source, Claude export uses the admitted native
-Session ID, the Session working directory, and the config root recorded at
-runtime launch. The runner's published descriptor for the source Machine takes
-precedence over its daemon's startup snapshot. This lookup works independently
-of transcript follow. Older metadata without a recorded Claude root uses the
-configured root in the export process.
+A linked source remains exclusive. For a persisted Session, the handoff
+projection also uses the exact native transcript address the runner recorded
+for the current Session ID and Machine. Claude can then export from the
+original project even if the working directory changed. Without a recorded
+address, Claude uses the admitted native Session ID, the Session working
+directory, and the config root recorded at runtime launch. The runner's
+published descriptor for the source Machine takes precedence over its daemon's
+startup snapshot. This lookup works independently of transcript follow. Older
+metadata without a recorded Claude root uses the configured root in the export
+process.
 Codex export likewise reads only the Codex home its runtime recorded at launch
 (`homePath` in the runtime descriptor). On a shared Machine a guest's Session
 records its own materialized home, so export never falls back to the daemon's
