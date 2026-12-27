@@ -164,7 +164,38 @@ const [
     import('@/sync/domains/server/serverRuntime'),
     import('@/voice/agent/voiceAgentSessions'),
 ]);
+const { storage: { getState: storageState } } = await import('@/sync/domains/state/storage');
 const mountedUiScreens = new Set<Awaited<ReturnType<typeof renderScreen>>>();
+
+/** The conversation's own message rows, as its page draws them. */
+async function mountConversationRows(conversationSessionId: string) {
+    const [{ AppSessionTranscriptSourceProvider }, { ChatListMessageRow }, { useSessionTranscriptSource }] = await Promise.all([
+        import('@/components/sessions/transcript/source/appSessionTranscriptSource'),
+        import('@/components/sessions/transcript/ChatListRows'),
+        import('@/components/sessions/transcript/source/SessionTranscriptSourceContext'),
+    ]);
+    const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);
+    function Rows() {
+        const source = useSessionTranscriptSource();
+        const interaction = source.useInteraction();
+        return source.useMessageIdsOldestFirst().map(messageId => React.createElement(ChatListMessageRow, {
+            key: messageId, messageId, sessionId: conversationSessionId, metadata: null, activeThinkingMessageId: null, interaction,
+            messagePins: [], onToggleMessagePin: () => {}, resolveThinkingExpanded: () => false, setThinkingExpanded: () => {},
+        }));
+    }
+    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials, children:
+        React.createElement(AppSessionTranscriptSourceProvider, { sessionId: conversationSessionId, children: React.createElement(Rows) }) }));
+    mountedUiScreens.add(screen);
+    return {
+        /** The quiet line under the message with this text. */
+        line(text: string) {
+            const messages = Object.values(storageState().sessionMessages[conversationSessionId]?.messagesById ?? {});
+            const message = messages.find(entry => entry.kind === 'agent-text' && entry.text === text);
+            if (!message) throw new Error(`No stored answer: ${text}`);
+            return screen.findByTestId(`transcript-message-timestamp:${message.id}`)?.props.children;
+        },
+    };
+}
 
 async function mountCurrentUi(enrichment: CurrentUiContextMountedEnrichment, sessionId?: string) {
     localVoiceRouteState.pathname = sessionId ? `/session/${sessionId}` : '/settings/voice';
@@ -3101,6 +3132,8 @@ describe('local voice engine agent behavior', () => {
             expect(localVoiceEngine.getLocalVoiceState().status).toBe('speaking');
 
             await writeAnswer('stream-other', 'Another answer that nobody interrupted.');
+            const rows = await mountConversationRows(conversation);
+            expect(rows.line(answer)).toBe(t('voiceMoments.spokenAloud'));
             startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
             readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: 'Calling her.' }));
             const interruption = 'please cancel that and call my mother instead now';
@@ -3115,6 +3148,9 @@ describe('local voice engine agent behavior', () => {
                 .filter(entry => entry.kind === 'assistant');
             expect(answers.filter(entry => entry.interrupted).map(entry => entry.text)).toEqual([answer]);
             expect(answers.map(entry => entry.text)).toContain('Another answer that nobody interrupted.');
+            // The person reads the same: only the answer they spoke over says so.
+            await vi.waitFor(() => expect(rows.line(answer)).toBe(t('voiceAssistant.interrupted')));
+            expect(rows.line('Another answer that nobody interrupted.')).toBe(t('voiceMoments.spokenAloud'));
         } finally {
             stopHeld();
             await turn;

@@ -52,6 +52,7 @@ import {
 import { prepareTranscriptMessageBody, readableMessageText, readTranscriptAttachmentsMeta, resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { renderStructuredMessage } from '@/components/sessions/transcript/structured/StructuredMessageBlock';
 import { parseHappierMetaEnvelope } from './structured/happierMetaEnvelope';
+import { useVoiceTurnInterrupted } from '@/voice/transcript/voiceTurnInterruption';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 import { ConversationTurnV1Schema, readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { hasToolCarriedStructuredResultCard } from '@/components/sessions/transcript/structured/structuredToolResultCards';
@@ -543,13 +544,14 @@ function buildMessageMarkdownRenderCacheKey(messageId: string, revision: number 
 
 /**
  * The quiet line under a message: its time, and for a spoken Voice turn what kind of turn it was
- * ("Spoken · 10:12", "Spoken aloud"). A Voice turn keeps its marker at rest, even when times show
+ * ("Spoken · 10:12", "Spoken aloud", "Interrupted" when the person spoke over it). A Voice turn keeps its marker at rest, even when times show
  * only on hover.
  */
 function resolveMessageMetaText(input: Readonly<{
   showTimestamp: boolean;
   createdAt: number;
   voiceTurnRole: 'user' | 'assistant' | null;
+  interrupted?: boolean;
   meta: unknown;
 }>): string | null {
   const time = input.showTimestamp ? formatTranscriptMessageTimestamp(input.createdAt) : null;
@@ -560,8 +562,9 @@ function resolveMessageMetaText(input: Readonly<{
   const parsed = schema?.safeParse(envelope?.payload);
   const deviceDisplayName = parsed?.success ? parsed.data.deviceDisplayName?.trim() : null;
   const marker = t(input.voiceTurnRole === 'user' ? 'voiceMoments.spokenTurn'
-    : deviceDisplayName ? 'voicePresence.title' : 'voiceMoments.spokenAloud');
-  const provenance = deviceDisplayName ? `${marker} · ${deviceDisplayName}` : marker;
+    : deviceDisplayName ? 'voicePresence.title' : input.interrupted ? 'voiceAssistant.interrupted' : 'voiceMoments.spokenAloud');
+  const device = deviceDisplayName ? `${marker} · ${deviceDisplayName}` : marker;
+  const provenance = deviceDisplayName && input.interrupted ? `${device} · ${t('voiceAssistant.interrupted')}` : device;
   return time ? `${provenance} · ${time}` : provenance;
 }
 
@@ -1684,10 +1687,12 @@ function AgentTextBlock(props: {
     showActions: showMessageActions,
   });
   usePreferredLanguage(timestampPresentation.showTimestamp || messageDisplay.isVoiceAgentTurn);
+  const voiceTurnInterrupted = useVoiceTurnInterrupted(messageDisplay.isVoiceAgentTurn ? props.message : null, props.sessionId);
   const timestampText = resolveMessageMetaText({
     showTimestamp: timestampPresentation.showTimestamp,
     createdAt: props.message.createdAt,
     voiceTurnRole: messageDisplay.isVoiceAgentTurn ? 'assistant' : null,
+    interrupted: voiceTurnInterrupted,
     meta: props.message.meta,
   });
   // A Voice turn's marker carries the Voice planet, as the conversation's other Voice lines do.

@@ -1254,6 +1254,35 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         expect(screen.getTextContent()).toContain(`${marker} · Alice’s phone`);
     });
 
+    it('says after the device that an answer was interrupted, and draws no other row again', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { markVoiceConversationAssistantTurnInterrupted } = await import('@/voice/transcript/voiceTurnInterruption');
+        const answer = (id: string, spoken: boolean): NormalizedMessage => ({
+            id, localId: `local-${id}`, createdAt: 1, role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text: `Answer ${id}`, uuid: id, parentUUID: null }],
+            ...(spoken ? { meta: { happier: { kind: 'voice_agent_turn.v1', payload: {
+                v: 1, epoch: 0, role: 'assistant', voiceAgentId: 'mid', ts: 100, deviceDisplayName: 'Chrome' } } } } : {}),
+        });
+        getStorage().getState().applyMessages('s1', [answer('cut', true), answer('whole', true), answer('typed', false)]);
+        const messages = Object.values(getStorage().getState().sessionMessages.s1!.messagesById);
+        const rowId = (text: string) => messages.find(message => message.kind === 'agent-text' && message.text === text)!.id;
+        const drawn: string[] = [];
+        const onRender = (id: string) => { drawn.push(id); };
+        const screen = await renderScreen(<>{messages.map(message => <React.Profiler key={message.id} id={message.id} onRender={onRender}>
+            <MessageView message={message} metadata={null} sessionId="s1" />
+        </React.Profiler>)}</>);
+        await flushHookEffects();
+        const line = (id: string) => screen.findByTestId(`transcript-message-timestamp:${id}`)?.props.children;
+        expect(line(rowId('Answer cut'))).toBe('voicePresence.title · Chrome');
+        drawn.length = 0;
+
+        await act(async () => markVoiceConversationAssistantTurnInterrupted({ conversationSessionId: 's1', assistantEntryId: 'local-cut' }));
+
+        expect(line(rowId('Answer cut'))).toBe('voicePresence.title · Chrome · voiceAssistant.interrupted');
+        expect(line(rowId('Answer whole'))).toBe('voicePresence.title · Chrome');
+        expect([...new Set(drawn)]).toEqual([rowId('Answer cut')]);
+    });
+
     it('hides internal voice tool follow-up payload turns from the hidden voice transcript', async () => {
         const { MessageView } = await import('./MessageView');
 
