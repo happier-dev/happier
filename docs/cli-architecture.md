@@ -9964,8 +9964,10 @@ until a generation has two CPU observations, or missing, with counts over the pr
 members. An unreadable member stays in those counts until it exits, its PID is reused or
 discovery refreshes. Associated owners keep their own totals outside the Session's.
 
-Watches over the retained discovery share one grant-list read for requester display
-names. A finite list, get or check takes its own census and reads the grants each time.
+Detail watches over the retained discovery share one grant-list read for requester
+display names. Finite and watched Session summaries use membership without reading
+display names. A finite Machine Processes list, get or check takes its own census
+and reads the grants each time.
 An admitted scoped watch stays parked while its answer is equal, including when its
 last process exits. With monitoring enabled, the existing sampler checks whether discovery
 is due after `MACHINE_WATCH_WINDOW_MS` so detached work can appear on the next discovery.
