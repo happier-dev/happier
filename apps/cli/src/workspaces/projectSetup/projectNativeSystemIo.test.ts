@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findBuiltinNativeToolchainAdapterV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
+import type { ProjectDefinitionDetectionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { inspectProjectImportCandidates, resolveProjectNativeCommand } from './projectNativeResolution';
 import { projectNativeSystemIo } from './projectNativeSystemIo';
 import { createProjectNativeIo } from './projectNativeIo';
 import { prepareProjectNativeToolchain } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
@@ -97,6 +99,29 @@ describe('installed native tool producer', () => {
         expect(await projectNativeSystemIo.resolveTool('yarn', { cwd: root })).toBeNull();
         vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', join(root, 'missing-runtime'));
         expect(await projectNativeSystemIo.resolveTool('node', { cwd: root })).toBeNull();
+    });
+
+    it('finds installed Bun for lockfile-selected Imports and Setup without assuming a pinned version', async () => {
+        const root = await fixture();
+        const binary = join(root, 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun');
+        await writeFile(binary, 'inspection must not run this executable', { mode: 0o755 });
+        await writeFile(join(root, 'bun.lock'), '');
+        const pkg = join(root, 'package.json');
+        const scripts = { build: 'echo build' };
+        await writeFile(pkg, JSON.stringify({ scripts }));
+        const source = { kind: 'native', tool: 'package_script', file: 'package.json', target: 'build' } as const;
+        const detection: ProjectDefinitionDetectionV1 = { entries: [{ source, usage: 'script' }],
+            toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] };
+        const io = projectNativeSystemIo;
+        const inspect = () => inspectProjectImportCandidates({ root, detection, io });
+        const setup = () => resolveProjectNativeCommand({ root, source, usage: 'setup', io });
+        expect.soft(await inspect()).toMatchObject([{ availability: 'available', preselected: true }]);
+        expect.soft(await setup()).toMatchObject({ kind: 'resolved', command: binary, args: ['run', 'build'] });
+        await writeFile(pkg, JSON.stringify({ scripts, packageManager: 'bun@1.3.0' }));
+        expect.soft(await inspect()).toMatchObject([{ availability: 'unresolved', code: 'native_tool_version_unresolved' }]);
+        expect.soft(await setup()).toMatchObject({ kind: 'refused', code: 'native_tool_version_unresolved' });
+        await rm(binary);
+        expect(await setup()).toMatchObject({ kind: 'refused', code: 'native_tool_unavailable' });
     });
 
     it('reports the actually selected current Node runtime version without a process probe', async () => {

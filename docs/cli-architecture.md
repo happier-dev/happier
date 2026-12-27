@@ -2544,6 +2544,9 @@ availability reports host presence, not satisfaction inside a native toolchain.
 The managed JS-runtime owner resolves installed npm/yarn/pnpm metadata to the
 actual JS entrypoint and an absolute runtime tuple, preserving its PATH overlay;
 arbitrary PATH/Corepack shims do not establish installed manager/version facts.
+For Bun package scripts, this owner returns the installed Bun binary directly.
+The running Bun executable supplies its own version when selected. A separate
+Bun binary found on PATH supplies presence only.
 
 `workspaces/projectSetup/projectManifestFile.ts` owns project-file reads and
 updates through the existing filesystem `writeFileForRpc` owner. Creation requires

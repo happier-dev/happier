@@ -277,7 +277,7 @@ export function agentCliPathRequiresJavaScriptRuntime(candidatePath: string): bo
 }
 
 export function resolveBunRuntimeCommandWithDeps(
-  commandPath: string,
+  commandPath: string | null,
   processEnv: Readonly<Record<string, string | undefined>>,
   runtimeOptions: RuntimeResolutionOptions,
   deps: Pick<JavaScriptRuntimeResolutionDeps, 'resolveExplicitJavaScriptRuntimeCommand'>,
@@ -303,6 +303,10 @@ export function resolveBunRuntimeCommandWithDeps(
     } catch {
       // Fall through to sibling/PATH lookup.
     }
+  }
+
+  if (commandPath === null) {
+    return resolveExecutableCommand(process.platform === 'win32' ? 'bun.exe' : 'bun', { env: processEnv, cwd: runtimeOptions.cwd });
   }
 
   const siblingBun = join(

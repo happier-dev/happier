@@ -3,7 +3,8 @@ import { access, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { resolveWindowsCommandOnPath } from '../process/index.js';
-import { resolveDirectJavaScriptRuntimeCommand } from './managedJavaScriptRuntime.js';
+import { resolveDirectJavaScriptRuntimeCommand, resolveExplicitJavaScriptRuntimeCommand } from './managedJavaScriptRuntime.js';
+import { resolveBunRuntimeCommandWithDeps } from './runtimeResolution.js';
 
 export type InstalledJavaScriptTool = Readonly<{
     executablePath: string;
@@ -50,6 +51,12 @@ async function readInstalledCorepackEntrypoint(tool: string, processEnv: NodeJS.
 
 /** Installed metadata only. Never boots a runtime, downloads a manager or invokes a PATH shim. */
 export async function resolveInstalledJavaScriptTool(tool: string, processEnv: NodeJS.ProcessEnv = process.env, requestedVersion?: string): Promise<InstalledJavaScriptTool | null> {
+    if (tool === 'bun') {
+        const runtime = resolveBunRuntimeCommandWithDeps(null, processEnv, {}, { resolveExplicitJavaScriptRuntimeCommand });
+        if (!runtime || !isAbsolute(runtime)) return null;
+        const version = runtime === process.execPath ? process.versions.bun : undefined;
+        return { executablePath: runtime, args: [], ...(version ? { version } : {}) };
+    }
     if (tool !== 'node' && !Object.hasOwn(packages, tool)) return null;
     const runtime = resolveDirectJavaScriptRuntimeCommand({ isBunRuntime: false, processEnv });
     if (!runtime || !isAbsolute(runtime) || !/^node(?:\.exe)?$/i.test(basename(runtime))) return null;
