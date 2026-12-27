@@ -41,6 +41,8 @@ import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { registerGitHubAppCloneSourcesRoute, registerManagedGitHubAppRoutes } from "./githubManagedAppRoutes";
 import * as githubAppCrypto from "./githubManagedApp";
+import * as outboundIdentityFetch from "@/app/net/outboundIdentityFetch";
+import { completeGitHubAppManifestSetup } from "./githubManagedAppManifest";
 
 import { resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { db } from "@/storage/db";
@@ -699,6 +701,60 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         await app.close();
         await db.machine.delete({ where: { id: machineId } });
     }
+});
+
+it("returns a conflict when the same GitHub App is registered twice", async () => {
+    const actorAccountId = await createAccount();
+    const token = await auth.createToken(actorAccountId, undefined, { signIn: { none: "readiness" },
+        kind: "account", authority: "present_user" });
+    const app = Fastify();
+    enableSchemaValidation(app);
+    const typed = app as unknown as AppFastify;
+    enableAuthentication(typed);
+    registerManagedGitHubAppRoutes(typed);
+    try {
+        const create = () => app.inject({ method: "POST", url: "/v1/identity/github-apps/create",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { owner: { kind: "home" }, githubHost: "https://github.com",
+                githubAppId: "440", githubClientId: "fixture-440", secrets: { privateKey: "fixture-key" } } });
+        const first = await create();
+        expect(first.statusCode).toBe(200);
+        const duplicate = await create();
+        expect(duplicate.statusCode).toBe(409);
+        expect(duplicate.json()).toEqual({ error: "github_app_already_registered" });
+        await expect(db.gitHubAppRegistration.count({ where: { githubAppId: 440n } })).resolves.toBe(1);
+    } finally {
+        await app.close();
+    }
+});
+
+it("returns the same duplicate App result from the manifest callback owner", async () => {
+    const actorAccountId = await createAccount();
+    const outbound = vi.spyOn(outboundIdentityFetch, "createOutboundIdentityFetch").mockReturnValue({
+        fetch: async () => Response.json({
+            id: 443, slug: "fixture-443", client_id: "fixture-443", client_secret: "fixture-secret",
+            pem: "fixture-key", owner: { id: 69, login: "fixture-owner" },
+        }),
+        close: async () => {},
+    });
+    try {
+        const params = { actorAccountId, owner: { kind: "home" } as const, code: "fixture-code", env: {} };
+        await expect(completeGitHubAppManifestSetup(params)).resolves.toMatchObject({ status: "created" });
+        await expect(completeGitHubAppManifestSetup(params)).resolves.toEqual({ status: "github_app_already_registered" });
+    } finally {
+        outbound.mockRestore();
+    }
+});
+
+it("keeps a registration id collision distinct from a GitHub App conflict", async () => {
+    const actorAccountId = await createAccount();
+    const params = { actorAccountId, owner: { kind: "home" } as const, registrationId: randomUUID() };
+    const register = (githubAppId: bigint) => createGitHubAppRegistration({
+        ...params, input: { githubHost: "https://github.com", githubAppId, githubClientId: `fixture-${githubAppId}`,
+            secrets: { v: 1, privateKey: "fixture-key" } },
+    });
+    await expect(register(441n)).resolves.toMatchObject({ status: "created" });
+    await expect(register(442n)).rejects.toMatchObject({ code: "P2002" });
 });
 
 it("reads and decrypts only the selected registration through the authenticated App list route", async () => {

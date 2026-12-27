@@ -441,7 +441,7 @@ export async function completeGitHubAppManifestSetup(
     }
     const converted = GitHubManifestConversionSchema.safeParse(raw);
     if (!converted.success) return { status: "github_manifest_exchange_failed" };
-    const result = await createGitHubAppRegistration({
+    return await createGitHubAppRegistration({
         ...params,
         input: {
             githubHost: "https://github.com",
@@ -458,13 +458,6 @@ export async function completeGitHubAppManifestSetup(
             },
         },
     });
-    if (result.status === "created") return result;
-    // Every administration refusal travels unchanged, so a Team owner who must
-    // re-authenticate is told that rather than that the App already exists.
-    if (result.status === "forbidden"
-        || result.status === "team_authentication_required"
-        || result.status === "team_authentication_unavailable") return result;
-    return { status: "github_app_already_registered" };
 }
 
 export { managedGitHubAppUserAuthorizationCallbackUrl };

@@ -24,6 +24,7 @@ import { readHomeGithubAppConfiguration } from "@/app/plugins/webhooks/homeGithu
 import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { readPrismaUniqueConstraint } from "@/storage/prismaErrors";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isSeatedTeamRole, resolveTeamMembershipContextsInTx } from '@/app/teams/memberships/effectiveMembership';
 import type { TeamDirectorySourceState } from "@/storage/enums.generated";
@@ -396,7 +397,7 @@ const registrationSelect = {
 
 export type CreateHomeGitHubAppRegistrationResult =
     | Readonly<{ status: "created"; registration: GitHubAppRegistrationView }>
-    | Readonly<{ status: GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" }>;
+    | Readonly<{ status: GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" | "github_app_already_registered" }>;
 
 export async function createGitHubAppRegistration(params: GitHubAppManagementAuthorizationInput & Readonly<{
     registrationId?: string;
@@ -415,7 +416,7 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
         throw new RangeError("GitHub identifiers must be positive");
     }
     const githubHost = normalizeGitHubHost(params.input.githubHost);
-    return await inTx(async (tx) => {
+    return await inTx<CreateHomeGitHubAppRegistrationResult>(async (tx) => {
         const recheckAdmission = await acquireGitHubAppMutationAdmissionInTx(tx, params);
         const authority = await authorizeGitHubAppManagementInTx(tx, params);
         if (authority.status !== "authorized") {
@@ -448,7 +449,16 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
             detail: { action: "github_app.create", summary: { name: gitHubAppAuditName(row) } },
         });
         return { status: "created", registration: projectRegistration(row, secrets) };
-    }, { isolationLevel: "Serializable" /* App creation participates in current Home host policy and provider/directory admission. */ });
+    }, { isolationLevel: "Serializable" /* App creation participates in current Home host policy and provider/directory admission. */ }).catch((error: unknown) => {
+        const constraint = readPrismaUniqueConstraint(error);
+        const fields = constraint?.fields;
+        if (constraint?.index === "GitHubAppRegistration_githubHost_githubAppId_key"
+            || ((constraint?.modelName === undefined || constraint.modelName === "GitHubAppRegistration") && fields?.length === 2
+                && fields.includes("githubHost") && fields.includes("githubAppId"))) {
+            return { status: "github_app_already_registered" } as const;
+        }
+        throw error;
+    });
 }
 
 export async function createHomeGitHubAppRegistration(params: Readonly<{
