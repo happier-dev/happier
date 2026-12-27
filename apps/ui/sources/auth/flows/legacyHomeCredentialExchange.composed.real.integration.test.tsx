@@ -16,8 +16,10 @@ import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { buildMachineContentRootUpgradePathV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
+import { createPendingMachineContentRootState } from '@/dev/testkit/fixtures/pendingMachineContentRoot';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import {
@@ -59,11 +61,13 @@ const { Encryption } = await import('@/sync/encryption/encryption');
 const { parseToken, parseTokenPayload } =
   await import('@/utils/auth/parseToken');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-const { disconnectActiveServerConnection, isAppliedActiveServerCredentialAdmitted, restoreConnectionToActiveServer, switchConnectionToActiveServer } =
+const { disconnectActiveServerConnection, isAppliedActiveServerCredentialAdmitted, restoreConnectionToActiveServer, retryActiveServerConnection, switchConnectionToActiveServer } =
   await import('@/sync/runtime/orchestration/connectionManager');
 const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
 const { executeOriginalAccountMachineAction, readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
 const { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { isAppliedActiveServerRuntimeAvailable } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
 const { ensureRecoveryAccountPqRecipientAtHome } = await import('./enrollCreatedAccountPq');
 const { exchangeLegacyHomeCredentialOnce } =
@@ -327,12 +331,10 @@ async function ordinaryHomeStatus(
  * positive admission (Account currentness read with these credentials); a refused one is not.
  */
 async function admitStoredCredential(options: Readonly<{ mayRefuse?: true }> = {}) {
+  requests.length = 0;
   const applied = switchConnectionToActiveServer();
   if (options.mayRefuse) await applied.catch(() => null);
   else await applied;
-  // Admission leaves pre-marker credentials to the once-only exchange.
-  expect(authPaths()).toEqual([]);
-  requests.length = 0;
 }
 
 const authPaths = () =>
@@ -398,7 +400,6 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async () => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
-      await admitStoredCredential();
       expect(readLegacy(released.credentials.token)).toMatchObject({
         legacy: true,
         provenance: { kind: 'account' },
@@ -411,7 +412,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         error: 'team_forbidden',
       });
       const before = await waitForFixtureSignupIssuance(released.accountId);
-      requests.length = 0;
+      await admitStoredCredential();
 
       expect(
         await exchangeLegacyHomeCredentialOnce(
@@ -495,14 +496,11 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       const home = await focusHomeWithoutAddress();
       const released = await seedReleasedAccount(home.id);
       const { accountId } = released;
-      await admitStoredCredential();
-
-      // The App restores the content key a 0.2 Account may never have registered.
+      // The App restores the content key a 0.2 Account may never have registered on first open.
       await loseContentKey(accountId);
-      await expect(fetchAccountEncryptionCurrentness(released.credentials)).resolves.toMatchObject({ mode: 'e2ee' });
-      expect(await hasContentKey(accountId)).toBe(true);
-
+      await admitStoredCredential();
       expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id }, released.credentials)).toBe(true);
+      expect(await hasContentKey(accountId)).toBe(true);
       const exchanged = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
       const renewed = await refreshStoredCredentialsForServer({ serverUrl: homeUrl, serverId: home.id, credentials: exchanged!, force: true });
       expect(renewed!.token === exchanged!.token).toBe(false);
@@ -602,6 +600,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       const home = await focusHomeWithoutAddress();
       const released = await seedReleasedAccount(home.id);
       await admitStoredCredential();
+      expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id }, released.credentials)).toBe(true);
       await loseContentKey(released.accountId);
       intercept = async (path) => {
         if (path !== '/v1/features' && path !== '/v1/features/authenticated') return null;
@@ -629,7 +628,6 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       if (enroller === 'this device') enrollment = async () => {
         await vi.waitFor(() => expect(refused()).toBeGreaterThan(0), { timeout: integrationTimeout });
       };
-      await admitStoredCredential();
       intercept = async (path) => {
         if (path === '/v1/auth/challenge' && refused() === 1) {
           if (enroller === 'another device') await enrollFromAnotherDevice(home.id, released);
@@ -637,6 +635,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         }
         return null;
       };
+      await admitStoredCredential();
       expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id },
         released.credentials)).toBe(true);
       expect(authPaths().filter((row) => row.path === '/v1/auth').map((row) => row.status)).toEqual([401, 401, 200]);
@@ -725,8 +724,12 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async (_label, failure) => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
-      await admitStoredCredential();
-      if ('env' in failure) database.resetEnv(failure.env);
+      if ('env' in failure)
+        intercept = (path) => {
+          // A login policy change after the Home admitted the App can still refuse the new sign-in.
+          if (path === '/v1/auth/challenge') database.resetEnv(failure.env);
+          return null;
+        };
       if ('status' in failure)
         intercept = (path) =>
           path === '/v1/auth'
@@ -740,9 +743,11 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
           return Response.json(features);
         };
       if ('offline' in failure)
-        intercept = () => {
-          throw new TypeError('Failed to fetch');
+        intercept = (path) => {
+          if (path === '/v1/auth/challenge') throw new TypeError('Failed to fetch');
+          return null;
         };
+      await admitStoredCredential();
 
       expect(
         await exchangeLegacyHomeCredentialOnce(
@@ -782,7 +787,6 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         { serverId: home.id },
         released.credentials,
       );
-      await admitStoredCredential();
       let otherHomeId: string | null = null;
       intercept = async (path) => {
         if (path !== '/v1/auth') return null;
@@ -816,6 +820,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         return null;
       };
 
+      await admitStoredCredential();
       const exchanged = await exchangeLegacyHomeCredentialOnce(
         { serverUrl: homeUrl, serverId: home.id },
         released.credentials,
@@ -951,9 +956,9 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async () => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
-      await admitStoredCredential();
       const reissued = await releasedTokenGenerator.new({ user: released.accountId, extras: { tokenEpoch: 0 } });
       intercept = (path) => path === '/v1/auth' ? Response.json({ token: reissued }) : null;
+      await admitStoredCredential();
 
       expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id },
         released.credentials)).toBe(false);
@@ -967,12 +972,69 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     integrationTimeout,
   );
 
+  it.each(['automatic recovery', 'Retry', 'Home switch'] as const)(
+    'exchanges once and delivers the waiting computer key after %s',
+    async (recovery) => {
+      const home = await focusHome();
+      const released = await seedReleasedAccount(home.id);
+      const machineId = randomUUID();
+      const { slot } = await createPendingMachineContentRootState({
+        homeId: homeIdentity, accountId: released.accountId, machineId, recoverySecret: released.secret,
+      });
+      await homeDb.machine.create({ data: {
+        id: machineId, accountId: released.accountId, metadata: 'waiting-computer',
+        installationId: slot.request.request.installationId,
+        installationPublicKey: Buffer.from(slot.request.request.installationEd25519Pk, 'base64url'),
+        installationKeyIsPredecessor: true, contentRootUpgradeV1: slot,
+      } });
+      await enrollFromAnotherDevice(home.id, released);
+      expect(await isEnrolled(released.accountId)).toBe(true);
+      requests.length = 0;
+
+      let offline = true;
+      const deliveryPath = buildMachineContentRootUpgradePathV1(machineId);
+      let deliveries = 0;
+      intercept = (path, _url, init) => {
+        if (offline) return Response.json({ error: 'unavailable' }, { status: 503 });
+        // The minimal Fastify harness mounts Home routes without the process health endpoint.
+        if (path === '/health') return Response.json({ status: 'ok' });
+        if (path === deliveryPath && init?.method === 'POST') deliveries += 1;
+        return null;
+      };
+      await expect(restoreConnectionToActiveServer(released.credentials)).rejects.toThrow();
+      expect(authPaths()).toEqual([]);
+      expect(deliveries).toBe(0);
+
+      if (recovery === 'Home switch') await focusHome('srv_legacy_exchange_other', otherUrl);
+      offline = false;
+      if (recovery === 'Home switch') {
+        await setActiveServerId(home.id, { scope: 'device' });
+        await switchConnectionToActiveServer();
+      } else if (recovery === 'Retry') {
+        await retryActiveServerConnection();
+      } else {
+        await invalidateAllServerReachabilitySupervisors();
+      }
+      await vi.waitFor(() => expect(isAppliedActiveServerRuntimeAvailable()).toBe(true), { timeout: 10_000 });
+      await vi.waitFor(async () => {
+        const current = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+        expect(Boolean(current && !readLegacy(current.token)?.legacy)).toBe(true);
+      }, { timeout: 10_000 });
+      await vi.waitFor(async () => {
+        const { contentRootUpgradeV1 } = await homeDb.machine.findUniqueOrThrow({ where: { id: machineId } });
+        expect(contentRootUpgradeV1).toMatchObject({ phase: 'delivered' });
+      }, { timeout: 10_000 });
+      expect(authPaths()).toEqual([{ path: '/v1/auth/challenge', status: 200 }, { path: '/v1/auth', status: 200 }]);
+      expect(deliveries).toBe(1);
+    },
+    integrationTimeout,
+  );
+
   it(
     'keeps the previous credential when a compatibility storage read fails at exchange commit',
     async () => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
-      await admitStoredCredential();
       const deviceStorage = storage;
       if (!deviceStorage) throw new Error('Missing device storage fixture');
       const primary = [...deviceStorage.store].find(([key, value]) =>
@@ -992,6 +1054,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         return null;
       };
       try {
+        await admitStoredCredential();
         const exchanged = await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id },
           released.credentials);
         expect(failedRead).toBe(true);
@@ -1098,7 +1161,6 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async function prepareFirstMessage(answerChallenge: () => Promise<Response | null>) {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
-      await admitStoredCredential();
       const machine = {
         ...createPlainMachineRowFixture({ id: 'machine-1', accountId: released.accountId }),
         installationId: 'installation-1',
@@ -1132,6 +1194,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
         return stored && { bearer: `Bearer ${stored.token}`, renewed: stored.token !== released.credentials.token };
       };
+      await admitStoredCredential();
       return { home, released, sent, send, readBearer };
     }
     const waitForSend = () => vi.waitFor(() => expect(requests.map(row => row.path)).toContain('/v1/machines/read-batch'));
@@ -1161,6 +1224,40 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       const stored = await readBearer();
       expect(stored?.renewed).toBe(true);
       expect(sent).toEqual([stored!.bearer]);
+    }, integrationTimeout);
+
+    it('can send again in the same App after a failed credential save', async () => {
+      const held = Promise.withResolvers<null>();
+      const { released, sent, send, readBearer } = await prepareFirstMessage(() => held.promise);
+      const deviceStorage = storage;
+      if (!deviceStorage) throw new Error('Missing device storage fixture');
+      const primary = [...deviceStorage.store].find(([key, value]) =>
+        key.startsWith('auth_credentials') && value.includes(released.credentials.token))?.[0];
+      if (!primary) throw new Error('Missing primary credential storage');
+
+      let failedWrite = false;
+      deviceStorage.setItemMock.mockImplementation((key, value) => {
+        if (key === primary) {
+          failedWrite = true;
+          throw new Error('Credential storage unavailable');
+        }
+        deviceStorage.store.set(key, value);
+      });
+      try {
+        held.resolve(null);
+        await expect(send()).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+        expect(failedWrite).toBe(true);
+        expect((await readBearer())?.renewed).toBe(false);
+        expect(sent).toEqual([]);
+      } finally {
+        deviceStorage.setItemMock.mockImplementation((key, value) => { deviceStorage.store.set(key, value); });
+      }
+
+      await send();
+      const stored = await readBearer();
+      expect(stored?.renewed).toBe(true);
+      expect(sent.length).toBe(1);
+      expect(sent[0] === stored?.bearer).toBe(true);
     }, integrationTimeout);
 
     it.each(['Cancel', 'signing out'] as const)('stops waiting on %s, whatever the exchange does', async (end) => {

@@ -184,14 +184,6 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     const refreshFromActiveServer = React.useCallback(async () => {
         const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
         const nextCredentials = await switchConnectionToActiveServer();
-        if (nextCredentials) {
-            // Upgrade a released 0.2 bearer once. The stored successor arrives through the Home credential event.
-            fireAndForget(
-                import('@/auth/flows/legacyHomeCredentialExchange').then(({ exchangeOpenHomeLegacyCredentialOnce }) =>
-                    exchangeOpenHomeLegacyCredentialOnce(nextCredentials)),
-                { tag: 'AuthContext.refreshFromActiveServer.legacyCredentialExchange' },
-            );
-        }
         if (!nextCredentials) {
             const activeServerKey = resolveActiveServerKey(getActiveServerSnapshot());
             if (isLoginSyncInFlightRef.current && activeServerKey === loginSyncServerKeyRef.current) return;

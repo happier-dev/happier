@@ -50,7 +50,7 @@ import {
     readHomeApplicationCarrierEligibility,
     type AcquiredHomeCarrier,
 } from '@/sync/runtime/homeCarrierPolicy';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { homeTransportFields, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { startNativeLoopbackTunnelRuntimeAppStateLifecycle } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { IrohHomeTunnelRuntime, IrohHomeTunnelAcquireInput, IrohHomeRuntimeOriginLease } from '@/sync/runtime/nativeIrohTunnels/types';
@@ -541,9 +541,18 @@ export async function resolveCredentialsForActiveServer(
 }
 
 function bootstrapAppliedCredentials(credentials: AuthCredentials | null, target: SyncServerTarget): void {
-    if (!credentials || 'secret' in credentials || credentials.refreshCredential) return;
-    // Bootstrap upgrades a usable bearer. It starts only after the Home was applied
-    // and uses the carrier already admitted for that Home.
+    if (!credentials) return;
+    // Bootstrap upgrades a usable bearer on the transport already admitted for the applied Home.
+    if ('secret' in credentials) {
+        fireAndForget(import('@/auth/flows/legacyHomeCredentialExchange').then(({ exchangeLegacyHomeCredentialOnce }) =>
+            exchangeLegacyHomeCredentialOnce({
+                serverId: target.serverId,
+                serverUrl: target.serverUrl,
+                ...homeTransportFields(target),
+            }, credentials)), { tag: 'connectionManager.bootstrapAppliedCredentials.legacyCredentialExchange' });
+        return;
+    }
+    if (credentials.refreshCredential) return;
     fireAndForget(import('@/auth/storage/refreshStoredCredentials').then(({ refreshStoredCredentialsForServer }) =>
         refreshStoredCredentialsForServer({
             serverUrl: target.serverUrl,

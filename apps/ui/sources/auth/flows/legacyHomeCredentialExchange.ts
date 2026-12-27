@@ -10,6 +10,7 @@ import {
 } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
 import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync/domains/server/serverRuntime';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { isAppliedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -42,7 +43,8 @@ export function exchangeLegacyHomeCredentialOnce(
     !isAppliedActiveServerCredentialAdmitted(target.serverId, credentials)
   )
     return Promise.resolve(false);
-  const key = `${target.serverId}\u0000${resolveAuthCredentialsScopeKey(credentials)}`;
+  const homeScopeId = resolveServerProfileScopeIdForIdentifier(target.serverId);
+  const key = `${homeScopeId}\u0000${resolveAuthCredentialsScopeKey(credentials)}`;
   let attempt = attempts.get(key);
   if (!attempt) {
     attempt = exchange(target, credentials).catch(() => {
@@ -89,12 +91,14 @@ async function exchange(
     if (parseToken(issued.token) !== accountId || isLegacyHomeAccountToken(issued.token)) return false;
     // Same Account, same key and custody: only the bearer changes, and only while this
     // Home still holds the credential the exchange started from.
-    return await TokenStorage.commitHomeKeyChallengeRenewal(
+    const stored = await TokenStorage.commitHomeKeyChallengeRenewal(
       target.serverUrl,
       { serverId: target.serverId, preserveHistoricalEncryption: true },
       credentials,
       issued.token,
     );
+    if (!stored) throw new Error('Could not store the exchanged Home credential');
+    return true;
   } finally {
     secret.fill(0);
   }
