@@ -4,6 +4,7 @@ import type { MachineProcessesAssociatedListInputV1, MachineProcessesSessionSumm
     MachineProcessesScopedWatchInputV1, MachineProcessesScopedWatchResultV1, MachineProcessesScopedDetailV1,
     MachineProcessesScopedUnavailableReasonV1, SessionProcessSummaryV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { readScopedProcessTotal, toScopedDetail } from './projectScopedMachineProcesses';
 import { parkWatch } from '@/daemon/lifecycle/parkWatch';
 import { subscribeProcessLaunchDiscovery } from '@/processes/launchNotification';
@@ -698,12 +699,15 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             const refreshForDiscovery = discoveryDirty;
             const ownershipCapturedAtMs = latestRead?.status === 'ok' ? latestRead.snapshot.capturedAtMs : undefined;
             if (discoveryDirty || ownershipCapturedAtMs === undefined || Date.now() - ownershipCapturedAtMs >= MACHINE_WATCH_WINDOW_MS) {
+                const previousOwnership = discovery?.ownership;
+                const vitalsUnavailable = options.machineVitals.state().state === 'unavailable' || metricError !== undefined;
                 const read = await captureWatch('shared', () => !disposed && !signal?.aborted);
                 if (signal?.aborted || disposed) return unchangedWatch(signal);
                 retainDiscovery(read);
-                if (!refreshForDiscovery && !options.machineVitals.isMonitoringOff()) {
-                    // This read has no CPU delta. With monitoring on, let the watch
-                    // collect its metrics pair. Off has only this discovery read.
+                if (!refreshForDiscovery && !options.machineVitals.isMonitoringOff()
+                    && (!vitalsUnavailable || isDeepStrictEqual(previousOwnership, discovery?.ownership))) {
+                    // Healthy sampling can collect a CPU pair. Without readings,
+                    // publish discovery changes and park repeated identical censuses.
                     ownershipAtArm = latestRead;
                     since = Math.max(since, latestMetricAtMs ?? 0);
                 }

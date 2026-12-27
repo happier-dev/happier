@@ -117,7 +117,7 @@ it('preserves the sole Processes viewer sampling cadence across reply re-arms', 
     }
 });
 
-it('publishes external exits and starts on broad re-arm with monitoring Off', async () => {
+it.each(['off', 'unavailable'] as const)('publishes external exits and starts on broad re-arm with vitals %s', async mode => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);
     let externalPids = [42];
@@ -134,8 +134,8 @@ it('publishes external exits and starts on broad re-arm with monitoring Off', as
     ] });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({
-        readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
-        historyStore, readers: { read: async () => { throw new Error('Monitoring Off must not sample'); } },
+        readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: mode === 'off' ? 'off' : 'while_viewing' } }),
+        historyStore, readers: { read: async () => ({ state: 'unavailable', reason: 'reader_failed' }) },
     });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => true, requesterForOwner: () => ({ accountId: 'owner' }) });
@@ -144,7 +144,7 @@ it('publishes external exits and starts on broad re-arm with monitoring Off', as
     const pidsIn = (result: MachineProcessesWatchResultV1) =>
         result.changed ? result.answer.notHappier?.flatMap(group => group.members.map(member => member.pid)) : undefined;
     const rearm = async (since: number) => {
-        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
+        await vi.advanceTimersByTimeAsync(Math.max(0, since + MACHINE_WATCH_WINDOW_MS - Date.now()));
         const cancellation = new AbortController();
         const pending = view.watch({ ...request, since }, requester, cancellation.signal);
         await vi.advanceTimersByTimeAsync(0);
@@ -156,6 +156,15 @@ it('publishes external exits and starts on broad re-arm with monitoring Off', as
         const initial = await view.watch(request, requester);
         expect(pidsIn(initial)).toEqual([42]);
         if (!initial.changed) throw new Error('Expected the discovery snapshot');
+        if (mode === 'unavailable') {
+            const cancellation = new AbortController();
+            const parked = view.watch({ ...request, since: initial.answer.capturedAtMs }, requester, cancellation.signal);
+            await vi.advanceTimersByTimeAsync(0);
+            await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
+            cancellation.abort();
+            expect(await parked).toEqual({ changed: false });
+            expect(sampler.state()).toMatchObject({ state: 'unavailable' });
+        }
         externalPids = [];
         const afterExit = await rearm(initial.answer.capturedAtMs);
         expect(pidsIn(afterExit)).toEqual([]);
@@ -164,6 +173,9 @@ it('publishes external exits and starts on broad re-arm with monitoring Off', as
         const afterStart = await rearm(afterExit.answer.capturedAtMs);
         expect(pidsIn(afterStart)).toEqual([43]);
         expect(boundary.read.mock.calls.filter(([input]) => !input.pids)).toHaveLength(3);
+        if (mode === 'unavailable' && afterStart.changed) {
+            expect(await rearm(afterStart.answer.capturedAtMs)).toEqual({ changed: false });
+        }
     } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
 });
 
